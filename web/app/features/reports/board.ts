@@ -10,6 +10,7 @@ import { APP_TIME_ZONE } from '~/config/app'
 import { startedMoments } from '~/features/reports/moments'
 import { ReportMoment } from '~/features/reports/types'
 import { todayIn } from '~/utils/date'
+import { isIdleOperatingFarm } from '~/utils/operating-farm'
 
 function noMoments(): Record<ReportMoment, MomentCell | null> {
   return {
@@ -87,14 +88,6 @@ export function sortBoard(
 /** The projects of one region; every project when none is chosen. */
 export function filterByRegion(rows: readonly BoardRow[], region: Region | null): BoardRow[] {
   return region === null ? [...rows] : rows.filter((row) => row.region === region)
-}
-
-/**
- * A farm that already operates and has nobody and nothing to say: the screens
- * that list works leave it out. Whoever lists projects asks here.
- */
-export function isIdleOperatingFarm(operates: boolean, people: number, reports: number): boolean {
-  return operates && people === 0 && reports === 0
 }
 
 /**

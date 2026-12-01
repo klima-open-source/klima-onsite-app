@@ -1,5 +1,5 @@
 import type { NoticeAudience } from '~/features/notices/types'
-import { isIdleOperatingFarm } from '~/features/reports/board'
+import { isIdleOperatingFarm } from '~/utils/operating-farm'
 import { loadNoticeAudience } from '~~/server/utils/notices-repository'
 import { operatingFarmIdsOrNone } from '~~/server/utils/operating-farms'
 

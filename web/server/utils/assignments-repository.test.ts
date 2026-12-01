@@ -55,13 +55,13 @@ describe('listManagedProjects', () => {
     })
   })
 
-  it('puts the works before the farms that already operate', async () => {
+  it('puts the works before the farms that already operate, a project kept in works among the works', async () => {
     supabaseRequest.mockResolvedValue([])
 
     await listManagedProjects(event, 1)
 
     const [, , , options] = supabaseRequest.mock.calls[0]!
-    expect(options?.query).toMatchObject({ order: 'in_operation,region.nullsfirst,code' })
+    expect(options?.query).toMatchObject({ order: 'under_construction.desc,in_operation,region.nullsfirst,code' })
   })
 })
 

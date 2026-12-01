@@ -5854,8 +5854,11 @@ end $$;
 
 -- The read that just ran left its stamp on the projects it reached.
 update public.projects set solarverso_snapshot = '{"id":9703}', solarverso_synced_at = '2031-01-01 04:00:00+00' where code = 'F701';
-insert into public.projects (id, code, name, solarverso_id) values
-  ('10000000-0000-0000-0000-000000010801', 'F801', 'Granja sin hilo', 9801);
+insert into public.projects (id, code, name, solarverso_id, under_construction) values
+  ('10000000-0000-0000-0000-000000010801', 'F801', 'Granja sin hilo', 9801, false);
+insert into public.projects (id, code, name, solarverso_id, under_construction, keeps_site_work) values
+  ('10000000-0000-0000-0000-000000010802', 'F802', 'Obra sin hilo', 9802, true, false),
+  ('10000000-0000-0000-0000-000000010803', 'F803', 'Sigue en obra sin hilo', 9803, true, true);
 
 -- The robot brings one farm that operates and one that does not, and matches a third.
 select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
@@ -5903,33 +5906,44 @@ begin
     {"solarversoId":9704,"code":"F703","name":"Granja con hilo","discordThreadId":"1020300000000000003",
      "site":null,"inOperation":true,"snapshot":{"id":9704}},
     {"solarversoId":9702,"code":"F702","name":"Granja nueva","discordThreadId":"1020200000000000009",
-     "site":null,"inOperation":false,"snapshot":{"id":9702}},
+     "site":null,"inOperation":true,"snapshot":{"id":9702}},
     {"solarversoId":9705,"code":"F701","name":"Mismo código","discordThreadId":null,
      "site":null,"inOperation":true,"snapshot":{"id":9705}},
     {"solarversoId":9801,"code":"F801","name":"Granja sin hilo","discordThreadId":"1020300000000000003",
      "site":null,"inOperation":true,"snapshot":{"id":9801}},
+    {"solarversoId":9802,"code":"F802","name":"Obra sin hilo","discordThreadId":"1020400000000000004",
+     "site":null,"inOperation":true,"snapshot":{"id":9802}},
+    {"solarversoId":9803,"code":"F803","name":"Sigue en obra sin hilo","discordThreadId":"1020500000000000005",
+     "site":null,"inOperation":true,"snapshot":{"id":9803}},
     {"solarversoId":9806,"code":"F806","name":"Hilo malo","discordThreadId":"no es un hilo",
      "site":null,"inOperation":true,"snapshot":{"id":9806}}
   ]');
-  assert (v_updated, v_added) = (2, 2), 'F703 and F806 added, F702 and F801 matched, the one with F701''s code skipped';
+  assert (v_updated, v_added) = (4, 2), 'F703 and F806 added, F702, F801, F802 and F803 matched, the one with F701''s code skipped';
 end $$;
+select * from public.apply_operating_farms('[
+  {"solarversoId":9704,"code":"F703","name":"Granja con hilo","discordThreadId":null,
+   "site":null,"inOperation":false,"snapshot":{"id":9704}}]');
 reset role;
 do $$
 begin
   assert (select discord_thread_id from public.projects where code = 'F703') = '1020300000000000003',
     'an admin''s copy brings the thread';
-  assert (select (in_operation, active) from public.projects where code = 'F702') = (false, true),
+  assert (select (in_operation, active) from public.projects where code = 'F703') = (false, true),
     'a farm that stops operating is flagged, and never deactivated';
   assert (select discord_thread_id from public.projects where code = 'F702') = '1020200000000000009',
     'a farm the robot added without a thread gets it when an admin brings it again';
   assert (select discord_thread_id is null from public.projects where code = 'F801'),
     'a thread another project already uses is not taken';
+  assert (select count(*) from public.projects where code in ('F802', 'F803') and discord_thread_id is null) = 2,
+    'the thread of a work, or of one kept in works, is a person''s to put: an admin''s copy leaves it alone';
+  assert (select count(*) from public.projects where code in ('F802', 'F803') and in_operation) = 2,
+    'though the flag is set';
   assert exists (select 1 from public.projects where code = 'F806' and discord_thread_id is null and in_operation),
     'a thread that is not digits is ignored: the farm comes in without it and the run goes on';
   assert (select count(*) from public.projects where code = 'F701') = 1, 'the duplicate code was skipped';
   assert not exists (select 1 from public.projects where solarverso_id = 9705), 'and not linked';
 end $$;
-update public.projects set in_operation = true where code = 'F702';
+update public.projects set in_operation = true where code = 'F703';
 
 select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
 do $$
@@ -6006,6 +6020,7 @@ begin
 end $$;
 
 select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.set_om_regions('00000000-0000-0000-0000-000000001001', array['santander']::public.region[]);
 select set_config('test.point1', public.set_farm_point(
   '10000000-0000-0000-0000-000000010301', 9.51, -74.51, 500, 'El punto de Solarverso cae en el acceso')::text, true);
 select set_config('test.point2', public.set_farm_point(
@@ -6096,7 +6111,7 @@ select test.expect_error($$select public.set_om_regions('00000000-0000-0000-0000
 do $$
 begin
   assert (select count(*) from public.om_farm_points) = 0, 'a regional leader reads no correction';
-  assert (select count(*) from public.om_regions) = 0, 'and no technician''s zones';
+  assert (select count(*) from public.om_regions) = 0, 'and no technician''s zones, though they exist';
   assert (select count(*) from public.visitable_farms()) = 0, 'and no visitable farm';
 end $$;
 reset role;

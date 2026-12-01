@@ -248,7 +248,7 @@ export async function listManagedProjects(
       'project_assignments.order': 'user_name',
       active: 'eq.true',
       // Works first, farms that already operate after them: a page never cuts the works off.
-      order: 'in_operation,region.nullsfirst,code',
+      order: 'under_construction.desc,in_operation,region.nullsfirst,code',
       ...pageWindow(page),
     },
   })

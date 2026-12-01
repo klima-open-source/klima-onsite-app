@@ -5,6 +5,7 @@ import { OvertimeSchema } from '~/features/reports/schemas'
 import { logger } from '~/core/logger'
 import { MediaKind, ReportMoment } from '~/features/reports/types'
 import { compareSchedule } from '~/features/schedule/compare'
+import { ScheduleAlertKind } from '~/features/schedule/types'
 import {
   findPublishableReport,
   lenientList,
@@ -252,13 +253,13 @@ describe('farms that operate', () => {
   it('reads the works before the farms, so a cap never cuts the works', async () => {
     supabaseRequest.mockResolvedValue([])
     await loadFieldStatus(event, '2026-11-30')
-    expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({ order: 'in_operation,code' })
+    expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({ order: 'under_construction.desc,in_operation,code' })
 
     supabaseRequest.mockClear()
     supabaseRequest.mockResolvedValue([])
     await loadSolarversoSnapshots(event)
     expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({
-      order: 'solarverso_synced_at.desc,in_operation',
+      order: 'solarverso_synced_at.desc,under_construction.desc,in_operation',
     })
   })
 })
@@ -280,6 +281,16 @@ describe('the schedule after a copy that brought a farm', () => {
     nextMilestone: null,
     supplies: [],
     pendingProcedures: [],
+  })
+
+  it('a farm stamped later than the read leaves the works out of it: why the migration copies the read\'s stamp', async () => {
+    supabaseRequest.mockResolvedValue([
+      { solarverso_id: 2, solarverso_snapshot: snapshot(2, '0071', 'Operación y Mantenimiento'), solarverso_synced_at: '2026-12-02T09:00:05+00:00' },
+      { solarverso_id: 1, solarverso_snapshot: snapshot(1, '0054', 'Construcción'), solarverso_synced_at: STAMP },
+    ])
+
+    const { projects } = await loadSolarversoSnapshots(event)
+    expect([...projects.keys()]).toEqual([2])
   })
 
   it('keeps every project linked when the new farm carries the stamp of the read', async () => {
@@ -306,7 +317,7 @@ describe('the schedule after a copy that brought a farm', () => {
     })
     const rows = compareSchedule([field('0054', 1, 1), field('0055', 3, 0)], projects, '2026-12-02')
     // The staffed construction project is linked; the unstaffed one still appears, unlinked.
-    expect(rows.find((r) => r.code === '0054')?.alerts.map((a) => a.kind)).not.toContain('sin_enlace')
-    expect(rows.find((r) => r.code === '0055')?.alerts.map((a) => a.kind)).toContain('sin_residente')
+    expect(rows.find((r) => r.code === '0054')?.alerts.map((a) => a.kind)).not.toContain(ScheduleAlertKind.NOT_LINKED)
+    expect(rows.find((r) => r.code === '0055')?.alerts.map((a) => a.kind)).toContain(ScheduleAlertKind.NO_RESIDENT)
   })
 })

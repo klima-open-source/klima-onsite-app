@@ -775,7 +775,9 @@ o después de esta.
 
 5. **Desplegar** como siempre.
 
-6. **Volver atrás.**
+6. **Al desplegar, anota el instante** (`select now();`, en UTC): lo necesita la reversión de abajo, que solo debe tocar las granjas que creó este despliegue.
+
+**Volver atrás.**
    - **El agrupamiento, al instante y solo con datos:**
      `update public.projects set site_group = gen_random_uuid();` deja cada obra sola otra vez (como
      antes de la migración). Se puede volver a juntar en `/asignaciones`.
@@ -786,7 +788,7 @@ o después de esta.
 
 Las granjas que Solarverso ya tiene en operación entran a `projects` en la primera copia después del
 despliegue (`in_operation = true`, `under_construction = false`; con el robot, sin hilo de Discord:
-cuando un admin las trae de nuevo con `Sincronizar`, reciben el hilo si no tienen y nadie más lo usa).
+cuando un admin las trae de nuevo con `POST /api/projects/sync` desde la consola del navegador, como se describe en «El sello de ubicación», reciben el hilo si no tienen y nadie más lo usa; las obras nunca: su hilo lo pone una persona).
 Los residentes no las ven: no se ofrecen en «¿Cuál es tu obra?», no reciben recordatorios y no salen
 en el tablero ni en los avisos si no tienen gente.
 
@@ -807,6 +809,8 @@ cadena del registro, y debe encadenar las filas que ya existan.
 **Después de la primera copia:** entra como admin a `/asignaciones` → Obras y ponle **región** a cada
 granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los técnicos.
 
+**Al desplegar, anota el instante** (`select now();`, en UTC): lo necesita la reversión de abajo, que solo debe tocar las granjas que creó este despliegue.
+
 **Volver atrás.** Si se revierte el código después de la primera copia, el tablero viejo, «Asignaciones»
 y los avisos muestran las granjas sin filtrar. Si hay que quitarlas (solo con autorización del dueño,
 nunca como rutina), desactívalas, sin borrar nada; son las que ya operan, no están en obra y no tienen
@@ -815,6 +819,7 @@ reportes, personas, correcciones de punto ni visitas (TOyM.3 añade `om_visits`:
 ```sql
 update public.projects p set active = false
 where p.in_operation and not p.under_construction
+  and p.created_at >= '<instante del despliegue>'
   and not exists (select 1 from public.reports r where r.project_id = p.id)
   and not exists (select 1 from public.project_assignments a where a.project_id = p.id)
   and not exists (select 1 from public.om_farm_points f where f.project_id = p.id);

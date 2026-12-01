@@ -817,7 +817,7 @@ export async function loadFieldStatus(event: H3Event, date: string): Promise<Fie
       'reports.order': 'report_date.desc',
       'reports.limit': 1,
       // Works first: a cap that cuts, cuts farms that already operate, never works.
-      order: 'in_operation,code',
+      order: 'under_construction.desc,in_operation,code',
       limit: MAX_PROJECTS,
     },
   })
@@ -1030,7 +1030,7 @@ export async function loadSolarversoSnapshots(
       solarverso_id: 'not.is.null',
       solarverso_snapshot: 'not.is.null',
       // Works before farms inside one read: a cap that cuts never cuts works.
-      order: 'solarverso_synced_at.desc,in_operation',
+      order: 'solarverso_synced_at.desc,under_construction.desc,in_operation',
       limit: MAX_PROJECTS,
     },
   })

@@ -96,8 +96,10 @@ end $$;
 -- the new farms alone would hide every other project from it.
 --
 -- A thread is only ever a string of digits, and a bad one never aborts the run:
--- it is ignored. A matched farm with no thread gets the one Solarverso gives it
--- when an admin calls, provided no other project already uses it.
+-- it is ignored. A matched farm that operates, is not under construction (nor kept
+-- in works) and has no thread gets the one Solarverso gives it when an admin
+-- calls, provided no other project already uses it. The thread of a work is a
+-- person's to put, as always.
 create function public.apply_operating_farms(p_farms jsonb)
 returns table (updated integer, added integer)
 language plpgsql
@@ -181,14 +183,18 @@ begin
       update public.projects p
       set in_operation = v_operating,
           discord_thread_id = case
-            when v_admin and p.discord_thread_id is null and v_thread ~ '^[0-9]+$'
+            when v_admin and v_operating and not p.under_construction
+              and p.discord_thread_id is null and v_thread ~ '^[0-9]+$'
               and not exists (select 1 from public.projects o where o.discord_thread_id = v_thread)
             then v_thread else p.discord_thread_id
           end
       where p.id = v_project
         and (
           p.in_operation is distinct from v_operating
-          or (v_admin and p.discord_thread_id is null and v_thread ~ '^[0-9]+$')
+          or (
+            v_admin and v_operating and not p.under_construction
+            and p.discord_thread_id is null and v_thread ~ '^[0-9]+$'
+          )
         );
       v_updated := v_updated + 1;
       v_project := null;
