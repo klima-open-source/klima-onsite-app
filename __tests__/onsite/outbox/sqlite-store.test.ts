@@ -71,7 +71,7 @@ async function capture(
   const kept = await phone.store.saveFile(
     media.id,
     reportId,
-    phone.tmpFile(media.id, content),
+    phone.captureFile(media.id, content),
     media.mime,
   );
   await phone.store.update(reportId, item => {
@@ -300,7 +300,12 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       });
 
       await expect(
-        phone.store.saveFile('m1', 'r1', phone.tmpFile('m1', 'x'), 'audio/mp4'),
+        phone.store.saveFile(
+          'm1',
+          'r1',
+          phone.captureFile('m1', 'x'),
+          'audio/mp4',
+        ),
       ).rejects.toThrow('sin espacio');
 
       expect(await phone.store.readBlob('m1')).toBeNull();
@@ -310,7 +315,12 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       const phone = newPhone();
 
       await expect(
-        phone.store.saveFile('m1', 'r1', phone.tmpFile('m1', ''), 'audio/mp4'),
+        phone.store.saveFile(
+          'm1',
+          'r1',
+          phone.captureFile('m1', ''),
+          'audio/mp4',
+        ),
       ).rejects.toMatchObject({ code: 'UNKNOWN' });
 
       expect(await phone.store.readBlob('m1')).toBeNull();
@@ -322,14 +332,14 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       const first = await phone.store.saveFile(
         'm1',
         'r1',
-        phone.tmpFile('m1', 'abc'),
+        phone.captureFile('m1', 'abc'),
         'audio/mp4',
       );
 
       const again = await phone.store.saveFile(
         'm1',
         'r1',
-        phone.tmpFile('m1-otra', 'abcdef'),
+        phone.captureFile('m1-otra', 'abcdef'),
         'audio/mp4',
       );
 
@@ -344,7 +354,7 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
         phone.store.saveFile(
           '../x',
           'r1',
-          phone.tmpFile('x', 'a'),
+          phone.captureFile('x', 'a'),
           'audio/mp4',
         ),
       ).rejects.toMatchObject({ code: 'UNKNOWN' });
@@ -412,14 +422,14 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       const save = (phone: Phone, tmp: string) =>
         phone.store.saveFile('m2', 'r1', tmp, 'audio/mp4');
       const total = await countOps(prepare, phone =>
-        save(phone, phone.tmpFile('m2', content)),
+        save(phone, phone.captureFile('m2', content)),
       );
       expect(total).toBeGreaterThan(5);
 
       for (let killAt = 1; killAt <= total; killAt += 1) {
         const healthy = newPhone();
         await prepare(healthy);
-        const tmp = healthy.tmpFile('m2', content);
+        const tmp = healthy.captureFile('m2', content);
         const dying = dyingAt(killAt);
         const doomed = healthy.restart({ run: dying.run, fs: dying.fs });
         await untilKilled(dying, save(doomed, tmp));
@@ -449,7 +459,7 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
   describe('a recording is never deleted because its row could not be written', () => {
     it('a row insert that fails keeps the recording for Reintentar', async () => {
       const healthy = newPhone();
-      const tmp = healthy.tmpFile('m1', 'una grabación');
+      const tmp = healthy.captureFile('m1', 'una grabación');
       const full = healthy.restart({ run: fullDisk });
 
       await expect(
@@ -468,7 +478,7 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
 
     it('when the file cannot even be moved back, it stays where it is and Reintentar still saves it', async () => {
       const healthy = newPhone();
-      const tmp = healthy.tmpFile('m1', 'una grabación');
+      const tmp = healthy.captureFile('m1', 'una grabación');
       let moves = 0;
       const full = healthy.restart({
         run: fullDisk,
@@ -496,34 +506,20 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       expect(kept.size).toBe(Buffer.byteLength('una grabación'));
     });
 
-    it('a recording that came from onsite/tmp goes back there when its row cannot be written; one from elsewhere stays in onsite/media', async () => {
+    it('a recording whose row cannot be written goes back to onsite/tmp, and nothing is left in onsite/media', async () => {
       const healthy = newPhone();
       const mine = healthy.captureFile('m1', 'dentro de tmp');
-      const elsewhere = healthy.tmpFile('m2', 'fuera de tmp');
       const full = healthy.restart({ run: fullDisk });
 
       await expect(
         full.store.saveFile('m1', 'r1', mine, 'audio/mp4'),
       ).rejects.toMatchObject({ code: 'UNKNOWN' });
-      await expect(
-        full.store.saveFile('m2', 'r1', elsewhere, 'audio/mp4'),
-      ).rejects.toMatchObject({ code: 'UNKNOWN' });
 
-      // m1: back in the capture folder, nothing in the outbox's. m2: kept where it landed.
       expect(fs.readFileSync(mine, 'utf8')).toBe('dentro de tmp');
-      expect(filesOnDisk(full)).toEqual(['m2.m4a']);
-      expect(fs.existsSync(elsewhere)).toBe(false);
-      // Both are saved by the retry.
+      expect(filesOnDisk(full)).toEqual([]);
       const later = full.restart();
-      const first = await later.store.saveFile('m1', 'r1', mine, 'audio/mp4');
-      const second = await later.store.saveFile(
-        'm2',
-        'r1',
-        elsewhere,
-        'audio/mp4',
-      );
-      expect(fs.readFileSync(pathOf(first.uri), 'utf8')).toBe('dentro de tmp');
-      expect(fs.readFileSync(pathOf(second.uri), 'utf8')).toBe('fuera de tmp');
+      const kept = await later.store.saveFile('m1', 'r1', mine, 'audio/mp4');
+      expect(fs.readFileSync(pathOf(kept.uri), 'utf8')).toBe('dentro de tmp');
     });
 
     it('the capture folder is under Documents and excluded from the cloud backup', async () => {
@@ -551,7 +547,7 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       const first = await phone.store.saveFile(
         'm1',
         'r1',
-        phone.tmpFile('m1', 'abcdef'),
+        phone.captureFile('m1', 'abcdef'),
         'audio/mp4',
       );
       fs.writeFileSync(pathOf(first.uri), 'abc'); // truncated by a power cut
@@ -567,54 +563,119 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       expect(await phone.store.readBlob('m1')).toBeNull();
     });
 
-    it('a capture path that points into the outbox folder is refused before anything is touched', async () => {
-      const phone = newPhone();
-      const kept = await phone.store.saveFile(
-        'm1',
-        'r1',
-        phone.tmpFile('m1', 'la grabación'),
-        'audio/mp4',
-      );
-      const media = path.join(phone.docs, 'onsite', 'media');
-      const disguised = path.join(
-        phone.docs,
-        'onsite',
-        'tmp',
-        '..',
-        'media',
-        'm1.m4a',
-      );
-
-      for (const bad of [
-        pathOf(kept.uri),
-        disguised,
-        path.join(media, 'otra.m4a'),
-      ]) {
-        // Already stored, or not stored yet: either way never deleted or moved.
-        await expect(
-          phone.store.saveFile('m1', 'r1', bad, 'audio/mp4'),
-        ).rejects.toMatchObject({ code: 'UNKNOWN' });
-      }
-      fs.writeFileSync(path.join(media, 'otra.m4a'), 'huérfana');
-      await expect(
-        phone.store.saveFile(
+    describe('only a file inside onsite/tmp is a capture: nothing else is ever moved or deleted', () => {
+      async function phoneWithTwoRecordings() {
+        const phone = newPhone();
+        const first = await phone.store.saveFile(
+          'm1',
+          'r1',
+          phone.captureFile('m1', 'primera'),
+          'audio/mp4',
+        );
+        const second = await phone.store.saveFile(
           'm2',
           'r1',
-          path.join(media, 'otra.m4a'),
+          phone.captureFile('m2', 'segunda'),
           'audio/mp4',
-        ),
-      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+        );
+        const foreign = path.join(phone.docs, 'registros');
+        fs.mkdirSync(foreign);
+        fs.writeFileSync(path.join(foreign, 'asistencia.db'), 'de otro módulo');
+        const tmpDir = path.join(phone.docs, 'onsite', 'tmp');
+        fs.mkdirSync(path.join(tmpDir, 'sub', 'dir'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, 'sub', 'dir', 'x'), 'x');
+        const alias = path.join(path.dirname(phone.docs), 'Alias');
+        fs.symlinkSync(phone.docs, alias);
+        return { phone, first, second, foreign, tmpDir, alias };
+      }
 
-      expect(fs.readFileSync(pathOf(kept.uri), 'utf8')).toBe('la grabación');
-      expect(fs.readFileSync(path.join(media, 'otra.m4a'), 'utf8')).toBe(
-        'huérfana',
-      );
+      it('refuses, and deletes nothing, for a folder, a parent, an alias, a foreign folder or a nested path', async () => {
+        const { phone, first, second, foreign, tmpDir, alias } =
+          await phoneWithTwoRecordings();
+        const media = path.join(phone.docs, 'onsite', 'media');
+        const everything = () => [
+          ...fs.readdirSync(media).sort(),
+          fs.readFileSync(path.join(foreign, 'asistencia.db'), 'utf8'),
+          fs.existsSync(path.join(tmpDir, 'sub', 'dir', 'x')),
+        ];
+        const before = everything();
+
+        for (const bad of [
+          media,
+          `${media}/`,
+          path.join(phone.docs, 'onsite'),
+          phone.docs,
+          `${phone.docs}/`,
+          pathOf(first.uri),
+          path.join(alias, 'onsite', 'media', 'm1.m4a'),
+          foreign,
+          path.join(foreign, 'asistencia.db'),
+          path.join(tmpDir, 'sub', 'dir'),
+          path.join(tmpDir, 'sub', 'dir', 'x'),
+          tmpDir,
+          `${tmpDir}/`,
+          `${tmpDir}/../media/m1.m4a`,
+          `${tmpDir}/./m9`,
+          `${tmpDir}//m9`,
+          '',
+        ]) {
+          await expect(
+            phone.store.saveFile('m9', 'r1', bad, 'audio/mp4'),
+          ).rejects.toMatchObject({ code: 'UNKNOWN' });
+          // The same, for a recording that is already stored: no cleanup of "the redundant capture".
+          await expect(
+            phone.store.saveFile('m1', 'r1', bad, 'audio/mp4'),
+          ).rejects.toMatchObject({ code: 'UNKNOWN' });
+        }
+
+        expect(everything()).toEqual(before);
+        expect(fs.readFileSync(pathOf(first.uri), 'utf8')).toBe('primera');
+        expect(fs.readFileSync(pathOf(second.uri), 'utf8')).toBe('segunda');
+      });
+
+      it('a folder at a path that looks like a capture is refused without being removed or moved', async () => {
+        const { phone } = await phoneWithTwoRecordings();
+        const folder = phone.files.tmpPathFor('carpeta');
+        fs.mkdirSync(folder);
+        fs.writeFileSync(path.join(folder, 'dentro'), 'dentro');
+
+        await expect(
+          phone.store.saveFile('m9', 'r1', folder, 'audio/mp4'),
+        ).rejects.toMatchObject({ code: 'UNKNOWN' });
+        // Already stored and whole: nothing to save, and the folder is not "cleaned up".
+        await phone.store.saveFile('m1', 'r1', folder, 'audio/mp4');
+
+        expect(fs.readFileSync(path.join(folder, 'dentro'), 'utf8')).toBe(
+          'dentro',
+        );
+        expect(filesOnDisk(phone).sort()).toEqual(['m1.m4a', 'm2.m4a']);
+      });
+
+      it('isCaptureTmp accepts exactly one safe name directly under onsite/tmp', () => {
+        const phone = newPhone();
+        const dir = path.join(phone.docs, 'onsite', 'tmp');
+        expect(phone.files.isCaptureTmp(phone.files.tmpPathFor('abc-1'))).toBe(
+          true,
+        );
+        for (const bad of [
+          dir,
+          `${dir}/`,
+          `${dir}/a/b`,
+          `${dir}/a/`,
+          `${dir}/a b`,
+          `${dir}/.hidden`,
+          `${dir}/../tmp/a`,
+          `${dir}/a.m4a`,
+        ]) {
+          expect([bad, phone.files.isCaptureTmp(bad)]).toEqual([bad, false]);
+        }
+      });
     });
 
     it('a retry after the file landed but its row did not keeps that file', async () => {
       // The file is in the outbox, the temporary one is gone, no row.
       const phone = newPhone();
-      const tmp = phone.tmpFile('m1', 'única copia');
+      const tmp = phone.captureFile('m1', 'única copia');
       const media = path.join(phone.docs, 'onsite', 'media');
       fs.mkdirSync(media, { recursive: true });
       fs.renameSync(tmp, path.join(media, 'm1.m4a'));
@@ -630,7 +691,12 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       const phone = newPhone();
 
       await expect(
-        phone.store.saveFile('m1', 'r1', '/no/hay/nada.m4a', 'audio/mp4'),
+        phone.store.saveFile(
+          'm1',
+          'r1',
+          phone.files.tmpPathFor('nada'),
+          'audio/mp4',
+        ),
       ).rejects.toMatchObject({ code: 'UNKNOWN' });
 
       expect(await phone.store.readBlob('m1')).toBeNull();
@@ -641,10 +707,10 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       const first = await phone.store.saveFile(
         'm1',
         'r1',
-        phone.tmpFile('m1', 'abc'),
+        phone.captureFile('m1', 'abc'),
         'audio/mp4',
       );
-      const again = phone.tmpFile('m1-otra', 'abc');
+      const again = phone.captureFile('m1-otra', 'abc');
 
       await phone.store.saveFile('m1', 'r1', again, 'audio/mp4');
 
@@ -657,11 +723,11 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       const first = await phone.store.saveFile(
         'm1',
         'r1',
-        phone.tmpFile('m1', 'abcdef'),
+        phone.captureFile('m1', 'abcdef'),
         'audio/mp4',
       );
       fs.writeFileSync(pathOf(first.uri), 'abc'); // truncated by a power cut
-      const again = phone.tmpFile('m1-otra', 'abcdef');
+      const again = phone.captureFile('m1-otra', 'abcdef');
 
       const kept = await phone.store.saveFile('m1', 'r1', again, 'audio/mp4');
 
@@ -684,7 +750,7 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
         .saveFile(
           'beto-m1',
           'beto-1',
-          phone.tmpFile('beto-m1', 'de beto'),
+          phone.captureFile('beto-m1', 'de beto'),
           'audio/mp4',
         );
       await phone.as('beto').update('beto-1', item => {
@@ -715,7 +781,7 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       });
       const before = await phone.as('beto').list();
       const diskBefore = filesOnDisk(phone).sort();
-      const stray = phone.tmpFile('x', 'zzz');
+      const stray = phone.captureFile('x', 'zzz');
 
       await expect(
         phone.store.update('beto-1', item => {
@@ -779,7 +845,7 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
         watching.store.saveFile(
           'beto-m2',
           'beto-1',
-          watching.tmpFile('y', 'y'),
+          watching.captureFile('y', 'y'),
           'audio/mp4',
         ),
       ).rejects.toThrow();
@@ -1040,7 +1106,7 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       await phone.store.saveFile(
         'm1',
         'r1',
-        phone.tmpFile('m1', 'abc'),
+        phone.captureFile('m1', 'abc'),
         'audio/mp4',
       );
 

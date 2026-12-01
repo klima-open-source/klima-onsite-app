@@ -79,7 +79,7 @@ const sqliteHarness: MakeHarness = async (entries, files = {}) => {
         await owner.saveFile(
           media.id,
           item.submission.id,
-          phone.tmpFile(media.id, content),
+          phone.captureFile(media.id, content),
           media.mime,
         );
       } else if (!media.uploaded && !media.skipped) {
@@ -87,7 +87,7 @@ const sqliteHarness: MakeHarness = async (entries, files = {}) => {
         const kept = await owner.saveFile(
           media.id,
           item.submission.id,
-          phone.tmpFile(media.id, 'perdido'),
+          phone.captureFile(media.id, 'perdido'),
           media.mime,
         );
         fs.rmSync(pathOf(kept.uri));
@@ -113,7 +113,7 @@ const sqliteHarness: MakeHarness = async (entries, files = {}) => {
       await store.saveFile(
         media.id,
         reportId,
-        phone.tmpFile(media.id, media.id),
+        phone.captureFile(media.id, media.id),
         media.mime,
       );
       await store.update(reportId, item => {

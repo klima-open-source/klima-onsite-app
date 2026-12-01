@@ -35,8 +35,6 @@ export interface Phone {
   store: OutboxOwnerView;
   /** The port, for anyone else on the phone. */
   as(ownerId: string): OutboxOwnerView;
-  /** What the recorder or the camera leaves: a file in the temporary folder. */
-  tmpFile(name: string, content: string): string;
   /** What the recorder leaves, in the place the app asks captures to go: `Documents/onsite/tmp/<mediaId>`. */
   captureFile(mediaId: string, content: string): string;
   /** The app is killed and opened again. */
@@ -70,7 +68,6 @@ function launch(dir: string, dbFile: string, options: PhoneOptions): Phone {
     unbound,
     store: unbound.forOwner(OWNER),
     as: ownerId => unbound.forOwner(ownerId),
-    tmpFile: (name, content) => writeTemp(path.join(dir, 'tmp'), name, content),
     captureFile: (mediaId, content) => {
       const target = files.tmpPathFor(mediaId);
       return writeTemp(path.dirname(target), path.basename(target), content);

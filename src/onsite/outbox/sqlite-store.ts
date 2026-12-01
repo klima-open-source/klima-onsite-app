@@ -65,11 +65,9 @@ export interface OnsiteFiles {
   prepareTmpDir(): Promise<string>;
   /** Where the capture of `mediaId` goes: under `onsite/tmp`, never a purgeable folder. */
   tmpPathFor(mediaId: string): string;
-  /** Whether `path` is inside the capture folder. */
+  /** Whether `path` is exactly one file directly inside the capture folder, written the plain way. The only kind of path `saveFile` accepts. */
   isCaptureTmp(path: string): boolean;
-  /** Whether `path` is inside the outbox's own folder: a stored file is never a capture. */
-  isStoredPath(path: string): boolean;
-  /** Whether a capture file is there. */
+  /** Whether a regular capture file (not a folder) is there. */
   hasTemp(path: string): Promise<boolean>;
   /** The stored file's size in bytes, or null if it is not there. */
   sizeOf(relPath: string): Promise<number | null>;
@@ -156,8 +154,7 @@ const MESSAGE_ASYNC_CHANGE = 'Un cambio de la bandeja no puede esperar.';
 const MESSAGE_NOT_YOURS = 'Ese reporte es de otra persona.';
 const MESSAGE_ALREADY_SAVED = 'Ese reporte ya está guardado.';
 const MESSAGE_LEASE_LOST = 'Otro envío tomó el turno; no se escribe nada.';
-const MESSAGE_STORED_PATH =
-  'Esa ruta es de un archivo ya guardado, no de una captura nueva.';
+const MESSAGE_NOT_A_CAPTURE = 'Esa ruta no es la de una captura.';
 const MESSAGE_SHORT_STORED =
   'El archivo guardado quedó incompleto y no hay otra copia de la captura.';
 const MESSAGE_ROW_NOT_SAVED =
@@ -495,9 +492,11 @@ export function createSqliteOutboxStore(
         if (!SAFE_MEDIA_ID.test(mediaId)) {
           throw new AppError('UNKNOWN', MESSAGE_BAD_MEDIA_ID);
         }
-        // The outbox's own files are never a capture: moving or discarding one as such would delete it.
-        if (files.isStoredPath(tmpPath)) {
-          throw new AppError('UNKNOWN', MESSAGE_STORED_PATH);
+        // Before anything is read, moved or deleted: only a file the app itself
+        // put in the capture folder is a capture. Anything else — a folder, a
+        // parent, an alias of a stored file — would be deleted by the cleanup.
+        if (!files.isCaptureTmp(tmpPath)) {
+          throw new AppError('UNKNOWN', MESSAGE_NOT_A_CAPTURE);
         }
         assertMine(ownerOfReport(reportId));
         const existing = ownFileRow(mediaId);
@@ -551,16 +550,12 @@ export function createSqliteOutboxStore(
         } catch (err) {
           // The row did not go in (a full phone writes the WAL, not the move):
           // this file may be the only copy of the recording, so it is never
-          // deleted. A capture that came from the capture folder goes back
-          // there; anywhere else (a folder the system may purge) it stays in
-          // the outbox's folder. If the move back fails it stays too, and the
-          // retry finds it.
-          if (files.isCaptureTmp(tmpPath)) {
-            try {
-              await files.moveBack(saved.relPath, tmpPath);
-            } catch (moveErr) {
-              logger.error(LOG_SCOPE, moveErr);
-            }
+          // deleted. It goes back to the capture folder; if that fails it
+          // stays in the outbox's folder, and the retry finds it.
+          try {
+            await files.moveBack(saved.relPath, tmpPath);
+          } catch (moveErr) {
+            logger.error(LOG_SCOPE, moveErr);
           }
           logger.error(LOG_SCOPE, err);
           throw new AppError('UNKNOWN', MESSAGE_ROW_NOT_SAVED, { cause: err });

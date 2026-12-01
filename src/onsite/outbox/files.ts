@@ -38,7 +38,7 @@ export interface FileSystem {
   moveFile(from: string, to: string): Promise<void>;
   exists(path: string): Promise<boolean>;
   unlink(path: string): Promise<void>;
-  stat(path: string): Promise<{ size: number }>;
+  stat(path: string): Promise<{ size: number; isFile(): boolean }>;
 }
 
 /** `a/./b/../c` as `a/c`: so a path cannot hide where it points. */
@@ -63,8 +63,10 @@ export function createOnsiteFiles(
     if (await fs.exists(target)) await fs.unlink(target);
   }
 
-  const isUnder = (file: string, relDir: string): boolean =>
-    normalized(file).startsWith(`${normalized(absolute(relDir))}/`);
+  /** A regular file, not a folder: `unlink` removes folders recursively. */
+  async function isFileThere(file: string): Promise<boolean> {
+    return (await fs.exists(file)) && (await fs.stat(file)).isFile();
+  }
 
   return {
     async prepareTmpDir() {
@@ -78,14 +80,25 @@ export function createOnsiteFiles(
       }
       return `${absolute(TMP_DIR)}/${mediaId}`;
     },
-    isCaptureTmp: file => isUnder(file, TMP_DIR),
-    isStoredPath: file => isUnder(file, MEDIA_DIR),
-    hasTemp: file => fs.exists(file),
+    isCaptureTmp(file) {
+      // Exactly `<Documents>/onsite/tmp/<one safe name>`, written the plain way:
+      // no dot segments, no doubled or trailing slash, no sub-folder, and not
+      // an alias of the folder (`/private/var/...`) — anything else is not a capture.
+      const dir = absolute(TMP_DIR);
+      if (file !== normalized(file) || !file.startsWith(`${dir}/`))
+        return false;
+      return SAFE_NAME.test(file.slice(dir.length + 1));
+    },
+    hasTemp: file => isFileThere(file),
     async saveFrom(tmpPath, mediaId, extension) {
       const relPath = `${MEDIA_DIR}/${mediaId}.${extension}`;
       const target = absolute(relPath);
       await fs.mkdir(absolute(MEDIA_DIR), DIR_OPTIONS);
-      if (!(await fs.exists(tmpPath))) {
+      if (!(await isFileThere(tmpPath))) {
+        // A folder where a capture should be is never moved or removed.
+        if (await fs.exists(tmpPath)) {
+          throw new AppError('UNKNOWN', MESSAGE_NOTHING_TO_SAVE);
+        }
         // A save that was cut short after the move: the stored file is the
         // only copy there is. It is kept, never deleted to be "saved again".
         if (!(await fs.exists(target))) {
@@ -109,7 +122,10 @@ export function createOnsiteFiles(
     async moveBack(relPath, tmpPath) {
       await fs.moveFile(absolute(relPath), tmpPath);
     },
-    discardTemp: tmpPath => removeIfThere(tmpPath),
+    async discardTemp(tmpPath) {
+      // Only a regular file: a folder here is a caller's mistake, not ours to delete.
+      if (await isFileThere(tmpPath)) await fs.unlink(tmpPath);
+    },
     remove: relPath => removeIfThere(absolute(relPath)),
     uriOf: relPath => `${FILE_SCHEME}${absolute(relPath)}`,
   };

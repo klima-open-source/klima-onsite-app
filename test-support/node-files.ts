@@ -17,7 +17,10 @@ export const nodeFileSystem: FileSystem = {
   unlink: async file => {
     fs.rmSync(file, { recursive: true });
   },
-  stat: async file => ({ size: fs.statSync(file).size }),
+  stat: async file => {
+    const info = fs.statSync(file);
+    return { size: info.size, isFile: () => info.isFile() };
+  },
 };
 
 /** What the recorder or the camera leaves behind: a file in a temporary folder. */
