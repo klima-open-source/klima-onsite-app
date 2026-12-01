@@ -12,7 +12,7 @@ import { createOnsiteApi } from '../net/api';
 import type { OnsiteApi } from '../net/api';
 import { createAuthService, SessionStatus } from './auth-service';
 import type { AuthState } from './auth-service';
-import { createProfileCache } from './profile-cache';
+import { createProfileCache, OnsiteStorageKey } from './profile-cache';
 import type { CachedProfile } from './profile-cache';
 import { createKeychainVault } from './session-store';
 
@@ -41,7 +41,8 @@ const RESTORE_DEADLINE_MS = 3_000;
  * Restores the session from the Keychain and the cached profile, with or
  * without signal, and renders its children as soon as it is known — or, at
  * the latest, after `RESTORE_DEADLINE_MS` with the best known state: the
- * cached profile, signed in; with none, signed out (no identity to restore).
+ * cached profile, signed in; with none, or with the signed-out marker present
+ * or unreadable, signed out (an unknown marker is never read as absent).
  * The displayed state is always the service's own once `restore()` settles.
  */
 export function SessionProvider(props: {
@@ -49,7 +50,7 @@ export function SessionProvider(props: {
 }): React.JSX.Element {
   const [state, setState] = useState<AuthState | null>(null);
 
-  const [{ service, profiles, api }] = useState(() => {
+  const [{ service, profiles, storage, api }] = useState(() => {
     const cache = createProfileCache(AsyncStorage);
     const authService = createAuthService({
       baseUrl: ONSITE_API_BASE_URLS[ONSITE_ENVIRONMENT],
@@ -61,6 +62,7 @@ export function SessionProvider(props: {
     return {
       service: authService,
       profiles: cache,
+      storage: AsyncStorage,
       api: createOnsiteApi({
         baseUrl: ONSITE_API_BASE_URLS[ONSITE_ENVIRONMENT],
         tokens: authService,
@@ -70,17 +72,23 @@ export function SessionProvider(props: {
 
   useEffect(() => {
     let cancelled = false;
-    let cached: CachedProfile | null = null;
-    profiles
-      .read()
-      .then(profile => {
-        cached = profile;
+    /** `undefined` until both reads answered: an unknown marker is never read as "no marker". */
+    let known: { cached: CachedProfile | null; signedOut: boolean } | undefined;
+    Promise.all([
+      profiles.read().catch(() => null),
+      storage.getItem(OnsiteStorageKey.SIGNED_OUT).then(
+        marker => marker !== null,
+        () => true,
+      ),
+    ])
+      .then(([cached, signedOut]) => {
+        known = { cached, signedOut };
       })
       .catch(() => undefined);
     const bestKnown = (previous: AuthState | null): AuthState =>
       previous ??
-      (cached
-        ? { status: SessionStatus.SIGNED_IN, profile: cached }
+      (known && !known.signedOut && known.cached
+        ? { status: SessionStatus.SIGNED_IN, profile: known.cached }
         : { status: SessionStatus.SIGNED_OUT, profile: null });
     const deadline = setTimeout(() => {
       if (!cancelled) setState(bestKnown);
@@ -94,7 +102,7 @@ export function SessionProvider(props: {
       cancelled = true;
       clearTimeout(deadline);
     };
-  }, [service, profiles]);
+  }, [service, profiles, storage]);
 
   const value = useMemo<SessionContextValue | null>(
     () =>

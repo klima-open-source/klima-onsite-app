@@ -55,13 +55,15 @@ function Probe({ seen }: { seen: string[] }) {
 
 const restores: Array<() => void> = [];
 
-/** The install mark and the signed-out marker never answer. */
-function hangMarkers() {
+/** The given keys (by default the install mark and the signed-out marker) never answer. */
+function hangMarkers(
+  keys: string[] = [OnsiteStorageKey.INSTALLED, OnsiteStorageKey.SIGNED_OUT],
+) {
   const getItem = AsyncStorage.getItem as unknown as jest.Mock;
   const original = getItem.getMockImplementation();
   restores.push(() => getItem.mockImplementation(original));
   getItem.mockImplementation(async (key: string) =>
-    key === OnsiteStorageKey.INSTALLED || key === OnsiteStorageKey.SIGNED_OUT
+    keys.includes(key)
       ? new Promise(() => {})
       : (await AsyncStorage.multiGet([key]))[0][1],
   );
@@ -160,9 +162,20 @@ describe('SessionProvider', () => {
         OnsiteStorageKey.PROFILE,
         JSON.stringify(PROFILE),
       );
-      // The install mark and the signed-out marker never answer: restore alone
-      // needs 3 s + 3 s to give up on them, longer than the provider's deadline.
-      hangMarkers();
+      // The install mark takes 2.5 s and then the Keychain never answers (3 s
+      // more): the service needs 5.5 s, so the deadline's fallback shows first.
+      const getItem = AsyncStorage.getItem as unknown as jest.Mock;
+      const original = getItem.getMockImplementation();
+      restores.push(() => getItem.mockImplementation(original));
+      getItem.mockImplementation(async (key: string) => {
+        if (key === OnsiteStorageKey.INSTALLED) {
+          await new Promise(resolve => setTimeout(resolve, 2_500));
+        }
+        return (await AsyncStorage.multiGet([key]))[0][1];
+      });
+      (
+        Keychain.getGenericPassword as unknown as jest.Mock
+      ).mockImplementationOnce(() => new Promise(() => {}));
       const seen: string[] = [];
 
       await mount(seen);
@@ -187,6 +200,66 @@ describe('SessionProvider', () => {
     try {
       await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
       hangMarkers();
+      const seen: string[] = [];
+
+      await mount(seen);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3_000);
+      });
+
+      expect(seen).toEqual([`${SessionStatus.SIGNED_OUT}:-`]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('at the deadline a signed-out marker beats the cached profile', async () => {
+    jest.useFakeTimers();
+    try {
+      await seedSession();
+      await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
+      await AsyncStorage.setItem(OnsiteStorageKey.SIGNED_OUT, '1');
+      await AsyncStorage.setItem(
+        OnsiteStorageKey.PROFILE,
+        JSON.stringify(PROFILE),
+      );
+      // Both marks take 2.9 s: the marker is known just before the deadline,
+      // when the service (5.8 s in all) has not answered yet.
+      const getItem = AsyncStorage.getItem as unknown as jest.Mock;
+      const original = getItem.getMockImplementation();
+      restores.push(() => getItem.mockImplementation(original));
+      getItem.mockImplementation(async (key: string) => {
+        if (
+          key === OnsiteStorageKey.INSTALLED ||
+          key === OnsiteStorageKey.SIGNED_OUT
+        ) {
+          await new Promise(resolve => setTimeout(resolve, 2_900));
+        }
+        return (await AsyncStorage.multiGet([key]))[0][1];
+      });
+      const seen: string[] = [];
+
+      await mount(seen);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3_000);
+      });
+
+      expect(seen).toEqual([`${SessionStatus.SIGNED_OUT}:-`]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('at the deadline an unreadable marker is not read as absent: signed out', async () => {
+    jest.useFakeTimers();
+    try {
+      await seedSession();
+      await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
+      await AsyncStorage.setItem(
+        OnsiteStorageKey.PROFILE,
+        JSON.stringify(PROFILE),
+      );
+      hangMarkers([OnsiteStorageKey.SIGNED_OUT]);
       const seen: string[] = [];
 
       await mount(seen);

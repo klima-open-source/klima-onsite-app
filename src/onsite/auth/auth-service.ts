@@ -251,6 +251,8 @@ export function createAuthService(deps: {
   let generation = 0;
   /** Set with a sign-out (or a cold start that finds its marker), cleared by the next sign-in: no token is read in between. */
   let signedOut = false;
+  /** The profile this process stands behind: what an abandoned write that lands late must leave on disk. */
+  let profileTruth: CachedProfile | null = null;
 
   /**
    * One queue per store: operations run in order, each starting when the one
@@ -258,13 +260,16 @@ export function createAuthService(deps: {
    * which it is abandoned and the next one goes. A write remembers the
    * generation it was asked under and is skipped when its turn comes if a
    * sign-in or sign-out happened since. The caller never waits longer than
-   * `VAULT_OP_TIMEOUT_MS` either.
+   * `VAULT_OP_TIMEOUT_MS` either. An abandoned operation may still land on
+   * disk later, over what came after it: when it finally settles, `reassert`
+   * runs in the same queue and puts the truth back.
    */
-  function createQueue() {
+  function createQueue(reassert: () => Promise<unknown>) {
     let tail: Promise<void> = Promise.resolve();
-    return function enqueue<T>(
+    function enqueue<T>(
       op: () => Promise<T>,
       asked?: number,
+      correcting = false,
     ): Promise<T | undefined> {
       let release: () => void = () => undefined;
       const head = new Promise<void>(resolve => {
@@ -277,12 +282,21 @@ export function createAuthService(deps: {
           release();
           return undefined;
         }
-        const timer = setTimeout(release, VAULT_OP_TIMEOUT_MS);
+        let abandoned = false;
+        const timer = setTimeout(() => {
+          abandoned = true;
+          release();
+        }, VAULT_OP_TIMEOUT_MS);
         try {
           return await op();
         } finally {
           clearTimeout(timer);
           release();
+          if (abandoned && !correcting) {
+            enqueue(reassert, undefined, true).catch(err =>
+              logger.error('auth', err),
+            );
+          }
         }
       });
       return withDeadline(
@@ -290,10 +304,17 @@ export function createAuthService(deps: {
         VAULT_OP_TIMEOUT_MS,
         () => new AppError('UNKNOWN', MESSAGE_STORAGE_FAILED),
       );
-    };
+    }
+    return enqueue;
   }
-  const vaultQueue = createQueue();
-  const profileQueue = createQueue();
+  const vaultQueue = createQueue(async () => {
+    if (signedOut) return deps.vault.clear();
+    const pair = unsaved ?? lastSeen;
+    return pair ? deps.vault.write(pair) : deps.vault.clear();
+  });
+  const profileQueue = createQueue(async () =>
+    profileTruth ? deps.profiles.write(profileTruth) : deps.profiles.clear(),
+  );
 
   const vault = {
     read: () => bounded(() => deps.vault.read()),
@@ -322,6 +343,7 @@ export function createAuthService(deps: {
 
   function emit(next: AuthState): AuthState {
     state = next;
+    profileTruth = next.profile;
     deps.onChange(next);
     return next;
   }
@@ -470,6 +492,7 @@ export function createAuthService(deps: {
         client: config,
         savedAt: new Date().toISOString(),
       };
+      profileTruth = profile;
       await profiles
         .write(profile, started)
         .catch(err => logger.error('auth', err));
@@ -551,42 +574,62 @@ export function createAuthService(deps: {
     }
   }
 
-  /** `retry`: only ever moves RESTORING forward; it never overwrites a state that has moved on. */
+  /** `retry`: only ever moves RESTORING forward; once it is not RESTORING it does nothing at all. */
   async function restoreNow(retry = false): Promise<AuthState> {
     const started = generation;
-    const put = (next: AuthState): AuthState =>
-      retry && state.status !== SessionStatus.RESTORING ? state : emit(next);
+    const moved = () =>
+      started !== generation ||
+      (retry && state.status !== SessionStatus.RESTORING);
+    if (moved()) return state;
+    const put = (next: AuthState): AuthState => (moved() ? state : emit(next));
+    // What cannot be read cannot be trusted: signed out, and nothing is cleared.
+    const failClosed = (err: unknown): AuthState => {
+      logger.error('auth', err);
+      signedOut = true;
+      return put({ status: SessionStatus.SIGNED_OUT, profile: null });
+    };
     // First start after an install: wipe a Keychain item that outlived the app. Bounded, so restore always settles.
-    await quietly(() =>
-      forgetSessionAfterReinstall(
-        {
-          read: () => vault.read(),
-          write: async tokens => {
-            await vault.write(tokens, generation);
+    try {
+      await bounded(() =>
+        forgetSessionAfterReinstall(
+          {
+            read: () => vault.read(),
+            write: async tokens => {
+              await vault.write(tokens, generation);
+            },
+            clear: async () => {
+              await vault.clear();
+            },
           },
-          clear: async () => {
-            await vault.clear();
-          },
-        },
-        storage,
-      ),
-    );
+          storage,
+        ),
+      );
+    } catch (err) {
+      // A stale item may still be there: it is not the person's session.
+      return moved() ? state : failClosed(err);
+    }
     // A sign-out that never finished clearing: the marker wins over whatever is still on disk.
-    const marker = await bounded(() =>
-      storage.getItem(OnsiteStorageKey.SIGNED_OUT),
-    ).catch(() => null);
-    if (started !== generation) return state;
+    let marker: string | null;
+    try {
+      marker = await bounded(() =>
+        storage.getItem(OnsiteStorageKey.SIGNED_OUT),
+      );
+    } catch (err) {
+      return moved() ? state : failClosed(err);
+    }
+    if (moved()) return state;
     if (marker !== null) {
       signedOut = true;
       await Promise.all([
         clearQuietly(() => vault.clear()),
         clearQuietly(() => profiles.clear()),
       ]);
-      if (started !== generation) return state;
+      if (moved()) return state;
       return put({ status: SessionStatus.SIGNED_OUT, profile: null });
     }
     // Independent reads: a failing Keychain must not hide the cached profile, nor the reverse.
     const profile = await profiles.read().catch(() => null);
+    if (!moved()) profileTruth = profile;
     let stored: StoredTokens | null = null;
     let unreadable = false;
     try {
@@ -596,7 +639,7 @@ export function createAuthService(deps: {
       unreadable = true;
     }
     // A sign-in or sign-out got in first: what it decided stands.
-    if (started !== generation) return state;
+    if (moved()) return state;
     if (unreadable) {
       // Tokens unknown, not gone: open with what is cached and clear nothing;
       // with nothing cached there is no identity to restore.
@@ -620,8 +663,11 @@ export function createAuthService(deps: {
     // Tokens without a profile of theirs (lost, or left by another person's
     // interrupted sign-in): drop a foreign one, open as RESTORING, and bring
     // the profile back with a renewal nobody waits for.
-    if (profile) await clearQuietly(() => profiles.clear());
-    if (started !== generation) return state;
+    if (profile) {
+      profileTruth = null;
+      await clearQuietly(() => profiles.clear());
+    }
+    if (moved()) return state;
     const next = put({ status: SessionStatus.RESTORING, profile: null });
     refresh().catch(() => undefined);
     return next;
@@ -650,6 +696,7 @@ export function createAuthService(deps: {
     unsaved = tokens;
     unsavedGeneration = asked;
     lastSeen = tokens;
+    profileTruth = null;
     try {
       await profiles.clear();
       await vault.write(tokens, asked);
@@ -659,6 +706,7 @@ export function createAuthService(deps: {
       unsaved = before.unsaved;
       unsavedGeneration = before.unsavedGeneration;
       signedOut = before.signedOut;
+      profileTruth = previous;
       if (previous)
         await profiles.write(previous, asked).catch(() => undefined);
       logger.error('auth', err);
@@ -668,6 +716,7 @@ export function createAuthService(deps: {
     // Only now that the pair is on disk may a sign-out marker go.
     await unmarkSignedOut();
     const profile = { user, client: config, savedAt: new Date().toISOString() };
+    profileTruth = profile;
     await profiles
       .write(profile, asked)
       .catch(err => logger.error('auth', err));
@@ -683,6 +732,7 @@ export function createAuthService(deps: {
     const held = unsaved;
     unsaved = null;
     lastSeen = null;
+    profileTruth = null;
     state = { status: SessionStatus.SIGNED_OUT, profile: null };
     // The durable marker goes first: if the app dies mid-way, the next start still ends the session.
     const marked = markSignedOut();

@@ -1567,3 +1567,259 @@ describe('sign-in under stress', () => {
     expect(t.vault.reads).toBe(1);
   });
 });
+
+describe('an abandoned write that lands late', () => {
+  /** A vault whose first write takes `ms` to reach the disk; the rest are immediate. */
+  function slowFirstWrite(initial: StoredTokens | null, ms: number) {
+    const held = memoryVault(initial);
+    const realWrite = held.vault.write;
+    let calls = 0;
+    held.vault.write = async tokens => {
+      calls += 1;
+      if (calls === 1) {
+        await new Promise<void>(resolve => setTimeout(resolve, ms));
+      }
+      await realWrite(tokens);
+    };
+    return held;
+  }
+
+  it('A renews (write stalls, abandoned), A signs out, B signs in, A′ lands: the vault ends with B', async () => {
+    const held = slowFirstWrite(PAIR, 20_000);
+    const t = setup({
+      vault: held.vault,
+      profile: CACHED,
+      answers: [
+        json(200, session(FRESH('a2'), 'refresh-a2')),
+        json(204, null),
+        json(200, {
+          ...session(FRESH('b'), 'refresh-b'),
+          user: { ...USER, id: 'u2' },
+        }),
+      ],
+    });
+    await t.ready;
+
+    const renewing = t.service.refresh().catch(() => null);
+    await jest.advanceTimersByTimeAsync(4_000); // A's write is abandoned
+    const leaving = t.service.signOut();
+    await jest.advanceTimersByTimeAsync(3_000);
+    await leaving;
+    await renewing;
+    const entering = t.service.signIn('b@example.com', 'x');
+    await jest.advanceTimersByTimeAsync(1_000);
+    await entering;
+    expect(held.peek()).toEqual({
+      accessToken: FRESH('b'),
+      refreshToken: 'refresh-b',
+    });
+
+    await jest.advanceTimersByTimeAsync(30_000); // A′ lands, then the correction
+
+    expect(held.peek()).toEqual({
+      accessToken: FRESH('b'),
+      refreshToken: 'refresh-b',
+    });
+    expect(await t.service.accessToken()).toBe(FRESH('b'));
+    expect(t.storage.items[OnsiteStorageKey.SIGNED_OUT]).toBeUndefined();
+  });
+
+  it('currentTokens never returns A′ once B is in, even at the instant A′ lands', async () => {
+    const held = slowFirstWrite(PAIR, 12_000);
+    const t = setup({
+      vault: held.vault,
+      profile: CACHED,
+      answers: [
+        json(200, session(FRESH('a2'), 'refresh-a2')),
+        json(204, null),
+        json(200, session(FRESH('b'), 'refresh-b')),
+      ],
+    });
+    await t.ready;
+    const seenTokens: Array<string | null> = [];
+    const renewing = t.service.refresh().catch(() => null);
+    await jest.advanceTimersByTimeAsync(3_500);
+    const leaving = t.service.signOut();
+    await jest.advanceTimersByTimeAsync(1_500);
+    await leaving;
+    await renewing;
+    const entering = t.service.signIn('b@example.com', 'x');
+    for (let step = 0; step < 20; step += 1) {
+      await jest.advanceTimersByTimeAsync(500);
+      seenTokens.push(await t.service.accessToken());
+    }
+    await entering;
+
+    expect(seenTokens).not.toContain(FRESH('a2'));
+    expect(held.peek()?.refreshToken).toBe('refresh-b');
+  });
+
+  it('a signed-out phone is cleared when the abandoned write lands', async () => {
+    const held = slowFirstWrite(PAIR, 20_000);
+    const t = setup({
+      vault: held.vault,
+      profile: CACHED,
+      answers: [json(200, session(FRESH('a2'), 'refresh-a2')), json(204, null)],
+    });
+    await t.ready;
+    const renewing = t.service.refresh().catch(() => null);
+    await jest.advanceTimersByTimeAsync(4_000);
+    const leaving = t.service.signOut();
+    await jest.advanceTimersByTimeAsync(10_000);
+    await leaving;
+    await renewing;
+
+    await jest.advanceTimersByTimeAsync(30_000);
+
+    expect(held.peek()).toBeNull();
+  });
+
+  it('a profile write that lands late does not bring back the previous person', async () => {
+    const t = setup({
+      tokens: PAIR,
+      profile: CACHED,
+      answers: [json(200, session(FRESH('a2'), 'refresh-a2')), json(204, null)],
+    });
+    await t.ready;
+    const realSet = t.storage.setItem;
+    let stalled = 0;
+    t.storage.setItem = async (key, value) => {
+      if (key === OnsiteStorageKey.PROFILE && stalled === 0) {
+        stalled += 1;
+        await new Promise<void>(resolve => setTimeout(resolve, 20_000));
+      }
+      return realSet(key, value);
+    };
+    const renewing = t.service.refresh().catch(() => null);
+    await jest.advanceTimersByTimeAsync(4_000);
+    const leaving = t.service.signOut();
+    await jest.advanceTimersByTimeAsync(10_000);
+    await leaving;
+    await renewing;
+
+    await jest.advanceTimersByTimeAsync(30_000);
+
+    expect(await t.profiles.read()).toBeNull();
+  });
+
+  it('a signIn whose vault write timed out and lands later leaves nothing of B behind', async () => {
+    const held = slowFirstWrite(null, 20_000);
+    const t = setup({
+      vault: held.vault,
+      profile: CACHED,
+      answers: [json(200, session(FRESH('b'), 'refresh-b'))],
+    });
+    await t.ready;
+    await t.service.restore(); // no tokens, a profile: EXPIRED
+
+    const entering = t.service.signIn('b@example.com', 'x').then(
+      () => 'in',
+      () => 'failed',
+    );
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(await entering).toBe('failed');
+
+    await jest.advanceTimersByTimeAsync(30_000); // B's write lands late
+
+    expect(held.peek()).toBeNull();
+    expect(await t.service.accessToken()).toBeNull();
+  });
+});
+
+describe('failing closed', () => {
+  it('an unreadable signed-out marker is SIGNED_OUT and clears nothing', async () => {
+    const t = setup({ tokens: PAIR, profile: CACHED });
+    await t.ready;
+    t.storage.getItem = async key => {
+      if (key === OnsiteStorageKey.SIGNED_OUT) throw new Error('disk error');
+      return t.storage.items[key] ?? null;
+    };
+
+    const restored = await t.service.restore();
+
+    expect(restored).toEqual({
+      status: SessionStatus.SIGNED_OUT,
+      profile: null,
+    });
+    expect(t.peek()).toEqual(PAIR);
+    expect(await t.profiles.read()).toEqual(CACHED);
+    expect(await t.service.accessToken()).toBeNull();
+  });
+
+  it('a reinstall check that did not finish is SIGNED_OUT and clears nothing', async () => {
+    const t = setup({ tokens: PAIR, profile: CACHED, freshInstall: true });
+    await t.ready;
+    t.storage.getItem = async key =>
+      key === OnsiteStorageKey.INSTALLED
+        ? new Promise<never>(() => {})
+        : t.storage.items[key] ?? null;
+
+    const settled = t.service.restore();
+    await jest.advanceTimersByTimeAsync(10_000);
+
+    expect(await settled).toEqual({
+      status: SessionStatus.SIGNED_OUT,
+      profile: null,
+    });
+    expect(t.peek()).toEqual(PAIR);
+    expect(await t.profiles.read()).toEqual(CACHED);
+  });
+
+  it('a reinstall check that throws is SIGNED_OUT too', async () => {
+    const t = setup({ tokens: PAIR, profile: CACHED, freshInstall: true });
+    await t.ready;
+    t.storage.setItem = async () => {
+      throw new Error('disk full');
+    };
+
+    expect(await t.service.restore()).toEqual({
+      status: SessionStatus.SIGNED_OUT,
+      profile: null,
+    });
+  });
+});
+
+describe('retryRestore after the state moved on', () => {
+  it('has no side effect when the renewal finishes while it reads', async () => {
+    let release: (answer: Response) => void = () => undefined;
+    const t = setup({
+      tokens: PAIR,
+      answers: [
+        () =>
+          new Promise<Response>(resolve => {
+            release = resolve;
+          }),
+        json(200, session(FRESH('c'), 'refresh-c')),
+      ],
+    });
+    await t.service.restore(); // RESTORING, the renewal waits for its answer
+    const realRead = t.vault.read;
+    let openGate: () => void = () => undefined;
+    const gate = new Promise<void>(resolve => {
+      openGate = resolve;
+    });
+    t.vault.read = async () => {
+      const stale = await realRead();
+      await gate; // a read that began while RESTORING and ends after
+      return stale;
+    };
+
+    const retrying = t.service.retryRestore();
+    await jest.advanceTimersByTimeAsync(10);
+    release(json(200, session(FRESH('b'), 'refresh-b')));
+    await jest.advanceTimersByTimeAsync(10);
+    expect(t.changes.at(-1)?.status).toBe(SessionStatus.SIGNED_IN);
+    const emitted = t.changes.length;
+    openGate();
+    await jest.advanceTimersByTimeAsync(10);
+    await retrying;
+
+    expect(t.vault.reads).toBe(3); // restore 2, the retry's own read, and no renewal after it
+    expect(t.seen).toHaveLength(1); // no second rotation
+    expect(t.changes).toHaveLength(emitted);
+    t.vault.read = realRead;
+    // lastSeen is still the pair the renewal wrote: the next renewal is a real one.
+    expect(await t.service.refresh()).toBe(FRESH('c'));
+    expect(t.seen).toHaveLength(2);
+  });
+});
