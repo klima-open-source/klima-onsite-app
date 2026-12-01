@@ -24,6 +24,13 @@ import { UserRole } from '~/types/user'
  * - `usage:read` — see how the residents use the app, on «Uso».
  * - `assignments:manage` — decide who works on which project, each project's
  *   region and which regions a regional leader follows, on «Asignaciones».
+ * - `terms:accept` — read the terms and conditions and decide on them. Every role
+ *   of the app holds it; who *must* decide is `TERMS_REQUIRED_ROLES`.
+ * - `visits:create` — open, locate, report and close an O&M visit, and read the
+ *   farms to choose from: the O&M technician.
+ * - `visits:read` — read the O&M visits and their reports: the office.
+ * - `visits:audit` — the integrity views. The database asks for the audit flag
+ *   as well (`is_auditor()`), so this alone opens nothing.
  */
 export type Permission =
   | 'projects:read'
@@ -36,6 +43,10 @@ export type Permission =
   | 'usage:write'
   | 'usage:read'
   | 'assignments:manage'
+  | 'terms:accept'
+  | 'visits:create'
+  | 'visits:read'
+  | 'visits:audit'
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.ADMIN]: 'Ingeniero de proyectos',
@@ -43,6 +54,7 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.QUALITY]: 'Ingeniero de calidad',
   [UserRole.REGIONAL_LEADER]: 'Líder regional',
   [UserRole.RESIDENT]: 'Residente',
+  [UserRole.OM_TECHNICIAN]: 'Técnico de O&M',
 }
 
 /**
@@ -57,6 +69,9 @@ const OFFICE_READER_PERMISSIONS = [
   'notices:read',
   'usage:write',
   'usage:read',
+  'terms:accept',
+  'visits:read',
+  'visits:audit',
 ] as const satisfies readonly Permission[]
 
 /**
@@ -87,6 +102,9 @@ export const ROLE_PERMISSIONS = {
     'usage:write',
     'usage:read',
     'assignments:manage',
+    'terms:accept',
+    'visits:read',
+    'visits:audit',
   ],
   [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,
   [UserRole.QUALITY]: OFFICE_READER_PERMISSIONS,
@@ -100,6 +118,7 @@ export const ROLE_PERMISSIONS = {
     'notices:send',
     'notices:read',
     'usage:write',
+    'terms:accept',
   ],
   [UserRole.RESIDENT]: [
     'projects:read',
@@ -107,7 +126,11 @@ export const ROLE_PERMISSIONS = {
     'ranking:read',
     'notices:read',
     'usage:write',
+    'terms:accept',
   ],
+  // Never sees a project, a report or the board: only the visits it makes, and
+  // the terms those visits rest on.
+  [UserRole.OM_TECHNICIAN]: ['terms:accept', 'visits:create', 'usage:write'],
 } as const satisfies Record<UserRole, readonly Permission[]>
 
 /**

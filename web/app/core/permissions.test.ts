@@ -89,6 +89,54 @@ describe('hasPermission', () => {
   })
 })
 
+describe('the O&M permissions', () => {
+  const granted = (role: UserRole) => [...ROLE_PERMISSIONS[role]].toSorted()
+
+  it('an O&M technician holds exactly terms:accept, visits:create and usage:write', () => {
+    expect(granted(UserRole.OM_TECHNICIAN)).toEqual(['terms:accept', 'usage:write', 'visits:create'])
+    // No projects, reports or board: the technician never sees a site report.
+    expect(hasPermission(ROLE_PERMISSIONS, UserRole.OM_TECHNICIAN, 'projects:read')).toBe(false)
+    expect(hasPermission(ROLE_PERMISSIONS, UserRole.OM_TECHNICIAN, 'reports:create')).toBe(false)
+  })
+
+  it('the office reads and audits visits but never creates them', () => {
+    for (const role of [UserRole.ADMIN, UserRole.COORDINATOR, UserRole.QUALITY]) {
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'visits:read')).toBe(true)
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'visits:audit')).toBe(true)
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'terms:accept')).toBe(true)
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'visits:create')).toBe(false)
+    }
+  })
+
+  it('a resident gains only terms:accept', () => {
+    expect(granted(UserRole.RESIDENT)).toEqual(
+      ['projects:read', 'reports:create', 'ranking:read', 'notices:read', 'usage:write', 'terms:accept'].toSorted(),
+    )
+    expect(granted(UserRole.REGIONAL_LEADER)).toEqual(
+      [
+        'projects:read',
+        'reports:create',
+        'board:read',
+        'ranking:read',
+        'notices:send',
+        'notices:read',
+        'usage:write',
+        'terms:accept',
+      ].toSorted(),
+    )
+    for (const permission of ['visits:create', 'visits:read', 'visits:audit'] as const) {
+      expect(hasPermission(ROLE_PERMISSIONS, UserRole.RESIDENT, permission)).toBe(false)
+      expect(hasPermission(ROLE_PERMISSIONS, UserRole.REGIONAL_LEADER, permission)).toBe(false)
+    }
+  })
+
+  it('an unknown role holds nothing', () => {
+    for (const permission of ['terms:accept', 'visits:create', 'visits:read', 'visits:audit'] as const) {
+      expect(hasPermission(ROLE_PERMISSIONS, 'jefe_de_algo', permission)).toBe(false)
+    }
+  })
+})
+
 describe("permissionForRoute (the app's own table)", () => {
   it('resolves each declared page to its permission', () => {
     expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/')).toBe('projects:read')
@@ -139,6 +187,8 @@ describe('the sidebar never offers a link the guard would refuse', () => {
   // may want a screen reachable but unlisted. The reverse is always a bug: a
   // menu entry that 403s on click. This is the only direction worth pinning.
   it.each(Object.values(UserRole))('holds for %s', (role) => {
+    // A role that sees no entry at all (the O&M technician) holds trivially.
+    expect(NAVIGATION_ITEMS.length).toBeGreaterThan(0)
     for (const item of NAVIGATION_ITEMS) {
       if (!hasPermission(ROLE_PERMISSIONS, role, item.requiredPermission)) continue
 

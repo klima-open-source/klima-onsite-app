@@ -47,6 +47,8 @@ interface ExternalUser {
     name?: string | null
     /** Written only by an admin: this person may use the native report. */
     native_report?: unknown
+    /** Written only by an admin: this person is in the audit group. */
+    auditor?: unknown
   } | null
   user_metadata?: {
     name?: string | null
@@ -92,6 +94,8 @@ export function toUser(external: ExternalUser): User {
     // cannot write it): the pilot is something an admin turns on, never a
     // default and never a guess.
     ...(external.app_metadata?.native_report === true ? { nativeReport: true } : {}),
+    // The same rule for the audit group: a literal `true`, from `app_metadata` only.
+    ...(external.app_metadata?.auditor === true ? { auditor: true } : {}),
   }
 }
 

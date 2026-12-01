@@ -130,6 +130,31 @@ describe('toUser native_report', () => {
   })
 })
 
+describe('toUser auditor', () => {
+  const wire = (value: unknown) => ({
+    ...WIRE_USER,
+    app_metadata: { role: 'calidad', auditor: value },
+  })
+
+  it('auditor is true only when app_metadata says exactly true', () => {
+    expect(toUser(wire(true)).auditor).toBe(true)
+    for (const value of [false, 'true', 1, null, undefined, {}]) {
+      expect(toUser(wire(value)).auditor).toBeUndefined()
+    }
+    expect(toUser(WIRE_USER).auditor).toBeUndefined()
+  })
+
+  it('never takes the flag from metadata the user can edit', () => {
+    const user = toUser({
+      ...WIRE_USER,
+      app_metadata: { role: 'calidad' },
+      user_metadata: { auditor: true } as Record<string, unknown>,
+    })
+
+    expect(user.auditor).toBeUndefined()
+  })
+})
+
 describe('isRejectedRefresh', () => {
   it('is true for the answers that mean the refresh token is no good', () => {
     expect(isRejectedRefresh(new AppError('BAD_REQUEST', 'Invalid Refresh Token'))).toBe(true)

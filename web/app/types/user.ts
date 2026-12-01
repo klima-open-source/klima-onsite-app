@@ -9,6 +9,8 @@ export enum UserRole {
   REGIONAL_LEADER = 'lider_regional',
   /** The civil or electrical resident on site, who writes the reports. */
   RESIDENT = 'residente',
+  /** The O&M technician: visits wind farms with the native app and reports on each visit. */
+  OM_TECHNICIAN = 'tecnico_oym',
 }
 
 export interface BaseEntity {
@@ -24,4 +26,6 @@ export interface User extends BaseEntity {
   avatar?: string | null
   /** An admin turned the native report on for this person (`app_metadata.native_report`). */
   nativeReport?: boolean
+  /** An admin named this person to the audit group (`app_metadata.auditor` is exactly `true`). */
+  auditor?: boolean
 }

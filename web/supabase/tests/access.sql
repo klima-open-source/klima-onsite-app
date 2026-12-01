@@ -43,6 +43,23 @@ begin
 end;
 $$;
 
+-- The same, for a person whose session carries more in app_metadata (the auditor flag).
+create function test.sign_in_with(p_user uuid, p_role text, p_app_meta jsonb) returns void language plpgsql as $$
+begin
+  perform set_config(
+    'request.jwt.claims',
+    (select json_build_object(
+       'sub', p_user,
+       'email', u.email,
+       'app_metadata', jsonb_build_object('role', p_role, 'name', u.raw_app_meta_data ->> 'name') || p_app_meta
+     )::text
+     from auth.users u where u.id = p_user),
+    true
+  );
+  perform set_config('role', 'authenticated', true);
+end;
+$$;
+
 -- The server names a report's moment from when it was captured, never from its
 -- `kind`; so the default capture time follows the kind: 07:00, 12:00 or 17:00
 -- in Bogotá on the 27th.
@@ -95,6 +112,16 @@ insert into public.region_leaders (user_id, region, assigned_by) values
 insert into public.project_assignments (user_id, user_name, project_id) values
   ('00000000-0000-0000-0000-00000000000a', 'Ana Residente', '10000000-0000-0000-0000-000000000001'),
   ('00000000-0000-0000-0000-00000000000b', 'beto', '10000000-0000-0000-0000-000000000002');
+
+-- olivo and otto: O&M technicians.  ines: quality engineer and auditor.
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000001001', 'olivo@x.test', '{"role":"tecnico_oym","name":"Olivo Técnico"}'),
+  ('00000000-0000-0000-0000-000000001002', 'otto@x.test', '{"role":"tecnico_oym","name":"Otto Técnico"}'),
+  ('00000000-0000-0000-0000-000000001003', 'ines@x.test', '{"role":"calidad","auditor":true,"name":"Inés Auditora"}');
+
+-- The published text the terms checks run against, put there by its owner as a migration would.
+insert into public.terms_versions (version, text_sha256) values
+  ('2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'));
 
 \echo '0. carried-over memberships: only real projects count, and only for roles that report'
 -- Seeded by legacy-memberships.sql before the assignments migration ran.
@@ -5285,6 +5312,345 @@ begin
   assert (select under_construction from public.projects where code = 'T501') = false,
     'and the next copy takes it out of construction';
 end $$;
+rollback;
+
+\echo '100. only someone of the app records a decision, only for herself, and only on a published text'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
+select public.record_terms_decision(
+  '2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', '2026-12-02T10:00:00-05:00');
+reset role;
+do $$
+begin
+  assert (select count(*) from public.terms_acceptances) = 1, 'one row per decision';
+  assert (select (user_id, user_name, role, terms_version, accepted, platform, app_version)
+          from public.terms_acceptances)
+    = ('00000000-0000-0000-0000-000000001001'::uuid, 'Olivo Técnico'::text, 'tecnico_oym'::text, '2026-12-01'::text,
+       true, 'android'::public.client_platform, '1.0.0'::text),
+    'who, name and role come from the session';
+  assert (select decided_at from public.terms_acceptances) is not null, 'the server stamps the time';
+  assert (select client_decided_at from public.terms_acceptances) = '2026-12-02T15:00:00Z',
+    'and keeps what the phone said apart';
+end $$;
+-- A hash that is not the version's, and a version nobody published.
+select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
+do $$
+begin
+  perform public.record_terms_decision('2026-12-01', repeat('0', 64), true, 'ios', '1.0.0', null);
+  raise exception 'a hash that is not the version''s was recorded';
+exception when invalid_parameter_value then null;
+end $$;
+do $$
+begin
+  perform public.record_terms_decision(
+    '2026-12-02', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'ios', '1.0.0', null);
+  raise exception 'an unpublished version was recorded';
+exception when invalid_parameter_value then null;
+end $$;
+reset role;
+-- Only the current text: once a newer one is published, the old one is not accepted any more.
+insert into public.terms_versions (version, text_sha256, published_at) values
+  ('2027-01-01', repeat('a', 64), now() + interval '1 second');
+select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
+do $$
+begin
+  perform public.record_terms_decision('2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', null);
+  raise exception 'a version that is no longer the current one was recorded';
+exception when invalid_parameter_value then null;
+end $$;
+select public.record_terms_decision('2027-01-01', repeat('a', 64), false, 'android', '1.0.0', null);
+reset role;
+do $$
+begin
+  assert (select count(*) from public.terms_acceptances) = 2, 'a refusal is a row too';
+  assert (select accepted from public.terms_acceptances where terms_version = '2027-01-01') = false,
+    'and it says no';
+end $$;
+-- Nobody outside the six roles, and nobody without a session.
+select test.sign_in('00000000-0000-0000-0000-00000000000e', 'jefe_de_algo');
+do $$
+begin
+  perform public.record_terms_decision('2027-01-01', repeat('a', 64), true, 'web', '1.0.0', null);
+  raise exception 'a role the app never defined recorded a decision';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  perform public.record_terms_decision('2027-01-01', repeat('a', 64), true, 'web', '1.0.0', null);
+  raise exception 'the reminders robot recorded a decision';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+set local role anon;
+do $$
+begin
+  perform public.record_terms_decision('2027-01-01', repeat('a', 64), true, 'web', '1.0.0', null);
+  raise exception 'anon recorded a decision';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform count(*) from public.terms_acceptances;
+  raise exception 'anon read acceptances';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+-- Otto records his own; each reads only his, supervisors read both.
+select test.sign_in('00000000-0000-0000-0000-000000001002', 'tecnico_oym');
+select public.record_terms_decision('2027-01-01', repeat('a', 64), true, 'ios', '2.0.0', null);
+do $$
+begin
+  assert (select array_agg(distinct user_id) from public.terms_acceptances)
+    = array['00000000-0000-0000-0000-000000001002']::uuid[], 'Otto reads only his own';
+end $$;
+-- A direct insert, even in his own name, and an insert in someone else's.
+do $$
+begin
+  insert into public.terms_acceptances (user_id, user_name, role, terms_version, accepted, platform, app_version)
+  values ('00000000-0000-0000-0000-000000001002', 'Otto Técnico', 'tecnico_oym', '2027-01-01', true, 'ios', '2.0.0');
+  raise exception 'a technician inserted straight into the table';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  insert into public.terms_acceptances (user_id, user_name, role, terms_version, accepted, platform, app_version)
+  values ('00000000-0000-0000-0000-000000001001', 'Olivo Técnico', 'tecnico_oym', '2027-01-01', true, 'ios', '2.0.0');
+  raise exception 'a technician inserted for another user';
+exception when insufficient_privilege then null;
+end $$;
+-- Nobody changes or removes what was recorded, and nobody publishes a text.
+do $$
+begin
+  update public.terms_acceptances set accepted = true;
+  raise exception 'a technician updated acceptances';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  delete from public.terms_acceptances;
+  raise exception 'a technician deleted acceptances';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  insert into public.terms_versions (version, text_sha256) values ('2028-01-01', repeat('b', 64));
+  raise exception 'a technician published a text';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+begin
+  update public.terms_acceptances set accepted = true;
+  raise exception 'an admin updated acceptances';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  delete from public.terms_acceptances;
+  raise exception 'an admin deleted acceptances';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  truncate public.terms_acceptances;
+  raise exception 'an admin truncated acceptances';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  update public.terms_versions set text_sha256 = repeat('c', 64);
+  raise exception 'an admin rewrote a published text';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+-- Not even the owner of the table: the rows stay as they were written.
+do $$
+begin
+  update public.terms_acceptances set accepted = not accepted;
+  raise exception 'a recorded decision was updated';
+exception when raise_exception then
+  assert sqlerrm like '%solo se agregan%', 'refused for being append-only, not for something else: ' || sqlerrm;
+end $$;
+do $$
+begin
+  delete from public.terms_acceptances;
+  raise exception 'a recorded decision was deleted';
+exception when raise_exception then
+  assert sqlerrm like '%solo se agregan%', 'refused for being append-only, not for something else: ' || sqlerrm;
+end $$;
+do $$
+begin
+  truncate public.terms_acceptances;
+  raise exception 'the decisions were truncated';
+exception when raise_exception then
+  assert sqlerrm like '%solo se agregan%', 'refused for being append-only, not for something else: ' || sqlerrm;
+end $$;
+select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
+do $$
+begin
+  assert (select array_agg(distinct user_id) from public.terms_acceptances)
+    = array['00000000-0000-0000-0000-000000001001']::uuid[], 'Olivo does not read Otto''s';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert (select count(*) from public.terms_acceptances) = 0, 'a resident reads no one''s decision';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000012', 'calidad');
+do $$
+begin
+  assert (select count(distinct user_id) from public.terms_acceptances) = 2, 'Gina reads both';
+end $$;
+reset role;
+select test.sign_in_with('00000000-0000-0000-0000-000000001003', 'calidad', '{"auditor":true}');
+do $$
+begin
+  assert (select count(distinct user_id) from public.terms_acceptances) = 2, 'Inés reads both';
+  assert public.is_auditor(), 'Inés is an auditor';
+  assert not public.is_om_technician(), 'and no technician';
+end $$;
+reset role;
+rollback;
+
+\echo '100b. the flag of the auditor comes from app_metadata, exactly true, and a role that reads everything'
+begin;
+select test.sign_in_with('00000000-0000-0000-0000-000000001003', 'calidad', '{"auditor":true}');
+do $$
+begin
+  assert public.is_auditor(), 'literal true on a supervisor';
+end $$;
+reset role;
+select test.sign_in_with('00000000-0000-0000-0000-000000001003', 'calidad', '{"auditor":"yes"}');
+do $$
+begin
+  assert not public.is_auditor(), 'a string that is not "true" is not the flag';
+end $$;
+reset role;
+select test.sign_in_with('00000000-0000-0000-0000-000000001003', 'calidad', '{"auditor":false}');
+do $$
+begin
+  assert not public.is_auditor(), 'false is not the flag';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001003', 'calidad');
+do $$
+begin
+  assert not public.is_auditor(), 'a supervisor without the flag is not an auditor';
+end $$;
+reset role;
+-- The flag in user_metadata, which the user writes, counts for nothing.
+select set_config('request.jwt.claims',
+  json_build_object('sub', '00000000-0000-0000-0000-000000001003',
+    'app_metadata', json_build_object('role', 'calidad'),
+    'user_metadata', json_build_object('auditor', true))::text, true);
+select set_config('role', 'authenticated', true);
+do $$
+begin
+  assert not public.is_auditor(), 'user_metadata cannot make an auditor';
+end $$;
+reset role;
+-- The flag on a role that reads nothing does not read anything either.
+select test.sign_in_with('00000000-0000-0000-0000-00000000000a', 'residente', '{"auditor":true}');
+do $$
+begin
+  assert not public.is_auditor(), 'a resident with the flag is no auditor';
+end $$;
+reset role;
+select test.sign_in_with('00000000-0000-0000-0000-000000001001', 'tecnico_oym', '{"auditor":true}');
+do $$
+begin
+  assert not public.is_auditor(), 'a technician with the flag is no auditor';
+  assert public.is_om_technician(), 'and a technician is one';
+end $$;
+reset role;
+select test.sign_in_with('00000000-0000-0000-0000-00000000000a', 'residente', '{"demo":true}');
+do $$
+begin
+  assert public.is_demo_account(), 'the demo flag is read from app_metadata';
+  assert not public.is_om_technician(), 'a resident is no technician';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert not public.is_demo_account(), 'no flag, no demo account';
+end $$;
+reset role;
+rollback;
+
+\echo '101. a technician who never accepted, or who withdrew, is not taken as accepted'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
+do $$
+begin
+  assert not public.has_accepted_terms(now() + interval '1 day'), 'no rows, not accepted';
+  assert (select count(*) from public.my_terms_status() where accepted is null and decided_version is null
+            and current_version = '2026-12-01') = 1, 'status without a decision says the current version and nothing else';
+end $$;
+select public.record_terms_decision('2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', null);
+do $$
+declare
+  v_accepted timestamptz;
+begin
+  select decided_at into v_accepted from public.my_terms_status();
+  assert public.has_accepted_terms(clock_timestamp()), 'accepted now';
+  assert public.has_accepted_terms(v_accepted + interval '1 day'), 'and for a later instant';
+  assert not public.has_accepted_terms(v_accepted - interval '1 second'), 'but not for an earlier one';
+  assert (select (decided_version, accepted) from public.my_terms_status()) = ('2026-12-01'::text, true),
+    'the status says what she decided';
+  perform set_config('test.accepted_at', v_accepted::text, true);
+end $$;
+-- Someone else's acceptance counts for nobody else.
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001002', 'tecnico_oym');
+do $$
+begin
+  assert not public.has_accepted_terms(now() + interval '1 day'), 'Otto did not accept because Olivo did';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
+select public.record_terms_decision('2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), false, 'android', '1.0.0', null);
+do $$
+declare
+  v_accepted timestamptz := current_setting('test.accepted_at')::timestamptz;
+begin
+  assert not public.has_accepted_terms(clock_timestamp()), 'a later "no acepto" withdraws it';
+  assert public.has_accepted_terms(v_accepted), 'yet at the instant of the first decision she had accepted';
+  assert (select (decided_version, accepted) from public.my_terms_status()) = ('2026-12-01'::text, false),
+    'the status says no';
+end $$;
+reset role;
+set local role anon;
+do $$
+begin
+  perform public.has_accepted_terms(now());
+  raise exception 'anon asked about acceptance';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+rollback;
+
+\echo '102. terms are only for O&M features: a resident who never decided still sends her report'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert (select count(*) from public.terms_acceptances) = 0, 'Ana never decided';
+  assert not public.has_accepted_terms(now()), 'and has not accepted';
+end $$;
+select public.submit_report(
+  test.report('20000000-0000-0000-0000-0000000010a1', '10000000-0000-0000-0000-000000000001', 'inicio'));
+do $$
+begin
+  assert (select count(*) from public.reports where id = '20000000-0000-0000-0000-0000000010a1') = 1,
+    'the report is saved without an acceptance';
+end $$;
+reset role;
 rollback;
 
 \echo 'ALL ACCESS CHECKS PASSED'
