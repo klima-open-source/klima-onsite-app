@@ -7497,4 +7497,126 @@ begin
 end $$;
 rollback;
 
+\echo '109b. each download of the farm catalog is logged, append-only; a technician reads his own and auditors all'
+begin;
+insert into public.projects (id, code, name, active, is_test, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000010991', 'Q741', 'Granja del catálogo', true, false, 9.5, -74.5);
+select test.sign_in_as('olivo');
+do $$
+declare
+  v_first record;
+  v_second record;
+begin
+  select * into v_first from public.fetch_visitable_farms();
+  select * into v_second from public.fetch_visitable_farms();
+  assert v_first.catalog_hash ~ '^[0-9a-f]{64}$', 'the catalog has a hash';
+  assert v_first.catalog_hash = v_second.catalog_hash, 'the same catalog hashes the same';
+  assert exists (select 1 from jsonb_array_elements(v_first.farms) f where f ->> 'code' = 'Q741' and f ->> 'latitude' = '9.5'),
+    'the farms come with their points';
+  assert (select count(*) from public.om_catalog_fetches) = 2, 'each download is a row, his own';
+  assert (select bool_and(farm_count = jsonb_array_length(v_first.farms) and catalog_hash = v_first.catalog_hash)
+          from public.om_catalog_fetches), 'the row says what was served';
+end $$;
+reset role;
+insert into public.projects (id, code, name, active, is_test, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000010992', 'Q742', 'Otra granja del catálogo', true, false, 9.6, -74.6);
+select test.sign_in_as('olivo');
+do $$
+begin
+  assert (select catalog_hash from public.fetch_visitable_farms())
+    is distinct from (select catalog_hash from public.om_catalog_fetches order by fetched_at, id limit 1),
+    'a farm added changes the hash';
+  assert (select count(distinct catalog_hash) from public.om_catalog_fetches) = 2, 'and the log tells the two catalogs apart';
+end $$;
+reset role;
+select test.sign_in_as('otto');
+select public.fetch_visitable_farms();
+reset role;
+
+-- Who reads the log: each technician his own, auditors all, nobody else any.
+do $$
+begin
+  assert test.count_as('olivo', 'select count(*) from public.om_catalog_fetches') = 3, 'olivo reads his three';
+  assert test.count_as('otto', 'select count(*) from public.om_catalog_fetches') = 1, 'otto reads his one, not olivo''s';
+  assert test.count_as('ines', 'select count(*) from public.om_catalog_fetches') = 4, 'an auditor reads them all';
+  assert test.count_as('gina', 'select count(*) from public.om_catalog_fetches') = 0, 'the office reads none';
+  assert test.count_as('carla', 'select count(*) from public.om_catalog_fetches') = 0, 'a coordinator without the flag reads none';
+  assert test.count_as('dario', 'select count(*) from public.om_catalog_fetches') = 0, 'an admin without the flag reads none';
+  assert test.count_as('ana', 'select count(*) from public.om_catalog_fetches') = 0, 'a resident reads none';
+  assert test.count_as('robot', 'select count(*) from public.om_catalog_fetches') = 0, 'the robot reads none';
+end $$;
+select test.refuses('anon', 'select count(*) from public.om_catalog_fetches');
+
+-- Only a technician downloads the catalog (and so only he leaves a row).
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['ana', 'carla', 'dario', 'lina', 'gina', 'ines', 'eva', 'robot', 'anon'] loop
+    perform test.refuses(v_who, 'select * from public.fetch_visitable_farms()');
+  end loop;
+end $$;
+
+-- Nobody writes it, changes it or deletes from it, but through the function.
+do $$
+declare
+  v_who text;
+  v_sql text;
+begin
+  foreach v_who in array array['olivo', 'otto', 'dario', 'ines', 'robot', 'anon'] loop
+    foreach v_sql in array array[
+      'insert into public.om_catalog_fetches (technician_id, catalog_hash, farm_count) values (auth.uid(), repeat(''a'', 64), 1)',
+      'update public.om_catalog_fetches set farm_count = 0',
+      'delete from public.om_catalog_fetches',
+      'truncate public.om_catalog_fetches'
+    ] loop
+      perform test.refuses(v_who, v_sql);
+    end loop;
+  end loop;
+end $$;
+-- Not even its owner: the trigger answers with the record's own words, truncate included.
+do $$
+declare
+  v_message text := 'no error';
+begin
+  begin
+    update public.om_catalog_fetches set farm_count = 0;
+  exception when others then
+    v_message := sqlerrm;
+  end;
+  assert v_message = 'Este registro no se cambia ni se borra.', 'the owner cannot update: ' || v_message;
+  v_message := 'no error';
+  begin
+    delete from public.om_catalog_fetches;
+  exception when others then
+    v_message := sqlerrm;
+  end;
+  assert v_message = 'Este registro no se cambia ni se borra.', 'the owner cannot delete: ' || v_message;
+  v_message := 'no error';
+  begin
+    truncate public.om_catalog_fetches;
+  exception when others then
+    v_message := sqlerrm;
+  end;
+  assert v_message = 'Este registro no se cambia ni se borra.', 'the owner cannot truncate: ' || v_message;
+end $$;
+
+-- It is not evidence about a person: it is not in the chain, and the chain is whole.
+do $$
+begin
+  assert not exists (select 1 from public.om_ledger where table_name = 'om_catalog_fetches'), 'the log is not chained';
+  assert (select ok from test.verify_as('ines')), 'the chain is whole';
+  assert test.columns_of('om_catalog_fetches') = 'id uuid, technician_id uuid, fetched_at timestamp with time zone, catalog_hash text, farm_count integer',
+    'no position, no address: who, when, which catalog';
+end $$;
+-- Without the function's own words about who: a position is not even a column.
+do $$
+begin
+  assert not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'om_catalog_fetches'
+      and (column_name ~* 'lat|lon|accur|dist|ip|addr|position')), 'nothing of a person is kept';
+end $$;
+rollback;
+
 \echo 'ALL ACCESS CHECKS PASSED'
