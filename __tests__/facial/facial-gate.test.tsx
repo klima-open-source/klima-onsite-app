@@ -1,0 +1,269 @@
+/**
+ * @jest-environment node
+ */
+import React from 'react';
+import { AppState } from 'react-native';
+import TestRenderer, { act } from 'react-test-renderer';
+import { databaseService } from '../../src/facial/services/DatabaseService';
+import { locationService } from '../../src/facial/services/LocationService';
+import { mlService } from '../../src/facial/services/MLService';
+import FacialGate from '../../src/facial/FacialGate';
+import { GATE_SLOW_AFTER_MS, GATE_TEXTS } from '../../src/facial/gate-texts';
+
+const mockGoBack = jest.fn();
+
+jest.mock('@react-navigation/native', () => ({
+  useNavigation: () => ({ goBack: mockGoBack }),
+}));
+jest.mock('../../src/facial/services/DatabaseService', () => ({
+  databaseService: {
+    initialize: jest.fn(),
+    purgeOldSyncedRegistros: jest.fn(),
+  },
+}));
+jest.mock('../../src/facial/services/MLService', () => ({
+  mlService: { loadModels: jest.fn() },
+}));
+jest.mock('../../src/facial/services/LocationService', () => ({
+  locationService: { startWatch: jest.fn(), stopWatch: jest.fn() },
+}));
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+const initialize = databaseService.initialize as jest.Mock;
+const loadModels = mlService.loadModels as jest.Mock;
+const purge = databaseService.purgeOldSyncedRegistros as jest.Mock;
+const startWatch = locationService.startWatch as jest.Mock;
+const stopWatch = locationService.stopWatch as jest.Mock;
+
+const CHILD = 'the attendance navigator';
+
+function deferred() {
+  let resolve: () => void = () => undefined;
+  let reject: (err: Error) => void = () => undefined;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function textsOf(renderer: TestRenderer.ReactTestRenderer): string[] {
+  return renderer.root
+    .findAll(node => typeof node.type === 'string' && node.type === 'Text')
+    .map(node => node.props.children)
+    .flat(Infinity)
+    .filter((child): child is string => typeof child === 'string');
+}
+
+function mount(props: Partial<React.ComponentProps<typeof FacialGate>> = {}) {
+  let renderer!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    renderer = TestRenderer.create(
+      <FacialGate {...props}>
+        <>{CHILD}</>
+      </FacialGate>,
+    );
+  });
+  return renderer;
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function pressLabel(renderer: TestRenderer.ReactTestRenderer, label: string) {
+  const button = renderer.root.find(
+    node =>
+      node.props.accessibilityRole === 'button' &&
+      String(node.props.accessibilityLabel).startsWith(label),
+  );
+  act(() => {
+    button.props.onPress();
+  });
+}
+
+let appStateHandler: (state: string) => void = () => undefined;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.useFakeTimers({ now: Date.parse('2026-12-01T20:00:00Z') });
+  initialize.mockResolvedValue(undefined);
+  loadModels.mockResolvedValue(undefined);
+  jest
+    .spyOn(AppState, 'addEventListener')
+    .mockImplementation((_type, handler) => {
+      appStateHandler = handler as (state: string) => void;
+      return { remove: jest.fn() };
+    });
+});
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+describe('FacialGate', () => {
+  it('shows «Preparando la asistencia…» until the database and the models are ready', async () => {
+    const models = deferred();
+    loadModels.mockReturnValue(models.promise);
+    const renderer = mount();
+    await flush();
+
+    expect(textsOf(renderer)).toContain(GATE_TEXTS.loading);
+    expect(textsOf(renderer)).toContain(GATE_TEXTS.loadingFirstTime);
+    expect(textsOf(renderer)).not.toContain(CHILD);
+
+    models.resolve();
+    await flush();
+
+    expect(purge).toHaveBeenCalledTimes(1);
+    expect(renderer.toJSON()).toBe(CHILD);
+  });
+
+  it('after 8 s it also says «Sigue preparando. No cierres la app.»', async () => {
+    loadModels.mockReturnValue(deferred().promise);
+    const renderer = mount();
+    await flush();
+    expect(textsOf(renderer)).not.toContain(GATE_TEXTS.loadingSlow);
+
+    await act(async () => {
+      jest.advanceTimersByTime(GATE_SLOW_AFTER_MS + 100);
+    });
+
+    expect(textsOf(renderer)).toContain(GATE_TEXTS.loadingSlow);
+    expect(textsOf(renderer)).toContain(GATE_TEXTS.loading);
+  });
+
+  it('a models failure shows «No se pudo preparar la asistencia.» with the detail, inside the module only', async () => {
+    loadModels.mockRejectedValue(new Error('modelo dañado'));
+    let renderer!: TestRenderer.ReactTestRenderer;
+    await expect(
+      (async () => {
+        renderer = mount();
+        await flush();
+      })(),
+    ).resolves.toBeUndefined();
+
+    const texts = textsOf(renderer);
+    expect(texts).toContain(GATE_TEXTS.failed);
+    expect(texts).toContain(GATE_TEXTS.detail('modelo dañado'));
+    expect(texts).not.toContain(CHILD);
+    expect(texts).not.toContain(GATE_TEXTS.reportsSafe); // nobody here reports
+    expect(purge).not.toHaveBeenCalled();
+  });
+
+  it('a database that does not open fails the same way and never throws out of the module', async () => {
+    initialize.mockRejectedValue(new Error('disco lleno'));
+    const renderer = mount();
+    await flush();
+
+    expect(textsOf(renderer)).toContain(GATE_TEXTS.detail('disco lleno'));
+  });
+
+  it('a failure thrown synchronously is caught too, and a non-Error rejection is readable', async () => {
+    initialize.mockImplementation(() => {
+      throw new Error('boom');
+    });
+    const renderer = mount();
+    await flush();
+    expect(textsOf(renderer)).toContain(GATE_TEXTS.detail('boom'));
+
+    initialize.mockReset();
+    initialize.mockRejectedValue('texto suelto');
+    const other = mount();
+    await flush();
+    expect(textsOf(other)).toContain(GATE_TEXTS.detail('texto suelto'));
+  });
+
+  it('REINTENTAR starts the database and the models again', async () => {
+    loadModels.mockRejectedValueOnce(new Error('sin memoria'));
+    const renderer = mount();
+    await flush();
+    expect(initialize).toHaveBeenCalledTimes(1);
+
+    pressLabel(renderer, GATE_TEXTS.retry);
+    await flush();
+
+    expect(initialize).toHaveBeenCalledTimes(2);
+    expect(loadModels).toHaveBeenCalledTimes(2);
+    expect(renderer.toJSON()).toBe(CHILD);
+  });
+
+  it('VOLVER goes back through the navigation when the shell gave no way out', async () => {
+    loadModels.mockRejectedValue(new Error('x'));
+    const renderer = mount();
+    await flush();
+
+    pressLabel(renderer, GATE_TEXTS.back);
+
+    expect(mockGoBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('with onLeave the gate offers its label and, with reassureReports, says the reports are safe', async () => {
+    loadModels.mockRejectedValue(new Error('x'));
+    const onLeave = jest.fn();
+    const renderer = mount({
+      onLeave,
+      leaveLabel: '‹ Volver a Hoy',
+      reassureReports: true,
+    });
+    await flush();
+
+    const texts = textsOf(renderer);
+    expect(texts).toContain('‹ Volver a Hoy');
+    expect(texts).toContain(GATE_TEXTS.reportsSafe);
+
+    pressLabel(renderer, GATE_TEXTS.back);
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(mockGoBack).not.toHaveBeenCalled();
+  });
+
+  it('offers the way out while loading too', async () => {
+    loadModels.mockReturnValue(deferred().promise);
+    const onLeave = jest.fn();
+    const renderer = mount({ onLeave, leaveLabel: '‹ Volver a Hoy' });
+    await flush();
+
+    pressLabel(renderer, '‹ Volver a Hoy');
+
+    expect(onLeave).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts nothing before it is mounted', () => {
+    expect(initialize).not.toHaveBeenCalled();
+    expect(loadModels).not.toHaveBeenCalled();
+    expect(startWatch).not.toHaveBeenCalled();
+    expect(AppState.addEventListener).not.toHaveBeenCalled();
+  });
+
+  it('stops the location watch when the app goes to the background', async () => {
+    const renderer = mount();
+    await flush();
+    expect(startWatch).toHaveBeenCalledTimes(1);
+
+    appStateHandler('background');
+    expect(stopWatch).toHaveBeenCalledTimes(1);
+
+    appStateHandler('active');
+    expect(startWatch).toHaveBeenCalledTimes(2);
+
+    act(() => renderer.unmount());
+    expect(stopWatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('a result that arrives after the gate was closed changes nothing', async () => {
+    const models = deferred();
+    loadModels.mockReturnValue(models.promise);
+    const renderer = mount();
+    await flush();
+    act(() => renderer.unmount());
+
+    models.reject(new Error('tarde'));
+    await expect(flush()).resolves.toBeUndefined();
+  });
+});
