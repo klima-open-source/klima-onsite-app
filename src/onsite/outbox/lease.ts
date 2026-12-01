@@ -14,11 +14,33 @@
 import { logger } from '~/core/logger';
 import type { SqlDb } from './sql';
 
+/** How long a run holds the lease between renewals: a run killed mid-send blocks the next one this long, at most. */
+export const OUTBOX_LEASE_TTL_MS = 120_000;
+
+/**
+ * Whether the run asking to write still holds the lease. The store reads it
+ * inside the write's own transaction (the lease and the store share one
+ * connection), so a run that lost the lease writes nothing.
+ */
+export interface WriteFence {
+  holds(): boolean;
+}
+
 export interface OutboxLease {
-  /** Takes the lease, or renews it for its holder. False while another holder's is in force. */
-  acquire(holder: string, ttlMs: number): boolean;
+  /**
+   * Takes the lease, or renews it for its holder. False while another
+   * holder's is in force, and False when the database stays locked past its
+   * wait (another runtime is writing): skip this run, try the next.
+   */
+  acquire(holder: string, ttlMs?: number): boolean;
+  /** Acquiring again, by the same holder: moves the expiry. False if the lease is someone else's now. */
+  renew(holder: string, ttlMs?: number): boolean;
   /** Gives it back, only if `holder` still has it. */
   release(holder: string): void;
+  /** Whether `holder`'s lease is in force right now. */
+  holds(holder: string): boolean;
+  /** The fence for `holder`'s writes: `store.forOwner(id).fencedBy(lease.fence(holder))`. */
+  fence(holder: string): WriteFence;
 }
 
 enum OnsiteKvKey {
@@ -58,6 +80,16 @@ function parseLease(value: unknown): LeaseValue | null {
   return null;
 }
 
+/** The error SQLite raises when another connection holds the write lock past the busy wait. */
+function isBusy(err: unknown): boolean {
+  // Read by shape, not `instanceof`: a native error may come from another realm.
+  const message =
+    typeof err === 'object' && err !== null && 'message' in err
+      ? String(err.message)
+      : '';
+  return /SQLITE_BUSY|SQLITE_LOCKED|database (table )?is locked/i.test(message);
+}
+
 export function createSqliteLease(
   db: SqlDb,
   now: () => number = Date.now,
@@ -69,19 +101,22 @@ export function createSqliteLease(
     return row ? parseLease(row.value) : null;
   }
 
-  return {
-    acquire(holder, ttlMs) {
-      if (!(ttlMs > 0)) throw new RangeError('A lease needs a positive time.');
+  /** In force: not expired, and not further ahead than its holder asked for — a clock that went back must not keep everyone out for hours. */
+  function inForce(lease: LeaseValue | null, at: number): lease is LeaseValue {
+    return (
+      lease !== null &&
+      at < lease.expiresAt &&
+      lease.expiresAt - at <= lease.ttlMs
+    );
+  }
+
+  function acquire(holder: string, ttlMs: number): boolean {
+    if (!(ttlMs > 0)) throw new RangeError('A lease needs a positive time.');
+    try {
       return db.transaction(() => {
         const at = now();
         const lease = current();
-        // In force: not expired, and not further ahead than its holder asked
-        // for — a clock that went back must not keep everyone out for hours.
-        const inForce =
-          lease !== null &&
-          at < lease.expiresAt &&
-          lease.expiresAt - at <= lease.ttlMs;
-        if (inForce && lease.holder !== holder) return false;
+        if (inForce(lease, at) && lease.holder !== holder) return false;
         const next: LeaseValue = { holder, expiresAt: at + ttlMs, ttlMs };
         db.execute(
           `INSERT INTO onsite_kv (key, value) VALUES (?, ?)
@@ -90,7 +125,23 @@ export function createSqliteLease(
         );
         return true;
       });
-    },
+    } catch (err) {
+      // Someone else is writing: not this run's turn.
+      if (isBusy(err)) return false;
+      throw err;
+    }
+  }
+
+  function holds(holder: string): boolean {
+    const lease = current();
+    return inForce(lease, now()) && lease.holder === holder;
+  }
+
+  return {
+    acquire: (holder, ttlMs = OUTBOX_LEASE_TTL_MS) => acquire(holder, ttlMs),
+    renew: (holder, ttlMs = OUTBOX_LEASE_TTL_MS) => acquire(holder, ttlMs),
+    holds,
+    fence: holder => ({ holds: () => holds(holder) }),
 
     release(holder) {
       try {

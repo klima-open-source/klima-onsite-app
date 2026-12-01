@@ -12,8 +12,10 @@ import type { FileSystem } from '../src/onsite/outbox/files';
 import { createSqliteOutboxStore } from '../src/onsite/outbox/sqlite-store';
 import type {
   OnsiteFiles,
+  OutboxOwnerView,
   SqliteOutboxStore,
 } from '../src/onsite/outbox/sqlite-store';
+import { OWNER } from './outbox-rules';
 import type { RunStatement, SqlDb } from '../src/onsite/outbox/sql';
 import { sqlDbOver } from '../src/onsite/outbox/sql';
 import { nodeFileSystem, writeTemp } from './node-files';
@@ -27,7 +29,12 @@ export interface Phone {
   connection: NodeSqlite;
   db: SqlDb;
   files: OnsiteFiles;
-  store: SqliteOutboxStore;
+  /** What the phone-level screen sees: counts only. */
+  unbound: SqliteOutboxStore;
+  /** The port, for the person the tests are about (`OWNER`). */
+  store: OutboxOwnerView;
+  /** The port, for anyone else on the phone. */
+  as(ownerId: string): OutboxOwnerView;
   /** What the recorder or the camera leaves: a file in the temporary folder. */
   tmpFile(name: string, content: string): string;
   /** The app is killed and opened again. */
@@ -51,14 +58,16 @@ function launch(dir: string, dbFile: string, options: PhoneOptions): Phone {
   const db = options.run ? sqlDbOver(options.run(run)) : connection.db;
   migrateOnsiteDb(connection.db);
   const files = createOnsiteFiles(options.fs ?? nodeFileSystem, () => docs);
-  const store = createSqliteOutboxStore(db, files);
+  const unbound = createSqliteOutboxStore(db, files);
   return {
     docs,
     dbFile,
     connection,
     db,
     files,
-    store,
+    unbound,
+    store: unbound.forOwner(OWNER),
+    as: ownerId => unbound.forOwner(ownerId),
     tmpFile: (name, content) => writeTemp(path.join(dir, 'tmp'), name, content),
     restart(next = {}) {
       try {

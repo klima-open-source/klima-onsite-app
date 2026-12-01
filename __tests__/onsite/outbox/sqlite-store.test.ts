@@ -21,6 +21,11 @@ import { MediaKind } from '~/features/reports/types';
 import type { FileSystem } from '../../../src/onsite/outbox/files';
 import type { RunStatement } from '../../../src/onsite/outbox/sql';
 import type { NativeFile } from '../../../src/onsite/outbox/sqlite-store';
+import {
+  createSqliteLease,
+  OUTBOX_LEASE_TTL_MS,
+} from '../../../src/onsite/outbox/lease';
+import { NotYourReportError } from '../../../src/onsite/outbox/sqlite-store';
 import { nodeFileSystem } from '../../../test-support/node-files';
 import {
   entry,
@@ -182,7 +187,9 @@ async function untilKilled(
   try {
     await work;
   } catch (err) {
-    if (!(err instanceof Killed)) throw err;
+    // The store wraps a failed row write; the death is its cause.
+    const cause = err instanceof Error ? err.cause : undefined;
+    if (!(err instanceof Killed) && !(cause instanceof Killed)) throw err;
   }
   expect(dying.dead()).toBe(true);
 }
@@ -200,6 +207,24 @@ async function countOps(
   counted.connection.close();
   return counting.ops();
 }
+
+/** Every copy of a recording on the phone: the temporary file and/or the outbox's. */
+function copiesOf(phone: Phone, tmp: string, mediaId: string): string[] {
+  const kept = path.join(phone.docs, 'onsite', 'media');
+  return [tmp, path.join(kept, `${mediaId}.m4a`)].filter(file =>
+    fs.existsSync(file),
+  );
+}
+
+/** A statement runner that fails every insert of a file row: the phone is full. */
+const fullDisk =
+  (inner: RunStatement): RunStatement =>
+  (sql, params) => {
+    if (sql.startsWith('INSERT INTO outbox_files')) {
+      throw new Error('database or disk is full');
+    }
+    return inner(sql, params);
+  };
 
 function filesOnDisk(phone: Phone): string[] {
   const dir = path.join(phone.docs, 'onsite', 'media');
@@ -369,6 +394,516 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
           (after?.media ?? []).map(media => media.id).sort(),
         );
       }
+    });
+
+    it('killed at any point while saving a capture, saving it again with the same temporary file keeps the recording', async () => {
+      // The screen offers «Reintentar» with the capture it still holds: the
+      // same media id and the same temporary path, after the app is reopened.
+      const content = 'la única copia de la grabación';
+      const prepare = async (phone: Phone) => {
+        await phone.store.save(
+          entry('r1', '2026-11-27T12:00:00.000Z', {
+            capturing: true,
+            needsReview: true,
+          }),
+        );
+      };
+      const save = (phone: Phone, tmp: string) =>
+        phone.store.saveFile('m2', 'r1', tmp, 'audio/mp4');
+      const total = await countOps(prepare, phone =>
+        save(phone, phone.tmpFile('m2', content)),
+      );
+      expect(total).toBeGreaterThan(5);
+
+      for (let killAt = 1; killAt <= total; killAt += 1) {
+        const healthy = newPhone();
+        await prepare(healthy);
+        const tmp = healthy.tmpFile('m2', content);
+        const dying = dyingAt(killAt);
+        const doomed = healthy.restart({ run: dying.run, fs: dying.fs });
+        await untilKilled(dying, save(doomed, tmp));
+        // Whatever the kill point, the recording is on the disk somewhere.
+        expect([killAt, copiesOf(doomed, tmp, 'm2').length > 0]).toEqual([
+          killAt,
+          true,
+        ]);
+
+        const reopened = doomed.restart();
+        const kept = await save(reopened, tmp);
+
+        expect([killAt, kept.size]).toEqual([
+          killAt,
+          Buffer.byteLength(content),
+        ]);
+        expect(fs.readFileSync(pathOf(kept.uri), 'utf8')).toBe(content);
+        expect(await reopened.store.readBlob('m2')).toEqual(kept);
+        // And an entry can now name it: the report goes out with the recording.
+        await reopened.store.update('r1', item => {
+          item.media.push(voiceNote('m2'));
+        });
+      }
+    });
+  });
+
+  describe('a recording is never deleted because its row could not be written', () => {
+    it('a row insert that fails keeps the recording for Reintentar', async () => {
+      const healthy = newPhone();
+      const tmp = healthy.tmpFile('m1', 'una grabación');
+      const full = healthy.restart({ run: fullDisk });
+
+      await expect(
+        full.store.saveFile('m1', 'r1', tmp, 'audio/mp4'),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+
+      // The bytes are somewhere the person can still send them from.
+      expect(copiesOf(full, tmp, 'm1')).not.toEqual([]);
+      // Space freed: «Reintentar» saves it, with the same capture.
+      const later = full.restart();
+      const kept = await later.store.saveFile('m1', 'r1', tmp, 'audio/mp4');
+      expect(kept.size).toBe(Buffer.byteLength('una grabación'));
+      expect(fs.readFileSync(pathOf(kept.uri), 'utf8')).toBe('una grabación');
+      expect(await later.store.readBlob('m1')).toEqual(kept);
+    });
+
+    it('when the file cannot even be moved back, it stays where it is and Reintentar still saves it', async () => {
+      const healthy = newPhone();
+      const tmp = healthy.tmpFile('m1', 'una grabación');
+      let moves = 0;
+      const full = healthy.restart({
+        run: fullDisk,
+        fs: {
+          ...nodeFileSystem,
+          moveFile: async (from, to) => {
+            moves += 1;
+            // The first move lands; moving it back fails too.
+            if (moves > 1) throw new Error('sin permiso');
+            return nodeFileSystem.moveFile(from, to);
+          },
+        },
+      });
+
+      await expect(
+        full.store.saveFile('m1', 'r1', tmp, 'audio/mp4'),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+
+      expect(copiesOf(full, tmp, 'm1')).toEqual([
+        path.join(full.docs, 'onsite', 'media', 'm1.m4a'),
+      ]);
+      const later = full.restart();
+      const kept = await later.store.saveFile('m1', 'r1', tmp, 'audio/mp4');
+      expect(fs.readFileSync(pathOf(kept.uri), 'utf8')).toBe('una grabación');
+      expect(kept.size).toBe(Buffer.byteLength('una grabación'));
+    });
+
+    it('a retry after the file landed but its row did not keeps that file', async () => {
+      // The file is in the outbox, the temporary one is gone, no row.
+      const phone = newPhone();
+      const tmp = phone.tmpFile('m1', 'única copia');
+      const media = path.join(phone.docs, 'onsite', 'media');
+      fs.mkdirSync(media, { recursive: true });
+      fs.renameSync(tmp, path.join(media, 'm1.m4a'));
+
+      const kept = await phone.store.saveFile('m1', 'r1', tmp, 'audio/mp4');
+
+      expect(fs.readFileSync(pathOf(kept.uri), 'utf8')).toBe('única copia');
+      expect(kept.size).toBe(Buffer.byteLength('única copia'));
+      expect(await phone.store.readBlob('m1')).toEqual(kept);
+    });
+
+    it('with neither the temporary file nor the stored one, saving says so and records nothing', async () => {
+      const phone = newPhone();
+
+      await expect(
+        phone.store.saveFile('m1', 'r1', '/no/hay/nada.m4a', 'audio/mp4'),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+
+      expect(await phone.store.readBlob('m1')).toBeNull();
+    });
+
+    it('a capture already stored removes the redundant new temporary file, once it has checked the stored one', async () => {
+      const phone = newPhone();
+      const first = await phone.store.saveFile(
+        'm1',
+        'r1',
+        phone.tmpFile('m1', 'abc'),
+        'audio/mp4',
+      );
+      const again = phone.tmpFile('m1-otra', 'abc');
+
+      await phone.store.saveFile('m1', 'r1', again, 'audio/mp4');
+
+      expect(fs.existsSync(again)).toBe(false);
+      expect(fs.readFileSync(pathOf(first.uri), 'utf8')).toBe('abc');
+    });
+
+    it('a stored file that is no longer whole is replaced by the new capture', async () => {
+      const phone = newPhone();
+      const first = await phone.store.saveFile(
+        'm1',
+        'r1',
+        phone.tmpFile('m1', 'abcdef'),
+        'audio/mp4',
+      );
+      fs.writeFileSync(pathOf(first.uri), 'abc'); // truncated by a power cut
+      const again = phone.tmpFile('m1-otra', 'abcdef');
+
+      const kept = await phone.store.saveFile('m1', 'r1', again, 'audio/mp4');
+
+      expect(kept.size).toBe(6);
+      expect(fs.readFileSync(pathOf(kept.uri), 'utf8')).toBe('abcdef');
+    });
+  });
+
+  describe('a view bound to one person: nobody reads or touches another one’s reports', () => {
+    /** Ana's report with a recording, and Beto's, on one phone. */
+    async function sharedPhone() {
+      const phone = newPhone();
+      await phone.store.save(entry('ana-1', '2026-11-27T12:00:00.000Z'));
+      await capture(phone, 'ana-1', voiceNote('ana-m1'), 'de ana');
+      await phone
+        .as('beto')
+        .save(entry('beto-1', '2026-11-27T13:00:00.000Z', { ownerId: 'beto' }));
+      const betoFile = await phone
+        .as('beto')
+        .saveFile(
+          'beto-m1',
+          'beto-1',
+          phone.tmpFile('beto-m1', 'de beto'),
+          'audio/mp4',
+        );
+      await phone.as('beto').update('beto-1', item => {
+        item.media.push(voiceNote('beto-m1'));
+      });
+      return { phone, betoFile };
+    }
+
+    it('lists and queues only its own person’s reports', async () => {
+      const { phone } = await sharedPhone();
+
+      expect((await phone.store.list()).map(i => i.submission.id)).toEqual([
+        'ana-1',
+      ]);
+      expect((await phone.store.pending()).map(i => i.submission.id)).toEqual([
+        'ana-1',
+      ]);
+      expect((await phone.as('beto').list()).map(i => i.submission.id)).toEqual(
+        ['beto-1'],
+      );
+    });
+
+    it('refuses to update, remove, read or save a file of another person’s report, and changes nothing', async () => {
+      const { phone, betoFile } = await sharedPhone();
+      await phone.as('beto').update('beto-1', item => {
+        item.media[0].uploaded = true;
+        item.stage = SyncStage.DONE;
+      });
+      const before = await phone.as('beto').list();
+      const diskBefore = filesOnDisk(phone).sort();
+      const stray = phone.tmpFile('x', 'zzz');
+
+      await expect(
+        phone.store.update('beto-1', item => {
+          item.lastError = 'ana escribió aquí';
+        }),
+      ).rejects.toBeInstanceOf(NotYourReportError);
+      await expect(phone.store.remove('beto-1')).rejects.toBeInstanceOf(
+        NotYourReportError,
+      );
+      await expect(phone.store.readBlob('beto-m1')).rejects.toBeInstanceOf(
+        NotYourReportError,
+      );
+      await expect(phone.store.removeBlob('beto-m1')).rejects.toBeInstanceOf(
+        NotYourReportError,
+      );
+      await expect(
+        phone.store.saveFile('beto-m2', 'beto-1', stray, 'audio/mp4'),
+      ).rejects.toBeInstanceOf(NotYourReportError);
+      await expect(
+        phone.store.save(
+          entry('beto-2', '2026-11-27T14:00:00.000Z', { ownerId: 'beto' }),
+        ),
+      ).rejects.toBeInstanceOf(NotYourReportError);
+
+      expect(await phone.as('beto').list()).toEqual(before);
+      expect(filesOnDisk(phone).sort()).toEqual(diskBefore);
+      expect(fs.existsSync(stray)).toBe(true);
+      expect(fs.existsSync(pathOf(betoFile.uri))).toBe(true);
+    });
+
+    it('a refusal never touches the disk', async () => {
+      const { phone } = await sharedPhone();
+      const touched: string[] = [];
+      const watching = phone.restart({
+        fs: {
+          mkdir: async (dir, options) => {
+            touched.push('mkdir');
+            return nodeFileSystem.mkdir(dir, options);
+          },
+          moveFile: async (from, to) => {
+            touched.push('moveFile');
+            return nodeFileSystem.moveFile(from, to);
+          },
+          exists: async file => {
+            touched.push('exists');
+            return nodeFileSystem.exists(file);
+          },
+          unlink: async file => {
+            touched.push('unlink');
+            return nodeFileSystem.unlink(file);
+          },
+          stat: async file => {
+            touched.push('stat');
+            return nodeFileSystem.stat(file);
+          },
+        },
+      });
+
+      await expect(watching.store.readBlob('beto-m1')).rejects.toThrow();
+      await expect(
+        watching.store.saveFile(
+          'beto-m2',
+          'beto-1',
+          watching.tmpFile('y', 'y'),
+          'audio/mp4',
+        ),
+      ).rejects.toThrow();
+      await expect(watching.store.removeBlob('beto-m1')).rejects.toThrow();
+
+      expect(touched).toEqual([]);
+    });
+
+    it('a change to a report that is gone is a no-op, as in the port', async () => {
+      const phone = newPhone();
+      await expect(
+        phone.store.update('nada', item => {
+          item.lastError = 'x';
+        }),
+      ).resolves.toBeUndefined();
+    });
+
+    it('the store that is not bound to anyone gives out counts, never a report', async () => {
+      const { phone } = await sharedPhone();
+
+      expect(Object.keys(phone.unbound).sort()).toEqual([
+        'damagedCount',
+        'forOwner',
+        'othersWaiting',
+        'waitingCount',
+      ]);
+      expect(await phone.unbound.othersWaiting('ana')).toBe(1);
+      expect(await phone.unbound.waitingCount()).toBe(2);
+      for (const answer of [
+        await phone.unbound.othersWaiting('ana'),
+        await phone.unbound.waitingCount(),
+        await phone.unbound.damagedCount(),
+      ]) {
+        expect(typeof answer).toBe('number');
+      }
+    });
+  });
+
+  describe('a run that holds the lease writes; one that lost it writes nothing', () => {
+    async function twoRuntimes() {
+      const base = newPhone();
+      let now = Date.parse('2026-12-01T12:00:00.000Z');
+      const clock = () => now;
+      await base.store.save(entry('r1', '2026-11-27T12:00:00.000Z'));
+      await capture(base, 'r1', voiceNote('m1'), 'abc');
+      // Two runtimes on one phone: two open connections to one file.
+      const first = base.restart();
+      const second = base.restart();
+      const leaseA = createSqliteLease(first.db, clock);
+      const leaseB = createSqliteLease(second.db, clock);
+      const fenced = first.unbound
+        .forOwner(OWNER)
+        .fencedBy(leaseA.fence('run-a'));
+      return {
+        first,
+        second,
+        leaseA,
+        leaseB,
+        fenced,
+        advance: (ms: number) => {
+          now += ms;
+        },
+      };
+    }
+
+    it('a run that lost its lease writes nothing', async () => {
+      const world = await twoRuntimes();
+      expect(world.leaseA.acquire('run-a')).toBe(true);
+      await world.fenced.update('r1', item => {
+        item.lastError = 'primer paso';
+      });
+
+      // The clock jumped during a long upload: the lease lapsed and B took it.
+      world.advance(OUTBOX_LEASE_TTL_MS);
+      expect(world.leaseB.acquire('run-b')).toBe(true);
+      const before = await world.second.store.list();
+      const diskBefore = filesOnDisk(world.first).sort();
+
+      await expect(
+        world.fenced.update('r1', item => {
+          item.lastError = 'segundo paso, ya sin turno';
+          item.stage = SyncStage.DONE;
+        }),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+      await expect(
+        world.fenced.save(entry('r2', '2026-11-27T13:00:00.000Z')),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+      await expect(world.fenced.remove('r1')).rejects.toMatchObject({
+        code: 'UNKNOWN',
+      });
+      await expect(world.fenced.removeBlob('m1')).rejects.toMatchObject({
+        code: 'UNKNOWN',
+      });
+      const tmp = world.first.tmpFile('m2', 'otra');
+      await expect(
+        world.fenced.saveFile('m2', 'r1', tmp, 'audio/mp4'),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+
+      expect(await world.second.store.list()).toEqual(before);
+      expect(filesOnDisk(world.first).sort()).toEqual(diskBefore);
+      expect(await world.second.store.readBlob('m2')).toBeNull();
+      expect(fs.existsSync(tmp)).toBe(true);
+      expect(await world.second.store.readBlob('m1')).not.toBeNull();
+    });
+
+    it('a run that loses the lease while it deletes leftover files does not remove the report', async () => {
+      const phone = newPhone();
+      await phone.store.save(entry('r1', '2026-11-01T12:00:00.000Z'));
+      await capture(phone, 'r1', photo('m1'), 'jpeg');
+      await phone.store.update('r1', item => {
+        item.media[0].uploaded = true;
+        item.stage = SyncStage.DONE;
+      });
+      // Held for the first check, gone by the second.
+      let checks = 0;
+      const losing = phone.unbound
+        .forOwner(OWNER)
+        .fencedBy({ holds: () => (checks += 1) === 1 });
+
+      await expect(losing.remove('r1')).rejects.toMatchObject({
+        code: 'UNKNOWN',
+      });
+
+      expect((await get(phone, 'r1'))?.stage).toBe(SyncStage.DONE);
+    });
+
+    it('a run that renewed its lease keeps writing', async () => {
+      const world = await twoRuntimes();
+      world.leaseA.acquire('run-a');
+      world.advance(OUTBOX_LEASE_TTL_MS - 1);
+      expect(world.leaseA.renew('run-a')).toBe(true);
+      world.advance(OUTBOX_LEASE_TTL_MS - 1);
+
+      await world.fenced.update('r1', item => {
+        item.lastError = 'sigue';
+      });
+
+      expect((await world.second.store.list())[0]?.lastError).toBe('sigue');
+    });
+
+    it('a run that never took the lease writes nothing', async () => {
+      const world = await twoRuntimes();
+
+      await expect(
+        world.fenced.update('r1', item => {
+          item.lastError = 'x';
+        }),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+    });
+  });
+
+  describe('what the store keeps, and refuses to forget', () => {
+    it('a file that is short on disk (a power cut) reads as missing, and is never uploaded', async () => {
+      const phone = newPhone();
+      await phone.store.save(entry('r1', '2026-11-27T12:00:00.000Z'));
+      const whole = await capture(phone, 'r1', voiceNote('m1'), 'abcdef');
+      await capture(phone, 'r1', photo('m2'), 'jpeg');
+      fs.writeFileSync(pathOf(whole.uri), 'abc');
+
+      expect(await phone.store.readBlob('m1')).toBeNull();
+      const { gateway, seen } = idempotentServer();
+      await syncOutbox(phone.store, gateway, OWNER, NOW);
+
+      expect([...seen.media.keys()]).toEqual(['m2']);
+      const stored = await get(phone, 'r1');
+      expect(
+        skippedNotices(stored ? [stored] : []).flatMap(n => n.reasons),
+      ).toEqual([SkipReason.MISSING]);
+    });
+
+    it('saving a report that already exists is refused: a report is created once', async () => {
+      const phone = newPhone();
+      await phone.store.save(entry('r1', '2026-11-27T12:00:00.000Z'));
+      await phone.store.update('r1', item => {
+        item.residentText = 'lo que dijo';
+      });
+      const before = await get(phone, 'r1');
+
+      await expect(
+        phone.store.save(entry('r1', '2026-11-27T12:00:00.000Z')),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+
+      expect(await get(phone, 'r1')).toEqual(before);
+    });
+
+    it('no statement the store sends can rewrite an entry’s owner', async () => {
+      const sent: string[] = [];
+      const phone = newPhone({
+        run: inner => (sql, params) => {
+          sent.push(sql);
+          return inner(sql, params);
+        },
+      });
+      await phone.store.save(entry('r1', '2026-11-27T12:00:00.000Z'));
+      await phone.store.update('r1', item => {
+        item.lastError = 'x';
+      });
+
+      const updates = sent.filter(sql => /\bSET\b|ON CONFLICT/i.test(sql));
+      expect(updates.length).toBeGreaterThan(0);
+      expect(updates.filter(sql => /owner_id/.test(sql))).toEqual([]);
+    });
+
+    it('counts the rows it cannot read and leaves them on disk', async () => {
+      const phone = newPhone();
+      await phone.store.save(entry('good', '2026-11-27T12:00:00.000Z'));
+      expect(await phone.unbound.damagedCount()).toBe(0);
+      phone.db.execute(
+        'INSERT INTO outbox_entries (report_id, owner_id, stage, captured_at, report_date, entry_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ['bad', OWNER, SyncStage.PENDING, 'x', '2026-11-27', '{roto', 'x'],
+      );
+
+      expect(await phone.unbound.damagedCount()).toBe(1);
+      expect(
+        phone.db.execute('SELECT COUNT(*) AS n FROM outbox_entries').rows[0]?.n,
+      ).toBe(2);
+    });
+
+    it('creates the outbox folder excluded from the cloud backup', async () => {
+      const made: Array<{ dir: string; excluded?: boolean }> = [];
+      const phone = newPhone({
+        fs: {
+          ...nodeFileSystem,
+          mkdir: async (dir, options) => {
+            made.push({ dir, excluded: options?.NSURLIsExcludedFromBackupKey });
+            return nodeFileSystem.mkdir(dir, options);
+          },
+        },
+      });
+
+      await phone.store.saveFile(
+        'm1',
+        'r1',
+        phone.tmpFile('m1', 'abc'),
+        'audio/mp4',
+      );
+
+      expect(made).toEqual([
+        { dir: path.join(phone.docs, 'onsite', 'media'), excluded: true },
+      ]);
     });
   });
 
@@ -568,6 +1103,47 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       }
     });
 
+    it('the store itself refuses to remove a report that was not sent, and keeps its files', async () => {
+      // With media: a check that is only in the SQL would still delete the files first.
+      const phone = newPhone();
+      for (const stage of [
+        SyncStage.PENDING,
+        SyncStage.SAVED,
+        SyncStage.REJECTED,
+      ]) {
+        const id = `w-${stage}`;
+        await phone.store.save(old(id, stage));
+        await capture(phone, id, photo(`m-${stage}`), 'jpeg');
+        // Marked as uploaded (so a leftover collector would take it) but not sent.
+        await phone.store.update(id, item => {
+          item.media[0].uploaded = true;
+        });
+        await phone.store.remove(id);
+
+        expect((await get(phone, id))?.stage).toBe(stage);
+        expect(await phone.store.readBlob(`m-${stage}`)).not.toBeNull();
+      }
+    });
+
+    it('a sent report takes only the files of media it is done with', async () => {
+      const phone = newPhone();
+      await phone.store.save(old('r1', SyncStage.PENDING));
+      await capture(phone, 'r1', photo('done'), 'jpeg');
+      await capture(phone, 'r1', photo('waiting'), 'jpeg');
+      await phone.store.update('r1', item => {
+        item.media[0].uploaded = true;
+        item.stage = SyncStage.DONE;
+      });
+
+      await pruneOutbox(phone.store, MUCH_LATER);
+
+      expect(await get(phone, 'r1')).toBeUndefined();
+      expect(filesOnDisk(phone)).toEqual(['waiting.jpg']);
+      expect(
+        phone.db.execute('SELECT media_id FROM outbox_files').rows,
+      ).toEqual([{ media_id: 'waiting' }]);
+    });
+
     it('a sent report goes with any file a killed run left behind', async () => {
       const phone = newPhone();
       await phone.store.save(old('r1', SyncStage.PENDING));
@@ -679,19 +1255,19 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       // and Beto signs in on the same phone, after the app was closed.
       const betoPhone = phone.restart();
       const beto = idempotentServer();
-      await syncOutbox(betoPhone.store, beto.gateway, 'beto', NOW);
+      await syncOutbox(betoPhone.as('beto'), beto.gateway, 'beto', NOW);
 
       expect(beto.seen.reports.size).toBe(0);
-      expect(await betoPhone.store.pending('beto')).toEqual([]);
-      expect(await betoPhone.store.othersWaiting('beto')).toBe(2);
-      expect(await betoPhone.store.othersWaiting(null)).toBe(2);
+      expect(await betoPhone.as('beto').pending()).toEqual([]);
+      expect(await betoPhone.unbound.othersWaiting('beto')).toBe(2);
+      expect(await betoPhone.unbound.waitingCount()).toBe(2);
 
       // Ana comes back: hers go out, under her session only.
       const ana = idempotentServer();
       const result = await syncOutbox(betoPhone.store, ana.gateway, OWNER, NOW);
       expect(result.sent).toBe(2);
       expect([...ana.seen.media.keys()]).toEqual(['m1']);
-      expect(await betoPhone.store.othersWaiting('beto')).toBe(0);
+      expect(await betoPhone.unbound.othersWaiting('beto')).toBe(0);
     });
 
     it("pending lists only the owner's waiting reports, oldest first", async () => {
@@ -709,11 +1285,11 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
           stage: SyncStage.REJECTED,
         }),
       );
-      await phone.store.save(
-        entry('theirs', '2026-11-27T11:00:00.000Z', { ownerId: 'beto' }),
-      );
+      await phone
+        .as('beto')
+        .save(entry('theirs', '2026-11-27T11:00:00.000Z', { ownerId: 'beto' }));
 
-      const pending = await phone.store.pending(OWNER);
+      const pending = await phone.store.pending();
 
       expect(pending.map(item => item.submission.id)).toEqual([
         'early',

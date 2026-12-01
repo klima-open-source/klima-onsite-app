@@ -3,7 +3,10 @@
  */
 import path from 'path';
 import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
-import { createSqliteLease } from '../../../src/onsite/outbox/lease';
+import {
+  createSqliteLease,
+  OUTBOX_LEASE_TTL_MS,
+} from '../../../src/onsite/outbox/lease';
 import type { SqlDb } from '../../../src/onsite/outbox/sql';
 import { openNodeSqlite, tempDir } from '../../../test-support/node-sqlite';
 
@@ -20,6 +23,8 @@ function twoRuntimes() {
   let now = Date.parse('2026-12-01T12:00:00.000Z');
   const clock = () => now;
   return {
+    firstRaw: first.raw,
+    secondRaw: second.raw,
     screen: createSqliteLease(first.db, clock),
     background: createSqliteLease(second.db, clock),
     db: first.db,
@@ -124,6 +129,73 @@ describe('createSqliteLease: one sender per phone, across runtimes', () => {
     expect(JSON.parse(String(storedLease(phone.db)[0]?.value))).toMatchObject({
       holder: 'background',
     });
+  });
+
+  it('asks for two minutes by default: a run killed mid-send blocks the next one that long, no more', () => {
+    const phone = twoRuntimes();
+    expect(OUTBOX_LEASE_TTL_MS).toBe(120_000);
+
+    expect(phone.screen.acquire('screen')).toBe(true);
+    phone.advance(OUTBOX_LEASE_TTL_MS - 1);
+    expect(phone.background.acquire('background')).toBe(false);
+    phone.advance(1);
+    expect(phone.background.acquire('background')).toBe(true);
+  });
+
+  it('renew moves the expiry for its holder, and says false once the lease is someone else’s', () => {
+    const phone = twoRuntimes();
+    phone.screen.acquire('screen');
+
+    phone.advance(OUTBOX_LEASE_TTL_MS - 1_000);
+    expect(phone.screen.renew('screen')).toBe(true);
+    phone.advance(OUTBOX_LEASE_TTL_MS - 1_000);
+    expect(phone.background.acquire('background')).toBe(false);
+
+    // The clock jumped past the expiry; the background runtime took it.
+    phone.advance(OUTBOX_LEASE_TTL_MS);
+    expect(phone.background.acquire('background')).toBe(true);
+    expect(phone.screen.renew('screen')).toBe(false);
+    expect(phone.screen.holds('screen')).toBe(false);
+    expect(phone.background.holds('background')).toBe(true);
+  });
+
+  it('release gives it back only to its holder', () => {
+    const phone = twoRuntimes();
+    phone.screen.acquire('screen');
+
+    phone.background.release('background');
+    expect(phone.screen.holds('screen')).toBe(true);
+    phone.screen.release('screen');
+
+    expect(phone.screen.holds('screen')).toBe(false);
+    expect(storedLease(phone.db)).toEqual([]);
+  });
+
+  it('holds is false once the lease expired, even if nobody took it', () => {
+    const phone = twoRuntimes();
+    phone.screen.acquire('screen');
+
+    phone.advance(OUTBOX_LEASE_TTL_MS);
+
+    expect(phone.screen.holds('screen')).toBe(false);
+  });
+
+  it('a database another runtime keeps locked means “not this run”, not an error', () => {
+    const phone = twoRuntimes();
+    phone.firstRaw.exec('BEGIN IMMEDIATE');
+
+    expect(phone.background.acquire('background')).toBe(false);
+    expect(phone.background.renew('background')).toBe(false);
+
+    phone.firstRaw.exec('COMMIT');
+    expect(phone.background.acquire('background')).toBe(true);
+  });
+
+  it('an error that is not a lock still surfaces', () => {
+    const phone = twoRuntimes();
+    phone.secondRaw.close();
+
+    expect(() => phone.background.acquire('background')).toThrow();
   });
 
   it('refuses a lease with no time', () => {

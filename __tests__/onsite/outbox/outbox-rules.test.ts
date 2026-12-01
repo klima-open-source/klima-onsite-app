@@ -72,10 +72,11 @@ const sqliteHarness: MakeHarness = async (entries, files = {}) => {
   const phone = newPhone();
   const { store } = phone;
   async function seed(item: OutboxEntry): Promise<void> {
+    const owner = phone.as(item.ownerId);
     for (const media of item.media) {
       const content = files[media.id];
       if (content !== undefined) {
-        await store.saveFile(
+        await owner.saveFile(
           media.id,
           item.submission.id,
           phone.tmpFile(media.id, content),
@@ -83,7 +84,7 @@ const sqliteHarness: MakeHarness = async (entries, files = {}) => {
         );
       } else if (!media.uploaded && !media.skipped) {
         // No content: kept, then lost — the phone freed the space, say.
-        const kept = await store.saveFile(
+        const kept = await owner.saveFile(
           media.id,
           item.submission.id,
           phone.tmpFile(media.id, 'perdido'),
@@ -92,13 +93,21 @@ const sqliteHarness: MakeHarness = async (entries, files = {}) => {
         fs.rmSync(pathOf(kept.uri));
       }
     }
-    await store.save(item);
+    await owner.save(item);
   }
   for (const item of entries) await seed(item);
   return {
     store,
-    get: async id =>
-      (await store.list()).find(item => item.submission.id === id),
+    // Anyone's entry, straight from the file: the tests look at what is kept.
+    get: async id => {
+      const [row] = phone.db.execute(
+        'SELECT entry_json FROM outbox_entries WHERE report_id = ?',
+        [id],
+      ).rows;
+      return row
+        ? (JSON.parse(String(row.entry_json)) as OutboxEntry)
+        : undefined;
+    },
     hasFile: async id => (await store.readBlob(id)) !== null,
     captureAgain: async (reportId, media, now) => {
       await store.saveFile(

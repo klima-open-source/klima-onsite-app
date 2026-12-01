@@ -3,6 +3,13 @@
  * (`OutboxStore`), so `syncOutbox` and `pruneOutbox` run here unchanged, as
  * they do over IndexedDB in the browser (spec §5.3).
  *
+ * The store itself is not that port: it belongs to the phone, and a phone is
+ * shared. `forOwner(ownerId)` is the port — a view that only ever reads or
+ * touches that person's reports — and `fencedBy(fence)` narrows it further for
+ * a background run, whose every write first checks, in the same transaction,
+ * that it still holds the lease. What the unbound store answers is counts,
+ * never someone's content.
+ *
  * The entry is kept whole as JSON; its owner, stage and dates are copied to
  * columns to query by. Files live on disk (`OnsiteFiles`) and the database
  * keeps their path relative to the documents folder.
@@ -10,8 +17,11 @@
  * What this store adds to the port, because a report has no other copy:
  * - every read-modify-write is one SQLite transaction, so a capture the
  *   resident adds during a run is never written over;
+ * - a recording is never deleted because something around it failed: a file
+ *   is only replaced by a newer copy of the same capture;
  * - an entry is never written pointing at a file that is not stored;
- * - an entry never changes owner, and an entry not yet sent is never removed;
+ * - an entry never changes owner, is never written over, and an entry not yet
+ *   sent is never removed;
  * - a row it cannot read is set aside — never handed out, never deleted — so
  *   one damaged row cannot stop the rest of the queue.
  *
@@ -29,6 +39,7 @@ import type {
 } from '~/features/reports/outbox';
 import { isWaiting, SyncStage } from '~/features/reports/outbox';
 import { MediaKind } from '~/features/reports/types';
+import type { WriteFence } from './lease';
 import { isThenable } from './sql';
 import type { SqlDb, SqlRow, SqlValue } from './sql';
 
@@ -40,24 +51,35 @@ export interface NativeFile extends StoredFile {
 
 /** The outbox's folder on disk. Paths are relative to the app's documents folder. */
 export interface OnsiteFiles {
-  /** Moves a capture out of its temporary folder into the outbox's. */
+  /**
+   * Moves a capture out of its temporary file into the outbox's folder. If the
+   * temporary file is already gone and the stored one is there, that is a save
+   * cut short after the move: the stored file is kept and described.
+   */
   saveFrom(
     tmpPath: string,
     mediaId: string,
     extension: string,
   ): Promise<{ relPath: string; size: number }>;
-  exists(relPath: string): Promise<boolean>;
+  /** The stored file's size in bytes, or null if it is not there. */
+  sizeOf(relPath: string): Promise<number | null>;
+  /** Puts a stored file back where its capture came from. */
+  moveBack(relPath: string, tmpPath: string): Promise<void>;
+  /** Removes a temporary file if it is there. */
+  discardTemp(tmpPath: string): Promise<void>;
   /** Removes the file if it is there; nothing if it is not. */
   remove(relPath: string): Promise<void>;
   /** Where the file is in this launch of the app. */
   uriOf(relPath: string): string;
 }
 
-export interface SqliteOutboxStore extends OutboxStore<NativeFile> {
+/** What one person sees of the outbox: the shared port, bound to their reports. */
+export interface OutboxOwnerView extends OutboxStore<NativeFile> {
   /**
    * Keeps a capture's file before any entry may point at it: moved into the
    * outbox's folder and recorded. Saving the same media again returns what
-   * was kept.
+   * was kept. If the row cannot be written the recording is not deleted: it
+   * goes back to `tmpPath` (or stays where it landed) for a later retry.
    */
   saveFile(
     mediaId: string,
@@ -65,14 +87,37 @@ export interface SqliteOutboxStore extends OutboxStore<NativeFile> {
     tmpPath: string,
     mime: string,
   ): Promise<NativeFile>;
-  /** `ownerId`'s reports still to go out, oldest first. */
-  pending(ownerId: string): Promise<OutboxEntry[]>;
+  /** This person's reports still to go out, oldest first. */
+  pending(): Promise<OutboxEntry[]>;
   /**
-   * How many reports other people left waiting on this phone — only a count:
-   * they go out with their author's session, and nobody else reads them.
-   * With no one signed in, every waiting report counts.
+   * The same view for a run that holds the lease: every write checks first,
+   * in its own transaction, that the lease is still this run's, and writes
+   * nothing if it is not.
    */
-  othersWaiting(ownerId: string | null): Promise<number>;
+  fencedBy(fence: WriteFence): OutboxOwnerView;
+}
+
+export interface SqliteOutboxStore {
+  /** The port, for one person. Nothing else of this store gives out a report. */
+  forOwner(ownerId: string): OutboxOwnerView;
+  /**
+   * How many reports people other than `ownerId` left waiting on this phone —
+   * only a count: they go out with their author's session.
+   */
+  othersWaiting(ownerId: string): Promise<number>;
+  /** How many reports are waiting on this phone, whoever's they are. */
+  waitingCount(): Promise<number>;
+  /** Rows that could not be read. They stay on disk, untouched. */
+  damagedCount(): Promise<number>;
+}
+
+/** An attempt to touch a report that is someone else's. Nothing was read, written or deleted. */
+export class NotYourReportError extends AppError {
+  constructor() {
+    // `UNKNOWN`: to the shared logic a store fault is "retry later", never a refusal of the report.
+    super('UNKNOWN', MESSAGE_NOT_YOURS);
+    this.name = 'NotYourReportError';
+  }
 }
 
 const LOG_SCOPE = 'outbox';
@@ -87,6 +132,11 @@ const MESSAGE_BAD_MEDIA_ID = 'El archivo no tiene un nombre válido.';
 const MESSAGE_OTHER_REPORT = 'Ese archivo ya es de otro reporte.';
 const MESSAGE_OWNER_CHANGED = 'Un reporte no cambia de autor.';
 const MESSAGE_ASYNC_CHANGE = 'Un cambio de la bandeja no puede esperar.';
+const MESSAGE_NOT_YOURS = 'Ese reporte es de otra persona.';
+const MESSAGE_ALREADY_SAVED = 'Ese reporte ya está guardado.';
+const MESSAGE_LEASE_LOST = 'Otro envío tomó el turno; no se escribe nada.';
+const MESSAGE_ROW_NOT_SAVED =
+  'La grabación sigue en el teléfono, pero no se pudo registrar. Intenta de nuevo.';
 
 function unreadable(reportId: unknown): AppError {
   return new AppError(
@@ -178,6 +228,15 @@ export function createSqliteOutboxStore(
     return entryOf(row) ?? Lookup.UNREADABLE;
   }
 
+  /** Who a report belongs to, from its row; null if there is no such report (yet). */
+  function ownerOfReport(reportId: string): string | null {
+    const [row] = db.execute(
+      'SELECT owner_id FROM outbox_entries WHERE report_id = ?',
+      [reportId],
+    ).rows;
+    return row ? String(row.owner_id) : null;
+  }
+
   /** Every media the entry newly points at must have its file recorded, for this report. */
   function assertFilesStored(
     entry: OutboxEntry,
@@ -195,16 +254,9 @@ export function createSqliteOutboxStore(
     }
   }
 
-  function write(entry: OutboxEntry): void {
+  function insertEntry(entry: OutboxEntry): void {
     db.execute(
-      `INSERT INTO outbox_entries (${ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (report_id) DO UPDATE SET
-         owner_id = excluded.owner_id,
-         stage = excluded.stage,
-         captured_at = excluded.captured_at,
-         report_date = excluded.report_date,
-         entry_json = excluded.entry_json,
-         updated_at = excluded.updated_at`,
+      `INSERT INTO outbox_entries (${ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [
         entry.submission.id,
         entry.ownerId,
@@ -213,6 +265,23 @@ export function createSqliteOutboxStore(
         entry.submission.reportDate,
         JSON.stringify(entry),
         now().toISOString(),
+      ],
+    );
+  }
+
+  /** The owner column is never rewritten: it is not in the statement. */
+  function updateEntry(entry: OutboxEntry): void {
+    db.execute(
+      `UPDATE outbox_entries SET
+         stage = ?, captured_at = ?, report_date = ?, entry_json = ?, updated_at = ?
+       WHERE report_id = ?`,
+      [
+        entry.stage,
+        entry.submission.capturedAt,
+        entry.submission.reportDate,
+        JSON.stringify(entry),
+        now().toISOString(),
+        entry.submission.id,
       ],
     );
   }
@@ -240,162 +309,244 @@ export function createSqliteOutboxStore(
     }
   }
 
-  return {
-    list: async () => readEntries(),
+  function view(ownerId: string, fence: WriteFence | null): OutboxOwnerView {
+    /** First thing in every write transaction of a fenced view. */
+    function assertLeaseHeld(): void {
+      if (fence && !fence.holds()) {
+        throw new AppError('UNKNOWN', MESSAGE_LEASE_LOST);
+      }
+    }
 
-    save: async entry => {
-      db.transaction(() => {
-        const previous = readOne(entry.submission.id);
-        // A damaged row may still be someone's report: never written over.
-        if (previous === Lookup.UNREADABLE) {
-          throw unreadable(entry.submission.id);
-        }
-        const before = previous === Lookup.ABSENT ? null : previous;
-        if (before && before.ownerId !== entry.ownerId) {
-          throw new AppError('UNKNOWN', MESSAGE_OWNER_CHANGED);
-        }
-        assertFilesStored(
-          entry,
-          new Set(before ? before.media.map(media => media.id) : []),
-        );
-        write(entry);
-      });
-    },
+    function assertMine(reportOwner: string | null): void {
+      if (reportOwner !== null && reportOwner !== ownerId) {
+        throw new NotYourReportError();
+      }
+    }
 
-    update: async (reportId, change) => {
-      db.transaction(() => {
-        const entry = readOne(reportId);
-        if (entry === Lookup.ABSENT) return;
-        if (entry === Lookup.UNREADABLE) throw unreadable(reportId);
-        const ownerId = entry.ownerId;
-        const before = new Set(entry.media.map(media => media.id));
-        const outcome: unknown = change(entry);
-        // Changes after an await would land on an entry already written.
-        if (isThenable(outcome)) {
-          throw new AppError('UNKNOWN', MESSAGE_ASYNC_CHANGE);
-        }
-        if (entry.ownerId !== ownerId || entry.submission.id !== reportId) {
-          throw new AppError('UNKNOWN', MESSAGE_OWNER_CHANGED);
-        }
-        assertFilesStored(entry, before);
-        write(entry);
-      });
-    },
+    /** The stored file's row, if the media belongs to a report that is not someone else's. */
+    function ownFileRow(mediaId: string): SqlRow | undefined {
+      const row = fileRow(mediaId);
+      if (row) assertMine(ownerOfReport(String(row.report_id)));
+      return row;
+    }
 
-    remove: async reportId => {
-      const leftovers = db.transaction(() => {
-        const [row] = db.execute(
-          'SELECT stage FROM outbox_entries WHERE report_id = ?',
-          [reportId],
-        ).rows;
-        if (!row) return null;
-        if (row.stage !== SyncStage.DONE) {
-          // Only sent reports are ever dropped (`pruneOutbox`); this one has no other copy.
-          logger.error(
-            LOG_SCOPE,
-            new AppError(
-              'UNKNOWN',
-              `No se borra ${reportId}: no se ha enviado.`,
-            ),
+    return {
+      list: async () => readEntries('WHERE owner_id = ?', [ownerId]),
+
+      pending: async () =>
+        readEntries('WHERE owner_id = ?', [ownerId]).filter(isWaiting),
+
+      fencedBy: next => view(ownerId, next),
+
+      save: async entry => {
+        if (entry.ownerId !== ownerId) throw new NotYourReportError();
+        db.transaction(() => {
+          assertLeaseHeld();
+          // Insert only: a report is created once, then changed by `update`.
+          // Whatever is there (a damaged row may still be someone's report) is never written over.
+          if (readOne(entry.submission.id) !== Lookup.ABSENT) {
+            throw new AppError('UNKNOWN', MESSAGE_ALREADY_SAVED);
+          }
+          assertFilesStored(entry, new Set());
+          insertEntry(entry);
+        });
+      },
+
+      update: async (reportId, change) => {
+        db.transaction(() => {
+          assertLeaseHeld();
+          const entry = readOne(reportId);
+          if (entry === Lookup.ABSENT) return;
+          assertMine(ownerOfReport(reportId));
+          if (entry === Lookup.UNREADABLE) throw unreadable(reportId);
+          const before = new Set(entry.media.map(media => media.id));
+          const outcome: unknown = change(entry);
+          // Changes after an await would land on an entry already written.
+          if (isThenable(outcome)) {
+            throw new AppError('UNKNOWN', MESSAGE_ASYNC_CHANGE);
+          }
+          if (entry.ownerId !== ownerId || entry.submission.id !== reportId) {
+            throw new AppError('UNKNOWN', MESSAGE_OWNER_CHANGED);
+          }
+          assertFilesStored(entry, before);
+          updateEntry(entry);
+        });
+      },
+
+      remove: async reportId => {
+        const leftovers = db.transaction(() => {
+          assertLeaseHeld();
+          const [row] = db.execute(
+            'SELECT report_id, owner_id, stage, entry_json FROM outbox_entries WHERE report_id = ?',
+            [reportId],
+          ).rows;
+          if (!row) return null;
+          assertMine(String(row.owner_id));
+          const entry = entryOf(row);
+          if (row.stage !== SyncStage.DONE || entry?.stage !== SyncStage.DONE) {
+            // Only sent reports are ever dropped (`pruneOutbox`); this one has no other copy.
+            logger.error(
+              LOG_SCOPE,
+              new AppError(
+                'UNKNOWN',
+                `No se borra ${reportId}: no se ha enviado.`,
+              ),
+            );
+            return null;
+          }
+          // Only the files of media the report says are done with: a file that
+          // is still waiting for its send is not this removal's to delete.
+          const done = new Set(
+            entry.media
+              .filter(media => media.uploaded || media.skipped)
+              .map(media => media.id),
           );
-          return null;
+          return db
+            .execute(
+              'SELECT media_id, rel_path FROM outbox_files WHERE report_id = ?',
+              [reportId],
+            )
+            .rows.filter(file => done.has(String(file.media_id)));
+        });
+        if (leftovers === null) return;
+        // Files a phone killed mid-run left behind; the entry goes only once they are gone,
+        // so a later prune finishes what this one could not.
+        for (const file of leftovers) {
+          try {
+            await files.remove(String(file.rel_path));
+          } catch (err) {
+            logger.error(LOG_SCOPE, err);
+            return;
+          }
         }
-        return db.execute(
-          'SELECT media_id, rel_path FROM outbox_files WHERE report_id = ?',
-          [reportId],
-        ).rows;
-      });
-      if (leftovers === null) return;
-      // Files a phone killed mid-run left behind; the entry goes only once they are gone,
-      // so a later prune finishes what this one could not.
-      for (const file of leftovers) {
+        db.transaction(() => {
+          assertLeaseHeld();
+          const [row] = db.execute(
+            'SELECT stage FROM outbox_entries WHERE report_id = ?',
+            [reportId],
+          ).rows;
+          // A capture that arrived meanwhile put it back in the queue.
+          if (row?.stage !== SyncStage.DONE) return;
+          leftovers.forEach(file =>
+            db.execute('DELETE FROM outbox_files WHERE media_id = ?', [
+              String(file.media_id),
+            ]),
+          );
+          db.execute(
+            'DELETE FROM outbox_entries WHERE report_id = ? AND stage = ?',
+            [reportId, SyncStage.DONE],
+          );
+        });
+      },
+
+      readBlob: async mediaId => {
+        const row = ownFileRow(mediaId);
+        if (!row) return null;
+        // The phone lost it, or a power cut left it short: the shared logic
+        // sends the report without it, and says so. Never a truncated upload.
+        const size = await files.sizeOf(String(row.rel_path));
+        if (size === null || size !== Number(row.size_bytes)) return null;
+        return nativeFile(row);
+      },
+
+      removeBlob: async mediaId => {
+        const row = ownFileRow(mediaId);
+        if (!row) return;
+        db.transaction(assertLeaseHeld);
         try {
-          await files.remove(String(file.rel_path));
+          await files.remove(String(row.rel_path));
         } catch (err) {
+          // Already sent: the row stays and goes with its report when it is pruned.
           logger.error(LOG_SCOPE, err);
           return;
         }
-      }
-      db.transaction(() => {
-        leftovers.forEach(file =>
-          db.execute('DELETE FROM outbox_files WHERE media_id = ?', [
-            String(file.media_id),
-          ]),
-        );
-        db.execute(
-          'DELETE FROM outbox_entries WHERE report_id = ? AND stage = ?',
-          [reportId, SyncStage.DONE],
-        );
-      });
-    },
+        db.transaction(() => {
+          assertLeaseHeld();
+          db.execute('DELETE FROM outbox_files WHERE media_id = ?', [mediaId]);
+        });
+      },
 
-    readBlob: async mediaId => {
-      const row = fileRow(mediaId);
-      if (!row) return null;
-      // The phone lost it: the shared logic sends the report without it, and says so.
-      if (!(await files.exists(String(row.rel_path)))) return null;
-      return nativeFile(row);
-    },
-
-    removeBlob: async mediaId => {
-      const row = fileRow(mediaId);
-      if (!row) return;
-      try {
-        await files.remove(String(row.rel_path));
-      } catch (err) {
-        // Already sent: the row stays and goes with its report when it is pruned.
-        logger.error(LOG_SCOPE, err);
-        return;
-      }
-      db.execute('DELETE FROM outbox_files WHERE media_id = ?', [mediaId]);
-    },
-
-    saveFile: async (mediaId, reportId, tmpPath, mime) => {
-      if (!SAFE_MEDIA_ID.test(mediaId)) {
-        throw new AppError('UNKNOWN', MESSAGE_BAD_MEDIA_ID);
-      }
-      const existing = fileRow(mediaId);
-      if (existing) {
-        if (existing.report_id !== reportId) {
-          throw new AppError('UNKNOWN', MESSAGE_OTHER_REPORT);
+      saveFile: async (mediaId, reportId, tmpPath, mime) => {
+        if (!SAFE_MEDIA_ID.test(mediaId)) {
+          throw new AppError('UNKNOWN', MESSAGE_BAD_MEDIA_ID);
         }
-        if (await files.exists(String(existing.rel_path))) {
-          return nativeFile(existing);
+        assertMine(ownerOfReport(reportId));
+        const existing = ownFileRow(mediaId);
+        if (existing) {
+          if (existing.report_id !== reportId) {
+            throw new AppError('UNKNOWN', MESSAGE_OTHER_REPORT);
+          }
+          const size = await files.sizeOf(String(existing.rel_path));
+          if (size !== null && size === Number(existing.size_bytes)) {
+            // Stored and whole: the new temporary file is now redundant.
+            try {
+              await files.discardTemp(tmpPath);
+            } catch (err) {
+              logger.error(LOG_SCOPE, err);
+            }
+            return nativeFile(existing);
+          }
+          // Recorded, but its file is gone or short (a save cut short, a power
+          // cut): saved again below from the capture, never from nothing.
         }
-        // Recorded, but its file is gone (a save cut short): saved again below.
-        db.execute('DELETE FROM outbox_files WHERE media_id = ?', [mediaId]);
-      }
-      const saved = await files.saveFrom(tmpPath, mediaId, extensionOf(mime));
-      if (saved.size <= 0) {
-        await forgetFile(saved.relPath);
-        throw new AppError('UNKNOWN', MESSAGE_EMPTY_FILE);
-      }
-      try {
-        db.execute(
-          'INSERT INTO outbox_files (media_id, report_id, rel_path, mime, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-          [
-            mediaId,
-            reportId,
-            saved.relPath,
-            mime,
-            saved.size,
-            now().toISOString(),
-          ],
-        );
-      } catch (err) {
-        await forgetFile(saved.relPath);
-        throw err;
-      }
-      return { uri: files.uriOf(saved.relPath), size: saved.size, mime };
-    },
+        const saved = await files.saveFrom(tmpPath, mediaId, extensionOf(mime));
+        if (saved.size <= 0) {
+          await forgetFile(saved.relPath);
+          throw new AppError('UNKNOWN', MESSAGE_EMPTY_FILE);
+        }
+        try {
+          db.transaction(() => {
+            assertLeaseHeld();
+            if (existing) {
+              db.execute('DELETE FROM outbox_files WHERE media_id = ?', [
+                mediaId,
+              ]);
+            }
+            db.execute(
+              'INSERT INTO outbox_files (media_id, report_id, rel_path, mime, size_bytes, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+              [
+                mediaId,
+                reportId,
+                saved.relPath,
+                mime,
+                saved.size,
+                now().toISOString(),
+              ],
+            );
+          });
+        } catch (err) {
+          // The row did not go in (a full phone writes the WAL, not the move):
+          // this file may be the only copy of the recording, so it is never
+          // deleted. It goes back where the capture came from; if even that
+          // fails it stays where it landed, and the retry finds it there.
+          try {
+            await files.moveBack(saved.relPath, tmpPath);
+          } catch (moveErr) {
+            logger.error(LOG_SCOPE, moveErr);
+          }
+          logger.error(LOG_SCOPE, err);
+          throw new AppError('UNKNOWN', MESSAGE_ROW_NOT_SAVED, { cause: err });
+        }
+        return { uri: files.uriOf(saved.relPath), size: saved.size, mime };
+      },
+    };
+  }
 
-    pending: async ownerId =>
-      readEntries('WHERE owner_id = ?', [ownerId]).filter(isWaiting),
+  function waitingEntries(where: string, params: readonly SqlValue[]) {
+    return readEntries(where, params).filter(isWaiting);
+  }
+
+  return {
+    forOwner: ownerId => view(ownerId, null),
 
     othersWaiting: async ownerId =>
-      (ownerId === null
-        ? readEntries()
-        : readEntries('WHERE owner_id <> ?', [ownerId])
-      ).filter(isWaiting).length,
+      waitingEntries('WHERE owner_id <> ?', [ownerId]).length,
+
+    waitingCount: async () => waitingEntries('', []).length,
+
+    damagedCount: async () =>
+      db
+        .execute('SELECT report_id, entry_json FROM outbox_entries')
+        .rows.filter(row => entryOf(row) === null).length,
   };
 }
