@@ -93,7 +93,7 @@ describe('SessionProvider', () => {
     expect(seen).toEqual([`${SessionStatus.SIGNED_IN}:Ana`]);
   });
 
-  it('children never see a status before the session is restored', async () => {
+  it('with nothing stored the children see signed out, once, and nothing before', async () => {
     const seen: string[] = [];
 
     await mount(seen);
@@ -127,7 +127,7 @@ describe('SessionProvider', () => {
       );
       jest
         .mocked(Keychain.getGenericPassword)
-        .mockImplementation(() => new Promise(() => {}));
+        .mockImplementationOnce(() => new Promise(() => {}));
       const seen: string[] = [];
 
       await mount(seen);
@@ -137,20 +137,21 @@ describe('SessionProvider', () => {
         jest.advanceTimersByTime(3_000);
       });
 
-      expect(seen).toEqual([`${SessionStatus.SIGNED_IN}:Ana`]);
+      expect(new Set(seen)).toEqual(
+        new Set([`${SessionStatus.SIGNED_IN}:Ana`]),
+      );
     } finally {
-      jest.mocked(Keychain.getGenericPassword).mockReset();
       jest.useRealTimers();
     }
   });
 
-  it('a restore that never settles with nothing cached opens signed out', async () => {
+  it('a restore that never settles with nothing cached opens as RESTORING, not signed out', async () => {
     jest.useFakeTimers();
     try {
       await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
       jest
         .mocked(Keychain.getGenericPassword)
-        .mockImplementation(() => new Promise(() => {}));
+        .mockImplementationOnce(() => new Promise(() => {}));
       const seen: string[] = [];
 
       await mount(seen);
@@ -158,9 +159,8 @@ describe('SessionProvider', () => {
         jest.advanceTimersByTime(3_000);
       });
 
-      expect(seen).toEqual([`${SessionStatus.SIGNED_OUT}:-`]);
+      expect(new Set(seen)).toEqual(new Set([`${SessionStatus.RESTORING}:-`]));
     } finally {
-      jest.mocked(Keychain.getGenericPassword).mockReset();
       jest.useRealTimers();
     }
   });

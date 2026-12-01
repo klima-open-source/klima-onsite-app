@@ -21,10 +21,20 @@ function json(status: number, body: unknown): Response {
   });
 }
 
+function jwtFor(sub: string, ms = 3_600_000): string {
+  const encode = (value: object) =>
+    Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'HS256' })}.${encode({
+    sub,
+    exp: Math.floor((Date.now() + ms) / 1000),
+  })}.sig`;
+}
+
 function build(
   route: (url: string, token: string | null) => Promise<Response>,
+  initial: StoredTokens = OLD,
 ) {
-  let stored: StoredTokens | null = OLD;
+  let stored: StoredTokens | null = initial;
   const vault: TokenVault = {
     read: async () => stored,
     write: async tokens => {
@@ -62,7 +72,7 @@ function build(
     tokens: service,
     fetchImpl,
   });
-  return { api, calls, peek: () => stored };
+  return { api, service, calls, peek: () => stored };
 }
 
 const RENEWED = {
@@ -121,5 +131,49 @@ describe('api over the session service', () => {
     await jest.advanceTimersByTimeAsync(1_000);
 
     expect(t.peek()).toEqual({ accessToken: 'access-new', refreshToken: 'r2' });
+  });
+
+  it('a 401 for a call that began under another person is never replayed under the new one', async () => {
+    const tokenA = jwtFor('u1');
+    const tokenB = jwtFor('u2');
+    let release: () => void = () => {};
+    const uploadsSeen: Array<string | null> = [];
+    const t = build(
+      async (url, token) => {
+        if (url.endsWith('/api/upload')) {
+          uploadsSeen.push(token);
+          if (uploadsSeen.length === 1) {
+            await new Promise<void>(resolve => (release = resolve));
+            return json(401, { status: 'UNAUTHORIZED' });
+          }
+          return json(200, { ok: true });
+        }
+        if (url.endsWith('/api/auth/native/login')) {
+          return json(200, {
+            user: { ...RENEWED.user, id: 'u2' },
+            session: { accessToken: tokenB, refreshToken: 'rB' },
+            client: RENEWED.client,
+          });
+        }
+        return new Response(null, { status: 204 });
+      },
+      { accessToken: tokenA, refreshToken: 'rA' },
+    );
+    const outcome = t.api.request('/api/upload', { timeoutMs: 60_000 }).then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await jest.advanceTimersByTimeAsync(0);
+    expect(uploadsSeen).toHaveLength(1);
+
+    await t.service.signOut();
+    await t.service.signIn('b@b.c', 'x');
+    release();
+    await jest.advanceTimersByTimeAsync(1_000);
+
+    expect(await outcome).toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(uploadsSeen).toEqual([`Bearer ${tokenA}`]);
+    expect(t.calls.some(url => url.endsWith('/refresh'))).toBe(false);
+    expect(t.peek()?.accessToken).toBe(tokenB);
   });
 });

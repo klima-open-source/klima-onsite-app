@@ -44,6 +44,7 @@ function setup(
   const source: TokenSource = {
     accessToken: jest.fn(async () => 'access-1'),
     refresh: jest.fn(async () => 'access-2'),
+    epoch: () => 0,
     ...tokens,
   };
   const api = createOnsiteApi({
@@ -287,6 +288,65 @@ describe('replaying after a 401', () => {
       expect(sent.get('kind')).toBe('photo');
       expect(sent.get('id')).toBe('abc');
     }
+  });
+});
+
+describe('another person, a cancelled call', () => {
+  it('a 401 after the person changed is UNAUTHORIZED: one send, no refresh, no replay', async () => {
+    let epoch = 0;
+    const { api, seen, source } = setup(
+      [
+        async () => {
+          epoch = 1; // A signed out and B signed in while the upload was in flight
+          return json(401, {});
+        },
+        json(200, {}),
+      ],
+      {
+        epoch: () => epoch,
+        accessToken: jest.fn(async () =>
+          epoch === 0 ? 'access-A' : 'access-B',
+        ),
+      },
+    );
+
+    await expect(
+      api.request('/api/upload', { timeoutMs: 1000 }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    expect(seen).toHaveLength(1);
+    expect(headerOf(seen[0].init, 'authorization')).toBe('Bearer access-A');
+    expect(source.refresh).not.toHaveBeenCalled();
+  });
+
+  it('a signal from the caller cancels the call as NETWORK', async () => {
+    const { api } = setup([() => new Promise<Response>(() => {})]);
+    const controller = new AbortController();
+
+    const outcome = api
+      .request('/api/upload', { timeoutMs: 60_000, signal: controller.signal })
+      .then(
+        () => null,
+        (err: unknown) => err,
+      );
+    await Promise.resolve();
+    controller.abort();
+
+    expect(await outcome).toMatchObject({ code: 'NETWORK' });
+  });
+
+  it('a signal that is already aborted sends nothing', async () => {
+    const { api, fetchImpl } = setup([json(200, {})]);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      api.request('/api/upload', {
+        timeoutMs: 1000,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ code: 'NETWORK' });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
 

@@ -10,6 +10,7 @@ export enum HermesCheck {
   RANDOM_UUID = 'random_uuid',
   UNICODE_REGEX = 'unicode_regex',
   ZOD_SCHEMAS = 'zod_schemas',
+  ATOB = 'atob',
 }
 
 const SAMPLE_INSTANT = new Date('2026-12-01T15:30:00Z');
@@ -18,6 +19,8 @@ const UUID_V4 =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const CHECKS: Record<HermesCheck, () => boolean> = {
+  // The session reads the `sub` and `exp` of its JWT with it.
+  [HermesCheck.ATOB]: () => typeof atob === 'function' && atob('YQ==') === 'a',
   [HermesCheck.INTL_TIME_ZONE]: () =>
     hourIn(APP_TIME_ZONE, SAMPLE_INSTANT) === 10,
   [HermesCheck.INTL_PARTS]: () =>

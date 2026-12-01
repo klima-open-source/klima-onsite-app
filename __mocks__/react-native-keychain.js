@@ -14,16 +14,20 @@ const ACCESSIBLE = {
 const DEFAULT_SERVICE = 'default';
 
 // Failure injection: `__failNext(method)` fails one call, `__failAlways(method)` all of them.
+let deleteBeforeAdd = false;
 const failNext = new Set();
 const failAlways = new Set();
-function maybeFail(method) {
+function maybeFail(method, service) {
   if (failAlways.has(method) || failNext.delete(method)) {
+    // iOS replaces an item by deleting it and adding it again: a failed add leaves nothing.
+    if (deleteBeforeAdd && method === 'setGenericPassword')
+      slots.delete(service);
     throw new Error(`keychain ${method} failed`);
   }
 }
 
 const setGenericPassword = jest.fn(async (username, password, options = {}) => {
-  maybeFail('setGenericPassword');
+  maybeFail('setGenericPassword', options.service ?? DEFAULT_SERVICE);
   const service = options.service ?? DEFAULT_SERVICE;
   slots.set(service, { username, password, service, options });
   return { service, storage: 'mock' };
@@ -48,6 +52,10 @@ const resetGenericPassword = jest.fn(async (options = {}) => {
 });
 
 /** Test helper: empties the Keychain and the call history. */
+/** Models iOS: a failed write also removes the item that was there. */
+function __iosDeleteBeforeAdd() {
+  deleteBeforeAdd = true;
+}
 function __failNext(method) {
   failNext.add(method);
 }
@@ -59,6 +67,7 @@ function __reset() {
   slots.clear();
   failNext.clear();
   failAlways.clear();
+  deleteBeforeAdd = false;
   setGenericPassword.mockClear();
   getGenericPassword.mockClear();
   resetGenericPassword.mockClear();
@@ -76,6 +85,7 @@ module.exports = {
   resetGenericPassword,
   __reset,
   __failNext,
+  __iosDeleteBeforeAdd,
   __failAlways,
   __slot,
 };

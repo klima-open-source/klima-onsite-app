@@ -10,11 +10,18 @@ export enum HttpMethod {
 }
 
 const HTTP_UNAUTHORIZED = 401;
+const MESSAGE_CANCELLED = 'Se canceló el envío. Se intentará de nuevo.';
 
 export interface TokenSource {
   accessToken(): Promise<string | null>;
   /** Renews once and returns the new access token, or null when the session is over. */
   refresh(): Promise<string | null>;
+  /**
+   * Changes whenever the person changes (sign-in, sign-out). A call that began
+   * under one epoch never goes out under another: it would carry someone
+   * else's token.
+   */
+  epoch(): number;
 }
 
 export interface OnsiteRequest {
@@ -26,6 +33,8 @@ export interface OnsiteRequest {
   /** How a call that ran out of time fails: NETWORK by default; the review uses SERVER_ERROR. */
   timeoutCode?: Extract<ErrorCode, 'NETWORK' | 'SERVER_ERROR'>;
   timeoutMessage?: string;
+  /** Lets a queue cancel the call (on sign-out, say). It fails as NETWORK: retry later, nothing is lost. */
+  signal?: AbortSignal;
 }
 
 export interface OnsiteApi {
@@ -42,18 +51,30 @@ export function withDeadline<T>(
   work: (signal: AbortSignal) => Promise<T>,
   ms: number,
   onTimeout: () => AppError,
+  cancel?: AbortSignal,
 ): Promise<T> {
+  if (cancel?.aborted)
+    return Promise.reject(new AppError('NETWORK', MESSAGE_CANCELLED));
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onCancel: (() => void) | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
       reject(onTimeout());
     }, ms);
+    if (cancel) {
+      onCancel = () => {
+        controller.abort();
+        reject(new AppError('NETWORK', MESSAGE_CANCELLED));
+      };
+      cancel.addEventListener('abort', onCancel);
+    }
   });
-  return Promise.race([work(controller.signal), deadline]).finally(() =>
-    clearTimeout(timer),
-  );
+  return Promise.race([work(controller.signal), deadline]).finally(() => {
+    clearTimeout(timer);
+    if (cancel && onCancel) cancel.removeEventListener('abort', onCancel);
+  });
 }
 
 /**
@@ -106,18 +127,27 @@ export function createOnsiteApi(deps: {
     init: OnsiteRequest,
     signal: AbortSignal,
   ): Promise<T> {
+    const epoch = tokens.epoch();
+    // Another person signed in while this call waited: its token is not ours to send.
+    const sameEpoch = () => {
+      if (tokens.epoch() !== epoch) throw new AppError('UNAUTHORIZED');
+    };
     const used = await tokens.accessToken();
+    sameEpoch();
     if (!used) throw new AppError('UNAUTHORIZED');
     try {
       return await send<T>(path, init, used, signal);
     } catch (err) {
       if (!isUnauthorized(err)) throw err;
     }
+    sameEpoch();
     // Another call may have renewed while this one was in flight: if the
     // current token is not the one that was refused, replay with it instead of
     // spending the refresh token a second time.
     const current = await tokens.accessToken();
+    sameEpoch();
     const next = current && current !== used ? current : await tokens.refresh();
+    sameEpoch();
     if (!next) throw new AppError('UNAUTHORIZED');
     return send<T>(path, init, next, signal);
   }
@@ -130,6 +160,7 @@ export function createOnsiteApi(deps: {
           init.timeoutMs,
           () =>
             new AppError(init.timeoutCode ?? 'NETWORK', init.timeoutMessage),
+          init.signal,
         );
       } catch (err) {
         throw scrubError(err);

@@ -40,8 +40,8 @@ const RESTORE_DEADLINE_MS = 3_000;
  * Restores the session from the Keychain and the cached profile, with or
  * without signal, and renders its children as soon as it is known — or, at
  * the latest, after `RESTORE_DEADLINE_MS` with the best known state (the
- * cached profile, signed in). A `SIGNED_IN` status with no profile means the
- * profile is being brought back by a renewal.
+ * cached profile, signed in). `RESTORING` means the profile is being brought
+ * back by a renewal: it is neither signed out nor a role.
  */
 export function SessionProvider(props: {
   children: React.ReactNode;
@@ -77,29 +77,24 @@ export function SessionProvider(props: {
         cached = profile;
       })
       .catch(() => undefined);
+    // What is known when the stored session does not answer: the cached
+    // profile, signed in; with none, the session is still being restored.
+    const bestKnown = (previous: AuthState | null): AuthState =>
+      previous ??
+      (cached
+        ? { status: SessionStatus.SIGNED_IN, profile: cached }
+        : { status: SessionStatus.RESTORING, profile: null });
     const deadline = setTimeout(() => {
-      if (cancelled) return;
-      setState(
-        previous =>
-          previous ??
-          (cached
-            ? { status: SessionStatus.SIGNED_IN, profile: cached }
-            : { status: SessionStatus.SIGNED_OUT, profile: null }),
-      );
+      if (!cancelled) setState(bestKnown);
     }, RESTORE_DEADLINE_MS);
     (async () => {
       try {
         await forgetSessionAfterReinstall(vault, AsyncStorage);
-        const restored = await service.restore();
-        if (!cancelled) setState(restored);
+        // The state arrives through `onChange`.
+        await service.restore();
       } catch (err) {
         logger.error('auth', err);
-        if (!cancelled) {
-          setState(
-            previous =>
-              previous ?? { status: SessionStatus.SIGNED_OUT, profile: null },
-          );
-        }
+        if (!cancelled) setState(bestKnown);
       }
     })();
     return () => {
