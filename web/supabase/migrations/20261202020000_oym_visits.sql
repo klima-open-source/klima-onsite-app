@@ -18,8 +18,9 @@
 -- phone can lie about it; `mocked` and the clock signals (`elapsed_ms`, `boot_count`,
 -- `auto_time`) are the only integrity hints. This is the owner's choice.
 --
--- Locks on existing tables, all brief and all on tables that hold nothing of O&M's
--- yet or that this migration only reads:
+-- Locks on existing tables, on tables that hold nothing of O&M's yet or that this
+-- migration only reads. Every one is held UNTIL THE MIGRATION COMMITS (locks are not
+-- released at the end of the statement), so it must run in its own short transaction:
 --   * `projects` and `auth.users`: SHARE ROW EXCLUSIVE while the foreign keys of
 --     the new tables are created (reads go on; writes wait for the moment).
 --   * `terms_acceptances` and `om_farm_points` (the two earlier O&M tables):
@@ -51,10 +52,13 @@
 create type public.om_close_reason as enum ('tecnico', 'siguiente_visita', 'automatico');
 create type public.om_fix_kind as enum ('apertura', 'durante', 'cierre');
 create type public.om_fix_status as enum ('ok', 'sin_permiso', 'gps_apagado', 'sin_lectura');
--- What the phone says about where it is: inside the radius of the visit's own farm, of
--- another farm, of none; no usable position; the visit's farm has no point to judge by.
+-- What the phone says about where it is: inside the radius (plus the reading's own
+-- accuracy) of the visit's farm; `cerca`, within 250 m beyond that, a doubtful band
+-- that never raises an alarm by itself; inside another farm's radius; beyond all of
+-- it; no usable position; or the visit's farm has no point to judge by. Adding a label
+-- is safe; renaming or removing one breaks the chain (a test pins the labels).
 create type public.om_place_status as enum
-  ('en_granja', 'otra_granja', 'fuera', 'sin_ubicacion', 'granja_sin_punto');
+  ('en_granja', 'cerca', 'otra_granja', 'fuera', 'sin_ubicacion', 'granja_sin_punto');
 
 -- ─── Visits ──────────────────────────────────────────────────────────────────
 
@@ -108,13 +112,14 @@ create table public.om_visit_fixes (
   received_at timestamptz not null default now(),
   place public.om_place_status not null,
   other_project_id uuid references public.projects (id),
-  radius_m integer check (radius_m between 100 and 2000),
+  radius_m integer check (radius_m between 100 and 2000),   -- the visit's farm's, as the phone had it
   mocked boolean,
   elapsed_ms bigint check (elapsed_ms >= 0),
   boot_count integer,
   auto_time boolean,
   check (status = 'ok' or place = 'sin_ubicacion'),
-  check (other_project_id is null or place = 'otra_granja')
+  check (other_project_id is null or place = 'otra_granja'),
+  check (radius_m is null or place not in ('sin_ubicacion', 'granja_sin_punto'))
 );
 
 create index om_visit_fixes_visit_captured_idx on public.om_visit_fixes (visit_id, captured_at);
@@ -411,7 +416,7 @@ grant execute on function public.can_write_visit(uuid) to authenticated;
 -- A time more than 10 minutes ahead of the server is the server's now, with the
 -- claim kept; one older than 15 days is refused (it could no longer be reported):
 -- the one exception to "a visit is never refused". What is optional (the phone's own
--- time, the version's text) never refuses anything: it is stored empty or shortened.
+-- time, the version's text) never refuses anything: it is stored empty or as 'desconocida'.
 -- Opening closes the visits this technician left open before it, each at the opening
 -- of ITS successor (his next visit by (opened_at, id)): a visit that arrives late
 -- stays open until its own close arrives, and that close is clamped to its successor.
@@ -454,7 +459,16 @@ begin
     raise exception 'Los datos de la visita no son válidos.' using errcode = '22023';
   end if;
   v_client := public.om_try_timestamptz(p_visit ->> 'clientOpenedAt');
-  v_app := coalesce(nullif(left(btrim(coalesce(p_visit ->> 'appVersion', '')), 40), ''), 'desconocida');
+  -- Free text from the phone is never stored as it comes: the version must be a string of the
+  -- shape of a version (1.2, 1.2.3, 1.2.3-beta.2, 1.2.3+45), whatever else is 'desconocida'.
+  -- That keeps a position (or anything) from travelling in it. The device id is a uuid, opaque.
+  v_app := case
+    when jsonb_typeof(p_visit -> 'appVersion') = 'string'
+      and p_visit ->> 'appVersion' ~ '^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z][0-9A-Za-z.]*)?(\+[0-9A-Za-z]+)?$'
+      and char_length(p_visit ->> 'appVersion') <= 40
+    then p_visit ->> 'appVersion'
+    else 'desconocida'
+  end;
 
   -- One at a time per technician: two opens (or an open and a close) of his never interleave.
   perform pg_advisory_xact_lock(hashtextextended('om_visits:' || v_uid::text, 0));
@@ -567,7 +581,8 @@ begin
   from public.om_visits n
   where n.technician_id = v_uid and (n.opened_at, n.id) > (v_opened, p_visit_id);
 
-  v_closed := least(greatest(coalesce(p_closed_at, v_now), v_opened), v_now, coalesce(v_successor, 'infinity'));
+  -- Never before the opening, even when the opening itself was believed up to 10 min ahead.
+  v_closed := greatest(least(coalesce(p_closed_at, v_now), v_now, coalesce(v_successor, 'infinity')), v_opened);
   insert into public.om_visit_closings (visit_id, closed_at, client_closed_at, reason, closed_by, received_at)
   values (
     p_visit_id, v_closed,
@@ -624,6 +639,7 @@ declare
   v_stored integer := 0;
   v_dropped integer := 0;
   v_unknown integer := 0;
+  v_unknown_ids uuid[] := '{}';
 begin
   if v_uid is null or not public.can_write_visit(p_visit_id) then
     raise exception 'No puedes agregar lecturas a esa visita.' using errcode = '42501';
@@ -679,14 +695,14 @@ begin
           select 1 from public.projects o where o.id = v_other and o.active and o.is_test = v_test
         ) then
           v_other := null;
-          v_unknown := v_unknown + 1;
+          v_unknown_ids := v_unknown_ids || (v_fix ->> 'id')::uuid;
         end if;
       end if;
 
       v_ready := v_ready || jsonb_build_array(jsonb_build_object(
         'id', v_fix ->> 'id', 'kind', v_kind, 'status', v_status, 'captured_at', v_captured,
         'client_captured_at', v_client, 'place', v_place, 'other_project_id', v_other,
-        'radius_m', case when v_place in ('en_granja', 'otra_granja') and jsonb_typeof(v_fix -> 'radiusM') = 'number'
+        'radius_m', case when v_place not in ('sin_ubicacion', 'granja_sin_punto') and jsonb_typeof(v_fix -> 'radiusM') = 'number'
                               and (v_fix ->> 'radiusM')::numeric between 100 and 2000
                          then (v_fix ->> 'radiusM')::numeric::integer end,
         'mocked', case when jsonb_typeof(v_fix -> 'mocked') = 'boolean' then (v_fix ->> 'mocked')::boolean end,
@@ -704,15 +720,19 @@ begin
     end;
   end loop;
 
-  insert into public.om_visit_fixes (
-    id, visit_id, technician_id, kind, status, captured_at, client_captured_at, received_at,
-    place, other_project_id, radius_m, mocked, elapsed_ms, boot_count, auto_time
+  -- `unknown_farms` counts only the readings that were stored, each once.
+  with inserted as (
+    insert into public.om_visit_fixes (
+      id, visit_id, technician_id, kind, status, captured_at, client_captured_at, received_at,
+      place, other_project_id, radius_m, mocked, elapsed_ms, boot_count, auto_time
+    )
+    select r.id, p_visit_id, v_uid, r.kind, r.status, r.captured_at, r.client_captured_at, clock_timestamp(),
+      r.place, r.other_project_id, r.radius_m, r.mocked, r.elapsed_ms, r.boot_count, r.auto_time
+    from jsonb_populate_recordset(null::public.om_visit_fixes, v_ready) r
+    on conflict (id) do nothing
+    returning id
   )
-  select r.id, p_visit_id, v_uid, r.kind, r.status, r.captured_at, r.client_captured_at, clock_timestamp(),
-    r.place, r.other_project_id, r.radius_m, r.mocked, r.elapsed_ms, r.boot_count, r.auto_time
-  from jsonb_populate_recordset(null::public.om_visit_fixes, v_ready) r
-  on conflict (id) do nothing;
-  get diagnostics v_stored = row_count;
+  select count(*), count(*) filter (where i.id = any(v_unknown_ids)) into v_stored, v_unknown from inserted i;
 
   return query select v_stored, v_dropped, v_unknown;
 end;

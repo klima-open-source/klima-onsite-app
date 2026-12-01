@@ -6490,21 +6490,45 @@ begin
     'a time 9 min ahead is within the margin and kept, with what the phone said';
 end $$;
 
--- What is optional never refuses: an unreadable phone time is empty, a long version is cut, a missing one is named.
+-- What is optional never refuses: an unreadable phone time is empty, and a version that is not the shape of one is
+-- named 'desconocida' (nothing free-form is stored: no object, no "9.51,-74.49", no "9.51-74.49").
 select test.sign_in_as('otto');
 select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010513', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:10Z',
   jsonb_build_object('clientOpenedAt', 'basura', 'appVersion', repeat('v', 60))));
 select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010514', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:20Z') - 'appVersion');
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010515', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:21Z',
+  '{"appVersion":{"lat":9.51,"lon":-74.49}}'));
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010516', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:22Z',
+  '{"appVersion":"9.51,-74.49"}'));
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010517', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:23Z',
+  '{"appVersion":"9.51-74.49"}'));
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010518', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:24Z',
+  '{"appVersion":"1.2.3-beta.2+45"}'));
 reset role;
 do $$
 begin
-  assert (select (client_opened_at is null, app_version) from public.om_visits where id = '60000000-0000-0000-0000-000000010513')
-    = (true, repeat('v', 40)), 'an unreadable claim is stored empty and a long version is cut to 40';
-  assert (select app_version from public.om_visits where id = '60000000-0000-0000-0000-000000010514') = 'desconocida',
-    'a visit with no version still opens';
+  assert (select client_opened_at is null from public.om_visits where id = '60000000-0000-0000-0000-000000010513'),
+    'an unreadable claim is stored empty';
+  assert (select count(*) from public.om_visits where id in (
+            '60000000-0000-0000-0000-000000010513', '60000000-0000-0000-0000-000000010514', '60000000-0000-0000-0000-000000010515',
+            '60000000-0000-0000-0000-000000010516', '60000000-0000-0000-0000-000000010517') and app_version = 'desconocida') = 5,
+    'a long text, a missing one, an object and two that look like a position are all "desconocida", and the visits open';
+  assert (select app_version from public.om_visits where id = '60000000-0000-0000-0000-000000010518') = '1.2.3-beta.2+45',
+    'a real version is kept';
 end $$;
+-- The device id is a uuid or the visit is refused as badly formed: an object or a position cannot travel in it.
+select test.refuses('otto', $$select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010519', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:30Z',
+  '{"deviceId":{"lat":9.51}}'))$$, '22023');
+select test.refuses('otto', $$select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010519', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:30Z',
+  '{"deviceId":"9.51,-74.49"}'))$$, '22023');
 
 -- Nothing about where he is, a permission or a point is asked: a farm with no point, outside his zones.
 select test.sign_in_as('otto');
@@ -6612,6 +6636,9 @@ begin
     test.fix('80000000-0000-0000-0000-000000010602', 'durante', '2031-06-10T10:10:00Z', 'otra_granja',
       '{"otherProjectId":"10000000-0000-0000-0000-000000010602","radiusM":450}'),
     test.fix('80000000-0000-0000-0000-000000010603', 'durante', '2031-06-10T10:20:00Z', 'fuera', '{"radiusM":300}'),
+    -- The doubtful band: the phone's own word, with the farm's radius, and no other farm.
+    test.fix('80000000-0000-0000-0000-00000001060e', 'durante', '2031-06-10T10:25:00Z', 'cerca',
+      '{"radiusM":300,"otherProjectId":"10000000-0000-0000-0000-000000010602"}'),
     test.fix('80000000-0000-0000-0000-000000010604', 'durante', '2031-06-10T10:30:00Z', 'granja_sin_punto'),
     -- Another farm that is the visit's own is the visit's own.
     test.fix('80000000-0000-0000-0000-000000010605', 'durante', '2031-06-10T10:40:00Z', 'otra_granja',
@@ -6626,12 +6653,19 @@ begin
     -- A hole says no place; a place that is not one of ours is no place; a radius out of range is empty.
     jsonb_build_object('id', '80000000-0000-0000-0000-000000010609', 'kind', 'durante', 'status', 'sin_permiso',
       'capturedAt', '2031-06-10T11:20:00Z', 'place', 'en_granja', 'radiusM', 300),
-    test.fix('80000000-0000-0000-0000-00000001060a', 'durante', '2031-06-10T11:30:00Z', 'cerca', '{"radiusM":50}'),
+    test.fix('80000000-0000-0000-0000-00000001060a', 'durante', '2031-06-10T11:30:00Z', 'lejos', '{"radiusM":50}'),
     test.fix('80000000-0000-0000-0000-00000001060b', 'durante', '2031-06-10T11:40:00Z', 'en_granja', '{"radiusM":5000}'),
     -- Another farm's id on a reading that is not "another farm" is not kept.
     test.fix('80000000-0000-0000-0000-00000001060c', 'durante', '2031-06-10T11:50:00Z', 'fuera',
       '{"otherProjectId":"10000000-0000-0000-0000-000000010602"}')));
-  assert (v_result.stored, v_result.dropped, v_result.unknown_farms) = (12, 0, 3), 'twelve stored, none dropped, three unknown farms';
+  assert (v_result.stored, v_result.dropped, v_result.unknown_farms) = (13, 0, 3), 'thirteen stored, none dropped, three unknown farms';
+  -- A reading that is not stored (its id already is) counts for nothing, and a farm unknown twice counts once each.
+  select * into v_result from public.record_visit_fixes('60000000-0000-0000-0000-000000010601', jsonb_build_array(
+    test.fix('80000000-0000-0000-0000-000000010606', 'durante', '2031-06-10T10:50:00Z', 'otra_granja',
+      '{"otherProjectId":"10000000-0000-0000-0000-000000010606"}'),
+    test.fix('80000000-0000-0000-0000-00000001060f', 'durante', '2031-06-10T12:00:00Z', 'otra_granja',
+      '{"otherProjectId":"10000000-0000-0000-0000-000000010606"}')));
+  assert (v_result.stored, v_result.dropped, v_result.unknown_farms) = (1, 0, 1), 'unknown farms are counted only among the readings stored';
 end $$;
 reset role;
 do $$
@@ -6641,9 +6675,10 @@ begin
     = ('en_granja'::public.om_place_status, 300, false, 1234::bigint, 3, true), 'the fact and the clock signals are kept';
   assert (select (place, other_project_id, radius_m) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010602')
     = ('otra_granja'::public.om_place_status, '10000000-0000-0000-0000-000000010602'::uuid, 450), 'another farm, with its id';
-  assert (select place from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010603') = 'fuera', 'inside none';
-  assert (select (place, radius_m is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010603')
-    = ('fuera'::public.om_place_status, true), 'with no farm, no radius is kept';
+  assert (select (place, radius_m) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010603')
+    = ('fuera'::public.om_place_status, 300), 'inside none, and the radius of the visit''s farm as the phone had it is kept';
+  assert (select (place, radius_m, other_project_id is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060e')
+    = ('cerca'::public.om_place_status, 300, true), 'the doubtful band keeps the radius and names no other farm';
   assert (select place from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010604') = 'granja_sin_punto', 'a farm with no point';
   assert (select (place, other_project_id is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010605')
     = ('en_granja'::public.om_place_status, true), 'the visit''s own farm named as another is the visit''s own';
@@ -6654,7 +6689,7 @@ begin
   assert (select (status, place, radius_m is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010609')
     = ('sin_permiso'::public.om_fix_status, 'sin_ubicacion'::public.om_place_status, true), 'a hole has no place';
   assert (select (place, radius_m is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060a')
-    = ('sin_ubicacion'::public.om_place_status, true), 'a place that is not ours is no place, and a radius of 50 is empty';
+    = ('sin_ubicacion'::public.om_place_status, true), 'a place that is not ours is no place, and its radius is not kept';
   assert (select radius_m is null from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060b'),
     'a radius of 5000 is empty';
   assert (select other_project_id is null from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060c'),
@@ -6809,6 +6844,19 @@ begin
     = '2031-06-10 09:00:00+00', 'of two at the same instant the lower id ends when the other begins, at once';
   assert (select closed_at from public.om_visit_closings where visit_id = '60000000-0000-0000-0000-0000000107a2')
     = '2031-06-10 11:00:00+00', 'and the other one when the next begins';
+end $$;
+-- An opening believed up to 10 min ahead of the server: a close never stores a time before it.
+select test.sign_in_as('olivo');
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-0000000107b1', '10000000-0000-0000-0000-000000010711', '2031-06-10T15:09:00Z'));
+select public.close_visit('60000000-0000-0000-0000-0000000107b1', '2031-06-10T15:00:00Z', null);
+reset role;
+do $$
+begin
+  assert (select closed_at >= opened_at and closed_at = '2031-06-10 15:09:00+00'
+          from public.om_visits v join public.om_visit_closings c on c.visit_id = v.id
+          where v.id = '60000000-0000-0000-0000-0000000107b1'),
+    'a close is never before its opening, even when the opening is a few minutes ahead of the server';
 end $$;
 rollback;
 
@@ -7390,6 +7438,23 @@ begin
   assert (select public.om_row_hash('om_visits', '60000000-0000-0000-0000-000000010901')) is not null
     and public.om_row_hash('om_visits', 'no es un id') is null and public.om_row_hash('reports', 'x') is null,
     'and a name or an id that is not a chained row hashes to nothing';
+end $$;
+
+-- The labels of the enums the chained rows carry, in order. Adding a label is safe; renaming or removing one
+-- changes what an old row says and breaks the chain.
+do $$
+declare
+  v_labels text;
+begin
+  select string_agg(t.typname || ':' || e.enumlabel, ',' order by t.typname, e.enumsortorder) into v_labels
+  from pg_enum e join pg_type t on t.oid = e.enumtypid
+  where t.typname in ('client_platform', 'om_close_reason', 'om_fix_kind', 'om_fix_status', 'om_place_status');
+  assert v_labels = 'client_platform:android,client_platform:ios,client_platform:web,'
+    || 'om_close_reason:tecnico,om_close_reason:siguiente_visita,om_close_reason:automatico,'
+    || 'om_fix_kind:apertura,om_fix_kind:durante,om_fix_kind:cierre,'
+    || 'om_fix_status:ok,om_fix_status:sin_permiso,om_fix_status:gps_apagado,om_fix_status:sin_lectura,'
+    || 'om_place_status:en_granja,om_place_status:cerca,om_place_status:otra_granja,om_place_status:fuera,'
+    || 'om_place_status:sin_ubicacion,om_place_status:granja_sin_punto', 'the labels of the enums are pinned: ' || v_labels;
 end $$;
 
 -- The columns of the chained tables, exactly: a new column would change every old row's hash and

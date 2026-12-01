@@ -156,9 +156,11 @@ las de las reglas de alerta viven **solo en el SQL**, nombradas en comentarios y
 Las formas en que esta fase puede **acusar a alguien sin razón** o **no ver un hecho real**. Cada una tiene
 pruebas con nombre en su tarea.
 
-1. **Deriva del GPS en el borde de la granja.** Una lectura a 320 m con precisión 30 no es «lejos». Pruebas:
-   TOyM.3, bloque 106 → `a reading at radius plus accuracy is on the farm, and far needs 250 m more`; `a
-   reading vaguer than 500 m is unknown, never far`.
+1. **Deriva del GPS en el borde de la granja.** Una lectura a 320 m con precisión 30 no es «fuera». El borde lo
+   juzga el teléfono (función pura del dominio compartido: `en_granja` si `d ≤ r + a`, `cerca` hasta +250 m, `fuera`
+   más allá, `sin_ubicacion` si `a > 500`); sus pruebas con nombre (`a reading at radius plus accuracy is on the farm,
+   and far needs 250 m more`, `a reading vaguer than 500 m is unknown, never far`) viven en TOyM.4/9/15, no en el
+   SQL del bloque 106. La alerta «lejos» no se dispara con `cerca`.
 2. **Carros y cuadrillas compartidas.** Dos técnicos llegan juntos y uno abre la visita. Pruebas: TOyM.18,
    bloque 119 → `presence during a crew mate's open visit is low`; TOyM.5, extracción → «Quién más estaba» se
    guarda.
@@ -418,7 +420,7 @@ err)` y responde lo de la primera (la copia de mañana lo reintenta).
 
 - Tipos `om_close_reason`, `om_fix_kind`, `om_fix_status`, `om_place_status`.
 - Tablas `om_visits`, `om_visit_closings`, `om_visit_fixes`, `om_ledger`, con RLS e índices.
-- Funciones internas `om_distance_m`, `om_place_of`, `can_write_visit`, `om_forbid_change()` y `om_ledger_append()`; de la API,
+- Funciones internas (ya sin `om_distance_m` ni `om_place_of`: el servidor no calcula distancias) `can_write_visit`, `om_forbid_change()` y `om_ledger_append()`; de la API,
   `open_visit`, `close_visit`, `record_visit_fixes`, `om_technicians`, `verify_om_ledger`, `om_ledger_head`.
 - Disparadores de inmutabilidad y de cadena en `terms_acceptances`, `om_farm_points`, `om_visits`,
   `om_visit_closings`, `om_visit_fixes` (y en `om_ledger`, solo inmutabilidad).
@@ -430,19 +432,24 @@ err)` y responde lo de la primera (la copia de mañana lo reintenta).
   `42501`; `openedAt` 3 h adelante → `report_clock()` y `client_opened_at` con el original; de hace 16 días →
   `22023`; granja de prueba con una cuenta normal → `22023`, y con `demo: true` abre (y una granja real con
   `demo: true` → `22023`); Ana, Carla, Darío y `anon` → `42501`.
-- `106. the place of a reading at each threshold`: con radio 300 y precisión 20: a 320 m → `en_granja`; a 321 m →
-  `cerca`; a 570 m → `cerca`; a 571 m → `lejos`; precisión 501 → `sin_ubicacion`; sobre la granja vecina →
-  `otra_granja` con su id, **nunca** `lejos`; granja sin punto → `granja_sin_punto`; después de `set_farm_point`, la
-  lectura nueva usa el punto nuevo y la vieja conserva su veredicto. Nombres: `a reading at radius plus accuracy is
-  on the farm, and far needs 250 m more`, `a reading vaguer than 500 m is unknown, never far`, `a reading on the
-  farm next door is otra_granja, never lejos`, `a corrected point is used from then on and old verdicts stay`.
-- `107. opening another visit closes the one left open; an older visit arriving late does not`: A abierta 8:00, B
-  abierta 10:00 → A cerrada `siguiente_visita` a las 10:00; después llega C abierta 7:00 → B sigue abierta; cerrar
-  A otra vez no cambia nada.
+- `106. a reading is a fact about the place, never a position, and nothing of a person's coordinates is kept`: un
+  lote con un lugar de cada clase (`en_granja`, `cerca`, `otra_granja` con su id, `fuera`, `granja_sin_punto`, un
+  hueco `sin_permiso`) guarda el hecho y el radio; otra granja que es la de la visita es `en_granja`; una granja
+  inactiva, de prueba o con un id malo se guarda sin id y se cuenta (nunca se rechaza); coordenadas, precisión y
+  distancia enviadas no dejan rastro (llaves de la fila, filas y registro, y ninguna columna con ese nombre).
+  Los umbrales de distancia (radio más precisión, +250 m, 500 m, granja vecina) pasan a la función pura del
+  teléfono (TOyM.4/9/15).
+- `107. opening another visit closes the one left open at its successor; an older visit arriving late waits for
+  its own close`: A abierta 8:00, B abierta 10:00 → A cerrada `siguiente_visita` a las 10:00; después llega C
+  abierta 7:00 → nada se cierra, y su cierre llega recortado a las 8:00 (la apertura de su sucesora) con la hora del
+  teléfono en `client_closed_at`. `107b`: una visita de 17:00 a 18:00 que llega después de la de las 7:00 del día
+  siguiente queda de 17:00 a 18:00; dos visitas a la misma hora se ordenan por id; un cierre nunca queda antes de
+  su apertura.
 - `108. readings and closing are the author's own; the office reads neither readings nor anyone else's`: Otto no
-  agrega lecturas ni cierra la visita de Olivo; 51 lecturas → `22023`; una lectura con hora futura se descarta y
-  las demás entran; Gina (sin bandera) lee la visita y su cierre pero 0 lecturas; Inés (auditora) las lee; Olivo
-  lee las suyas.
+  agrega lecturas ni cierra la visita de Olivo; 51 lecturas → `22023`; una lectura con hora futura **se guarda con
+  la hora del servidor** y la del teléfono en `client_captured_at`; Gina (sin bandera) lee la visita y su cierre
+  pero 0 lecturas; Inés (auditora) las lee (y por `audit_visit_fixes`); Olivo lee las suyas; los `client_*` y el
+  `device_id` solo por `visit_claims`.
 - `109. nothing written is changed or deleted, by anyone, and tampering shows in the chain`: `update` y `delete`
   como Olivo y como Darío fallan; como dueño de la tabla, el disparador responde «Este registro no se cambia ni se
   borra.»; `verify_om_ledger()` da `ok`; como dueño, `alter table … disable trigger`, un `update` a una lectura y
@@ -450,7 +457,7 @@ err)` y responde lo de la primera (la copia de mañana lo reintenta).
 
 **Enmienda (decisión del dueño, ronda de revisión 1):** ninguna coordenada de una persona llega al servidor ni se
 guarda. El teléfono calcula la presencia contra los puntos de `visitable_farms` y manda solo el hecho
-(`en_granja` · `otra_granja` · `fuera` · `sin_ubicacion` · `granja_sin_punto`); `om_visit_fixes` no tiene
+(`en_granja` · `cerca` · `otra_granja` · `fuera` · `sin_ubicacion` · `granja_sin_punto`); `om_visit_fixes` no tiene
 latitud, longitud, precisión ni distancia, y `om_place_of`/`om_distance_m` no existen. Una lectura con hora futura
 **no se descarta**: se guarda con la hora del servidor y la afirmación en `client_captured_at`. Un visita que sigue
 abierta se cierra en la apertura de su sucesora (`(opened_at, id)`); una que llega tarde espera su propio cierre. Las
@@ -467,7 +474,13 @@ pruebas de umbrales del bloque 106 pasan a la función pura del teléfono (TOyM.
 
 ## TOyM.4 — Endpoints de la visita y catálogo de granjas
 
-> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
+> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). Los lugares son `en_granja`, `cerca` (de `r + a` a `r + a + 250 m`: dudoso, nunca alerta), `otra_granja`, `fuera`, `sin_ubicacion`, `granja_sin_punto`. El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
+
+> Para TOyM.4: los esquemas zod no llevan ninguna posición y usan el `strip` por defecto (no `.strict()`: una llave de más
+> se ignora, no rompe); nunca se registra el cuerpo de una petición (solo conteos). La lectura de visitas y cierres
+> usa listas explícitas de columnas (`select=*` falla con 42501 por los privilegios por columna) y los `client_*` y el
+> `device_id` se piden con `visit_claims`. Se registra cada descarga del catálogo de granjas del teléfono (cuándo bajó
+> los puntos) en una tabla nueva de solo agregar, para poder explicar un `fuera` que viene de un catálogo viejo.
 
 **Archivos**
 
@@ -523,6 +536,8 @@ un tipo (`web/CLAUDE.md`). Las horas se corrigen con `correctedCapturedAt` de `~
 - [ ] Commit: `feat(api): abrir, ubicar y cerrar visitas de O&M, y catálogo de granjas`
 
 ## TOyM.5 — El reporte de la visita: archivos, texto y revisión con Claude
+
+> Para TOyM.5: las fotos se suben **sin los datos GPS de su EXIF** (se quitan en el teléfono antes de subir y el servidor no los lee ni guarda); `record_visit_media` y `POST …/media` no llevan `location`.
 
 **Archivos**
 
@@ -658,6 +673,12 @@ antes de publicarla.»); `ensureVisitReviewed`; armar el texto; publicar con la 
 
 > Enmiendas de TOyM.3 para esta tarea: (1) el barrido cierra (`automatico`) a `least(opened_at + 12 h, apertura de su sucesora)`, con la sucesora por `(opened_at, id)`, y respeta el orden de candados (por técnico, luego el del registro; ningún candado por técnico después del primer insert encadenado); (2) las reglas basadas en distancia (`lejos_de_la_granja`, `punto_dudoso`) se re-planean sobre los lugares `fuera`/`otra_granja`/`sin_ubicacion` que manda el teléfono (pendiente de enmienda); (3) un hueco en `om_ledger.seq` es una transacción deshecha, no un borrado.
 
+> Más para TOyM.7: `lejos_de_la_granja` solo con `fuera`, nunca con `cerca`. Las horas de cierre `siguiente_visita` y
+> `automatico` son cotas superiores (se excluyen de `visita_larga` y se rotulan «inferida»). La verificación del
+> registro es incremental desde la última cabeza publicada, más una comprobación del lado del robot («hash en el
+> seq N»). Pistas de catálogo viejo o de manipulación: `granja_sin_punto` dicho de una granja que sí tenía punto, y
+> `radius_m` distinto del radio efectivo.
+
 **Archivos**
 
 - Crear: `web/supabase/migrations/20261202040000_oym_alerts.sql`
@@ -774,7 +795,7 @@ rango ≤ 31 días (400 «Elige un rango de hasta 31 días.»). Sin bandera de a
 
 ## TOyM.9 — Dominio puro para la app: bandeja de visitas y orden de granjas
 
-> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
+> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). Los lugares son `en_granja`, `cerca` (de `r + a` a `r + a + 250 m`: dudoso, nunca alerta), `otra_granja`, `fuera`, `sin_ubicacion`, `granja_sin_punto`. El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
 
 **Depende de:** T2.1 (puertos genéricos `OutboxStore<F>`, `StoredFile`). Si T2.1 no está hecha, se hace primero
 tal como la define el plan.
@@ -1074,7 +1095,7 @@ Textos y estados: diseño §4.2–§4.4 (O1–O5, menú), exactos; los de Klima,
 
 ## TOyM.15 — La ubicación de la visita, sin decir nada
 
-> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
+> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). Los lugares son `en_granja`, `cerca` (de `r + a` a `r + a + 250 m`: dudoso, nunca alerta), `otra_granja`, `fuera`, `sin_ubicacion`, `granja_sin_punto`. El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
 
 **Depende de:** T2.9 (ubicación), TOyM.14.
 
@@ -1214,7 +1235,7 @@ El texto de las notificaciones lo pone JS al registrar («Llegaste a {código} �
   'presencia_sin_visita'` y `'permiso_retirado'`; tabla `om_presence_events (id uuid primary key, technician_id uuid
   not null references auth.users (id), project_id uuid references public.projects (id), kind
   public.om_presence_kind not null, occurred_at timestamptz not null, client_occurred_at timestamptz, received_at
-  timestamptz not null default now(), latitude, longitude, accuracy_m, mocked, permission
+  timestamptz not null default now(), mocked, permission
   public.om_permission_state, elapsed_ms, boot_count, auto_time, device_id uuid not null, check ((kind =
   'permiso') = (permission is not null)), check ((kind = 'permiso') = (project_id is null)))` con índices
   `(technician_id, occurred_at)`, `(project_id, occurred_at)`, RLS (`select`: el técnico lo suyo, `is_auditor()`),
