@@ -1,6 +1,7 @@
 import type { PresenceFarm, PresenceReading } from '~/features/visits/presence'
 import { describe, expect, it } from 'vitest'
 import { presenceOf } from '~/features/visits/presence'
+import { OM_FAR_MARGIN_M } from '~/features/visits/rules'
 import { FixStatus, PlaceStatus } from '~/features/visits/types'
 
 // The phone's judgement of where it is, against the farms of its catalog. Each case
@@ -153,6 +154,35 @@ describe('presenceOf', () => {
     expect(place(reading(NEXT_DOOR), [OWN, twin2, twin1]).otherProjectId).toBe('m1')
   })
 
+  it('a reading exactly on the edge of another farm\'s band (r\' + a + 250) is near it, inclusive', () => {
+    const neighbour = farm('next', 'F200', NEXT_DOOR, 400)
+    const spot = north(NEXT_DOOR, 700)
+    const farms = [OWN, neighbour]
+    // The smallest accuracy that still reaches the spot: a distance cannot be written down to the bit, so the
+    // edge is found, and the answer is checked on both of its sides.
+    let [fails, reaches] = [0, 500]
+    while (reaches - fails > 1e-9) {
+      const middle = (fails + reaches) / 2
+      if (place(reading(spot, middle), farms).place === PlaceStatus.NEAR) reaches = middle
+      else fails = middle
+    }
+    expect(reaches).toBeCloseTo(700 - 400 - OM_FAR_MARGIN_M, 4)
+    expect(place(reading(spot, reaches), farms)).toEqual({ place: PlaceStatus.NEAR, otherProjectId: 'next', radiusM: 400 })
+    expect(place(reading(spot, fails), farms).place).toBe(PlaceStatus.FAR)
+    expect(place(reading(spot, fails), farms).otherProjectId).toBeNull()
+  })
+
+  it('two other farms in the band at different distances: the nearer one is named, whatever the order or the codes', () => {
+    // The reading is 1330 m from the visit's farm (far), 330 m from `nearer` and 420 m from `farther`: past both
+    // radii of 300 m, inside both bands. `farther` has the lower code, so only the distance can pick `nearer`.
+    const nearer = farm('n', 'F900', north(HERE, 1000))
+    const farther = farm('f', 'F100X', north(HERE, 1750))
+    const spot = north(HERE, 1330)
+    const expected = { place: PlaceStatus.NEAR, otherProjectId: 'n', radiusM: 300 }
+    expect(place(reading(spot, 0), [OWN, farther, nearer])).toEqual(expected)
+    expect(place(reading(spot, 0), [OWN, nearer, farther])).toEqual(expected)
+  })
+
   it('farms with no point, or at (0, 0), are never another farm', () => {
     const farms = [OWN, farm('x', 'F001', null), farm('y', 'F002', { latitude: 0, longitude: 0 })]
     expect(place(reading(north(HERE, 5000)), farms).place).toBe(PlaceStatus.FAR)
@@ -173,7 +203,7 @@ describe('presenceOf', () => {
 
   it('near another farm is near, naming it and its radius; near both, the visit\'s own wins', () => {
     const neighbour = farm('next', 'F200', NEXT_DOOR, 400)
-    // 1100 m from the visit's farm (far), 400 m + 150 from the neighbour: past its 400 + 10, inside the band.
+    // 1200 m from the visit's farm (far) and 500 m from the neighbour: past its 400 + 10, inside its 250 m band.
     const spot = north(NEXT_DOOR, 500)
     expect(place(reading(spot), [OWN, neighbour])).toEqual({
       place: PlaceStatus.NEAR,
@@ -200,8 +230,9 @@ describe('presenceOf', () => {
   })
 
   it('a distance that is not a number never makes another farm: antipodal points are far', () => {
-    const here = { latitude: 10, longitude: 20 }
-    const opposite = { latitude: -10, longitude: -160 }
+    // The haversine of this pair comes out at 1.0000000000000002, past what the clamp allows: the distance must still be a number, far, and no farm.
+    const here = { latitude: 78.6, longitude: 1 }
+    const opposite = { latitude: -78.6, longitude: -179 }
     expect(place(reading(opposite, 0), [farm('own', 'F100', here)])).toEqual({
       place: PlaceStatus.FAR,
       otherProjectId: null,

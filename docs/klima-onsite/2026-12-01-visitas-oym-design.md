@@ -1450,7 +1450,7 @@ Cada una: decisión · por qué · costo si está equivocada.
 7. **Después de aceptar, nada en la app menciona la ubicación.** · Instrucción del dueño y regla de Klima. · El
    técnico no sabe que una lectura falló; la alerta llega a auditoría, que puede preguntarle.
 8. **Nunca se bloquea una visita ni su reporte.** · Una granja con un inversor caído no puede esperar a un GPS;
-   y un bloqueo enseña a evitar la app. · Hay que leer alertas en vez de confiar en que «no se pudo abrir». **La única excepción es la regla de 15 días** (una visita más vieja ya no podría reportarse); ni un identificador del teléfono ilegible la rechaza. Las negativas son exactamente: no ser técnico, términos sin aceptar, la regla de 15 días, no ser el autor, ids obligatorios mal formados, una granja desconocida o de la otra clase (prueba/real) y más de 50 lecturas.
+   y un bloqueo enseña a evitar la app. · Hay que leer alertas en vez de confiar en que «no se pudo abrir». **Se rechaza solo por lo que se lista a continuación**, y nunca por un identificador del teléfono ilegible; la regla de 15 días existe porque una visita más vieja ya no podría reportarse. Las negativas son exactamente: no ser técnico, términos sin aceptar, la regla de 15 días, no ser el autor, ids obligatorios mal formados, una granja desconocida o de la otra clase (prueba/real) y más de 50 lecturas.
 9. **La oficina ve visitas y reportes; solo auditoría (≤ 3, bandera `auditor`) ve ubicaciones y alertas; los
    líderes regionales no ven O&M.** · Minimización y no alertar a quien podría estar involucrado. · Si un líder
    necesita las visitas de su zona, es una política más (`leads_project`).
