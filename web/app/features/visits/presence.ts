@@ -7,15 +7,17 @@
  * The rule, in the order it is judged (`d` = great-circle distance to a farm's
  * point, `r` = its radius, `a` = the reading's accuracy, all in metres):
  *   1. no usable reading (a hole, an accuracy missing or over 500 m, a position
- *      that cannot be one)                               → `sin_ubicacion`
- *   2. the visit's farm has no point to judge by         → `granja_sin_punto`
- *   3. `d ≤ r + a` for the visit's own farm              → `en_granja`
- *   4. `d' ≤ r' + a` for another farm (the nearest wins,
- *      a tie goes to the lower code)                     → `otra_granja`
- *   5. `d ≤ r + a + 250` for the visit's own farm        → `cerca` (doubtful, never an alarm)
- *   6. anything else                                     → `fuera`
- * The accuracy is added to the radius so that the drift of a GPS at the edge of a
- * farm is not read as «far».
+ *      that cannot be one)                               -> `sin_ubicacion`
+ *   2. the visit's farm has no point to judge by         -> `granja_sin_punto`
+ *   3. `d <= r + a` for the visit's own farm             -> `en_granja`
+ *   4. `d' <= r' + a` for another farm (the nearest wins,
+ *      a tie goes to the lower code, then the lower id)  -> `otra_granja` (its id and radius)
+ *   5. `d <= r + a + 250` for the visit's own farm       -> `cerca`
+ *   6. `d' <= r' + a + 250` for another farm (same rule) -> `cerca`, naming that farm and its radius
+ *   7. anything else                                     -> `fuera` (the visit's farm's radius)
+ * `cerca` is the doubtful band and never raises an alarm by itself. The accuracy is
+ * added to the radius so that the drift of a GPS at the edge of a farm is not read
+ * as «far».
  */
 import type { LatLng } from '~/features/reports/types'
 import {
@@ -25,18 +27,13 @@ import {
   OM_MAX_RADIUS_M,
   OM_MIN_RADIUS_M,
 } from '~/features/visits/rules'
+import type { VisitableFarm } from '~/features/visits/types'
 import { FixStatus, PlaceStatus } from '~/features/visits/types'
 
 const EARTH_RADIUS_M = 6_371_000
 
 /** A farm of the catalog, as the phone keeps it. The point is null when the farm has none. */
-export interface PresenceFarm {
-  id: string
-  code: string
-  latitude: number | null
-  longitude: number | null
-  radiusM: number
-}
+export type PresenceFarm = Pick<VisitableFarm, 'id' | 'code' | 'site' | 'radiusM'>
 
 /** What the phone read: a position with its accuracy, or why it has none. */
 export type PresenceReading =
@@ -46,15 +43,16 @@ export type PresenceReading =
 /** The fact to send: nothing in it is a position. */
 export interface PresenceFact {
   place: PlaceStatus
-  /** Only with `otra_granja`. */
+  /** With `otra_granja`, and with `cerca` when the reading is near another farm rather than the visit's. */
   otherProjectId: string | null
-  /** The visit's farm's radius, as the phone had it; null when there was nothing to judge by. */
+  /** The radius of the farm judged against, as the phone had it; null when there was nothing to judge by. */
   radiusM: number | null
 }
 
 /** A position that can exist: finite, on the globe, and not (0, 0), which is how a missing one looks. */
-function validPoint(latitude: number | null, longitude: number | null): LatLng | null {
-  if (latitude === null || longitude === null) return null
+function validPoint(site: LatLng | null): LatLng | null {
+  if (site === null) return null
+  const { latitude, longitude } = site
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null
   if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) return null
   if (latitude === 0 && longitude === 0) return null
@@ -72,7 +70,9 @@ function distanceM(from: LatLng, to: LatLng): number {
   const h =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(radians(from.latitude)) * Math.cos(radians(to.latitude)) * Math.sin(dLon / 2) ** 2
-  return 2 * EARTH_RADIUS_M * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h))
+  // Rounding may take `h` a hair past 1 (antipodal points): never a NaN.
+  const clamped = Math.min(1, h)
+  return 2 * EARTH_RADIUS_M * Math.atan2(Math.sqrt(clamped), Math.sqrt(1 - clamped))
 }
 
 function radiusOf(farm: PresenceFarm): number {
@@ -96,6 +96,29 @@ function precedes(
   return candidate.farm.id < best.farm.id
 }
 
+type Candidate = { distance: number; farm: PresenceFarm }
+
+/** The nearest of the other farms the reading is within `margin` metres past the radius and accuracy of, if any. */
+function nearestOther(
+  position: LatLng,
+  farms: readonly PresenceFarm[],
+  visitFarmId: string,
+  accuracy: number,
+  margin: number,
+): Candidate | null {
+  let nearest: Candidate | null = null
+  for (const farm of farms) {
+    if (farm.id === visitFarmId) continue
+    const point = validPoint(farm.site)
+    if (point === null) continue
+    const candidate = { distance: distanceM(position, point), farm }
+    // Written so that a distance that is not a number can never pass.
+    if (!(candidate.distance <= radiusOf(farm) + accuracy + margin)) continue
+    if (nearest === null || precedes(candidate, nearest)) nearest = candidate
+  }
+  return nearest
+}
+
 export function presenceOf(
   reading: PresenceReading,
   farms: readonly PresenceFarm[],
@@ -104,30 +127,26 @@ export function presenceOf(
   const unknown = fact(PlaceStatus.UNKNOWN, null, null)
   if (reading.status !== FixStatus.OK) return unknown
 
-  const position = validPoint(reading.latitude, reading.longitude)
+  const position = validPoint({ latitude: reading.latitude, longitude: reading.longitude })
   const accuracy = reading.accuracyM
   if (position === null || accuracy === null) return unknown
   if (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > OM_MAX_ACCURACY_M) return unknown
 
   const visitFarm = farms.find((farm) => farm.id === visitFarmId)
-  const visitPoint = visitFarm ? validPoint(visitFarm.latitude, visitFarm.longitude) : null
+  const visitPoint = visitFarm ? validPoint(visitFarm.site) : null
   if (!visitFarm || visitPoint === null) return fact(PlaceStatus.FARM_WITHOUT_POINT, null, null)
 
   const radius = radiusOf(visitFarm)
   const distance = distanceM(position, visitPoint)
   if (distance <= radius + accuracy) return fact(PlaceStatus.ON_FARM, null, radius)
 
-  let nearest: { distance: number; farm: PresenceFarm } | null = null
-  for (const farm of farms) {
-    if (farm.id === visitFarmId) continue
-    const point = validPoint(farm.latitude, farm.longitude)
-    if (point === null) continue
-    const candidate = { distance: distanceM(position, point), farm }
-    if (candidate.distance > radiusOf(farm) + accuracy) continue
-    if (nearest === null || precedes(candidate, nearest)) nearest = candidate
-  }
-  if (nearest !== null) return fact(PlaceStatus.OTHER_FARM, nearest.farm.id, radius)
+  const inside = nearestOther(position, farms, visitFarmId, accuracy, 0)
+  if (inside !== null) return fact(PlaceStatus.OTHER_FARM, inside.farm.id, radiusOf(inside.farm))
 
   if (distance <= radius + accuracy + OM_FAR_MARGIN_M) return fact(PlaceStatus.NEAR, null, radius)
+
+  const near = nearestOther(position, farms, visitFarmId, accuracy, OM_FAR_MARGIN_M)
+  if (near !== null) return fact(PlaceStatus.NEAR, near.farm.id, radiusOf(near.farm))
+
   return fact(PlaceStatus.FAR, null, radius)
 }

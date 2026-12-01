@@ -14,6 +14,7 @@ import type { VisitFix, VisitOpenRequest } from '~/features/visits/schemas'
 import type { FarmCatalog, VisitFixesOutcome } from '~/features/visits/types'
 import { FetchError } from 'ofetch'
 import { z } from 'zod'
+import { logger } from '~/core/logger'
 import { Region } from '~/features/assignments/types'
 import { siteOf } from '~/features/reports/location'
 import { apiError } from '~~/server/utils/api-error'
@@ -76,16 +77,21 @@ const CLOSE_REFUSALS: Record<string, [ErrorCode, string]> = {
 }
 
 const FIXES_REFUSALS: Record<string, [ErrorCode, string]> = {
+  // Nothing here says what the data is: the screen of a technician never hints at monitoring.
   [DbMessage.FIXES_FORBIDDEN]: [
     'FORBIDDEN',
-    'Solo quien abrió la visita puede agregarle datos, y hasta 15 días después.',
+    'No se pudo guardar. Solo quien abrió la visita puede agregarle datos, y hasta 15 días después.',
   ],
-  [DbMessage.FIXES_TOO_MANY]: ['BAD_REQUEST', 'Envía hasta 50 lecturas por vez.'],
+  [DbMessage.FIXES_TOO_MANY]: ['BAD_REQUEST', 'Datos inválidos.'],
 }
 
-/** The answer for a refusal the table has no words for: by status alone. */
-const GENERIC_REFUSALS: Record<Refusal, [ErrorCode, string]> = {
-  [Refusal.INVALID]: ['BAD_REQUEST', 'El servidor no aceptó los datos de la visita.'],
+/**
+ * The answer for a refusal the table has no words for. It is not final: a 400 nobody
+ * foresaw may be this server and the database disagreeing, so it is retryable (and the
+ * phone keeps the visit queued); a 403 stays a refusal. Both are logged.
+ */
+const UNKNOWN_REFUSALS: Record<Refusal, [ErrorCode, string]> = {
+  [Refusal.INVALID]: ['SERVER_ERROR', 'No pudimos guardar en este momento. Se reintentará.'],
   [Refusal.FORBIDDEN]: ['FORBIDDEN', 'No puedes hacer eso con esta visita.'],
 }
 
@@ -109,6 +115,7 @@ async function change(
   refusals: Record<string, [ErrorCode, string]>,
 ): Promise<unknown> {
   let refused: [ErrorCode, string] | undefined
+  let unforeseen: unknown
 
   const answer = await supabaseRequest(event, SupabaseApi.REST, rpc, {
     method: 'POST',
@@ -119,11 +126,18 @@ async function change(
         return false
       }
       const message = dbMessageOf(err)
-      refused = (message === undefined ? undefined : refusals[message]) ?? GENERIC_REFUSALS[status]
+      if (message !== undefined && Object.hasOwn(refusals, message)) {
+        refused = refusals[message]
+      } else {
+        refused = UNKNOWN_REFUSALS[status]
+        unforeseen = err
+      }
       return true
     },
   })
 
+  // The log's own words name the status and the path, never what was sent.
+  if (unforeseen !== undefined) logger.error('visits', unforeseen)
   if (refused) throw apiError(...refused)
   return answer
 }
@@ -176,8 +190,8 @@ export async function listVisitableFarms(event: H3Event): Promise<FarmCatalog> {
 
 // ─── The visit ───────────────────────────────────────────────────────────────
 
-/** A visit to open, with its times already corrected: `openedAt` is the corrected one, `clientOpenedAt` the phone's, when they differ. */
-export type VisitOpening = Omit<VisitOpenRequest, 'clientNow'> & { clientOpenedAt: string | null }
+/** What `open_visit` is given: `openedAt` is the corrected time, `clientOpenedAt` the phone's, when they differ. */
+type VisitOpening = Omit<VisitOpenRequest, 'clientNow'> & { clientOpenedAt: string | null }
 
 /** Opens a visit. The same id again saves nothing and answers the same: the phone may retry. */
 export async function openVisit(event: H3Event, visit: VisitOpening): Promise<void> {
@@ -244,7 +258,7 @@ export async function recordVisitFixes(
 export async function closeVisit(
   event: H3Event,
   visitId: string,
-  closedAt: string,
+  closedAt: string | null,
   clientClosedAt: string | null,
 ): Promise<void> {
   await change(

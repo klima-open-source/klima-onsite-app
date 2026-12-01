@@ -43,8 +43,13 @@ describe('VisitFixSchema', () => {
       place: PlaceStatus.UNKNOWN,
     })
     expect(parsed).toMatchObject({ status: 'sin_permiso', place: 'sin_ubicacion', radiusM: null, otherProjectId: null })
-    expect(VisitFixSchema.safeParse({ ...fix(), status: 'roto' }).success).toBe(false)
-    expect(VisitFixSchema.safeParse({ ...fix(), place: 'cerca de ti' }).success).toBe(false)
+    // What the database would coerce, the schema coerces the same way.
+    expect(VisitFixSchema.parse({ ...fix(), status: 'roto' }).status).toBe(FixStatus.NO_READING)
+    expect(VisitFixSchema.parse({ ...fix(), place: 'cerca de ti' }).place).toBe(PlaceStatus.UNKNOWN)
+    // What cannot be coerced cannot be stored: the element is unreadable.
+    expect(VisitFixSchema.safeParse({ ...fix(), kind: 'otra' }).success).toBe(false)
+    expect(VisitFixSchema.safeParse({ ...fix(), id: 'x' }).success).toBe(false)
+    expect(VisitFixSchema.safeParse({ ...fix(), capturedAt: 'ayer' }).success).toBe(false)
   })
 
   it('a reading carrying a position keeps none of it', () => {
@@ -81,8 +86,12 @@ describe('VisitFixesRequestSchema', () => {
     expect(VisitFixesRequestSchema.safeParse(many(50)).success).toBe(true)
     const refused = VisitFixesRequestSchema.safeParse(many(51))
     expect(refused.success).toBe(false)
-    expect(refused.error?.issues[0]?.message).toBe('Envía hasta 50 lecturas por vez.')
+    expect(refused.error?.issues[0]?.message).toBe('Datos inválidos.')
     expect(VisitFixesRequestSchema.safeParse({ fixes: [] }).success).toBe(false)
+  })
+
+  it('an element that is not a reading does not refuse the batch: the handler reads them one by one', () => {
+    expect(VisitFixesRequestSchema.safeParse({ fixes: [fix(), 'x', null, { kind: 3 }] }).success).toBe(true)
   })
 
   it('a wrong clock is not a reason to refuse: it is left out', () => {
@@ -128,8 +137,9 @@ describe('VisitOpenRequestSchema', () => {
 })
 
 describe('VisitCloseRequestSchema', () => {
-  it('needs the time of the tap and tolerates a wrong clock', () => {
-    expect(VisitCloseRequestSchema.safeParse({ closedAt: 'ayer' }).success).toBe(false)
+  it('tolerates a wrong clock and a time that cannot be read: the database uses its own now', () => {
+    expect(VisitCloseRequestSchema.parse({ closedAt: 'ayer' }).closedAt).toBeUndefined()
+    expect(VisitCloseRequestSchema.parse({}).closedAt).toBeUndefined()
     expect(VisitCloseRequestSchema.parse({ closedAt: '2026-12-02T10:00:00Z', clientNow: 'x', latitude: 9.5 })).toEqual({
       closedAt: '2026-12-02T10:00:00Z',
       clientNow: undefined,

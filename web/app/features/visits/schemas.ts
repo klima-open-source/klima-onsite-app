@@ -42,10 +42,11 @@ export const VisitOpenRequestSchema = z.object({
 
 export const VisitFixSchema = z.object({
   id: Guid,
-  kind: z.enum(FixKind, 'Tipo de lectura inválido.'),
-  status: z.enum(FixStatus, 'Estado de lectura inválido.'),
+  kind: z.enum(FixKind, 'Datos inválidos.'),
+  // The database reads an unknown status as «no reading» and an unknown place as «unknown»: so does the schema.
+  status: z.enum(FixStatus).catch(FixStatus.NO_READING),
   capturedAt: IsoDateTime,
-  place: z.enum(PlaceStatus, 'Lugar inválido.'),
+  place: z.enum(PlaceStatus).catch(PlaceStatus.UNKNOWN),
   otherProjectId: claim(Guid),
   radiusM: claim(z.number().int().min(OM_MIN_RADIUS_M).max(OM_MAX_RADIUS_M)),
   mocked: claim(z.boolean()),
@@ -54,16 +55,18 @@ export const VisitFixSchema = z.object({
   autoTime: claim(z.boolean()),
 })
 
+/**
+ * The elements are read one by one by the handler with `VisitFixSchema`: one that cannot be
+ * read is dropped and counted, never a reason to lose the rest of the batch.
+ */
 export const VisitFixesRequestSchema = z.object({
-  fixes: z
-    .array(VisitFixSchema)
-    .min(1, 'Falta al menos una lectura.')
-    .max(MAX_FIXES_PER_REQUEST, `Envía hasta ${MAX_FIXES_PER_REQUEST} lecturas por vez.`),
+  fixes: z.array(z.unknown()).min(1, 'Datos inválidos.').max(MAX_FIXES_PER_REQUEST, 'Datos inválidos.'),
   clientNow: ClientNow,
 })
 
 export const VisitCloseRequestSchema = z.object({
-  closedAt: IsoDateTime,
+  /** Missing or unreadable, the database closes at its own now. */
+  closedAt: IsoDateTime.optional().catch(undefined),
   clientNow: ClientNow,
 })
 

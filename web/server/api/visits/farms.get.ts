@@ -16,6 +16,7 @@ export default defineEventHandler(async (event) => {
   // The catalog depends on who asks (their zones, a demo account): never shared, always revalidated.
   setResponseHeader(event, 'ETag', etag)
   setResponseHeader(event, 'Cache-Control', 'private, no-cache')
+  setResponseHeader(event, 'Vary', 'Authorization, Cookie')
 
   const known = getRequestHeader(event, 'if-none-match')
   if (known !== undefined && known.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag)) {

@@ -21,7 +21,7 @@ const HERE = { latitude: 9.5, longitude: -74.5 }
 const NEXT_DOOR = north(HERE, 700)
 
 function farm(id: string, code: string, point: { latitude: number; longitude: number } | null, radiusM = 300): PresenceFarm {
-  return { id, code, latitude: point?.latitude ?? null, longitude: point?.longitude ?? null, radiusM }
+  return { id, code, site: point, radiusM }
 }
 
 const OWN = farm('own', 'F100', HERE)
@@ -61,7 +61,7 @@ describe('presenceOf', () => {
     const far = north(HERE, 5000)
     expect(place(reading(far, 500.001))).toEqual({ place: PlaceStatus.UNKNOWN, otherProjectId: null, radiusM: null })
     expect(place(reading(far, 5000)).place).toBe(PlaceStatus.UNKNOWN)
-    // Exactly 500 is still a reading; with it, 5 km away is far, and a farm at 700 m is reached.
+    // Exactly 500 is still a reading; with it, 5 km away is far, and a position on the farm is on it.
     expect(place(reading(far, 500)).place).toBe(PlaceStatus.FAR)
     expect(place(reading(HERE, 500)).place).toBe(PlaceStatus.ON_FARM)
   })
@@ -125,7 +125,7 @@ describe('presenceOf', () => {
       radiusM: 300,
     })
     // Beyond the neighbour's radius plus accuracy it is not its either.
-    expect(place(reading(north(NEXT_DOOR, 340), 30), [OWN, neighbour]).place).toBe(PlaceStatus.FAR)
+    expect(place(reading(north(NEXT_DOOR, 600), 30), [OWN, neighbour]).place).toBe(PlaceStatus.FAR)
     expect(place(reading(north(NEXT_DOOR, 329.999), 30), [OWN, neighbour]).place).toBe(PlaceStatus.OTHER_FARM)
   })
 
@@ -156,6 +156,59 @@ describe('presenceOf', () => {
   it('farms with no point, or at (0, 0), are never another farm', () => {
     const farms = [OWN, farm('x', 'F001', null), farm('y', 'F002', { latitude: 0, longitude: 0 })]
     expect(place(reading(north(HERE, 5000)), farms).place).toBe(PlaceStatus.FAR)
+    // Right on top of a farm at (0, 0), which is how a missing point looks, is no farm at all.
+    expect(place(reading({ latitude: 0.001, longitude: 0.001 }, 10), farms).place).toBe(PlaceStatus.FAR)
+    expect(place(reading({ latitude: 0.001, longitude: 0.001 }, 10), [farm('own', 'F100', { latitude: 0, longitude: 0 })]).place)
+      .toBe(PlaceStatus.FARM_WITHOUT_POINT)
+  })
+
+  it('a visit farm without a point is judged before another farm: nothing is another farm for it', () => {
+    const neighbour = farm('next', 'F200', NEXT_DOOR)
+    expect(place(reading(NEXT_DOOR), [farm('own', 'F100', null), neighbour])).toEqual({
+      place: PlaceStatus.FARM_WITHOUT_POINT,
+      otherProjectId: null,
+      radiusM: null,
+    })
+  })
+
+  it('near another farm is near, naming it and its radius; near both, the visit\'s own wins', () => {
+    const neighbour = farm('next', 'F200', NEXT_DOOR, 400)
+    // 1100 m from the visit's farm (far), 400 m + 150 from the neighbour: past its 400 + 10, inside the band.
+    const spot = north(NEXT_DOOR, 500)
+    expect(place(reading(spot), [OWN, neighbour])).toEqual({
+      place: PlaceStatus.NEAR,
+      otherProjectId: 'next',
+      radiusM: 400,
+    })
+    // Beyond the neighbour's band too: far, with the visit's farm's radius.
+    expect(place(reading(north(NEXT_DOOR, 700)), [OWN, neighbour])).toEqual({
+      place: PlaceStatus.FAR,
+      otherProjectId: null,
+      radiusM: 300,
+    })
+    // In the band of both: the visit's own, and no other id.
+    const closeNeighbour = farm('close', 'F150', north(HERE, 900))
+    expect(place(reading(north(HERE, 450)), [OWN, closeNeighbour])).toEqual({
+      place: PlaceStatus.NEAR,
+      otherProjectId: null,
+      radiusM: 300,
+    })
+    // In the band of two others: the nearest, then the lower code, then the lower id.
+    const a = farm('a', 'F300', north(NEXT_DOOR, 900))
+    const b = farm('b', 'F250', north(NEXT_DOOR, 900))
+    expect(place(reading(north(NEXT_DOOR, 1300)), [OWN, a, b]).otherProjectId).toBe('b')
+  })
+
+  it('a distance that is not a number never makes another farm: antipodal points are far', () => {
+    const here = { latitude: 10, longitude: 20 }
+    const opposite = { latitude: -10, longitude: -160 }
+    expect(place(reading(opposite, 0), [farm('own', 'F100', here)])).toEqual({
+      place: PlaceStatus.FAR,
+      otherProjectId: null,
+      radiusM: 300,
+    })
+    expect(place(reading(opposite, 0), [OWN, farm('x', 'F200', here)]).place).toBe(PlaceStatus.FAR)
+    expect(place(reading(here, 0), [OWN, farm('x', 'F200', opposite)]).place).toBe(PlaceStatus.FAR)
   })
 
   it('a radius out of bounds is the default one', () => {

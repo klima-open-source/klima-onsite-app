@@ -28,7 +28,8 @@ vi.mock('~~/server/utils/supabase', async (importOriginal) => ({
 
 let body: unknown = null
 vi.stubGlobal('readBody', async () => body)
-vi.stubGlobal('setResponseStatus', vi.fn())
+const setResponseStatus = vi.fn()
+vi.stubGlobal('setResponseStatus', setResponseStatus)
 const headers = { sent: {} as Record<string, string>, asked: {} as Record<string, string> }
 vi.stubGlobal('setResponseHeader', (_event: unknown, name: string, value: string) => {
   headers.sent[name] = value
@@ -122,6 +123,7 @@ beforeEach(() => {
   body = null
   headers.sent = {}
   headers.asked = {}
+  setResponseStatus.mockClear()
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-02T15:00:00Z'))
 })
@@ -264,12 +266,37 @@ describe('POST /api/visits', () => {
       expect(message).not.toMatch(/reporte|informe/i)
     })
 
-    it('a refusal the table has no words for is still a refusal, never a crash and never raw text', async () => {
+    it('a refusal the table has no words for is logged, never raw text: a 403 stays a refusal', async () => {
       refuseWith(403, 'permission denied for table om_visits')
       body = OPEN
 
       expect(await statusOf(open(eventAs(UserRole.OM_TECHNICIAN)))).toBe(403)
       expect(await messageOf(open(eventAs(UserRole.OM_TECHNICIAN)))).toBe('No puedes hacer eso con esta visita.')
+      expect(logger.error).toHaveBeenCalledWith('visits', expect.any(FetchError))
+    })
+
+    it('a 400 nobody foresaw is not final: retryable, and logged', async () => {
+      refuseWith(400, 'invalid input syntax for type uuid')
+      body = OPEN
+
+      expect(await statusOf(open(eventAs(UserRole.OM_TECHNICIAN)))).toBe(500)
+      expect(await messageOf(open(eventAs(UserRole.OM_TECHNICIAN)))).toBe('No pudimos guardar en este momento. Se reintentará.')
+      expect(logger.error).toHaveBeenCalledWith('visits', expect.any(FetchError))
+    })
+
+    it('a message that is a property of every object is not a known refusal', async () => {
+      refuseWith(400, 'toString')
+      body = OPEN
+      expect(await statusOf(open(eventAs(UserRole.OM_TECHNICIAN)))).toBe(500)
+      refuseWith(400, '__proto__')
+      expect(await statusOf(open(eventAs(UserRole.OM_TECHNICIAN)))).toBe(500)
+    })
+
+    it('a known refusal is not logged', async () => {
+      refuseWith(403, 'Falta aceptar los términos.')
+      body = OPEN
+      expect(await statusOf(open(eventAs(UserRole.OM_TECHNICIAN)))).toBe(403)
+      expect(logger.error).not.toHaveBeenCalled()
     })
 
     it('anything else is not a refusal: the visit stays queued on the phone', async () => {
@@ -388,7 +415,7 @@ describe('POST /api/visits/[id]/fixes', () => {
   it('more than 50 readings, none, or a malformed visit id are refused before the database', async () => {
     body = { fixes: Array.from({ length: 51 }, () => FIX) }
     expect(await statusOf(fixes(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(400)
-    expect(await messageOf(fixes(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe('Envía hasta 50 lecturas por vez.')
+    expect(await messageOf(fixes(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe('Datos inválidos.')
     body = { fixes: [] }
     expect(await statusOf(fixes(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(400)
     body = { fixes: [FIX] }
@@ -409,7 +436,36 @@ describe('POST /api/visits/[id]/fixes', () => {
 
     const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
     expect(await statusOf(fixes(event))).toBe(403)
-    expect(await messageOf(fixes(event))).toBe('Solo quien abrió la visita puede agregarle datos, y hasta 15 días después.')
+    const message = await messageOf(fixes(event))
+    expect(message).toBe('No se pudo guardar. Solo quien abrió la visita puede agregarle datos, y hasta 15 días después.')
+    expect(message).not.toMatch(/lectura|lugar|ubicaci/i)
+  })
+
+  it('one unreadable reading among good ones is dropped and counted; the rest are stored', async () => {
+    supabase.supabaseRequest.mockResolvedValue(outcome(2, 1, 0))
+    body = {
+      fixes: [FIX, 'basura', { ...FIX, id: FIX_2, kind: 'inventada' }, { ...FIX, id: OTHER_FARM, kind: 'durante' }],
+    }
+
+    // Two unreadable by the server, one more dropped by the database.
+    await expect(fixes(eventAs(UserRole.OM_TECHNICIAN, VISIT))).resolves.toEqual({ stored: 2, dropped: 3, unknownFarms: 0 })
+    expect((sent().body as { p_fixes: { id: string }[] }).p_fixes.map((f) => f.id)).toEqual([FIX_1, OTHER_FARM])
+  })
+
+  it('with none readable the database is still asked, so the author is still checked', async () => {
+    supabase.supabaseRequest.mockResolvedValue(outcome(0))
+    body = { fixes: ['x', 3] }
+
+    await expect(fixes(eventAs(UserRole.OM_TECHNICIAN, VISIT))).resolves.toEqual({ stored: 0, dropped: 2, unknownFarms: 0 })
+    expect(sent().body).toEqual({ p_visit_id: VISIT, p_fixes: [] })
+  })
+
+  it('a status or a place that is not ours is read as the database reads it', async () => {
+    supabase.supabaseRequest.mockResolvedValue(outcome(1))
+    body = { fixes: [{ ...FIX, status: 'roto', place: 'lejos' }] }
+
+    await fixes(eventAs(UserRole.OM_TECHNICIAN, VISIT))
+    expect((sent().body as { p_fixes: object[] }).p_fixes[0]).toMatchObject({ status: 'sin_lectura', place: 'sin_ubicacion' })
   })
 })
 
@@ -432,6 +488,16 @@ describe('POST /api/visits/[id]/close', () => {
     })
     expect(JSON.stringify(sent())).not.toMatch(POSITION_TRACE)
     for (const spy of Object.values(logs)) expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('a time that cannot be read closes at the database\'s own now', async () => {
+    supabase.supabaseRequest.mockResolvedValue(null)
+    for (const bad of [{ closedAt: 'ayer' }, {}, { closedAt: 12 }]) {
+      supabase.supabaseRequest.mockClear()
+      body = bad
+      expect(await statusOf(close(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+      expect(sent().body).toEqual({ p_visit_id: VISIT, p_closed_at: null, p_client_closed_at: null })
+    }
   })
 
   it('a clock that is right, or missing, sends no claim and closes just the same', async () => {
@@ -469,11 +535,9 @@ describe('POST /api/visits/[id]/close', () => {
     expect(await messageOf(close(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe('Esa visita tiene más de 15 días y ya no admite cierre.')
   })
 
-  it('refuses a malformed visit id or time before the database', async () => {
+  it('refuses a malformed visit id before the database', async () => {
     body = { closedAt: '2026-12-02T14:59:00Z' }
     expect(await statusOf(close(eventAs(UserRole.OM_TECHNICIAN, '1')))).toBe(400)
-    body = { closedAt: 'ayer' }
-    expect(await statusOf(close(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(400)
     expect(supabase.supabaseRequest).not.toHaveBeenCalled()
   })
 })
@@ -513,20 +577,29 @@ describe('GET /api/visits/farms', () => {
         underConstruction: false, site: null, radiusM: 300, inMyRegions: true,
       },
     ])
-    expect(headers.sent).toEqual({ ETag: `"${HASH}"`, 'Cache-Control': 'private, no-cache' })
+    expect(headers.sent).toEqual({
+      ETag: `"${HASH}"`,
+      'Cache-Control': 'private, no-cache',
+      Vary: 'Authorization, Cookie',
+    })
   })
 
   it('a phone that already has this version gets 304 and no catalog', async () => {
     supabase.supabaseRequest.mockResolvedValue([{ catalog_hash: HASH, farms: [farmRow()] }])
     headers.asked['if-none-match'] = `"${HASH}"`
 
-    await expect(farms(eventAs(UserRole.OM_TECHNICIAN))).resolves.toBeNull()
+    const event = eventAs(UserRole.OM_TECHNICIAN)
+    await expect(farms(event)).resolves.toBeNull()
+    expect(setResponseStatus).toHaveBeenCalledWith(event, 304)
+    setResponseStatus.mockClear()
 
     headers.asked['if-none-match'] = `"${'b'.repeat(64)}", W/"${HASH}"`
     await expect(farms(eventAs(UserRole.OM_TECHNICIAN))).resolves.toBeNull()
 
+    setResponseStatus.mockClear()
     headers.asked['if-none-match'] = `"${'b'.repeat(64)}"`
     await expect(farms(eventAs(UserRole.OM_TECHNICIAN))).resolves.toHaveLength(1)
+    expect(setResponseStatus).not.toHaveBeenCalled()
   })
 
   it('an empty catalog is an empty list', async () => {

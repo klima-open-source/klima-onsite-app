@@ -14,8 +14,8 @@ export default defineEventHandler(async (event) => {
   const visitId = requireIdParam(event)
   const { closedAt: claimed, clientNow } = parseOrRefuse(VisitCloseRequestSchema, await readBody(event))
 
-  const closedAt = correctedCapturedAt(claimed, clientNow ?? null, new Date())
-  await closeVisit(event, visitId, closedAt, closedAt === claimed ? null : claimed)
+  const closedAt = claimed === undefined ? null : correctedCapturedAt(claimed, clientNow ?? null, new Date())
+  await closeVisit(event, visitId, closedAt, closedAt === claimed ? null : (claimed ?? null))
 
   setResponseStatus(event, 204)
   return null
