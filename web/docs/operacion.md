@@ -51,6 +51,14 @@ Para saber si ya la instaló, mira `/uso`.
 - **Líderes regionales:** qué regionales sigue cada líder. La cuenta necesita además el rol
   `lider_regional`: sin el rol, las regionales no le dan nada.
 
+## Técnicos de O&M (rol `tecnico_oym`)
+
+Antes de cambiarle a una persona el rol a `tecnico_oym`, termina su asignación: entra como admin a
+`/asignaciones` y quítale la obra (o, en SQL, `assign_project(<persona>, null)`). Las funciones de la
+base que dicen quién pertenece a una obra (`is_project_member` y las demás) miran la asignación
+vigente y **no el rol**: un técnico que conserva su obra seguiría leyendo y reportando en ella. El
+rol se cambia después, en `app_metadata`. Un técnico no ve obras, reportes ni tablero.
+
 ## Terrenos: obras que comparten sitio
 
 Un **terreno** es un grupo de obras en el mismo sitio —las minigranjas de Magangué Occidente 1, 2 y

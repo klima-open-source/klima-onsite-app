@@ -26,3 +26,15 @@ export function apiError(code: ErrorCode, message: string, cause?: unknown) {
     cause,
   })
 }
+
+/**
+ * 503 for something that is not there yet, and not the caller's doing. `ErrorCode`
+ * has no code for it, so the body says `SERVER_ERROR` and the status is the real one.
+ */
+export function unavailableError(message: string) {
+  return createError({
+    statusCode: 503,
+    statusMessage: 'SERVER_ERROR',
+    data: { status: 'SERVER_ERROR', message },
+  })
+}

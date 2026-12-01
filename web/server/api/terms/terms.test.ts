@@ -4,8 +4,10 @@ import type { User } from '~/types/user'
 import type * as Supabase from '~~/server/utils/supabase'
 import { createHash } from 'node:crypto'
 import { isError } from 'h3'
+import { FetchError } from 'ofetch'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ROLE_PERMISSIONS } from '~/config/permissions'
+import { logger } from '~/core/logger'
 import { hasPermission } from '~/core/permissions'
 import { ClientPlatform } from '~/features/terms/types'
 import { UserRole } from '~/types/user'
@@ -83,7 +85,10 @@ async function messageOf(promise: Promise<unknown>): Promise<string> {
   }
 }
 
+const sha = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex')
+
 const DECISION = {
+  id: '5f2b1c0d-9e8f-4a7b-8c6d-5e4f3a2b1c0d',
   version: '2026-12-01',
   accepted: true,
   platform: ClientPlatform.ANDROID,
@@ -93,18 +98,30 @@ const DECISION = {
 
 /** What `my_terms_status()` answers: the published version and the caller's last decision. */
 const status = (row: Record<string, unknown>) => [
-  { current_version: null, decided_version: null, accepted: null, decided_at: null, ...row },
+  {
+    current_version: null,
+    current_text_sha256: null,
+    decided_version: null,
+    accepted: null,
+    decided_at: null,
+    ...row,
+  },
 ]
+
+/** The published row for the text these tests hold. */
+const published = (row: Record<string, unknown> = {}) =>
+  status({ current_version: '2026-12-01', current_text_sha256: sha(text.current), ...row })
 
 beforeEach(() => {
   supabase.supabaseRequest.mockReset()
+  vi.spyOn(logger, 'error').mockClear().mockImplementation(() => '')
   text.current = 'Texto de prueba, ya sin llaves.'
   body = null
 })
 
 describe('GET /api/terms', () => {
   it('offers the text with who must decide, and no decision yet', async () => {
-    supabase.supabaseRequest.mockResolvedValue(status({ current_version: '2026-12-01' }))
+    supabase.supabaseRequest.mockResolvedValue(published())
 
     const event = eventAs(UserRole.OM_TECHNICIAN)
     await expect(list(event)).resolves.toEqual({
@@ -118,8 +135,7 @@ describe('GET /api/terms', () => {
 
   it('says what the caller decided, and that a resident is not required to', async () => {
     supabase.supabaseRequest.mockResolvedValue(
-      status({
-        current_version: '2026-12-01',
+      published({
         decided_version: '2026-12-01',
         accepted: false,
         decided_at: '2026-12-02T15:00:00+00:00',
@@ -137,11 +153,13 @@ describe('GET /api/terms', () => {
   it('terms are not offered while the text has placeholders or is not published', async () => {
     const message = 'Los términos aún no están publicados.'
 
-    // Published in the database, but the text still has what legal must fill.
-    supabase.supabaseRequest.mockResolvedValue(status({ current_version: '2026-12-01' }))
+    // Published in the database, but the text still has what legal must fill —
+    // found before the database is even asked.
     text.current = 'SOLENIUM S.A.S. (NIT {NIT}), escribe a {CORREO_DATOS}.'
+    supabase.supabaseRequest.mockResolvedValue(published())
     expect(await statusOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(503)
     expect(await messageOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(message)
+    expect(supabase.supabaseRequest).not.toHaveBeenCalled()
 
     // A filled text that no migration published.
     text.current = 'Texto de prueba, ya sin llaves.'
@@ -150,12 +168,31 @@ describe('GET /api/terms', () => {
     expect(await messageOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(message)
 
     // A newer text published than the one this server knows.
-    supabase.supabaseRequest.mockResolvedValue(status({ current_version: '2027-01-01' }))
+    supabase.supabaseRequest.mockResolvedValue(
+      status({ current_version: '2027-01-01', current_text_sha256: sha(text.current) }),
+    )
     expect(await statusOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(503)
   })
 
+  it('never offers a text the database would refuse: the hash must be the published one', async () => {
+    const message = 'Los términos aún no están publicados.'
+
+    // Same version, other words: the published hash is not this text's.
+    supabase.supabaseRequest.mockResolvedValue(published({ current_text_sha256: sha('otro texto') }))
+    expect(await statusOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(503)
+    expect(await messageOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(message)
+
+    // Same version, no hash at all.
+    supabase.supabaseRequest.mockResolvedValue(published({ current_text_sha256: null }))
+    expect(await statusOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(503)
+
+    // The hash matches: offered.
+    supabase.supabaseRequest.mockResolvedValue(published())
+    expect(await statusOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(200)
+  })
+
   it('every role of the app may read it, and a role nobody defined may not', async () => {
-    supabase.supabaseRequest.mockResolvedValue(status({ current_version: '2026-12-01' }))
+    supabase.supabaseRequest.mockResolvedValue(published())
 
     for (const role of Object.values(UserRole)) {
       expect(await statusOf(list(eventAs(role)))).toBe(200)
@@ -180,6 +217,7 @@ describe('POST /api/terms', () => {
       {
         method: 'POST',
         body: {
+          p_id: DECISION.id,
           p_version: '2026-12-01',
           p_text_sha256: createHash('sha256').update(text.current, 'utf8').digest('hex'),
           p_accepted: true,
@@ -187,6 +225,7 @@ describe('POST /api/terms', () => {
           p_app_version: '1.0.0',
           p_client_decided_at: '2026-12-02T10:00:00-05:00',
         },
+        tolerate: expect.any(Function),
       },
     )
   })
@@ -204,12 +243,69 @@ describe('POST /api/terms', () => {
       [
         'p_accepted',
         'p_app_version',
+        'p_id',
         'p_client_decided_at',
         'p_platform',
         'p_text_sha256',
         'p_version',
       ].toSorted(),
     )
+  })
+
+  it('sends the phone’s own id, so sending the same decision again is the database’s retry', async () => {
+    supabase.supabaseRequest.mockResolvedValue(null)
+    body = DECISION
+
+    await record(eventAs(UserRole.OM_TECHNICIAN))
+    await record(eventAs(UserRole.OM_TECHNICIAN))
+
+    const ids = supabase.supabaseRequest.mock.calls.map((call) => (call[3]?.body as { p_id: string }).p_id)
+    expect(ids).toEqual([DECISION.id, DECISION.id])
+  })
+
+  it('refuses a decision without an id of its own', async () => {
+    for (const bad of [{ ...DECISION, id: undefined }, { ...DECISION, id: 'uno' }]) {
+      body = bad
+      expect(await statusOf(record(eventAs(UserRole.OM_TECHNICIAN)))).toBe(400)
+    }
+    expect(supabase.supabaseRequest).not.toHaveBeenCalled()
+  })
+
+  describe('when the database refuses', () => {
+    const refuseWith = (status: number) =>
+      supabase.supabaseRequest.mockImplementation(async (_event, _api, _path, request) => {
+        const err = Object.assign(new FetchError('refused'), { response: { status } })
+        if (request?.tolerate?.(err)) return null
+        throw err
+      })
+
+    it('says the version is no longer current, not something about a report, and logs it', async () => {
+      refuseWith(400)
+      body = DECISION
+
+      const event = eventAs(UserRole.OM_TECHNICIAN)
+      expect(await statusOf(record(event))).toBe(400)
+      expect(await messageOf(record(event))).toBe('Esa versión de los términos ya no está vigente.')
+      expect(logger.error).toHaveBeenCalledWith('terms', expect.any(FetchError))
+    })
+
+    it('says the account cannot decide, in words of the terms', async () => {
+      refuseWith(403)
+      body = DECISION
+
+      expect(await statusOf(record(eventAs(UserRole.OM_TECHNICIAN)))).toBe(403)
+      expect(await messageOf(record(eventAs(UserRole.OM_TECHNICIAN)))).toBe(
+        'No puedes aceptar los términos con esta cuenta.',
+      )
+    })
+
+    it('leaves any other failure to the transport', async () => {
+      refuseWith(500)
+      body = DECISION
+
+      await expect(record(eventAs(UserRole.OM_TECHNICIAN))).rejects.toBeInstanceOf(FetchError)
+      expect(logger.error).not.toHaveBeenCalled()
+    })
   })
 
   it('records a refusal as well', async () => {

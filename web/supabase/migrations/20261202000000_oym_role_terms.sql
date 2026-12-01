@@ -20,14 +20,14 @@ as $$
 $$;
 
 -- The flag is written only by the operator (`app_metadata`, like the role, never
--- `user_metadata`, which the user edits), must be exactly `true`, and needs a role
--- that reads everything.
+-- `user_metadata`, which the user edits), must be the JSON literal `true` (not the
+-- string "true"), and needs a role that reads everything.
 create function public.is_auditor() returns boolean
 language sql stable
 set search_path = ''
 as $$
   select public.is_supervisor()
-    and coalesce(auth.jwt() -> 'app_metadata' ->> 'auditor', '') = 'true'
+    and coalesce((auth.jwt() -> 'app_metadata' -> 'auditor') = 'true'::jsonb, false)
 $$;
 
 -- A demo account (store review, tests on phones) sees test farms only.
@@ -35,7 +35,7 @@ create function public.is_demo_account() returns boolean
 language sql stable
 set search_path = ''
 as $$
-  select coalesce(auth.jwt() -> 'app_metadata' ->> 'demo', '') = 'true'
+  select coalesce((auth.jwt() -> 'app_metadata' -> 'demo') = 'true'::jsonb, false)
 $$;
 
 -- ─── Published texts ─────────────────────────────────────────────────────────
@@ -78,6 +78,17 @@ create policy terms_acceptances_select on public.terms_acceptances for select to
 revoke all on public.terms_acceptances from anon;
 revoke insert, update, delete, truncate on public.terms_acceptances from authenticated;
 
+-- The server's service key is never used here, and a text is published only by a
+-- migration run by the owner: nothing planned needs it to write these two tables.
+-- (Where the role does not exist, as in a plain Postgres, there is nothing to revoke.)
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke insert, update, delete, truncate on public.terms_acceptances, public.terms_versions
+      from service_role;
+  end if;
+end $$;
+
 -- What was decided is never rewritten, not even by the table's owner or a role
 -- that bypasses RLS: the privileges above stop the app's roles, this stops the rest.
 create function public.terms_append_only() returns trigger
@@ -106,11 +117,14 @@ create trigger terms_versions_no_truncate
 
 -- ─── Recording ───────────────────────────────────────────────────────────────
 
--- Records the caller's own decision on the text currently published. Who, the
--- name and the role come from the session, never from the arguments; the time is
--- the server's. Every decision is a row, also a refusal, and a later one does not
--- erase an earlier one.
+-- Records the caller's own decision on the text currently published (the newest
+-- one already in force). Who, the name and the role come from the session, never
+-- from the arguments; the time is the server's. Every decision is a row, also a
+-- refusal, and a later one does not erase an earlier one. `p_id` is minted by the
+-- phone so that a retry after a lost answer saves nothing twice: it only counts as
+-- a retry when the row is the caller's own and says the same thing.
 create function public.record_terms_decision(
+  p_id uuid,
   p_version text,
   p_text_sha256 text,
   p_accepted boolean,
@@ -122,6 +136,8 @@ language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  v_inserted integer;
 begin
   if auth.uid() is null
     or public.jwt_role() not in ('admin', 'coordinador', 'calidad', 'lider_regional', 'residente', 'tecnico_oym')
@@ -129,7 +145,7 @@ begin
     raise exception 'Solo las personas de la app deciden sobre los términos.' using errcode = '42501';
   end if;
 
-  if p_accepted is null or p_platform is null then
+  if p_id is null or p_accepted is null or p_platform is null then
     raise exception 'Faltan datos de la decisión.' using errcode = '22023';
   end if;
 
@@ -139,6 +155,7 @@ begin
     from (
       select v.version, v.text_sha256
       from public.terms_versions v
+      where v.published_at <= now()
       order by v.published_at desc, v.version desc
       limit 1
     ) current_terms
@@ -148,9 +165,10 @@ begin
   end if;
 
   insert into public.terms_acceptances (
-    user_id, user_name, role, terms_version, accepted, platform, app_version,
+    id, user_id, user_name, role, terms_version, accepted, platform, app_version,
     client_decided_at, decided_at
   ) values (
+    p_id,
     auth.uid(),
     left(public.author_display_name(), 120),
     left(public.jwt_role(), 40),
@@ -160,30 +178,50 @@ begin
     p_app_version,
     p_client_decided_at,
     clock_timestamp()
-  );
+  )
+  on conflict (id) do nothing;
+
+  get diagnostics v_inserted = row_count;
+  if v_inserted = 0 and not exists (
+    select 1 from public.terms_acceptances a
+    where a.id = p_id and a.user_id = auth.uid()
+      and a.terms_version = p_version and a.accepted = p_accepted
+  ) then
+    -- Someone else's id, or the same id with another answer: never reveal nor overwrite.
+    raise exception 'Esa decisión no se puede registrar.' using errcode = '22023';
+  end if;
 end;
 $$;
 
-revoke execute on function public.record_terms_decision(text, text, boolean, public.client_platform, text, timestamptz)
+revoke execute on function public.record_terms_decision(uuid, text, text, boolean, public.client_platform, text, timestamptz)
   from public, anon;
-grant execute on function public.record_terms_decision(text, text, boolean, public.client_platform, text, timestamptz)
+grant execute on function public.record_terms_decision(uuid, text, text, boolean, public.client_platform, text, timestamptz)
   to authenticated;
 
 -- ─── Reading one's own ───────────────────────────────────────────────────────
 
--- The newest published version and the caller's last decision, in one row. Runs
+-- The newest published version (with its text's hash) and the caller's last
+-- decision, in one row. A version counts once its `published_at` has come. Runs
 -- with the caller's rights: the policies already show her only her own rows.
 create function public.my_terms_status()
-returns table (current_version text, decided_version text, accepted boolean, decided_at timestamptz)
+returns table (
+  current_version text, current_text_sha256 text,
+  decided_version text, accepted boolean, decided_at timestamptz
+)
 language sql stable
 set search_path = ''
 as $$
-  select
-    (select v.version from public.terms_versions v order by v.published_at desc, v.version desc limit 1),
-    d.terms_version,
+  select c.version, c.text_sha256, d.terms_version,
     d.accepted,
     d.decided_at
   from (select 1) one
+  left join lateral (
+    select v.version, v.text_sha256
+    from public.terms_versions v
+    where v.published_at <= now()
+    order by v.published_at desc, v.version desc
+    limit 1
+  ) c on true
   left join lateral (
     select a.terms_version, a.accepted, a.decided_at
     from public.terms_acceptances a

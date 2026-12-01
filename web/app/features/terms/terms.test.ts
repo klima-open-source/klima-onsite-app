@@ -56,6 +56,7 @@ describe('the text', () => {
 
 describe('TermsDecisionSchema', () => {
   const decision = {
+    id: '5f2b1c0d-9e8f-4a7b-8c6d-5e4f3a2b1c0d',
     version: '2026-12-01',
     accepted: true,
     platform: ClientPlatform.ANDROID,
@@ -69,6 +70,8 @@ describe('TermsDecisionSchema', () => {
   })
 
   it.each([
+    ['no id of its own', { id: undefined }],
+    ['an id that is not one', { id: 'uno' }],
     ['a version that is not a date', { version: 'v1' }],
     ['a platform nobody knows', { platform: 'windows' }],
     ['an empty app version', { appVersion: '' }],

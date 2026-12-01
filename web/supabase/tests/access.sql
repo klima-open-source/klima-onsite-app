@@ -5317,7 +5317,7 @@ rollback;
 \echo '100. only someone of the app records a decision, only for herself, and only on a published text'
 begin;
 select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
-select public.record_terms_decision(
+select public.record_terms_decision(gen_random_uuid(), 
   '2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', '2026-12-02T10:00:00-05:00');
 reset role;
 do $$
@@ -5336,13 +5336,13 @@ end $$;
 select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
 do $$
 begin
-  perform public.record_terms_decision('2026-12-01', repeat('0', 64), true, 'ios', '1.0.0', null);
+  perform public.record_terms_decision(gen_random_uuid(), '2026-12-01', repeat('0', 64), true, 'ios', '1.0.0', null);
   raise exception 'a hash that is not the version''s was recorded';
 exception when invalid_parameter_value then null;
 end $$;
 do $$
 begin
-  perform public.record_terms_decision(
+  perform public.record_terms_decision(gen_random_uuid(), 
     '2026-12-02', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'ios', '1.0.0', null);
   raise exception 'an unpublished version was recorded';
 exception when invalid_parameter_value then null;
@@ -5350,15 +5350,15 @@ end $$;
 reset role;
 -- Only the current text: once a newer one is published, the old one is not accepted any more.
 insert into public.terms_versions (version, text_sha256, published_at) values
-  ('2027-01-01', repeat('a', 64), now() + interval '1 second');
+  ('2027-01-01', repeat('a', 64), now());
 select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
 do $$
 begin
-  perform public.record_terms_decision('2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', null);
+  perform public.record_terms_decision(gen_random_uuid(), '2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', null);
   raise exception 'a version that is no longer the current one was recorded';
 exception when invalid_parameter_value then null;
 end $$;
-select public.record_terms_decision('2027-01-01', repeat('a', 64), false, 'android', '1.0.0', null);
+select public.record_terms_decision(gen_random_uuid(), '2027-01-01', repeat('a', 64), false, 'android', '1.0.0', null);
 reset role;
 do $$
 begin
@@ -5370,7 +5370,7 @@ end $$;
 select test.sign_in('00000000-0000-0000-0000-00000000000e', 'jefe_de_algo');
 do $$
 begin
-  perform public.record_terms_decision('2027-01-01', repeat('a', 64), true, 'web', '1.0.0', null);
+  perform public.record_terms_decision(gen_random_uuid(), '2027-01-01', repeat('a', 64), true, 'web', '1.0.0', null);
   raise exception 'a role the app never defined recorded a decision';
 exception when insufficient_privilege then null;
 end $$;
@@ -5378,7 +5378,7 @@ reset role;
 select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
 do $$
 begin
-  perform public.record_terms_decision('2027-01-01', repeat('a', 64), true, 'web', '1.0.0', null);
+  perform public.record_terms_decision(gen_random_uuid(), '2027-01-01', repeat('a', 64), true, 'web', '1.0.0', null);
   raise exception 'the reminders robot recorded a decision';
 exception when insufficient_privilege then null;
 end $$;
@@ -5386,7 +5386,7 @@ reset role;
 set local role anon;
 do $$
 begin
-  perform public.record_terms_decision('2027-01-01', repeat('a', 64), true, 'web', '1.0.0', null);
+  perform public.record_terms_decision(gen_random_uuid(), '2027-01-01', repeat('a', 64), true, 'web', '1.0.0', null);
   raise exception 'anon recorded a decision';
 exception when insufficient_privilege then null;
 end $$;
@@ -5399,7 +5399,7 @@ end $$;
 reset role;
 -- Otto records his own; each reads only his, supervisors read both.
 select test.sign_in('00000000-0000-0000-0000-000000001002', 'tecnico_oym');
-select public.record_terms_decision('2027-01-01', repeat('a', 64), true, 'ios', '2.0.0', null);
+select public.record_terms_decision(gen_random_uuid(), '2027-01-01', repeat('a', 64), true, 'ios', '2.0.0', null);
 do $$
 begin
   assert (select array_agg(distinct user_id) from public.terms_acceptances)
@@ -5531,6 +5531,18 @@ begin
   assert not public.is_auditor(), 'a string that is not "true" is not the flag';
 end $$;
 reset role;
+select test.sign_in_with('00000000-0000-0000-0000-000000001003', 'calidad', '{"auditor":"true"}');
+do $$
+begin
+  assert not public.is_auditor(), 'the string "true" is not the JSON literal true';
+end $$;
+reset role;
+select test.sign_in_with('00000000-0000-0000-0000-00000000000a', 'residente', '{"demo":"true"}');
+do $$
+begin
+  assert not public.is_demo_account(), 'the string "true" is not a demo account';
+end $$;
+reset role;
 select test.sign_in_with('00000000-0000-0000-0000-000000001003', 'calidad', '{"auditor":false}');
 do $$
 begin
@@ -5592,7 +5604,7 @@ begin
   assert (select count(*) from public.my_terms_status() where accepted is null and decided_version is null
             and current_version = '2026-12-01') = 1, 'status without a decision says the current version and nothing else';
 end $$;
-select public.record_terms_decision('2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', null);
+select public.record_terms_decision(gen_random_uuid(), '2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', null);
 do $$
 declare
   v_accepted timestamptz;
@@ -5614,7 +5626,7 @@ begin
 end $$;
 reset role;
 select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
-select public.record_terms_decision('2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), false, 'android', '1.0.0', null);
+select public.record_terms_decision(gen_random_uuid(), '2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), false, 'android', '1.0.0', null);
 do $$
 declare
   v_accepted timestamptz := current_setting('test.accepted_at')::timestamptz;
@@ -5635,7 +5647,7 @@ end $$;
 reset role;
 rollback;
 
-\echo '102. terms are only for O&M features: a resident who never decided still sends her report'
+\echo '101b. terms are only for O&M features: a resident who never decided still sends her report'
 begin;
 select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
 do $$
@@ -5649,6 +5661,140 @@ do $$
 begin
   assert (select count(*) from public.reports where id = '20000000-0000-0000-0000-0000000010a1') = 1,
     'the report is saved without an acceptance';
+end $$;
+reset role;
+rollback;
+
+\echo '100c. a decision sent again saves nothing twice, and an id never reaches someone else''s row'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
+select public.record_terms_decision('50000000-0000-0000-0000-000000000001', '2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', null);
+select public.record_terms_decision('50000000-0000-0000-0000-000000000001', '2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', null);
+do $$
+begin
+  assert (select count(*) from public.terms_acceptances) = 1, 'the retry saved nothing more';
+end $$;
+-- The same id with another answer is not a retry.
+do $$
+begin
+  perform public.record_terms_decision('50000000-0000-0000-0000-000000000001', '2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), false, 'android', '1.0.0', null);
+  raise exception 'the same id was reused for another answer';
+exception when invalid_parameter_value then null;
+end $$;
+do $$
+begin
+  perform public.record_terms_decision(null, '2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', null);
+  raise exception 'a decision without an id was recorded';
+exception when invalid_parameter_value then null;
+end $$;
+reset role;
+-- Otto sends Olivo's id: refused, and nothing of Olivo's changes.
+select test.sign_in('00000000-0000-0000-0000-000000001002', 'tecnico_oym');
+do $$
+begin
+  perform public.record_terms_decision('50000000-0000-0000-0000-000000000001', '2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', null);
+  raise exception 'Otto recorded over Olivo''s row';
+exception when invalid_parameter_value then null;
+end $$;
+reset role;
+do $$
+begin
+  assert (select count(*) from public.terms_acceptances) = 1
+    and (select user_id from public.terms_acceptances) = '00000000-0000-0000-0000-000000001001',
+    'still one row, Olivo''s';
+end $$;
+rollback;
+
+\echo '100d. a version counts when its date has come; the published texts are never rewritten; anon reads none'
+begin;
+insert into public.terms_versions (version, text_sha256, published_at) values
+  ('2030-01-01', repeat('d', 64), now() + interval '1 day');
+select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
+do $$
+begin
+  assert (select current_version from public.my_terms_status()) = '2026-12-01',
+    'a text dated in the future is not the current one yet';
+  assert (select current_text_sha256 from public.my_terms_status())
+    = encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), 'and the status carries the hash of the current one';
+end $$;
+do $$
+begin
+  perform public.record_terms_decision(gen_random_uuid(), '2030-01-01', repeat('d', 64), true, 'ios', '1.0.0', null);
+  raise exception 'a text not yet in force was accepted';
+exception when invalid_parameter_value then null;
+end $$;
+select public.record_terms_decision(gen_random_uuid(), '2026-12-01', encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'ios', '1.0.0', null);
+reset role;
+-- Not even the owner rewrites a published text.
+do $$
+begin
+  update public.terms_versions set text_sha256 = repeat('e', 64);
+  raise exception 'a published text was rewritten';
+exception when raise_exception then
+  assert sqlerrm like '%solo se agregan%', 'refused for being append-only: ' || sqlerrm;
+end $$;
+do $$
+begin
+  delete from public.terms_versions;
+  raise exception 'a published text was deleted';
+exception when raise_exception then
+  assert sqlerrm like '%solo se agregan%', 'refused for being append-only: ' || sqlerrm;
+end $$;
+do $$
+begin
+  truncate public.terms_versions cascade;
+  raise exception 'the texts were truncated';
+exception when raise_exception then
+  assert sqlerrm like '%solo se agregan%', 'refused for being append-only: ' || sqlerrm;
+end $$;
+set local role anon;
+do $$
+begin
+  perform count(*) from public.terms_versions;
+  raise exception 'anon read the published texts';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform public.my_terms_status();
+  raise exception 'anon asked for the terms status';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+rollback;
+
+\echo '101c. a technician reaches no project, report, board or choice of the site work'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(
+  test.report('20000000-0000-0000-0000-0000000010b1', '10000000-0000-0000-0000-000000000001', 'inicio'));
+reset role;
+do $$
+begin
+  assert (select count(*) from public.projects) > 0 and (select count(*) from public.reports) > 0,
+    'there is something to not see';
+end $$;
+select test.sign_in('00000000-0000-0000-0000-000000001001', 'tecnico_oym');
+do $$
+declare
+  v_refused boolean := false;
+begin
+  assert (select count(*) from public.projects) = 0, 'a technician reads no project';
+  assert (select count(*) from public.reports) = 0, 'a technician reads no report';
+  assert (select count(*) from public.choosable_projects()) = 0, 'a technician is offered no project';
+  begin
+    perform public.submit_report(
+      test.report('20000000-0000-0000-0000-0000000010b2', '10000000-0000-0000-0000-000000000001', 'mediodia'));
+  exception when others then
+    v_refused := true;
+  end;
+  assert v_refused, 'a technician sent a site report';
+  v_refused := false;
+  begin
+    assert (select count(*) from public.project_day_board('2026-11-27')) = 0, 'the board is empty for a technician';
+  exception when insufficient_privilege then
+    v_refused := true;
+  end;
 end $$;
 reset role;
 rollback;
