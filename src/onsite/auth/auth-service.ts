@@ -72,6 +72,11 @@ const SIGN_OUT_REMOTE_TIMEOUT_MS = 10_000;
  * this long, so one hung call never blocks the ones behind it.
  */
 const VAULT_OP_TIMEOUT_MS = 3_000;
+/**
+ * One automatic retry of a restore that failed closed because storage was too
+ * slow (a large AsyncStorage on a slow phone), a few seconds after it did.
+ */
+export const RESTORE_AUTO_RETRY_MS = 5_000;
 /** What a person may read when the phone's own secure storage fails; never native English text. */
 const MESSAGE_STORAGE_FAILED =
   'No pudimos leer la sesión guardada en este teléfono. Intenta de nuevo.';
@@ -202,13 +207,18 @@ async function guarded<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+/** The errors that mean "storage did not answer in time", as opposed to "storage answered with a failure". */
+const timeouts = new WeakSet<Error>();
+
+function storageTimeout(): AppError {
+  const err = new AppError('UNKNOWN', MESSAGE_STORAGE_FAILED);
+  timeouts.add(err);
+  return err;
+}
+
 /** One storage operation, never longer than `VAULT_OP_TIMEOUT_MS`, so nothing above it can wait forever. */
 function bounded<T>(op: () => Promise<T>): Promise<T> {
-  return withDeadline(
-    () => op(),
-    VAULT_OP_TIMEOUT_MS,
-    () => new AppError('UNKNOWN', MESSAGE_STORAGE_FAILED),
-  );
+  return withDeadline(() => op(), VAULT_OP_TIMEOUT_MS, storageTimeout);
 }
 
 /**
@@ -253,6 +263,8 @@ export function createAuthService(deps: {
   let signedOut = false;
   /** The profile this process stands behind: what an abandoned write that lands late must leave on disk. */
   let profileTruth: CachedProfile | null = null;
+  /** The last restore failed closed only because storage was too slow: not a real marker, not a real sign-out. */
+  let restoreTimedOut = false;
 
   /**
    * One queue per store: operations run in order, each starting when the one
@@ -266,7 +278,9 @@ export function createAuthService(deps: {
    */
   function createQueue(reassert: () => Promise<unknown>) {
     let tail: Promise<void> = Promise.resolve();
-    function enqueue<T>(
+    /** Abandoned operations (and their correction) that have not settled yet. */
+    let unsettled = 0;
+    function schedule<T>(
       op: () => Promise<T>,
       asked?: number,
       correcting = false,
@@ -285,6 +299,7 @@ export function createAuthService(deps: {
         let abandoned = false;
         const timer = setTimeout(() => {
           abandoned = true;
+          unsettled += 1;
           release();
         }, VAULT_OP_TIMEOUT_MS);
         try {
@@ -292,20 +307,33 @@ export function createAuthService(deps: {
         } finally {
           clearTimeout(timer);
           release();
-          if (abandoned && !correcting) {
-            enqueue(reassert, undefined, true).catch(err =>
-              logger.error('auth', err),
-            );
+          if (abandoned) {
+            if (correcting) {
+              unsettled -= 1;
+            } else {
+              // It still counts as unsettled until its correction has settled too.
+              schedule(reassert, undefined, true)
+                .catch(err => logger.error('auth', err))
+                .finally(() => {
+                  unsettled -= 1;
+                });
+            }
           }
         }
       });
+      return turn;
+    }
+    function enqueue<T>(
+      op: () => Promise<T>,
+      asked?: number,
+    ): Promise<T | undefined> {
       return withDeadline(
-        () => turn,
+        () => schedule(op, asked),
         VAULT_OP_TIMEOUT_MS,
-        () => new AppError('UNKNOWN', MESSAGE_STORAGE_FAILED),
+        storageTimeout,
       );
     }
-    return enqueue;
+    return { enqueue, hasUnsettled: () => unsettled > 0 };
   }
   const vaultQueue = createQueue(async () => {
     if (signedOut) return deps.vault.clear();
@@ -314,13 +342,13 @@ export function createAuthService(deps: {
   });
   const profileQueue = createQueue(async () =>
     profileTruth ? deps.profiles.write(profileTruth) : deps.profiles.clear(),
-  );
+  ).enqueue;
 
   const vault = {
     read: () => bounded(() => deps.vault.read()),
     write: (tokens: StoredTokens, asked: number) =>
-      vaultQueue(() => deps.vault.write(tokens), asked),
-    clear: () => vaultQueue(() => deps.vault.clear()),
+      vaultQueue.enqueue(() => deps.vault.write(tokens), asked),
+    clear: () => vaultQueue.enqueue(() => deps.vault.clear()),
   };
   const profiles = {
     read: () => bounded(() => deps.profiles.read()),
@@ -409,6 +437,18 @@ export function createAuthService(deps: {
     flushing = flushing ?? flushUnsaved().finally(() => (flushing = null));
   }
 
+  /**
+   * While a vault operation abandoned earlier has not settled (with its
+   * correction), the Keychain may hold a pair that landed late and is about to
+   * be corrected: it is not read, and what it says is never remembered.
+   */
+  const keychainUntrusted = () => vaultQueue.hasUnsettled();
+
+  /** What this process last saw in the Keychain; ignored while the Keychain is untrusted. */
+  function observe(pair: StoredTokens | null): void {
+    if (!keychainUntrusted()) lastSeen = pair;
+  }
+
   /** The pair in use: none after a sign-out, the unsaved one first (its write retried in the background), then the Keychain. */
   async function currentTokens(): Promise<StoredTokens | null> {
     if (signedOut) return null;
@@ -416,6 +456,7 @@ export function createAuthService(deps: {
       flushInBackground();
       return unsaved;
     }
+    if (keychainUntrusted()) return lastSeen;
     return vault.read();
   }
 
@@ -453,10 +494,11 @@ export function createAuthService(deps: {
   ): Promise<string | null> {
     const stale = () => started !== generation;
     if (stale()) return null;
-    if (!stored) return isOpen() ? expire(started) : null;
+    if (!stored)
+      return isOpen() && !keychainUntrusted() ? expire(started) : null;
     if (lastSeen && stored.refreshToken !== lastSeen.refreshToken) {
       // Another runtime already renewed: spending this refresh token again would lose the race.
-      lastSeen = stored;
+      observe(stored);
       return stored.accessToken;
     }
     let raw: unknown;
@@ -471,7 +513,7 @@ export function createAuthService(deps: {
       const current = await currentTokens();
       if (stale()) return null;
       if (current && current.refreshToken !== stored.refreshToken) {
-        lastSeen = current;
+        observe(current);
         return current.accessToken;
       }
       return expire(started);
@@ -574,18 +616,35 @@ export function createAuthService(deps: {
     }
   }
 
-  /** `retry`: only ever moves RESTORING forward; once it is not RESTORING it does nothing at all. */
+  /**
+   * `retry`: only ever moves RESTORING forward, or a restore that failed
+   * closed for slowness; in any other state it does nothing at all.
+   */
   async function restoreNow(retry = false): Promise<AuthState> {
     const started = generation;
+    const retryable = retry && restoreTimedOut;
+    if (retry) restoreTimedOut = false;
     const moved = () =>
       started !== generation ||
-      (retry && state.status !== SessionStatus.RESTORING);
+      (retry && !retryable && state.status !== SessionStatus.RESTORING);
     if (moved()) return state;
     const put = (next: AuthState): AuthState => (moved() ? state : emit(next));
     // What cannot be read cannot be trusted: signed out, and nothing is cleared.
     const failClosed = (err: unknown): AuthState => {
       logger.error('auth', err);
       signedOut = true;
+      if (moved()) return state;
+      if (err instanceof Error && timeouts.has(err)) {
+        // Slow, not refused: worth trying again, once by itself.
+        restoreTimedOut = true;
+        if (!retry) {
+          setTimeout(() => {
+            if (started === generation && restoreTimedOut) {
+              restoreNow(true).catch(error => logger.error('auth', error));
+            }
+          }, RESTORE_AUTO_RETRY_MS);
+        }
+      }
       return put({ status: SessionStatus.SIGNED_OUT, profile: null });
     };
     // First start after an install: wipe a Keychain item that outlived the app. Bounded, so restore always settles.
@@ -618,6 +677,7 @@ export function createAuthService(deps: {
       return moved() ? state : failClosed(err);
     }
     if (moved()) return state;
+    if (marker === null) signedOut = false; // a retry of a slow restore: nothing says the person left
     if (marker !== null) {
       signedOut = true;
       await Promise.all([
@@ -649,7 +709,7 @@ export function createAuthService(deps: {
           : { status: SessionStatus.SIGNED_OUT, profile: null },
       );
     }
-    lastSeen = stored;
+    observe(stored);
     if (!stored) {
       return put(
         profile
@@ -690,6 +750,7 @@ export function createAuthService(deps: {
     const before = { lastSeen, unsaved, unsavedGeneration, signedOut };
     const previous = state.profile;
     generation += 1;
+    restoreTimedOut = false;
     const asked = generation;
     // This pair is the session from this instant, whatever the disk says.
     signedOut = false;
@@ -726,6 +787,7 @@ export function createAuthService(deps: {
 
   async function performSignOut(): Promise<void> {
     generation += 1;
+    restoreTimedOut = false;
     const mine = generation;
     // From this instant nothing reads a token, and nothing reads this as an open session.
     signedOut = true;
@@ -764,8 +826,8 @@ export function createAuthService(deps: {
       const started = generation;
       const stored = await guarded(currentTokens);
       if (started !== generation) return stored ? stored.accessToken : null;
-      lastSeen = stored;
-      if (!stored && isOpen()) {
+      observe(stored);
+      if (!stored && isOpen() && !keychainUntrusted()) {
         // The Keychain was emptied under an open session: say so, keep the profile.
         await guarded(() => expire(started));
       }
@@ -779,7 +841,9 @@ export function createAuthService(deps: {
     restore: () => restoreNow(),
 
     async retryRestore() {
-      if (state.status === SessionStatus.RESTORING) await restoreNow(true);
+      if (state.status === SessionStatus.RESTORING || restoreTimedOut) {
+        await restoreNow(true);
+      }
     },
 
     signOut() {

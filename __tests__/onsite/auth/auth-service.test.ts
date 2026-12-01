@@ -12,7 +12,10 @@ import {
   OnsiteStorageKey,
 } from '../../../src/onsite/auth/profile-cache';
 import type { KeyValueStore } from '../../../src/onsite/auth/profile-cache';
-import { createAuthService } from '../../../src/onsite/auth/auth-service';
+import {
+  createAuthService,
+  RESTORE_AUTO_RETRY_MS,
+} from '../../../src/onsite/auth/auth-service';
 import type { AuthState } from '../../../src/onsite/auth/auth-service';
 import { SessionStatus } from '../../../src/onsite/auth/auth-service';
 import type {
@@ -1821,5 +1824,252 @@ describe('retryRestore after the state moved on', () => {
     // lastSeen is still the pair the renewal wrote: the next renewal is a real one.
     expect(await t.service.refresh()).toBe(FRESH('c'));
     expect(t.seen).toHaveLength(2);
+  });
+});
+
+describe('reads while an abandoned write is still unsettled', () => {
+  /** Writes reach the disk after the given delays, in call order; the rest are immediate. */
+  function vaultWithDelays(initial: StoredTokens | null, delays: number[]) {
+    const held = memoryVault(initial);
+    const realWrite = held.vault.write;
+    held.vault.write = async tokens => {
+      const delay = delays.shift() ?? 0;
+      if (delay > 0) {
+        await new Promise<void>(resolve => setTimeout(resolve, delay));
+      }
+      await realWrite(tokens);
+    };
+    return held;
+  }
+  const B_PAIR = { accessToken: FRESH('b'), refreshToken: 'refresh-b' };
+
+  /** A renews (write stalls 20 s, abandoned), A signs out, B signs in. A′ has not landed yet. */
+  async function untilBIsIn(held: ReturnType<typeof vaultWithDelays>) {
+    const t = setup({
+      vault: held.vault,
+      profile: CACHED,
+      answers: [
+        json(200, session(FRESH('a2'), 'refresh-a2')),
+        json(204, null),
+        json(200, session(FRESH('b'), 'refresh-b')),
+        json(200, session(FRESH('b2'), 'refresh-b2')),
+      ],
+    });
+    await t.ready;
+    const renewing = t.service.refresh().catch(() => null);
+    await jest.advanceTimersByTimeAsync(4_000);
+    const leaving = t.service.signOut();
+    await jest.advanceTimersByTimeAsync(3_000);
+    await leaving;
+    await renewing;
+    const entering = t.service.signIn('b@example.com', 'x');
+    await jest.advanceTimersByTimeAsync(1_000);
+    await entering;
+    return t;
+  }
+
+  it('between A′ landing and its correction a read returns B, never A′, and the vault ends with B', async () => {
+    // A′ lands after 20 s; B's own write is immediate; the correction takes 1 s to reach the disk.
+    const held = vaultWithDelays(PAIR, [20_000, 0, 1_000]);
+    const t = await untilBIsIn(held);
+    const samples: Array<string | null> = [];
+    let windowSamples = 0;
+    for (let step = 0; step < 400; step += 1) {
+      await jest.advanceTimersByTimeAsync(100);
+      const inVault = held.peek()?.accessToken;
+      const read = await t.service.accessToken();
+      samples.push(read);
+      if (inVault === FRESH('a2')) windowSamples += 1;
+    }
+
+    expect(windowSamples).toBeGreaterThan(0); // the stale pair really sat in the Keychain while we read
+    expect(samples).not.toContain(FRESH('a2'));
+    expect(new Set(samples)).toEqual(new Set([FRESH('b')]));
+    expect(held.peek()).toEqual(B_PAIR);
+  });
+
+  it('a renewal inside the window spends the refresh token of B, not the one that landed late', async () => {
+    const held = vaultWithDelays(PAIR, [20_000, 0, 1_000]);
+    const t = await untilBIsIn(held);
+    t.seen.length = 0;
+    let renewed: Promise<string | null> | null = null;
+    for (let step = 0; step < 400 && !renewed; step += 1) {
+      await jest.advanceTimersByTimeAsync(100);
+      if (held.peek()?.accessToken === FRESH('a2')) {
+        renewed = t.service.refresh();
+      }
+    }
+    expect(renewed).not.toBeNull();
+    await jest.advanceTimersByTimeAsync(5_000);
+    await renewed;
+
+    expect(t.seen).toHaveLength(1);
+    expect(bodyOf(t.seen[0])).toEqual({ refreshToken: 'refresh-b' });
+  });
+
+  it('once everything settled the Keychain is read again', async () => {
+    const held = vaultWithDelays(PAIR, [20_000, 0, 1_000]);
+    const t = await untilBIsIn(held);
+    await jest.advanceTimersByTimeAsync(40_000);
+    held.overwrite({ accessToken: FRESH('c'), refreshToken: 'refresh-c' });
+
+    expect(await t.service.accessToken()).toBe(FRESH('c'));
+  });
+});
+
+describe('a restore that failed because storage was slow', () => {
+  const GONE = { status: SessionStatus.SIGNED_OUT, profile: null };
+
+  /** The first `hangs` reads of `key` never answer. */
+  function slowAt(
+    t: ReturnType<typeof setup>,
+    key: OnsiteStorageKey,
+    hangs: number,
+  ) {
+    const calls = { count: 0 };
+    t.storage.getItem = async k => {
+      if (k === key) {
+        calls.count += 1;
+        if (calls.count <= hangs) return new Promise<never>(() => {});
+      }
+      return t.storage.items[k] ?? null;
+    };
+    return calls;
+  }
+
+  it('retryRestore brings the session back once storage answers', async () => {
+    const t = setup({ tokens: PAIR, profile: CACHED });
+    await t.ready;
+    slowAt(t, OnsiteStorageKey.INSTALLED, 1);
+    const first = t.service.restore();
+    await jest.advanceTimersByTimeAsync(4_000);
+    expect(await first).toEqual(GONE);
+    expect(await t.service.accessToken()).toBeNull();
+
+    await t.service.retryRestore();
+
+    expect(t.changes.at(-1)).toMatchObject({ status: SessionStatus.SIGNED_IN });
+    expect(await t.service.accessToken()).toBe(PAIR.accessToken);
+  });
+
+  it('a slow marker read is retryable too', async () => {
+    const t = setup({ tokens: PAIR, profile: CACHED });
+    await t.ready;
+    slowAt(t, OnsiteStorageKey.SIGNED_OUT, 1);
+    const first = t.service.restore();
+    await jest.advanceTimersByTimeAsync(4_000);
+    expect(await first).toEqual(GONE);
+
+    await t.service.retryRestore();
+
+    expect(t.changes.at(-1)).toMatchObject({ status: SessionStatus.SIGNED_IN });
+  });
+
+  it('retries once by itself a few seconds later, with no call from the shell', async () => {
+    const t = setup({ tokens: PAIR, profile: CACHED });
+    await t.ready;
+    slowAt(t, OnsiteStorageKey.INSTALLED, 1);
+    const first = t.service.restore();
+    await jest.advanceTimersByTimeAsync(4_000);
+    await first;
+    expect(t.changes.at(-1)?.status).toBe(SessionStatus.SIGNED_OUT);
+
+    await jest.advanceTimersByTimeAsync(RESTORE_AUTO_RETRY_MS + 100);
+
+    expect(t.changes.at(-1)).toMatchObject({ status: SessionStatus.SIGNED_IN });
+  });
+
+  it('the automatic retry happens once: a second timeout waits for the shell', async () => {
+    const t = setup({ tokens: PAIR, profile: CACHED });
+    await t.ready;
+    const calls = slowAt(t, OnsiteStorageKey.INSTALLED, 2);
+    const first = t.service.restore();
+    await jest.advanceTimersByTimeAsync(4_000);
+    await first;
+    await jest.advanceTimersByTimeAsync(RESTORE_AUTO_RETRY_MS + 4_000);
+    expect(calls.count).toBe(2);
+    expect(t.changes.at(-1)?.status).toBe(SessionStatus.SIGNED_OUT);
+
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(calls.count).toBe(2);
+    await t.service.retryRestore(); // the shell asks: the third read answers
+
+    expect(t.changes.at(-1)).toMatchObject({ status: SessionStatus.SIGNED_IN });
+  });
+
+  it('never retries after a sign-in', async () => {
+    const t = setup({
+      tokens: PAIR,
+      profile: CACHED,
+      answers: [json(200, session(FRESH('b'), 'refresh-b'))],
+    });
+    await t.ready;
+    const calls = slowAt(t, OnsiteStorageKey.INSTALLED, 1);
+    const first = t.service.restore();
+    await jest.advanceTimersByTimeAsync(4_000);
+    await first;
+    await t.service.signIn('b@example.com', 'x');
+
+    await jest.advanceTimersByTimeAsync(RESTORE_AUTO_RETRY_MS * 4);
+    await t.service.retryRestore();
+
+    expect(calls.count).toBe(1);
+    expect(await t.service.accessToken()).toBe(FRESH('b'));
+  });
+
+  it('never retries after a sign-out', async () => {
+    const t = setup({
+      tokens: PAIR,
+      profile: CACHED,
+      answers: [json(204, null)],
+    });
+    await t.ready;
+    const calls = slowAt(t, OnsiteStorageKey.INSTALLED, 1);
+    const first = t.service.restore();
+    await jest.advanceTimersByTimeAsync(4_000);
+    await first;
+    const leaving = t.service.signOut();
+    await jest.advanceTimersByTimeAsync(2_000);
+    await leaving;
+
+    await jest.advanceTimersByTimeAsync(RESTORE_AUTO_RETRY_MS * 4);
+    await t.service.retryRestore();
+
+    expect(calls.count).toBe(1);
+    expect(t.changes.at(-1)?.status).toBe(SessionStatus.SIGNED_OUT);
+    expect(await t.service.accessToken()).toBeNull();
+  });
+
+  it('a real signed-out marker is not retryable', async () => {
+    const t = setup({ tokens: PAIR, profile: CACHED });
+    await t.ready;
+    t.storage.items[OnsiteStorageKey.SIGNED_OUT] = '1';
+    await t.service.restore();
+    const emitted = t.changes.length;
+    const reads = jest.spyOn(t.storage, 'getItem');
+
+    await t.service.retryRestore();
+    await jest.advanceTimersByTimeAsync(RESTORE_AUTO_RETRY_MS * 4);
+
+    expect(reads).not.toHaveBeenCalled();
+    expect(t.changes).toHaveLength(emitted);
+    expect(await t.service.accessToken()).toBeNull();
+  });
+
+  it('a marker that fails to read (not slow) is not retryable', async () => {
+    const t = setup({ tokens: PAIR, profile: CACHED });
+    await t.ready;
+    t.storage.getItem = async key => {
+      if (key === OnsiteStorageKey.SIGNED_OUT) throw new Error('disk error');
+      return t.storage.items[key] ?? null;
+    };
+    await t.service.restore();
+    const reads = jest.spyOn(t.storage, 'getItem');
+
+    await t.service.retryRestore();
+    await jest.advanceTimersByTimeAsync(RESTORE_AUTO_RETRY_MS * 4);
+
+    expect(reads).not.toHaveBeenCalled();
+    expect(await t.service.accessToken()).toBeNull();
   });
 });
