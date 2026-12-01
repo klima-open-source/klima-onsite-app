@@ -16,67 +16,20 @@
 -- rule, and a shape the database cannot store at all.
 --
 -- Locks on existing tables. Every one is held UNTIL THE MIGRATION COMMITS, so it runs in its
--- own short transaction:
+-- own short transaction (`begin; set local lock_timeout = '3s'; ...; commit;`):
 --   * `om_visits` and `projects`: SHARE ROW EXCLUSIVE while the foreign keys of the new tables
 --     are created (reads go on, writes wait for the moment).
---   * `storage.buckets`: a row is inserted (ROW EXCLUSIVE). `storage.objects`: two policies are
---     created on it, which takes ACCESS EXCLUSIVE on it until the migration commits (nothing is
---     rewritten): it is done FIRST, before any other lock is taken (see below).
---   * No existing table is rewritten, altered or locked ACCESS EXCLUSIVE.
--- Run after `20261202020000_oym_visits` (the chain, `om_forbid_change` and `can_write_visit`).
+--   * Nothing else: no existing table is rewritten, altered or locked ACCESS EXCLUSIVE, and
+--     `storage.objects` is NOT touched here. The bucket, its policies and `om_try_uuid` are in
+--     `20261202029000_oym_visit_storage`, which takes that lock alone and for milliseconds.
+-- Run after `20261202029000_oym_visit_storage` (which needs `can_write_visit` from
+-- `20261202020000_oym_visits`: the chain, `om_forbid_change` and `can_write_visit`).
 --
 -- THE COLUMNS OF A CHAINED TABLE NEVER CHANGE AFTER THE FIRST APPLY (see the visits
 -- migration's header): `om_visit_media`, `om_media_transcripts`, `om_visit_texts` and
 -- `om_visit_reviews` are pinned by a test, and so are the labels of `om_visit_point`.
 -- Chain order, as in the visits migration: do every read first, then insert; the first
 -- chained insert takes the ledger's lock, and no other lock may be taken after it.
-
--- ─── The files, first ────────────────────────────────────────────────────────
--- Creating a policy on `storage.objects` takes an ACCESS EXCLUSIVE lock on it (measured), which
--- waits for whatever is reading or writing files and holds everything behind it. So it is the
--- first thing this migration does, as in `20261201000000_site_groups`: nothing else is locked
--- while it waits, and the lock lasts only as long as this short migration.
-
-
--- A folder name that is not a uuid is not a visit (null), never an error: a policy that
--- raised on someone else's object would break reading the whole table of objects.
-create function public.om_try_uuid(p_text text) returns uuid
-language plpgsql immutable
-set search_path = ''
-as $$
-begin
-  return p_text::uuid;
-exception when others then
-  return null;
-end;
-$$;
-
-revoke execute on function public.om_try_uuid(text) from public, anon;
-grant execute on function public.om_try_uuid(text) to authenticated;
-
--- Upload: only the author, only into his own visit's folder (one level, no more), only
--- while the visit is under 15 days old. `case` keeps one bucket's rules from ever running
--- on another bucket's objects.
-create policy visit_media_objects_insert on storage.objects for insert to authenticated
-  with check (
-    case when bucket_id = 'visit-media'
-      then coalesce(array_length(storage.foldername(name), 1), 0) = 1
-        and public.can_write_visit(public.om_try_uuid((storage.foldername(name))[1]))
-      else false
-    end
-  );
-
--- Read: the author of the visit, and whoever reads every visit.
-create policy visit_media_objects_select on storage.objects for select to authenticated
-  using (
-    case when bucket_id = 'visit-media'
-      then public.is_supervisor() or exists (
-        select 1 from public.om_visits v
-        where v.id = public.om_try_uuid((storage.foldername(name))[1]) and v.technician_id = auth.uid()
-      )
-      else false
-    end
-  );
 
 -- ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -85,11 +38,6 @@ create policy visit_media_objects_select on storage.objects for select to authen
 create type public.om_visit_point as enum ('motivo', 'trabajo', 'novedades', 'equipos', 'personas');
 
 -- ─── Tables ──────────────────────────────────────────────────────────────────
-
--- The bucket: files live at <visit_id>/<media_id>.<ext>, so the first folder is what the
--- policies check against. Private; never overwritten (no update policy exists).
-insert into storage.buckets (id, name, public) values ('visit-media', 'visit-media', false)
-on conflict (id) do nothing;
 
 -- The id is the phone's, so that a retry saves nothing twice. No position, whatever the kind.
 create table public.om_visit_media (

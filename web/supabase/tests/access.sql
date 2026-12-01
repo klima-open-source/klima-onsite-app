@@ -7775,19 +7775,35 @@ select test.sign_in_as('olivo');
 insert into storage.objects (bucket_id, name) values
   ('visit-media', '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011001.webm');
 reset role;
-select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011002/x.webm')$$);
-select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/sub/x.webm')$$);
-select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', 'x.webm')$$);
-select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', 'no-es-una-visita/x.webm')$$);
-select test.refuses('otto', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/y.webm')$$);
-select test.refuses('ana', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/y.webm')$$);
-select test.refuses('gina', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/y.webm')$$);
-select test.refuses('anon', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/y.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011002/61000000-0000-0000-0000-000000011030.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/sub/61000000-0000-0000-0000-000000011030.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '61000000-0000-0000-0000-000000011030.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', 'no-es-una-visita/61000000-0000-0000-0000-000000011030.webm')$$);
+select test.refuses('otto', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030.webm')$$);
+select test.refuses('ana', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030.webm')$$);
+select test.refuses('gina', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030.webm')$$);
+select test.refuses('anon', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030.webm')$$);
+-- The bucket, as the migration leaves it even over one made by hand and public: private, 4 MB a file, and
+-- the types the server writes. The extensions of the insert policy are the ones `mediaExtension` gives.
+do $$
+begin
+  assert (select (public, file_size_limit, allowed_mime_types) from storage.buckets where id = 'visit-media')
+    = (false, 4194304::bigint, array['image/jpeg', 'audio/webm', 'audio/mp4', 'audio/ogg', 'audio/mpeg']),
+    'the visit bucket is private, limited to 4 MB and to the types the server writes';
+end $$;
+-- Only a name the server writes: the file's own uuid and one of its extensions, nothing else.
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/x.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030.exe')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030.webm.html')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030.png')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001/60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', '60000000-0000-0000-0000-000000011001//61000000-0000-0000-0000-000000011030.webm')$$);
 -- The technician's door is this bucket's alone: not the residents' files, not any other bucket.
-select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('report-media', '10000000-0000-0000-0000-000000011001/y.webm')$$);
-select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('notices', '60000000-0000-0000-0000-000000011001/y.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('report-media', '10000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('notices', '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030.webm')$$);
 -- And the visit's folder is not open from another bucket, nor to a resident's own door.
-select test.refuses('ana', $$insert into storage.objects (bucket_id, name) values ('report-media', '60000000-0000-0000-0000-000000011001/y.webm')$$);
+select test.refuses('ana', $$insert into storage.objects (bucket_id, name) values ('report-media', '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-000000011030.webm')$$);
 
 -- Transcript: the author's, for a voice note only, once.
 select test.sign_in_as('olivo');
