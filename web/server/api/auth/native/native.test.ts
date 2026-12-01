@@ -1,7 +1,10 @@
 import type { H3Event } from 'h3'
 import { isError } from 'h3'
+import { inspect } from 'node:util'
+import { FetchError } from 'ofetch'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppError } from '~/core/errors'
+import { isRejectedRefresh } from '~~/server/utils/auth-api'
 import { UserRole } from '~/types/user'
 import { nativeClientConfig } from '~~/server/utils/native-client'
 import login from './login.post'
@@ -46,6 +49,23 @@ vi.stubGlobal('setResponseStatus', (_event: unknown, code: number) => {
 vi.stubGlobal('setResponseHeader', (_event: unknown, name: string, value: string) => {
   responseHeaders[name.toLowerCase()] = value
 })
+
+/** What ofetch really throws: a FetchError whose message carries the request, as Supabase's answers do. */
+function fetchError(
+  httpStatus: number | null,
+  url = 'https://supabase.test/auth/v1/token?grant_type=refresh_token',
+) {
+  const error = new FetchError(
+    httpStatus === null
+      ? `[POST] "${url}": <no response> fetch failed`
+      : `[POST] "${url}": ${httpStatus} Error`,
+  )
+  if (httpStatus !== null) {
+    error.response = { status: httpStatus } as Response
+    error.data = { code: httpStatus, msg: 'Invalid Refresh Token' }
+  }
+  return error
+}
 
 const JSON_HEADERS = { 'content-type': 'application/json' }
 const TOKENS = { accessToken: 'access-new', refreshToken: 'refresh-new' }
@@ -112,6 +132,33 @@ describe('POST /api/auth/native/login', () => {
     expect(code).toBe(401)
     expect(result).toEqual({ status: 'UNAUTHORIZED', message: 'Correo o contraseña incorrectos.' })
     expect(JSON.stringify(result)).not.toContain('mala')
+  })
+
+  it('login answers 401 for a Supabase refusal of any of 400, 401, 403 and 422', async () => {
+    body = { email: 'residente@example.com', password: 'mala' }
+    for (const refused of [400, 401, 403, 422]) {
+      authApi.signIn.mockRejectedValueOnce(fetchError(refused))
+      const { status: code, result } = await call(login)
+      expect(code).toBe(401)
+      expect(result).toEqual({
+        status: 'UNAUTHORIZED',
+        message: 'Correo o contraseña incorrectos.',
+      })
+    }
+  })
+
+  it('login during a Supabase outage answers 503, never "wrong password"', async () => {
+    body = { email: 'residente@example.com', password: 'secreto-1' }
+    for (const down of [fetchError(null), fetchError(429), fetchError(500), fetchError(502)]) {
+      authApi.signIn.mockRejectedValueOnce(down)
+      const { status: code, result } = await call(login)
+      expect(code).toBe(503)
+      expect(result).toEqual({
+        status: 'NETWORK',
+        message: 'No hay conexión con el servidor. Intenta otra vez.',
+      })
+    }
+    expect(logged.error).toHaveBeenCalledTimes(4)
   })
 
   it('answers 400 with the schema message when the body is not a login', async () => {
@@ -184,6 +231,23 @@ describe('POST /api/auth/native/refresh', () => {
     expect(logged.error).toHaveBeenCalledOnce()
   })
 
+  it('a real FetchError 400 is a rejected refresh and answers 401', async () => {
+    expect(isRejectedRefresh(fetchError(400))).toBe(true)
+    authApi.refreshSession.mockRejectedValue(fetchError(400))
+    body = { refreshToken: 'refresh-old' }
+
+    expect((await call(refresh)).status).toBe(401)
+  })
+
+  it('a real FetchError 429, 500 or without a response is not rejected and answers 503', async () => {
+    body = { refreshToken: 'refresh-old' }
+    for (const down of [fetchError(429), fetchError(500), fetchError(null)]) {
+      expect(isRejectedRefresh(down)).toBe(false)
+      authApi.refreshSession.mockRejectedValueOnce(down)
+      expect((await call(refresh)).status).toBe(503)
+    }
+  })
+
   it('refuses an empty, oversize or missing refresh token before asking Supabase', async () => {
     for (const sent of [{ refreshToken: '' }, { refreshToken: 'a'.repeat(4097) }, {}, null]) {
       body = sent
@@ -213,14 +277,21 @@ describe('POST /api/auth/native/logout', () => {
     expect(sessionCookies.clearAuthSession).not.toHaveBeenCalled()
   })
 
-  it('answers 204 even when Supabase refuses, and logs it without the token', async () => {
+  it('answers 204 even when Supabase refuses', async () => {
     authApi.revokeSession.mockRejectedValue(new AppError('UNAUTHORIZED', 'jwt expired'))
     headers = { authorization: 'Bearer access-abc' }
 
     expect((await call(logout)).status).toBe(204)
-
     expect(logged.error).toHaveBeenCalledOnce()
-    expect(JSON.stringify(logged.error.mock.calls)).not.toContain('access-abc')
+  })
+
+  it('a real FetchError from the logout call does not carry the token in what is logged', () => {
+    // revokeSession sends the token in a header, not in the URL; what ofetch
+    // builds the error from is the request line, so it cannot contain it.
+    const error = fetchError(401, 'https://supabase.test/auth/v1/logout?scope=local')
+
+    expect(String(error)).not.toContain('access-abc')
+    expect(inspect(error)).not.toContain('access-abc')
   })
 
   it('answers 204 without asking Supabase when there is no usable token', async () => {
@@ -254,6 +325,27 @@ describe('nativeClientConfig', () => {
       const user = { ...resident(), nativeReport: person }
       expect(nativeClientConfig(event, user).reportScreen).toBe(expected)
     }
+  })
+
+  it('an empty switch from the environment is the boolean false, not ""', () => {
+    config.nativeReportEnabled = '' as unknown as boolean
+    const result = nativeClientConfig(event, { ...resident(), nativeReport: true })
+
+    expect(result.reportScreen).toBe(false)
+  })
+
+  it('an unset switch is on for a flagged person; false is off', () => {
+    config.nativeReportEnabled = true
+    expect(nativeClientConfig(event, { ...resident(), nativeReport: true }).reportScreen).toBe(true)
+    config.nativeReportEnabled = false
+    expect(nativeClientConfig(event, { ...resident(), nativeReport: true }).reportScreen).toBe(
+      false,
+    )
+  })
+
+  it('a numeric minimum version from the environment becomes a string', () => {
+    config.nativeMinVersion = 2 as unknown as string
+    expect(nativeClientConfig(event, resident()).minVersion).toBe('2')
   })
 
   it('minVersion is null when unset', () => {

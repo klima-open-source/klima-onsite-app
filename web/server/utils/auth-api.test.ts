@@ -117,7 +117,14 @@ describe('toUser native_report', () => {
   })
 
   it('never takes the pilot flag from metadata the user can edit', () => {
-    const user = toUser({ ...WIRE_USER, user_metadata: { native_report: true } as never })
+    // The user may write anything into `user_metadata`; the field is not part of
+    // its wire type, so it is built apart from the literal.
+    const editable = { name: 'Residente Civil', native_report: true }
+    const user = toUser({
+      ...WIRE_USER,
+      app_metadata: { role: 'residente' },
+      user_metadata: editable,
+    })
 
     expect(user.nativeReport).toBeUndefined()
   })

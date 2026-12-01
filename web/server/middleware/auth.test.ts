@@ -24,7 +24,7 @@ const { getAuthSession, clearAuthSession, setAuthSession, getBearerToken } = vi.
   getAuthSession: vi.fn(),
   clearAuthSession: vi.fn(),
   setAuthSession: vi.fn(),
-  getBearerToken: vi.fn<() => string | null>(),
+  getBearerToken: vi.fn<(event: H3Event) => string | null>(),
 }))
 vi.mock('~~/server/utils/session', () => ({
   getAuthSession,
@@ -304,12 +304,29 @@ describe('auth middleware with a bearer token', () => {
   })
 
   it('a malformed Authorization header is treated as no session', async () => {
-    // `getBearerToken` answers null for anything it does not accept.
-    getBearerToken.mockReturnValue(null)
+    // The real parser, not the mock: what `getBearerToken` accepts is decided
+    // there, and this proves the middleware ends the request when it says null.
+    const { getBearerToken: real } =
+      await vi.importActual<typeof import('~~/server/utils/session')>('~~/server/utils/session')
+    vi.stubGlobal('getRequestHeader', () => 'Bearer not valid;')
+    getBearerToken.mockImplementation(real)
 
     const { outcome } = await callAuth('/api/reports')
 
     expect(outcome).toEqual({ kind: 'error', status: 401 })
     expect(fetchMe).not.toHaveBeenCalled()
+  })
+
+  it('a stale cookie pair with a valid bearer answers 401 and never consults the bearer', async () => {
+    getBearerToken.mockReturnValue(BEARER)
+    fetchMe.mockRejectedValue(new AppError('UNAUTHORIZED', 'Token expired.'))
+    refreshSession.mockRejectedValue(new AppError('BAD_REQUEST', 'Invalid Refresh Token'))
+
+    const { outcome, cleared } = await callAuth('/api/reports', SESSION)
+
+    expect(outcome).toEqual({ kind: 'error', status: 401 })
+    expect(fetchMe.mock.calls.map((call) => call[1])).toEqual([SESSION.accessToken])
+    expect(getBearerToken).not.toHaveBeenCalled()
+    expect(cleared).toBe(false)
   })
 })

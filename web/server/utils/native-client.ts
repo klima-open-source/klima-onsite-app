@@ -7,11 +7,32 @@ import type { H3Event } from 'h3'
 import type { NativeClientConfig } from '~/features/auth/types'
 import type { User } from '~/types/user'
 
+/** The refresh and the middleware say this when Supabase cannot be asked; the session stays. */
+export const MESSAGE_SESSION_UNVERIFIED =
+  'No pudimos verificar tu sesión. Intenta de nuevo en un momento.'
+export const MESSAGE_SESSION_EXPIRED = 'Tu sesión venció. Inicia sesión de nuevo.'
+export const MESSAGE_BAD_CREDENTIALS = 'Correo o contraseña incorrectos.'
+export const MESSAGE_SERVER_UNREACHABLE = 'No hay conexión con el servidor. Intenta otra vez.'
+
+/**
+ * The environment reaches `runtimeConfig` through `destr`, so an empty
+ * `NUXT_NATIVE_REPORT_ENABLED=` arrives as `''` and `NUXT_NATIVE_MIN_VERSION=2`
+ * as the number 2. Read both as what they are, not as what they were typed as:
+ * the switch is on only for a literal `true`, and a version is a non-empty
+ * string (a number is written out as it is).
+ */
 export function nativeClientConfig(event: H3Event, user: User): NativeClientConfig {
   const config = useRuntimeConfig(event)
+  const enabled: unknown = config.nativeReportEnabled
+  const minVersion: unknown = config.nativeMinVersion
   return {
-    reportScreen: config.nativeReportEnabled && user.nativeReport === true,
-    minVersion: config.nativeMinVersion || null,
+    reportScreen: enabled === true && user.nativeReport === true,
+    minVersion:
+      typeof minVersion === 'number'
+        ? String(minVersion)
+        : typeof minVersion === 'string' && minVersion !== ''
+          ? minVersion
+          : null,
   }
 }
 
@@ -21,10 +42,4 @@ export function nativeClientConfig(event: H3Event, user: User): NativeClientConf
  */
 export function noStore(event: H3Event): void {
   setResponseHeader(event, 'cache-control', 'no-store')
-}
-
-/** The `{ status, message }` body `normalizeError` reads, with its HTTP status. */
-export function nativeError(event: H3Event, httpStatus: number, status: string, message: string) {
-  setResponseStatus(event, httpStatus)
-  return { status, message }
 }
