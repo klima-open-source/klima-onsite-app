@@ -2,6 +2,16 @@ import type { Region } from '~/features/assignments/types'
 import type { LatLng, MediaKind } from '~/features/reports/types'
 import type { VisitPoint } from '~/features/visits/points'
 
+/**
+ * Why a visit ended: the technician closed it; opening another closed it; or it closed itself after
+ * 12 hours. The last two are upper bounds, not a time anyone said (the database's `om_close_reason`).
+ */
+export enum VisitCloseReason {
+  TECHNICIAN = 'tecnico',
+  NEXT_VISIT = 'siguiente_visita',
+  AUTOMATIC = 'automatico',
+}
+
 /** What kind of moment a reading was taken at. */
 export enum FixKind {
   OPENING = 'apertura',
@@ -93,7 +103,7 @@ export interface VisitReviewRecord {
 /** Everything the server reads of a visit to review it and, later, to post it. */
 export interface VisitForReview {
   visit: { id: string; projectId: string; openedAt: string; technicianName: string }
-  closing: { closedAt: string; reason: string } | null
+  closing: { closedAt: string; reason: VisitCloseReason } | null
   farm: { id: string; code: string; name: string; discordThreadId: string | null }
   /** The last review, failed or not; and the last that did not fail. */
   review: VisitReviewRecord | null

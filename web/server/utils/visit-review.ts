@@ -31,6 +31,7 @@ import type { VisitExtractionInput } from '~/features/visits/extraction'
 import type { VisitForReview } from '~/features/visits/types'
 import type { VisitReviewOutcome } from '~/features/visits/review'
 import type { ModelAccess } from '~~/server/utils/claude'
+import type { Robot } from '~~/server/utils/robot-session'
 import { logger } from '~/core/logger'
 import { replyFault } from '~/features/reports/extraction'
 import { ReviewStatus } from '~/features/reports/review'
@@ -48,8 +49,8 @@ import {
 } from '~/features/visits/review'
 import { apiError } from '~~/server/utils/api-error'
 import { modelAccess, replyText } from '~~/server/utils/claude'
-import { botSession, endBotSession } from '~~/server/utils/reminder-bot'
 import { createDownloader, ensureTranscripts } from '~~/server/utils/report-media'
+import { withRobot } from '~~/server/utils/robot-session'
 import {
   canWriteVisit,
   downloadVisitMedia,
@@ -136,31 +137,6 @@ function hasNothingToRead(visit: VisitForReview): boolean {
   return visit.text === null && !visit.media.some((media) => media.kind === MediaKind.AUDIO)
 }
 
-/**
- * The robot's session for this request, signed in the first time something needs it and signed out
- * when the work ends. `null` when it cannot sign in: logged here, and the caller derives nothing.
- */
-interface Robot {
-  token: () => Promise<string | null>
-}
-
-async function withRobot<T>(event: H3Event, work: (robot: Robot) => Promise<T>): Promise<T> {
-  let pending: Promise<string | null> | undefined
-  const robot: Robot = {
-    token: () =>
-      (pending ??= botSession(event).catch((err: unknown) => {
-        logger.error('visit-review', err)
-        return null
-      })),
-  }
-  try {
-    return await work(robot)
-  } finally {
-    const token = pending ? await pending : null
-    if (token) await endBotSession(event, token)
-  }
-}
-
 /** The words of a refusal for a visit that is not his or has passed its 15 days. */
 function refuseUnwritable(): never {
   throw apiError('FORBIDDEN', 'Solo quien abrió la visita puede revisarla, y hasta 15 días después.')
@@ -175,7 +151,7 @@ export async function reviewVisit(event: H3Event, visitId: string): Promise<Visi
   const visit = await findVisitForReview(event, visitId)
   if (!(await canWriteVisit(event, visitId))) refuseUnwritable()
   try {
-    return await withRobot(event, (robot) => reviewReadVisit(event, visit, robot))
+    return await withRobot(event, 'visit-review', (robot) => reviewReadVisit(event, visit, robot))
   } catch (err) {
     // The author was proven: a refusal of the ROBOT's session is the server's setup (already logged
     // by the repository), never something to tell him. It is retryable, and nothing is lost.
@@ -284,14 +260,17 @@ function needsReading(visit: VisitForReview): boolean {
 /**
  * Before a visit is posted: reads it again if it still needs it, once. Never throws: a review that
  * cannot be done leaves the visit as it is, and the visit is posted anyway (with the transcripts
- * it has, or «solo audio»). A visit past its 15 days is left as it is, quietly.
+ * it has, or «solo audio»). A visit past its 15 days is left as it is, quietly. `shared` is the robot
+ * session of a request that already has one (the publication of the visit): it is used, not opened again.
  */
-export async function ensureVisitReviewed(event: H3Event, visitId: string): Promise<void> {
+export async function ensureVisitReviewed(event: H3Event, visitId: string, shared?: Robot): Promise<void> {
   try {
     const visit = await findVisitForReview(event, visitId)
     if (hasNothingToRead(visit) || !needsReading(visit)) return
     if (!(await canWriteVisit(event, visitId))) return
-    await withRobot(event, (robot) => reviewReadVisit(event, visit, robot))
+    await (shared
+      ? reviewReadVisit(event, visit, shared)
+      : withRobot(event, 'visit-review', (robot) => reviewReadVisit(event, visit, robot)))
   } catch (err) {
     // A robot refused is already logged where it was raised.
     if (!(err instanceof RobotRefusedError)) logger.error('visit-review', err)

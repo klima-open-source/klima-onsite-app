@@ -665,20 +665,28 @@ antes de publicarla.»); `ensureVisitReviewed`; armar el texto; publicar con la 
 
 **Pasos**
 
-- [ ] Pruebas: fallan. Implementar sobre `postToThread`, `messageNonce`, `MAX_FILES_PER_MESSAGE` y `plain()`.
-- [ ] Antes de publicar cada foto: volver a quitarle todos los metadatos (`stripPhotoMetadata`) y verificar su
+- [x] Pruebas: fallan. Implementar sobre `postToThread`, `messageNonce`, `MAX_FILES_PER_MESSAGE` y `plain()`.
+- [x] Antes de publicar cada foto: volver a quitarle todos los metadatos (`stripPhotoMetadata`) y verificar su
   `content_sha256` contra lo guardado en Storage. Una subida directa a Storage con el token del técnico se salta la
   limpieza del servidor (la política lo permite), y es lo que esta verificación atrapa: una foto cuya huella no
   coincide, o que ya no se puede limpiar, no se publica.
-- [ ] Publicar desde `goodReview` (la última revisión que no falló), nunca desde la última a secas. Las
+- [x] Publicar desde `goodReview` (la última revisión que no falló), nunca desde la última a secas. Las
   escrituras que se derivan (`record_visit_post`, `record_visit_media_posts`) las hace el robot, una vez probado el
   autor con el token del técnico (`visit_for_publish` es solo del autor): una sola sesión del robot por petición, como
   en `reviewVisit`.
-- [ ] Decidir (y probar) si una visita a una granja desactivada publica en el hilo de esa granja: hoy una granja
+- [x] Decidir (y probar) si una visita a una granja desactivada publica en el hilo de esa granja: hoy una granja
   desactivada recibe la visita en la base (el teléfono pudo bajar el catálogo antes), pero su hilo puede estar
   archivado; la decisión es publicar o devolver `NO_CHANNEL`.
-- [ ] `bun run lint && bun run typecheck && bun run test`.
-- [ ] Commit: `feat(oym): cada visita sale en el hilo de su granja, sin ubicación`
+- [x] `bun run lint && bun run typecheck && bun run test`.
+- [x] Commit: `feat(oym): cada visita sale en el hilo de su granja, sin ubicación`
+
+> Decisiones tomadas al implementar TOyM.6: una granja desactivada después de la visita **publica** en su hilo si lo
+> tiene (`visit_for_publish` no filtra por `active`; bloque 111 de `access.sql`); una granja sin hilo o un hilo donde el
+> bot no puede escribir responde `NO_CHANNEL` sin reintentos y la oficina la ve «no publicada» (TOyM.8, sin columna
+> nueva). `VisitMessage` lleva `transcripts`, `typedText` y `voiceNotes` en lugar de `fallbackText`, para publicar lo dicho
+> como los residentes (🎙️ y 📝, «(solo audio)»). Lo publicado se escribe con una sola sesión del robot, que `publishVisit`
+> abre antes de publicar y comparte con `ensureVisitReviewed` (`server/utils/robot-session.ts`). Sin barrido de servidor:
+> si el técnico nunca publica, la visita queda «no publicada» para la oficina.
 
 ## TOyM.7 — Alertas: reglas en la base, robot, canal privado y barrido diario
 

@@ -26,6 +26,7 @@ import { siteOf } from '~/features/reports/location'
 import { MediaKind } from '~/features/reports/types'
 import { extractionJson } from '~/features/visits/extraction'
 import { VisitPoint } from '~/features/visits/points'
+import { VisitCloseReason } from '~/features/visits/types'
 import { apiError } from '~~/server/utils/api-error'
 import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
 import { isStorageDuplicate, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
@@ -45,6 +46,8 @@ enum Rpc {
   VISIT_FOR_PUBLISH = '/rpc/visit_for_publish',
   APPLY_VISIT_REVIEW = '/rpc/apply_visit_review',
   RECORD_VISIT_REVIEW_FAILURE = '/rpc/record_visit_review_failure',
+  RECORD_VISIT_POST = '/rpc/record_visit_post',
+  RECORD_VISIT_MEDIA_POSTS = '/rpc/record_visit_media_posts',
 }
 
 /** PostgREST's statuses for what these functions raise themselves. */
@@ -79,6 +82,8 @@ enum DbMessage {
   REVIEW_SERVER_ONLY = 'Solo el servidor puede agregar una revisión.',
   REVIEW_INVALID = 'Los datos de la revisión no son válidos.',
   VISIT_NOT_READABLE = 'No puedes ver esa visita.',
+  POST_SERVER_ONLY = 'Solo el servidor puede registrar una publicación.',
+  POST_FORBIDDEN = 'No puedes registrar esa publicación.',
 }
 
 /** What the technician is told instead. Nothing of it names a place, a distance or a report. */
@@ -153,6 +158,10 @@ const REVIEW_REFUSALS: Record<string, [ErrorCode, string]> = {
   [DbMessage.VISIT_NOT_READABLE]: ['FORBIDDEN', 'Solo quien abrió la visita puede revisarla.'],
 }
 
+const POST_REFUSALS: Record<string, [ErrorCode, string]> = {
+  [DbMessage.POST_FORBIDDEN]: ['FORBIDDEN', 'Solo quien abrió la visita puede publicarla.'],
+}
+
 /**
  * The answer for a refusal the table has no words for. It is not final: a 400 nobody
  * foresaw may be this server and the database disagreeing, so it is retryable (and the
@@ -178,7 +187,11 @@ function dbMessageOf(err: FetchError): string | undefined {
  * token that is not the robot's: the server's own setup is wrong (a robot without its role, or one
  * of another project). Never the author's doing, so never an answer that blames him.
  */
-const ROBOT_ONLY_MESSAGES: readonly DbMessage[] = [DbMessage.REVIEW_SERVER_ONLY, DbMessage.TRANSCRIPT_FORBIDDEN]
+const ROBOT_ONLY_MESSAGES: readonly DbMessage[] = [
+  DbMessage.REVIEW_SERVER_ONLY,
+  DbMessage.TRANSCRIPT_FORBIDDEN,
+  DbMessage.POST_SERVER_ONLY,
+]
 
 /**
  * A write the server makes with the robot's session was refused as not the robot's: the author was
@@ -580,7 +593,8 @@ const VisitForReviewSchema = z.object({
     openedAt: z.string(),
     technicianName: z.string(),
   }),
-  closing: z.object({ closedAt: z.string(), reason: z.string() }).nullable(),
+  // A reason the code does not know is read as the inferred one: the visit still posts, with no time claimed.
+  closing: z.object({ closedAt: z.string(), reason: z.enum(VisitCloseReason).catch(VisitCloseReason.AUTOMATIC) }).nullable(),
   farm: z.object({
     id: z.guid(),
     code: z.string(),
@@ -654,6 +668,45 @@ export async function recordVisitReviewFailure(
     Rpc.RECORD_VISIT_REVIEW_FAILURE,
     { p_visit_id: visitId, p_review_ms: Math.round(reviewMs) },
     REVIEW_REFUSALS,
+    token,
+  )
+}
+
+const MessageIdSchema = z.string().regex(/^[0-9]+$/)
+
+/**
+ * Records the message of the farm's thread that carries the visit. The first one recorded stays and is
+ * what is answered: a post that was made twice learns which message is the visit's. Written with the
+ * robot's `token`, once the author was proven with his own.
+ */
+export async function recordVisitPost(
+  event: H3Event,
+  token: string,
+  visitId: string,
+  messageId: string,
+): Promise<string> {
+  const answer = await change(
+    event,
+    Rpc.RECORD_VISIT_POST,
+    { p_visit_id: visitId, p_message_id: messageId },
+    POST_REFUSALS,
+    token,
+  )
+  return MessageIdSchema.parse(answer)
+}
+
+/** Records that these files went out in that message: once each, the first stays. Written with the robot's `token`. */
+export async function recordVisitMediaPosts(
+  event: H3Event,
+  token: string,
+  mediaIds: string[],
+  messageId: string,
+): Promise<void> {
+  await change(
+    event,
+    Rpc.RECORD_VISIT_MEDIA_POSTS,
+    { p_media_ids: mediaIds, p_message_id: messageId },
+    POST_REFUSALS,
     token,
   )
 }

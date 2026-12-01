@@ -2,6 +2,7 @@ import type { H3Event } from 'h3'
 import type { Permission } from '~/config/permissions'
 import type { User } from '~/types/user'
 import type * as Supabase from '~~/server/utils/supabase'
+import type * as PublishVisit from '~~/server/utils/publish-visit'
 import type * as VisitReview from '~~/server/utils/visit-review'
 import { createHash } from 'node:crypto'
 import { isError } from 'h3'
@@ -17,6 +18,7 @@ import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
 import close from './[id]/close.post'
 import fixes from './[id]/fixes.post'
 import media from './[id]/media.post'
+import publish from './[id]/publish.post'
 import review from './[id]/review.post'
 import text from './[id]/text.put'
 import farms from './farms.get'
@@ -32,6 +34,12 @@ const supabase = vi.hoisted(() => ({
 vi.mock('~~/server/utils/supabase', async (importOriginal) => ({
   ...(await importOriginal<typeof Supabase>()),
   ...supabase,
+}))
+
+const publishVisit = vi.hoisted(() => ({ publishVisit: vi.fn<typeof PublishVisit.publishVisit>() }))
+vi.mock('~~/server/utils/publish-visit', async (importOriginal) => ({
+  ...(await importOriginal<typeof PublishVisit>()),
+  ...publishVisit,
 }))
 
 const visitReview = vi.hoisted(() => ({ reviewVisit: vi.fn<typeof VisitReview.reviewVisit>() }))
@@ -141,6 +149,7 @@ beforeEach(() => {
   body = null
   parts = []
   visitReview.reviewVisit.mockReset()
+  publishVisit.publishVisit.mockReset()
   headers.sent = {}
   headers.asked = {}
   setResponseStatus.mockClear()
@@ -1087,3 +1096,29 @@ describe('POST /api/visits/[id]/review', () => {
   })
 })
 
+
+describe('POST /api/visits/[id]/publish', () => {
+  it('answers what the publication answers, for the visit of the route', async () => {
+    publishVisit.publishVisit.mockResolvedValue('already_published' as PublishVisit.VisitPublishOutcome)
+
+    const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+    await expect(publish(event)).resolves.toEqual({ outcome: 'already_published' })
+
+    expect(event.context.requirePermission).toHaveBeenCalledWith('visits:create')
+    expect(publishVisit.publishVisit).toHaveBeenCalledWith(event, VISIT)
+  })
+
+  it('nowhere to post is an answer, not an error: the phone has nothing left to do', async () => {
+    publishVisit.publishVisit.mockResolvedValue('no_channel' as PublishVisit.VisitPublishOutcome)
+
+    expect(await statusOf(publish(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+  })
+
+  it('a malformed id is refused, and so is anybody who is not a technician', async () => {
+    expect(await statusOf(publish(eventAs(UserRole.OM_TECHNICIAN, 'x')))).toBe(400)
+    for (const role of [UserRole.RESIDENT, UserRole.QUALITY, UserRole.ADMIN, UserRole.COORDINATOR]) {
+      expect(await statusOf(Promise.resolve().then(() => publish(eventAs(role, VISIT))))).toBe(403)
+    }
+    expect(publishVisit.publishVisit).not.toHaveBeenCalled()
+  })
+})

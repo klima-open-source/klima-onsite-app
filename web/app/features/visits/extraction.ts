@@ -402,3 +402,13 @@ export function extractionJson(extraction: VisitExtraction): Record<string, unkn
     notas: extraction.notes,
   }
 }
+
+/**
+ * The extraction a review saved, read back from what the database holds (`extractionJson`'s shape)
+ * through the same reading as Claude's own answer, so every limit holds again. Null when it reads as
+ * nothing the report can show.
+ */
+export function storedVisitExtraction(stored: Record<string, unknown>): VisitExtraction | null {
+  const read = parseVisitExtraction(JSON.stringify(stored))
+  return read === null || read === 'sin_reporte' ? null : read.extraction
+}

@@ -876,6 +876,16 @@ solo el servidor puede escribir esas filas; el servidor lo registra con el ámbi
 transcripciones, revisiones y publicaciones de O&M:** protégela igual que antes (solo Vercel, rotación como en el ADR 0002) y,
 más adelante, considera una cuenta robot propia para O&M, con su propio rol.
 
+**Publicar la visita en el hilo de la granja** (`POST /api/visits/[id]/publish`, lo dispara el teléfono al cerrar y
+revisar; no hay barrido del servidor que publique visitas). Un mensaje por visita y sus archivos debajo, de a 10, con
+llaves propias (`visit:<id>`, `visit-media:<ids>`); lo publicado queda registrado por el robot, y un reintento solo
+publica lo que falta. Cada foto se vuelve a limpiar y se verifica contra su huella antes de publicarse: una que no
+coincide o que ya no se limpia **no se publica** y queda en el registro (ámbito `visits`, solo id y tamaño); el resto sale.
+Una granja sin hilo (o un hilo donde el bot no puede escribir, códigos de Discord 50001, 50013 y 10003) responde
+`no_channel`: no se publica nada, el teléfono no reintenta, la visita queda guardada y se ve en la oficina como «no
+publicada»; al ponerle hilo, la siguiente llamada la publica. Una granja desactivada después de la visita publica en su
+hilo si lo tiene. El mensaje nunca lleva lugar, lecturas, reloj ni alertas.
+
 **Después de la primera copia:** entra como admin a `/asignaciones` → Obras y ponle **región** a cada
 granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los técnicos.
 

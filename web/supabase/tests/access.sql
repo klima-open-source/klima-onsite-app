@@ -8020,6 +8020,17 @@ begin
   assert v_publish -> 'closing' = 'null'::jsonb and v_publish -> 'postedMessageId' = 'null'::jsonb, 'an open visit that was not posted';
 end $$;
 reset role;
+-- A farm deactivated after the visit still gives its thread: the visit is posted there.
+savepoint farm_deactivated;
+update public.projects set active = false where id = (select project_id from public.om_visits where id = '60000000-0000-0000-0000-000000011001');
+select test.sign_in_as('olivo');
+do $$
+begin
+  assert (public.visit_for_publish('60000000-0000-0000-0000-000000011001') -> 'farm' ->> 'discordThreadId') = '1384510618622750001',
+    'a farm deactivated after the visit still has its thread';
+end $$;
+reset role;
+rollback to savepoint farm_deactivated;
 -- A text cleared after the last review is news: `textsReceivedAt` covers every text, empty ones too.
 select test.sign_in_as('olivo');
 savepoint text_cleared;

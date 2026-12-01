@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { logger } from '~/core/logger'
 import {
   canWriteVisit,
+  recordVisitMediaPosts,
+  recordVisitPost,
   recordVisitReviewFailure,
   RobotRefusedError,
   saveVisitReview,
@@ -53,6 +55,41 @@ describe('what the server derives is written with the robot\'s token', () => {
     expect(lastRequest()).toMatchObject({ path: '/rpc/record_visit_review_failure', request: { accessToken: ROBOT } })
 
     expect(supabase.supabaseRequest).toHaveBeenCalledTimes(3)
+  })
+
+  it('where a post went is written with the robot\'s session, and the stored id is the answer', async () => {
+    supabase.supabaseRequest.mockResolvedValue('1400000000000000001')
+    await expect(recordVisitPost(event, ROBOT, VISIT, '1400000000000000002')).resolves.toBe('1400000000000000001')
+    expect(lastRequest()).toMatchObject({
+      path: '/rpc/record_visit_post',
+      request: { accessToken: ROBOT, body: { p_visit_id: VISIT, p_message_id: '1400000000000000002' } },
+    })
+
+    supabase.supabaseRequest.mockResolvedValue(null)
+    await recordVisitMediaPosts(event, ROBOT, [NOTE], '1400000000000000003')
+    expect(lastRequest()).toMatchObject({
+      path: '/rpc/record_visit_media_posts',
+      request: { accessToken: ROBOT, body: { p_media_ids: [NOTE], p_message_id: '1400000000000000003' } },
+    })
+  })
+
+  it('a robot refused when recording a post is the server\'s setup, not the author\'s doing', async () => {
+    supabase.supabaseRequest.mockImplementation(async (_event, _api, _path, request) => {
+      const err = Object.assign(new FetchError('refused'), {
+        response: { status: 403 },
+        data: { message: 'Solo el servidor puede registrar una publicación.' },
+      })
+      if (request?.tolerate?.(err)) return null
+      throw err
+    })
+
+    await expect(recordVisitPost(event, ROBOT, VISIT, '1')).rejects.toBeInstanceOf(RobotRefusedError)
+    await expect(recordVisitMediaPosts(event, ROBOT, [NOTE], '1')).rejects.toBeInstanceOf(RobotRefusedError)
+  })
+
+  it('an answer that is not a message id is refused instead of passed on', async () => {
+    supabase.supabaseRequest.mockResolvedValue('no-es-un-id')
+    await expect(recordVisitPost(event, ROBOT, VISIT, '1')).rejects.toThrow()
   })
 
   it('proving the author is the technician\'s own call: no other token is passed', async () => {

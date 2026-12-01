@@ -5,6 +5,7 @@ import {
   FindingKind,
   MAX_EXTRACTION_BYTES,
   parseVisitExtraction,
+  storedVisitExtraction,
   VISIT_EXTRACTION_SYSTEM_PROMPT,
   visitExtractionPrompt,
   VisitMotive,
@@ -309,5 +310,23 @@ describe('the prompt', () => {
 
     expect(prompt).toContain('todavía no ha dicho ni escrito nada')
     expect(prompt).not.toContain('Día de la visita')
+  })
+})
+
+describe('storedVisitExtraction', () => {
+  it('what a review saved is read back as the same extraction, and what reads as nothing is null', () => {
+    const { extraction } = extractionOf({
+      motivo: { tipo: 'correctivo', texto: 'El inversor 2 no arrancaba' },
+      trabajos: [{ descripcion: 'Cambió el fusible', estado: 'hecho' }],
+      novedades: [{ tipo: 'faltante', descripcion: 'Falta cable', equipo: 'bandeja norte' }],
+      equipos: [{ movimiento: 'retirado', descripcion: 'Módulo', cantidad: 2, serial: null, destino: 'bodega' }],
+      personas: [{ nombre: 'Pedro', empresa: 'Atlas', rol: 'vigilante' }],
+      notas: 'Todo quedó en orden',
+      cubiertos: ['motivo'],
+    })
+
+    expect(storedVisitExtraction(extractionJson(extraction))).toEqual(extraction)
+    expect(storedVisitExtraction({ sin_reporte: true })).toBeNull()
+    expect(storedVisitExtraction({})).toBeNull()
   })
 })
