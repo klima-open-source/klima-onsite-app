@@ -14,9 +14,10 @@
  * post waits, until they tap "Enviar" — or until they leave it half-way for
  * `ABANDONED_AFTER_MINUTES`.
  *
- * This file is the decision logic only. Where entries are kept (IndexedDB) and
- * how they reach the server (HTTP) come in as the two ports below, so the logic
- * is testable without a browser.
+ * This file is the decision logic only. Where entries are kept (IndexedDB in
+ * the browser, SQLite in the native app) and how they reach the server (HTTP)
+ * come in as the two ports below, so the logic is testable without a browser
+ * and shared by both clients.
  */
 import type { AppError, ErrorCode } from '~/core/errors'
 import type { ReviewOutcome } from '~/features/reports/review'
@@ -97,7 +98,16 @@ export interface OutboxEntry {
   skipsAcknowledged?: boolean
 }
 
-export interface OutboxStore {
+/**
+ * A photo or voice note as the device keeps it: a `Blob` in the browser, a
+ * file on disk in the native app. The logic only reads its size, to tell why
+ * the server refused it; the gateway knows how to send it.
+ */
+export interface StoredFile {
+  readonly size: number
+}
+
+export interface OutboxStore<F extends StoredFile = Blob> {
   list: () => Promise<OutboxEntry[]>
   save: (entry: OutboxEntry) => Promise<void>
   /**
@@ -107,7 +117,8 @@ export interface OutboxStore {
    */
   update: (reportId: string, change: (entry: OutboxEntry) => void) => Promise<void>
   remove: (reportId: string) => Promise<void>
-  readBlob: (mediaId: string) => Promise<Blob | null>
+  /** The stored file, or null when the phone no longer has it. */
+  readBlob: (mediaId: string) => Promise<F | null>
   removeBlob: (mediaId: string) => Promise<void>
 }
 
@@ -149,9 +160,9 @@ export function fileStorageOf(probe: StorageProbe): FileStorage {
   return isQuotaExceeded(probe.fileError) ? FileStorage.FULL : FileStorage.NO_FILES
 }
 
-export interface ReportsGateway {
+export interface ReportsGateway<F extends StoredFile = Blob> {
   submit: (submission: ReportSubmission) => Promise<void>
-  uploadMedia: (reportId: string, media: OutboxMedia, blob: Blob) => Promise<void>
+  uploadMedia: (reportId: string, media: OutboxMedia, blob: F) => Promise<void>
   review: (reportId: string, residentText: string | null) => Promise<ReviewOutcome>
   publish: (reportId: string) => Promise<void>
 }
@@ -252,7 +263,7 @@ export function noteCapture(entry: OutboxEntry, now: Date): void {
 }
 
 /** What the refusal says about the file: the platform's own statuses, else the size on the phone. */
-function skipReason(error: AppError, blob: Blob): SkipReason {
+function skipReason(error: AppError, blob: StoredFile): SkipReason {
   const httpStatus = error.context?.httpStatus
   if (httpStatus === 413 || blob.size > MAX_MEDIA_BYTES) return SkipReason.TOO_LARGE
   if (httpStatus === 415) return SkipReason.UNSUPPORTED
@@ -295,7 +306,10 @@ function clearAccessRefusal(entry: OutboxEntry): void {
   if (entry.accessRefused) entry.accessRefused = false
 }
 
-async function readEntry(store: OutboxStore, reportId: string): Promise<OutboxEntry | undefined> {
+async function readEntry<F extends StoredFile>(
+  store: OutboxStore<F>,
+  reportId: string,
+): Promise<OutboxEntry | undefined> {
   return (await store.list()).find((entry) => entry.submission.id === reportId)
 }
 
@@ -304,10 +318,10 @@ async function readEntry(store: OutboxStore, reportId: string): Promise<OutboxEn
  * meanwhile changes `lastCaptureAt`; this run then leaves it to the next one,
  * which `useOutbox` always asks for after a capture.
  */
-async function sendEntry(
+async function sendEntry<F extends StoredFile>(
   entry: OutboxEntry,
-  store: OutboxStore,
-  gateway: ReportsGateway,
+  store: OutboxStore<F>,
+  gateway: ReportsGateway<F>,
   now: Date,
 ): Promise<Delivery> {
   const reportId = entry.submission.id
@@ -408,9 +422,9 @@ async function sendEntry(
  * order. Other people's reports on the same phone are left for their own
  * session — never sent, never marked as refused.
  */
-export async function syncOutbox(
-  store: OutboxStore,
-  gateway: ReportsGateway,
+export async function syncOutbox<F extends StoredFile>(
+  store: OutboxStore<F>,
+  gateway: ReportsGateway<F>,
   ownerId: string,
   now = new Date(),
 ): Promise<SyncResult> {
@@ -462,7 +476,10 @@ export async function syncOutbox(
 }
 
 /** Drops sent reports older than the retention window. Unsent ones are never dropped. */
-export async function pruneOutbox(store: OutboxStore, today: string): Promise<void> {
+export async function pruneOutbox<F extends StoredFile>(
+  store: OutboxStore<F>,
+  today: string,
+): Promise<void> {
   const cutoff = new Date(`${today}T00:00:00Z`)
   cutoff.setUTCDate(cutoff.getUTCDate() - OUTBOX_RETENTION_DAYS)
   const cutoffDate = cutoff.toISOString().slice(0, 10)

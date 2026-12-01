@@ -4,6 +4,7 @@ import type { ReportSubmission } from '~/features/reports/schemas'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppError } from '~/core/errors'
 import { ChecklistItem } from '~/features/reports/checklist'
+import { MAX_MEDIA_BYTES } from '~/features/reports/media'
 import { ReviewStatus } from '~/features/reports/review'
 import { reportName } from '~/features/reports/today'
 import { MediaKind } from '~/features/reports/types'
@@ -713,6 +714,62 @@ describe('skippedNotices', () => {
     })
     acknowledgeSkips(lost)
     expect(skippedNotices([lost])).toEqual([])
+  })
+})
+
+describe('syncOutbox over a file that is not a Blob', () => {
+  // The native app keeps files on disk and hands the gateway where one is, not a Blob.
+  interface FileOnDisk {
+    readonly size: number
+    readonly path: string
+  }
+
+  it('accepts any stored file that knows its size', async () => {
+    const byId = new Map([
+      [
+        'r1',
+        entry('r1', '2026-11-27T12:00:00.000Z', {
+          media: [
+            { id: 'small', kind: MediaKind.PHOTO, mime: 'image/jpeg', uploaded: false },
+            { id: 'huge', kind: MediaKind.PHOTO, mime: 'image/jpeg', uploaded: false },
+          ],
+        }),
+      ],
+    ])
+    const files = new Map<string, FileOnDisk>([
+      ['small', { size: 10, path: 'media/small.jpg' }],
+      ['huge', { size: MAX_MEDIA_BYTES + 1, path: 'media/huge.jpg' }],
+    ])
+    const store: OutboxStore<FileOnDisk> = {
+      list: async () => [...byId.values()].map((item) => structuredClone(item)),
+      save: async (item) => void byId.set(item.submission.id, structuredClone(item)),
+      update: async (id, change) => {
+        const item = byId.get(id)
+        if (item) change(item)
+      },
+      remove: async (id) => void byId.delete(id),
+      readBlob: async (id) => files.get(id) ?? null,
+      removeBlob: async (id) => void files.delete(id),
+    }
+    const uploaded: string[] = []
+    const sender: ReportsGateway<FileOnDisk> = {
+      ...gateway(),
+      uploadMedia: async (_id, _media, file) => {
+        // Refused without a status: only the size on the phone can say why.
+        if (file.size > MAX_MEDIA_BYTES) throw new AppError('BAD_REQUEST', 'No.')
+        uploaded.push(file.path)
+      },
+    }
+
+    const result = await syncOutbox(store, sender, OWNER)
+
+    expect(uploaded).toEqual(['media/small.jpg'])
+    expect(result.sent).toBe(1)
+    expect(byId.get('r1')?.media.find((item) => item.id === 'huge')).toMatchObject({
+      uploaded: true,
+      skipped: SkipReason.TOO_LARGE,
+    })
+    expect(files.size).toBe(0)
   })
 })
 

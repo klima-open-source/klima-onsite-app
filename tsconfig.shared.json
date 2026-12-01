@@ -40,6 +40,7 @@
     "web/app/features/reports/sync-lock.ts",
     "web/app/features/reports/board.ts",
     "web/app/features/reports/outbox.ts",
+    "web/app/features/reports/outbox-timeouts.ts",
     "web/app/features/ranking/compliance.ts",
     "web/app/features/ranking/types.ts",
     "web/app/features/notices/notices.ts",
