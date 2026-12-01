@@ -10,21 +10,34 @@
  */
 import type { H3Event } from 'h3'
 import type { ErrorCode } from '~/core/errors'
+import type { VisitExtraction } from '~/features/visits/extraction'
 import type { VisitFix, VisitOpenRequest } from '~/features/visits/schemas'
-import type { FarmCatalog, VisitFixesOutcome } from '~/features/visits/types'
+import type { FarmCatalog, VisitFixesOutcome, VisitForReview } from '~/features/visits/types'
 import { FetchError } from 'ofetch'
 import { z } from 'zod'
 import { logger } from '~/core/logger'
 import { Region } from '~/features/assignments/types'
 import { siteOf } from '~/features/reports/location'
+import { MediaKind } from '~/features/reports/types'
+import { extractionJson } from '~/features/visits/extraction'
+import { VisitPoint } from '~/features/visits/points'
 import { apiError } from '~~/server/utils/api-error'
-import { SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
+import { isStorageDuplicate, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
+
+/** The private bucket of the files of visits: `<visit_id>/<media_id>.<ext>`. */
+const VISIT_MEDIA_BUCKET = 'visit-media'
 
 enum Rpc {
   FETCH_VISITABLE_FARMS = '/rpc/fetch_visitable_farms',
   OPEN_VISIT = '/rpc/open_visit',
   RECORD_VISIT_FIXES = '/rpc/record_visit_fixes',
   CLOSE_VISIT = '/rpc/close_visit',
+  RECORD_VISIT_MEDIA = '/rpc/record_visit_media',
+  SAVE_VISIT_TRANSCRIPT = '/rpc/save_visit_transcript',
+  SAVE_VISIT_TEXT = '/rpc/save_visit_text',
+  VISIT_FOR_PUBLISH = '/rpc/visit_for_publish',
+  APPLY_VISIT_REVIEW = '/rpc/apply_visit_review',
+  RECORD_VISIT_REVIEW_FAILURE = '/rpc/record_visit_review_failure',
 }
 
 /** PostgREST's statuses for what these functions raise themselves. */
@@ -48,6 +61,15 @@ enum DbMessage {
   CLOSE_TOO_OLD = 'Esa visita ya no admite cierre.',
   FIXES_FORBIDDEN = 'No puedes agregar lecturas a esa visita.',
   FIXES_TOO_MANY = 'Se esperaban hasta 50 lecturas.',
+  MEDIA_FORBIDDEN = 'No puedes agregar archivos a esa visita.',
+  MEDIA_INVALID = 'Los datos del archivo no son válidos.',
+  TRANSCRIPT_FORBIDDEN = 'No puedes agregar una transcripción a ese archivo.',
+  TRANSCRIPT_NOT_AUDIO = 'Solo un audio tiene transcripción.',
+  TEXT_FORBIDDEN = 'No puedes agregar texto a esa visita.',
+  TEXT_INVALID = 'El texto no es válido.',
+  REVIEW_FORBIDDEN = 'No puedes agregar una revisión a esa visita.',
+  REVIEW_INVALID = 'Los datos de la revisión no son válidos.',
+  VISIT_NOT_READABLE = 'No puedes ver esa visita.',
 }
 
 /** What the technician is told instead. Nothing of it names a place, a distance or a report. */
@@ -83,6 +105,39 @@ const FIXES_REFUSALS: Record<string, [ErrorCode, string]> = {
     'No se pudo guardar. Solo quien abrió la visita puede agregarle datos, y hasta 15 días después.',
   ],
   [DbMessage.FIXES_TOO_MANY]: ['BAD_REQUEST', 'Datos inválidos.'],
+}
+
+/** What the technician is told about the files and the text of his report: nothing of where, nothing of why. */
+const MEDIA_FORBIDDEN_WORDS: [ErrorCode, string] = [
+  'FORBIDDEN',
+  'No se pudo guardar. Solo quien abrió la visita puede agregarle archivos, y hasta 15 días después.',
+]
+
+const MEDIA_REFUSALS: Record<string, [ErrorCode, string]> = {
+  [DbMessage.MEDIA_FORBIDDEN]: MEDIA_FORBIDDEN_WORDS,
+  [DbMessage.MEDIA_INVALID]: ['BAD_REQUEST', 'Ese archivo no es válido.'],
+}
+
+const TRANSCRIPT_REFUSALS: Record<string, [ErrorCode, string]> = {
+  [DbMessage.TRANSCRIPT_FORBIDDEN]: ['FORBIDDEN', 'Solo quien abrió la visita puede revisarla.'],
+  [DbMessage.TRANSCRIPT_NOT_AUDIO]: ['BAD_REQUEST', 'Datos inválidos.'],
+}
+
+const TEXT_REFUSALS: Record<string, [ErrorCode, string]> = {
+  [DbMessage.TEXT_FORBIDDEN]: [
+    'FORBIDDEN',
+    'No se pudo guardar. Solo quien abrió la visita puede agregarle texto, y hasta 15 días después.',
+  ],
+  [DbMessage.TEXT_INVALID]: ['BAD_REQUEST', 'El texto no es válido.'],
+}
+
+const REVIEW_REFUSALS: Record<string, [ErrorCode, string]> = {
+  [DbMessage.REVIEW_FORBIDDEN]: [
+    'FORBIDDEN',
+    'Solo quien abrió la visita puede revisarla, y hasta 15 días después.',
+  ],
+  [DbMessage.REVIEW_INVALID]: ['BAD_REQUEST', 'Datos inválidos.'],
+  [DbMessage.VISIT_NOT_READABLE]: ['FORBIDDEN', 'Solo quien abrió la visita puede revisarla.'],
 }
 
 /**
@@ -266,5 +321,199 @@ export async function closeVisit(
     Rpc.CLOSE_VISIT,
     { p_visit_id: visitId, p_closed_at: closedAt, p_client_closed_at: clientClosedAt },
     CLOSE_REFUSALS,
+  )
+}
+
+// ─── The report of the visit ─────────────────────────────────────────────────
+
+/** A photo or voice note ready to store: the photo already without what it says about where it was. */
+export interface VisitMediaFile {
+  id: string
+  kind: MediaKind
+  mime: string
+  extension: string
+  data: Blob
+  durationS: number | null
+  /** The corrected time it was taken; null when the phone did not say, and the database says now. */
+  capturedAt: string | null
+  /** What the phone said when it differs from `capturedAt`. */
+  clientCapturedAt: string | null
+}
+
+/**
+ * Storage answering that the bucket's policy does not let this person write there: the visit is
+ * not his, or is older than 15 days. Depending on the Storage version a real 403 or a 400 whose
+ * body says 403.
+ */
+function isStorageDenied(err: unknown): boolean {
+  if (!(err instanceof FetchError)) return false
+  if (err.response?.status === 403) return true
+  const data: unknown = err.data
+  return (
+    typeof data === 'object' && data !== null && String((data as { statusCode?: unknown }).statusCode) === '403'
+  )
+}
+
+/**
+ * Stores a photo or voice note and links it to its visit. Safe to repeat, whatever stopped it
+ * before: the file goes first and the row after, so a retry after the file went in and the row
+ * did not finds the file in place (never overwritten) and writes the row, which the database
+ * writes once. The path is the visit's own folder and the file's own id, so no other visit's
+ * folder is ever written, and nothing here has a place for where the phone was.
+ */
+export async function saveVisitMedia(event: H3Event, visitId: string, file: VisitMediaFile): Promise<void> {
+  const storagePath = `${visitId}/${file.id}.${file.extension}`.toLowerCase()
+
+  let denied = false
+  await supabaseRequest(event, SupabaseApi.STORAGE, `/object/${VISIT_MEDIA_BUCKET}/${storagePath}`, {
+    method: 'POST',
+    body: file.data,
+    headers: { 'Content-Type': file.mime },
+    tolerate: (err) => {
+      // The retry of an upload that did finish finds the file in place: success, not a conflict.
+      if (isStorageDuplicate(err)) return true
+      denied = isStorageDenied(err)
+      return denied
+    },
+  })
+  if (denied) throw apiError(...MEDIA_FORBIDDEN_WORDS)
+
+  await change(
+    event,
+    Rpc.RECORD_VISIT_MEDIA,
+    {
+      p_media: {
+        id: file.id,
+        visitId,
+        kind: file.kind,
+        storagePath,
+        mime: file.mime,
+        durationS: file.durationS,
+        capturedAt: file.capturedAt,
+        clientCapturedAt: file.clientCapturedAt,
+      },
+    },
+    MEDIA_REFUSALS,
+  )
+}
+
+export async function downloadVisitMedia(event: H3Event, storagePath: string): Promise<Blob> {
+  const file = await supabaseRequest(
+    event,
+    SupabaseApi.STORAGE,
+    `/object/authenticated/${VISIT_MEDIA_BUCKET}/${storagePath}`,
+    { responseType: 'blob' },
+  )
+
+  if (!(file instanceof Blob)) throw apiError('SERVER_ERROR', 'No pudimos leer un archivo adjunto.')
+  return file
+}
+
+/** Keeps what a voice note says, so it is transcribed (and paid for) once. */
+export async function saveVisitTranscript(event: H3Event, mediaId: string, transcript: string): Promise<void> {
+  await change(
+    event,
+    Rpc.SAVE_VISIT_TRANSCRIPT,
+    { p_media_id: mediaId, p_transcript: transcript.slice(0, 10_000) },
+    TRANSCRIPT_REFUSALS,
+  )
+}
+
+/** What the technician typed. Each one is a new text and the last counts; the same id again saves nothing. */
+export async function saveVisitText(
+  event: H3Event,
+  visitId: string,
+  text: { id: string; body: string; writtenAt: string | null; clientWrittenAt: string | null },
+): Promise<void> {
+  await change(
+    event,
+    Rpc.SAVE_VISIT_TEXT,
+    {
+      p_visit_id: visitId,
+      p_text_id: text.id,
+      p_body: text.body,
+      p_written_at: text.writtenAt,
+      p_client_written_at: text.clientWrittenAt,
+    },
+    TEXT_REFUSALS,
+  )
+}
+
+const ReviewRecordSchema = z.object({
+  id: z.guid(),
+  createdAt: z.string(),
+  failed: z.boolean(),
+  extraction: z.record(z.string(), z.unknown()).nullable(),
+  covered: z.array(z.enum(VisitPoint)),
+  removedItems: z.number().int(),
+  reportedTheft: z.boolean(),
+})
+
+const VisitForReviewSchema = z.object({
+  visit: z.object({
+    id: z.guid(),
+    projectId: z.guid(),
+    openedAt: z.string(),
+    technicianName: z.string(),
+  }),
+  closing: z.object({ closedAt: z.string(), reason: z.string() }).nullable(),
+  farm: z.object({
+    id: z.guid(),
+    code: z.string(),
+    name: z.string(),
+    discordThreadId: z.string().nullable(),
+  }),
+  review: ReviewRecordSchema.nullable(),
+  goodReview: ReviewRecordSchema.nullable(),
+  text: z.object({ id: z.guid(), body: z.string(), writtenAt: z.string() }).nullable(),
+  media: z.array(
+    z.object({
+      id: z.guid(),
+      kind: z.enum(MediaKind),
+      storagePath: z.string(),
+      mime: z.string(),
+      durationS: z.number().nullable(),
+      capturedAt: z.string(),
+      transcript: z.string().nullable(),
+      postedMessageId: z.string().nullable(),
+    }),
+  ),
+  postedMessageId: z.string().nullable(),
+})
+
+/** The visit, its files with what they say, its text and its last reviews, for its author. */
+export async function findVisitForReview(event: H3Event, visitId: string): Promise<VisitForReview> {
+  const answer = await change(event, Rpc.VISIT_FOR_PUBLISH, { p_visit_id: visitId }, REVIEW_REFUSALS)
+  return VisitForReviewSchema.parse(answer)
+}
+
+/** Adds a review of what Claude made of the report; earlier ones stay. */
+export async function saveVisitReview(
+  event: H3Event,
+  visitId: string,
+  extraction: VisitExtraction,
+  covered: VisitPoint[],
+  reviewMs: number,
+): Promise<void> {
+  await change(
+    event,
+    Rpc.APPLY_VISIT_REVIEW,
+    {
+      p_visit_id: visitId,
+      p_extraction: extractionJson(extraction),
+      p_covered: covered,
+      p_review_ms: Math.round(reviewMs),
+    },
+    REVIEW_REFUSALS,
+  )
+}
+
+/** A review that could not finish: counted and timed, and what was saved before is kept. */
+export async function recordVisitReviewFailure(event: H3Event, visitId: string, reviewMs: number): Promise<void> {
+  await change(
+    event,
+    Rpc.RECORD_VISIT_REVIEW_FAILURE,
+    { p_visit_id: visitId, p_review_ms: Math.round(reviewMs) },
+    REVIEW_REFUSALS,
   )
 }

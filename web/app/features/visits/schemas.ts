@@ -8,9 +8,16 @@
  * refuses a visit: when it cannot be read it is left out.
  */
 import { z } from 'zod'
+import { MAX_VOICE_NOTE_SECONDS } from '~/features/reports/media'
+import { MediaKind } from '~/features/reports/types'
 import { ClientPlatform } from '~/features/terms/types'
+import {
+  MAX_FIXES_PER_REQUEST,
+  MAX_VISIT_TEXT_CHARS,
+  OM_MAX_RADIUS_M,
+  OM_MIN_RADIUS_M,
+} from '~/features/visits/rules'
 import { FixKind, FixStatus, PlaceStatus } from '~/features/visits/types'
-import { MAX_FIXES_PER_REQUEST, OM_MAX_RADIUS_M, OM_MIN_RADIUS_M } from '~/features/visits/rules'
 
 const Guid = z.guid('Identificador inválido.')
 const IsoDateTime = z.iso.datetime({ offset: true, message: 'Hora inválida.' })
@@ -70,5 +77,36 @@ export const VisitCloseRequestSchema = z.object({
   clientNow: ClientNow,
 })
 
+/**
+ * The fields that ride alongside a photo or voice note of a visit (they arrive as text, in a form).
+ * There is no place for where the phone is: a `location` or any other key sent is not read.
+ */
+export const VisitMediaUploadSchema = z.object({
+  /** Minted by the phone, so that sending the same file again saves nothing twice. */
+  id: Guid,
+  kind: z.enum(MediaKind, 'Datos inválidos.'),
+  /** When it was taken, by the phone's clock: missing or unreadable, the database says now. */
+  capturedAt: IsoDateTime.optional().catch(undefined),
+  clientNow: ClientNow,
+  /** Seconds of a voice note; what is not a plausible duration is left out, never a reason to refuse it. */
+  durationS: z
+    .string()
+    .regex(/^\d{1,3}$/)
+    .transform(Number)
+    .pipe(z.number().max(MAX_VOICE_NOTE_SECONDS))
+    .optional()
+    .catch(undefined),
+})
+
+/** What the technician typed. Each save is a new text: the last one counts, and an empty one clears it. */
+export const VisitTextRequestSchema = z.object({
+  id: Guid,
+  text: z.string('Datos inválidos.').max(MAX_VISIT_TEXT_CHARS, 'El texto es demasiado largo.'),
+  writtenAt: IsoDateTime.optional().catch(undefined),
+  clientNow: ClientNow,
+})
+
 export type VisitOpenRequest = z.infer<typeof VisitOpenRequestSchema>
 export type VisitFix = z.infer<typeof VisitFixSchema>
+export type VisitMediaUpload = z.infer<typeof VisitMediaUploadSchema>
+export type VisitTextRequest = z.infer<typeof VisitTextRequestSchema>

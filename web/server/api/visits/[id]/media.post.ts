@@ -1,0 +1,80 @@
+import { correctedCapturedAt } from '~/features/reports/moments'
+import { MAX_MEDIA_BYTES, baseMime, mediaExtension, PHOTO_MIME } from '~/features/reports/media'
+import { MediaKind } from '~/features/reports/types'
+import { VisitMediaUploadSchema } from '~/features/visits/schemas'
+import { apiError } from '~~/server/utils/api-error'
+import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
+import { parseOrRefuse, requireIdParam } from '~~/server/utils/request'
+import { saveVisitMedia } from '~~/server/utils/visits-repository'
+
+enum Field {
+  ID = 'id',
+  KIND = 'kind',
+  CAPTURED_AT = 'capturedAt',
+  CLIENT_NOW = 'clientNow',
+  DURATION = 'durationS',
+  FILE = 'file',
+}
+
+/**
+ * Attaches one photo or voice note to the report of a visit. One file per request, and the same
+ * one sent again is no-op (the phone retries whenever an answer does not arrive).
+ *
+ * Where the phone is does not travel: no field of this request is read for it, and a photo is
+ * rewritten here, before anything is stored, without its EXIF (GPS included) or any other
+ * metadata (`photo-privacy.ts`). A photo that cannot be read as a JPEG is not stored, and the
+ * answer is that one file's alone: the report goes on.
+ */
+export default defineEventHandler(async (event) => {
+  event.context.requirePermission('visits:create')
+
+  const visitId = requireIdParam(event)
+
+  const parts = (await readMultipartFormData(event)) ?? []
+  const text = (name: Field) => parts.find((part) => part.name === name)?.data.toString('utf8')
+  const file = parts.find((part) => part.name === Field.FILE)
+
+  const upload = parseOrRefuse(VisitMediaUploadSchema, {
+    id: text(Field.ID),
+    kind: text(Field.KIND),
+    capturedAt: text(Field.CAPTURED_AT),
+    clientNow: text(Field.CLIENT_NOW),
+    durationS: text(Field.DURATION),
+  })
+
+  if (!file || file.data.length === 0) throw apiError('BAD_REQUEST', 'Falta el archivo.')
+  if (file.data.length > MAX_MEDIA_BYTES) throw apiError('BAD_REQUEST', 'El archivo es demasiado grande.')
+
+  // The type is checked against what a report may carry, not trusted as sent; a photo is a JPEG,
+  // which is what the phone makes and the one format whose metadata is rewritten here.
+  const mime = baseMime(file.type ?? '')
+  const extension = mediaExtension(upload.kind, mime)
+  const isPhoto = upload.kind === MediaKind.PHOTO
+  if (!extension || (isPhoto && mime !== PHOTO_MIME)) {
+    throw apiError('BAD_REQUEST', 'Este tipo de archivo no se puede adjuntar.')
+  }
+
+  let bytes = new Uint8Array(file.data)
+  if (isPhoto) {
+    const clean = stripPhotoMetadata(bytes)
+    if (clean === null) throw apiError('BAD_REQUEST', 'Ese archivo no es válido.')
+    bytes = clean
+  }
+
+  const capturedAt =
+    upload.capturedAt === undefined ? null : correctedCapturedAt(upload.capturedAt, upload.clientNow ?? null, new Date())
+
+  await saveVisitMedia(event, visitId, {
+    id: upload.id,
+    kind: upload.kind,
+    mime,
+    extension,
+    data: new Blob([bytes], { type: mime }),
+    durationS: isPhoto ? null : (upload.durationS ?? null),
+    capturedAt,
+    clientCapturedAt: capturedAt === upload.capturedAt ? null : (upload.capturedAt ?? null),
+  })
+
+  setResponseStatus(event, 204)
+  return null
+})

@@ -2,6 +2,7 @@ import type { H3Event } from 'h3'
 import type { Permission } from '~/config/permissions'
 import type { User } from '~/types/user'
 import type * as Supabase from '~~/server/utils/supabase'
+import type * as VisitReview from '~~/server/utils/visit-review'
 import { isError } from 'h3'
 import { FetchError } from 'ofetch'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,8 +10,13 @@ import { ROLE_PERMISSIONS } from '~/config/permissions'
 import { logger } from '~/core/logger'
 import { hasPermission } from '~/core/permissions'
 import { UserRole } from '~/types/user'
+import { SupabaseApi } from '~~/server/utils/supabase'
+import { PHOTO_WITH_GPS } from '~~/server/utils/fixtures/photo-with-gps'
 import close from './[id]/close.post'
 import fixes from './[id]/fixes.post'
+import media from './[id]/media.post'
+import review from './[id]/review.post'
+import text from './[id]/text.put'
 import farms from './farms.get'
 import open from './index.post'
 
@@ -26,8 +32,18 @@ vi.mock('~~/server/utils/supabase', async (importOriginal) => ({
   ...supabase,
 }))
 
+const visitReview = vi.hoisted(() => ({ reviewVisit: vi.fn<typeof VisitReview.reviewVisit>() }))
+vi.mock('~~/server/utils/visit-review', () => visitReview)
+
 let body: unknown = null
 vi.stubGlobal('readBody', async () => body)
+interface Part {
+  name: string
+  data: Buffer
+  type?: string
+}
+let parts: Part[] = []
+vi.stubGlobal('readMultipartFormData', async () => parts)
 const setResponseStatus = vi.fn()
 vi.stubGlobal('setResponseStatus', setResponseStatus)
 const headers = { sent: {} as Record<string, string>, asked: {} as Record<string, string> }
@@ -121,6 +137,8 @@ beforeEach(() => {
   vi.spyOn(logger, 'error').mockClear().mockImplementation(() => '')
   for (const spy of Object.values(logs)) spy.mockClear().mockImplementation(() => undefined)
   body = null
+  parts = []
+  visitReview.reviewVisit.mockReset()
   headers.sent = {}
   headers.asked = {}
   setResponseStatus.mockClear()
@@ -631,3 +649,329 @@ describe('GET /api/visits/farms', () => {
     await expect(farms(eventAs(UserRole.OM_TECHNICIAN))).rejects.toThrow()
   })
 })
+
+// ─── The report of the visit ─────────────────────────────────────────────────
+
+const MEDIA_ID = '8c5e4f3a-2b1c-4d0e-9f9a-8b7c6d5e4f3a'
+const TEXT_ID = '1d2e3f40-5a6b-4c7d-8e9f-0a1b2c3d4e5f'
+
+const field = (name: string, value: string): Part => ({ name, data: Buffer.from(value) })
+const file = (data: Uint8Array, type: string): Part => ({ name: 'file', data: Buffer.from(data), type })
+
+/** An upload as the phone makes it: the fields, then the file. */
+function upload(fileOf: Part, fields: Record<string, string> = {}): Part[] {
+  return [field('id', MEDIA_ID), field('kind', fileOf.type?.startsWith('audio') ? 'audio' : 'foto'), ...Object.entries(fields).map(([name, value]) => field(name, value)), fileOf]
+}
+
+const VOICE = file(new Uint8Array([1, 2, 3, 4]), 'audio/webm;codecs=opus')
+const PHOTO = file(PHOTO_WITH_GPS, 'image/jpeg')
+
+/** What the request ended in, call by call: which API, which path, and what it carried. */
+function calls() {
+  return supabase.supabaseRequest.mock.calls.map(([, api, path, request]) => ({ api, path, request }))
+}
+
+/** Storage and the database as they answer when nothing is wrong. */
+function allWell() {
+  supabase.supabaseRequest.mockResolvedValue(null)
+}
+
+describe('POST /api/visits/[id]/media', () => {
+  it('stores a voice note in the visit\'s own folder and records it, with the time corrected', async () => {
+    allWell()
+    // The phone is 10 minutes behind: its 14:40 was really 14:50.
+    parts = upload(VOICE, { capturedAt: '2026-12-02T14:40:00Z', clientNow: '2026-12-02T14:50:00Z', durationS: '42' })
+
+    const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+    await expect(media(event)).resolves.toBeNull()
+
+    expect(event.context.requirePermission).toHaveBeenCalledWith('visits:create')
+    const [storage, record] = calls()
+    expect(storage?.path).toBe(`/object/visit-media/${VISIT}/${MEDIA_ID}.webm`)
+    expect(storage?.request?.headers).toEqual({ 'Content-Type': 'audio/webm' })
+    expect(record?.path).toBe('/rpc/record_visit_media')
+    expect(record?.request?.body).toEqual({
+      p_media: {
+        id: MEDIA_ID,
+        visitId: VISIT,
+        kind: 'audio',
+        storagePath: `${VISIT}/${MEDIA_ID}.webm`,
+        mime: 'audio/webm',
+        durationS: 42,
+        capturedAt: '2026-12-02T14:50:00.000Z',
+        clientCapturedAt: '2026-12-02T14:40:00Z',
+      },
+    })
+    expect(setResponseStatus).toHaveBeenCalledWith(event, 204)
+  })
+
+  it('a photo with GPS in its EXIF reaches storage without it, and without any other metadata', async () => {
+    allWell()
+    parts = upload(PHOTO)
+
+    await media(eventAs(UserRole.OM_TECHNICIAN, VISIT))
+
+    const [storage, record] = calls()
+    expect(storage?.path).toBe(`/object/visit-media/${VISIT}/${MEDIA_ID}.jpg`)
+    const stored = new Uint8Array(await (storage?.request?.body as Blob).arrayBuffer())
+    const asText = new TextDecoder('latin1').decode(stored)
+    expect(new TextDecoder('latin1').decode(PHOTO_WITH_GPS)).toContain('SM-A546E')
+    expect(asText).not.toMatch(/SM-A546E|Samsung|2026:12:02/)
+    // The one EXIF block left is the orientation's: Exif header, big-endian TIFF, one entry.
+    const exif = asText.indexOf('Exif\0\0')
+    expect(exif).toBeGreaterThan(0)
+    expect((stored[exif - 2] ?? 0) * 256 + (stored[exif - 1] ?? 0)).toBe(34)
+    expect(stored.length).toBeLessThan(PHOTO_WITH_GPS.length)
+    expect(JSON.stringify(record?.request?.body)).not.toMatch(/latitude|longitude|gps/i)
+    expect(record?.request?.body).toMatchObject({ p_media: { kind: 'foto', mime: 'image/jpeg', durationS: null, capturedAt: null } })
+  })
+
+  it('a position sent with the photo, in any field, is never read, stored or logged', async () => {
+    allWell()
+    parts = upload(PHOTO, {
+      location: JSON.stringify({ latitude: 9.51234, longitude: -74.49876, accuracyM: 12.5 }),
+      latitude: '9.51234',
+      longitude: '-74.49876',
+      accuracyM: '12.5',
+    })
+
+    await expect(media(eventAs(UserRole.OM_TECHNICIAN, VISIT))).resolves.toBeNull()
+
+    const record = calls()[1]?.request?.body as { p_media: object }
+    expect(Object.keys(record.p_media).sort()).toEqual([
+      'capturedAt', 'clientCapturedAt', 'durationS', 'id', 'kind', 'mime', 'storagePath', 'visitId',
+    ])
+    expect(JSON.stringify(calls().map((call) => call.path))).not.toMatch(POSITION_TRACE)
+    expect(JSON.stringify(record)).not.toMatch(POSITION_TRACE)
+    expect(logger.error).not.toHaveBeenCalled()
+    for (const spy of Object.values(logs)) expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('a photo that cannot be read as a JPEG is not stored, and says so for that file only', async () => {
+    parts = upload(file(new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x30, 1, 2, 3]), 'image/jpeg'))
+
+    const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+    expect(await statusOf(media(event))).toBe(400)
+    expect(await messageOf(media(event))).toBe('Ese archivo no es válido.')
+    expect(supabase.supabaseRequest).not.toHaveBeenCalled()
+  })
+
+  it('media refuses a type a report would refuse', async () => {
+    const refused: Array<[string, Part]> = [
+      ['a pdf as a photo', { ...file(new Uint8Array([1]), 'application/pdf'), name: 'file' }],
+      ['a gif', file(new Uint8Array([1]), 'image/gif')],
+      ['a video', file(new Uint8Array([1]), 'video/mp4')],
+      ['no type', file(new Uint8Array([1]), '')],
+    ]
+    for (const [name, part] of refused) {
+      parts = [field('id', MEDIA_ID), field('kind', 'foto'), part]
+      expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT))), name).toBe(400)
+    }
+    // The audio of a kind the app does not record, and a photo that is not a JPEG: the phone makes neither.
+    parts = [field('id', MEDIA_ID), field('kind', 'audio'), file(new Uint8Array([1]), 'audio/wav')]
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(400)
+    parts = [field('id', MEDIA_ID), field('kind', 'foto'), file(new Uint8Array([1]), 'image/png')]
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(400)
+    // A voice note sent as a photo, and a photo as a voice note.
+    parts = [field('id', MEDIA_ID), field('kind', 'foto'), VOICE]
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(400)
+    parts = [field('id', MEDIA_ID), field('kind', 'audio'), PHOTO]
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(400)
+    expect(supabase.supabaseRequest).not.toHaveBeenCalled()
+  })
+
+  it('refuses what is empty, too large, or has no id or a kind of its own, before the database', async () => {
+    const big = file(new Uint8Array(4 * 1024 * 1024 + 1), 'audio/webm')
+    for (const bad of [
+      [field('id', MEDIA_ID), field('kind', 'audio')],
+      [field('id', MEDIA_ID), field('kind', 'audio'), file(new Uint8Array(), 'audio/webm')],
+      [field('id', MEDIA_ID), field('kind', 'audio'), big],
+      [field('id', 'x'), field('kind', 'audio'), VOICE],
+      [field('id', MEDIA_ID), field('kind', 'video'), VOICE],
+    ]) {
+      parts = bad
+      expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(400)
+    }
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, 'no-es-un-id')))).toBe(400)
+    expect(supabase.supabaseRequest).not.toHaveBeenCalled()
+  })
+
+  it('what the phone only claims never refuses the file: a duration or a time that cannot be read is left out', async () => {
+    allWell()
+    parts = upload(VOICE, { durationS: '9000', capturedAt: 'ayer', clientNow: 'mañana' })
+
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+    expect(calls()[1]?.request?.body).toMatchObject({ p_media: { durationS: null, capturedAt: null, clientCapturedAt: null } })
+  })
+
+  it('the same file sent again is one more call that answers the same: Storage finding it in place is success', async () => {
+    supabase.supabaseRequest.mockImplementation(async (_event, api, _path, request) => {
+      if (api === SupabaseApi.STORAGE) {
+        const err = Object.assign(new FetchError('exists'), { response: { status: 409 } })
+        if (request?.tolerate?.(err)) return null
+        throw err
+      }
+      return null
+    })
+    parts = upload(VOICE)
+
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+    expect(calls().filter((call) => call.path === '/rpc/record_visit_media')).toHaveLength(2)
+  })
+
+  it('a failure after the file went in leaves a retry that finds the file and writes the row', async () => {
+    let attempt = 0
+    supabase.supabaseRequest.mockImplementation(async (_event, _api, path, request) => {
+      if (path === '/rpc/record_visit_media' && attempt++ === 0) {
+        throw Object.assign(new FetchError('down'), { response: { status: 503 } })
+      }
+      if (String(path).startsWith('/object/') && attempt > 0) {
+        const err = Object.assign(new FetchError('exists'), { data: { statusCode: '409' } })
+        if (request?.tolerate?.(err)) return null
+        throw err
+      }
+      return null
+    })
+    parts = upload(VOICE)
+
+    await expect(media(eventAs(UserRole.OM_TECHNICIAN, VISIT))).rejects.toBeInstanceOf(FetchError)
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+    expect(calls().map((call) => call.path)).toEqual([
+      `/object/visit-media/${VISIT}/${MEDIA_ID}.webm`,
+      '/rpc/record_visit_media',
+      `/object/visit-media/${VISIT}/${MEDIA_ID}.webm`,
+      '/rpc/record_visit_media',
+    ])
+  })
+
+  it('a visit that is not his, or is past its days, is a refusal in words that name no place', async () => {
+    supabase.supabaseRequest.mockImplementation(async (_event, _api, _path, request) => {
+      const err = Object.assign(new FetchError('denied'), { response: { status: 400 }, data: { statusCode: '403', message: 'new row violates row-level security policy' } })
+      if (request?.tolerate?.(err)) return null
+      throw err
+    })
+    parts = upload(VOICE)
+
+    const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+    expect(await statusOf(media(event))).toBe(403)
+    const message = await messageOf(media(event))
+    expect(message).toBe('No se pudo guardar. Solo quien abrió la visita puede agregarle archivos, y hasta 15 días después.')
+    expect(message).not.toMatch(/ubicaci|gps|lejos|granja|monitor/i)
+    // Nothing is recorded for a file that is not in storage.
+    expect(calls().every((call) => call.path !== '/rpc/record_visit_media')).toBe(true)
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('is for technicians: nobody else passes the guard', async () => {
+    parts = upload(VOICE)
+    for (const role of [UserRole.RESIDENT, UserRole.ADMIN, UserRole.QUALITY, UserRole.COORDINATOR]) {
+      expect(await statusOf(media(eventAs(role, VISIT)))).toBe(403)
+    }
+    expect(supabase.supabaseRequest).not.toHaveBeenCalled()
+  })
+})
+
+describe('PUT /api/visits/[id]/text', () => {
+  it('saves the text as a new one, trimmed, with the time corrected', async () => {
+    allWell()
+    body = { id: TEXT_ID, text: '  Cambié el fusible.\n', writtenAt: '2026-12-02T14:40:00Z', clientNow: '2026-12-02T14:50:00Z' }
+
+    const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+    await expect(text(event)).resolves.toBeNull()
+
+    expect(event.context.requirePermission).toHaveBeenCalledWith('visits:create')
+    expect(sent()).toEqual({
+      path: '/rpc/save_visit_text',
+      body: {
+        p_visit_id: VISIT,
+        p_text_id: TEXT_ID,
+        p_body: 'Cambié el fusible.',
+        p_written_at: '2026-12-02T14:50:00.000Z',
+        p_client_written_at: '2026-12-02T14:40:00Z',
+      },
+    })
+    expect(setResponseStatus).toHaveBeenCalledWith(expect.anything(), 204)
+  })
+
+  it('text over 4,000 characters is refused, and 4,000 are not; an empty one clears', async () => {
+    allWell()
+    body = { id: TEXT_ID, text: 'a'.repeat(4001) }
+    const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+    expect(await statusOf(text(event))).toBe(400)
+    expect(await messageOf(text(event))).toBe('El texto es demasiado largo.')
+    expect(supabase.supabaseRequest).not.toHaveBeenCalled()
+
+    body = { id: TEXT_ID, text: 'a'.repeat(4000) }
+    expect(await statusOf(text(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+    supabase.supabaseRequest.mockClear()
+    body = { id: TEXT_ID, text: '' }
+    expect(await statusOf(text(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+    expect(sent().body).toMatchObject({ p_body: '', p_written_at: null, p_client_written_at: null })
+  })
+
+  it('refuses a malformed id or a text that is not a text before the database, and never logs what was typed', async () => {
+    for (const bad of [{ id: 'x', text: 'hola' }, { id: TEXT_ID }, { id: TEXT_ID, text: 7 }, { id: TEXT_ID, text: { lat: 9.5 } }]) {
+      body = bad
+      expect(await statusOf(text(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(400)
+    }
+    expect(supabase.supabaseRequest).not.toHaveBeenCalled()
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('a time the phone sends that cannot be read is the database\'s now', async () => {
+    allWell()
+    body = { id: TEXT_ID, text: 'hola', writtenAt: 'ayer', clientNow: 'x' }
+    expect(await statusOf(text(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+    expect(sent().body).toMatchObject({ p_written_at: null, p_client_written_at: null })
+  })
+
+  it('a visit that is not his or is past its days is refused in words that name no place', async () => {
+    supabase.supabaseRequest.mockImplementation(async (_event, _api, _path, request) => {
+      const err = Object.assign(new FetchError('refused'), { response: { status: 403 }, data: { message: 'No puedes agregar texto a esa visita.' } })
+      if (request?.tolerate?.(err)) return null
+      throw err
+    })
+    body = { id: TEXT_ID, text: 'secreto 4321' }
+
+    expect(await statusOf(text(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(403)
+    expect(await messageOf(text(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toMatch(/hasta 15 días después/)
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toMatch(/secreto|4321/)
+  })
+
+  it('is for technicians: nobody else passes the guard', async () => {
+    body = { id: TEXT_ID, text: 'hola' }
+    for (const role of [UserRole.RESIDENT, UserRole.ADMIN, UserRole.QUALITY]) {
+      expect(await statusOf(text(eventAs(role, VISIT)))).toBe(403)
+    }
+    expect(supabase.supabaseRequest).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/visits/[id]/review', () => {
+  it('answers what the review answers, for the visit of the route', async () => {
+    const outcome = { status: 'revisado', covered: ['motivo'], missing: ['trabajo', 'novedades', 'equipos', 'personas'], inaudible: false }
+    visitReview.reviewVisit.mockResolvedValue(outcome as Awaited<ReturnType<typeof VisitReview.reviewVisit>>)
+
+    const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+    await expect(review(event)).resolves.toEqual(outcome)
+
+    expect(event.context.requirePermission).toHaveBeenCalledWith('visits:create')
+    expect(visitReview.reviewVisit).toHaveBeenCalledWith(event, VISIT)
+  })
+
+  it('an unavailable review is an answer, not an error: nobody is asked to redo anything', async () => {
+    visitReview.reviewVisit.mockResolvedValue({ status: 'no_disponible', covered: [], missing: [], inaudible: false } as Awaited<ReturnType<typeof VisitReview.reviewVisit>>)
+
+    expect(await statusOf(review(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+  })
+
+  it('a malformed id is refused, and so is anybody who is not a technician', async () => {
+    expect(await statusOf(review(eventAs(UserRole.OM_TECHNICIAN, 'x')))).toBe(400)
+    for (const role of [UserRole.RESIDENT, UserRole.QUALITY, UserRole.ADMIN]) {
+      expect(await statusOf(Promise.resolve().then(() => review(eventAs(role, VISIT))))).toBe(403)
+    }
+    expect(visitReview.reviewVisit).not.toHaveBeenCalled()
+  })
+})
+

@@ -1,5 +1,6 @@
 import type { Region } from '~/features/assignments/types'
-import type { LatLng } from '~/features/reports/types'
+import type { LatLng, MediaKind } from '~/features/reports/types'
+import type { VisitPoint } from '~/features/visits/points'
 
 /** What kind of moment a reading was taken at. */
 export enum FixKind {
@@ -55,4 +56,43 @@ export interface VisitFixesOutcome {
   stored: number
   dropped: number
   unknownFarms: number
+}
+
+/** A file of the visit, with what it says if it is a voice note and heard, and where it was posted. */
+export interface VisitMediaItem {
+  id: string
+  kind: MediaKind
+  storagePath: string
+  mime: string
+  durationS: number | null
+  capturedAt: string
+  /** Empty when nothing in it is speech; null when it was never transcribed. */
+  transcript: string | null
+  /** The Discord message that carries it; null while it has not gone out. */
+  postedMessageId: string | null
+}
+
+/** One review of the report, as the database kept it; `extraction` is null when it failed. */
+export interface VisitReviewRecord {
+  id: string
+  createdAt: string
+  failed: boolean
+  extraction: Record<string, unknown> | null
+  covered: VisitPoint[]
+  removedItems: number
+  reportedTheft: boolean
+}
+
+/** Everything the server reads of a visit to review it and, later, to post it. */
+export interface VisitForReview {
+  visit: { id: string; projectId: string; openedAt: string; technicianName: string }
+  closing: { closedAt: string; reason: string } | null
+  farm: { id: string; code: string; name: string; discordThreadId: string | null }
+  /** The last review, failed or not; and the last that did not fail. */
+  review: VisitReviewRecord | null
+  goodReview: VisitReviewRecord | null
+  /** What was typed, last; null when nothing was or it was cleared. */
+  text: { id: string; body: string; writtenAt: string } | null
+  media: VisitMediaItem[]
+  postedMessageId: string | null
 }

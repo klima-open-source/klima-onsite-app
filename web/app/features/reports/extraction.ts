@@ -366,7 +366,7 @@ export enum ReplyFault {
 }
 
 /** The JSON object inside a reply, or the stage at which there is none. */
-function replyJson(reply: string): { json: unknown } | { fault: ReplyFault } {
+export function replyJson(reply: string): { json: unknown } | { fault: ReplyFault } {
   const start = reply.indexOf('{')
   const end = reply.lastIndexOf('}')
   if (start < 0 || end <= start) return { fault: ReplyFault.NO_BRACES }

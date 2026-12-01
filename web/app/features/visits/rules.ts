@@ -19,3 +19,6 @@ export const OM_MAX_RADIUS_M = 2000
 
 /** How far beyond the radius (and the reading's own accuracy) is still doubtful, never «far». */
 export const OM_FAR_MARGIN_M = 250
+
+/** What a technician may type into the report of a visit: what the database keeps. */
+export const MAX_VISIT_TEXT_CHARS = 4000
