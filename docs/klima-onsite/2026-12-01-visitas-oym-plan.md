@@ -1409,3 +1409,7 @@ con el dueño presente.
 | O15 | (OyM 2) Reiniciar el teléfono | Las geocercas vuelven (≤ 6 h en Android, al primer cambio significativo en iOS) |
 | O16 | (OyM 2) Estar 30 min en una granja sin abrir visita | `presencia_sin_visita` en el canal privado |
 | O17 | (OyM 2) Cerrar sesión | Ninguna geocerca queda registrada (comprobado en el registro del sistema) |
+
+## Enmiendas del 2 de diciembre
+
+- La migración de visitantes es `20261202027000_oym_visitors.sql` (no `20261202025000`, que es `oym_catalog_fetches`); el documento de enmiendas vive en la rama `unified`, en `docs/klima-onsite/2026-12-02-oym-enmiendas.md` (el controlador fusionará las ramas).
