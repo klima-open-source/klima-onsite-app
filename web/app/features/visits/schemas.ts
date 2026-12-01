@@ -1,0 +1,71 @@
+/**
+ * What the phone sends about a visit, one schema for both sides. None of these
+ * carries a position: where the phone is never travels, only the fact the phone
+ * derived from it (`place`). Keys the schema does not name are dropped silently
+ * (zod's default), so a client that sends a coordinate leaves no trace of it.
+ *
+ * What the phone only claims (its own clock, its version, which phone) never
+ * refuses a visit: when it cannot be read it is left out.
+ */
+import { z } from 'zod'
+import { ClientPlatform } from '~/features/terms/types'
+import { FixKind, FixStatus, PlaceStatus } from '~/features/visits/types'
+import { MAX_FIXES_PER_REQUEST, OM_MAX_RADIUS_M, OM_MIN_RADIUS_M } from '~/features/visits/rules'
+
+const Guid = z.guid('Identificador inválido.')
+const IsoDateTime = z.iso.datetime({ offset: true, message: 'Hora inválida.' })
+
+/** The shape of a version the database keeps (1.2, 1.2.3, 1.2.3-beta.2, 1.2.3+45); anything else it calls «desconocida». */
+const APP_VERSION_PATTERN = /^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z][0-9A-Za-z.]*)?(\+[0-9A-Za-z]+)?$/
+
+/** The time the phone believes it is as it sends: it corrects the other times, and its absence leaves them as they are. */
+const ClientNow = IsoDateTime.optional().catch(undefined)
+
+/** An optional claim of a reading: empty (null) when it is missing or unreadable, never a refusal. */
+function claim<T extends z.ZodType>(schema: T) {
+  return schema
+    .nullish()
+    .catch(null)
+    .transform((value) => value ?? null)
+}
+
+export const VisitOpenRequestSchema = z.object({
+  /** Minted by the phone, so that sending the same visit again saves nothing twice. */
+  id: Guid,
+  projectId: Guid,
+  openedAt: IsoDateTime,
+  clientNow: ClientNow,
+  platform: z.enum(ClientPlatform, 'Plataforma inválida.'),
+  appVersion: z.string().max(40).regex(APP_VERSION_PATTERN).optional().catch(undefined),
+  deviceId: Guid.optional().catch(undefined),
+})
+
+export const VisitFixSchema = z.object({
+  id: Guid,
+  kind: z.enum(FixKind, 'Tipo de lectura inválido.'),
+  status: z.enum(FixStatus, 'Estado de lectura inválido.'),
+  capturedAt: IsoDateTime,
+  place: z.enum(PlaceStatus, 'Lugar inválido.'),
+  otherProjectId: claim(Guid),
+  radiusM: claim(z.number().int().min(OM_MIN_RADIUS_M).max(OM_MAX_RADIUS_M)),
+  mocked: claim(z.boolean()),
+  elapsedMs: claim(z.number().int().min(0)),
+  bootCount: claim(z.number().int()),
+  autoTime: claim(z.boolean()),
+})
+
+export const VisitFixesRequestSchema = z.object({
+  fixes: z
+    .array(VisitFixSchema)
+    .min(1, 'Falta al menos una lectura.')
+    .max(MAX_FIXES_PER_REQUEST, `Envía hasta ${MAX_FIXES_PER_REQUEST} lecturas por vez.`),
+  clientNow: ClientNow,
+})
+
+export const VisitCloseRequestSchema = z.object({
+  closedAt: IsoDateTime,
+  clientNow: ClientNow,
+})
+
+export type VisitOpenRequest = z.infer<typeof VisitOpenRequestSchema>
+export type VisitFix = z.infer<typeof VisitFixSchema>

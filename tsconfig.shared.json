@@ -49,6 +49,7 @@
     "web/app/features/schedule/types.ts",
     "web/app/features/usage/events.ts",
     "web/app/features/usage/types.ts",
-    "web/app/features/usage/summary.ts"
+    "web/app/features/usage/summary.ts",
+    "web/app/features/visits/presence.ts"
   ]
 }
