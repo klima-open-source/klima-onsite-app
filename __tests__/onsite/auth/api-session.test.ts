@@ -45,7 +45,7 @@ function build(
     },
   };
   const items: Record<string, string> = {};
-  const profiles = createProfileCache({
+  const storage = {
     getItem: async key => items[key] ?? null,
     setItem: async (key, value) => {
       items[key] = value;
@@ -53,7 +53,8 @@ function build(
     removeItem: async key => {
       delete items[key];
     },
-  });
+  };
+  const profiles = createProfileCache(storage);
   const calls: string[] = [];
   const fetchImpl = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
@@ -64,6 +65,7 @@ function build(
     baseUrl: BASE_URL,
     vault,
     profiles,
+    storage,
     fetchImpl,
     onChange: () => {},
   });

@@ -14,11 +14,16 @@ import {
 } from '../../../src/onsite/auth/SessionProvider';
 import { SESSION_KEYCHAIN_SERVICE } from '../../../src/onsite/auth/session-store';
 
+jest.mock('~/core/logger', () => ({ logger: { error: jest.fn(() => '') } }));
+
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-const mocked = Keychain as unknown as { __reset(): void };
+const mocked = Keychain as unknown as {
+  __reset(): void;
+  __failAlways(method: string): void;
+};
 
 function jwtFor(sub: string): string {
   const encode = (value: object) =>
@@ -43,9 +48,23 @@ const PROFILE = {
 };
 
 function Probe({ seen }: { seen: string[] }) {
-  const session = useSession();
-  seen.push(`${session.status}:${session.profile?.user.name ?? '-'}`);
+  const { state } = useSession();
+  seen.push(`${state.status}:${state.profile?.user.name ?? '-'}`);
   return null;
+}
+
+const restores: Array<() => void> = [];
+
+/** The install mark and the signed-out marker never answer. */
+function hangMarkers() {
+  const getItem = AsyncStorage.getItem as unknown as jest.Mock;
+  const original = getItem.getMockImplementation();
+  restores.push(() => getItem.mockImplementation(original));
+  getItem.mockImplementation(async (key: string) =>
+    key === OnsiteStorageKey.INSTALLED || key === OnsiteStorageKey.SIGNED_OUT
+      ? new Promise(() => {})
+      : (await AsyncStorage.multiGet([key]))[0][1],
+  );
 }
 
 const mounted: TestRenderer.ReactTestRenderer[] = [];
@@ -63,10 +82,19 @@ async function mount(seen: string[]) {
   return renderer;
 }
 
+async function seedSession(sub = 'u1') {
+  await Keychain.setGenericPassword(
+    'session',
+    JSON.stringify({ accessToken: jwtFor(sub), refreshToken: 'r' }),
+    { service: SESSION_KEYCHAIN_SERVICE },
+  );
+}
+
 afterEach(async () => {
   await act(async () => {
     mounted.splice(0).forEach(renderer => renderer.unmount());
   });
+  restores.splice(0).forEach(restore => restore());
 });
 
 beforeEach(async () => {
@@ -76,11 +104,7 @@ beforeEach(async () => {
 
 describe('SessionProvider', () => {
   it('children see the restored status', async () => {
-    await Keychain.setGenericPassword(
-      'session',
-      JSON.stringify({ accessToken: jwtFor('u1'), refreshToken: 'r' }),
-      { service: SESSION_KEYCHAIN_SERVICE },
-    );
+    await seedSession();
     await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
     await AsyncStorage.setItem(
       OnsiteStorageKey.PROFILE,
@@ -102,11 +126,7 @@ describe('SessionProvider', () => {
   });
 
   it('a Keychain item left by a previous install is not a session', async () => {
-    await Keychain.setGenericPassword(
-      'session',
-      JSON.stringify({ accessToken: 'a', refreshToken: 'r' }),
-      { service: SESSION_KEYCHAIN_SERVICE },
-    );
+    await seedSession();
     const seen: string[] = [];
 
     await mount(seen);
@@ -117,49 +137,64 @@ describe('SessionProvider', () => {
     ).toBe(false);
   });
 
-  it('a restore that never settles renders its children after the deadline, with the cached profile', async () => {
+  it('a Keychain that always throws, with nothing cached, opens signed out on every cold start', async () => {
+    await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
+    mocked.__failAlways('getGenericPassword');
+
+    for (let start = 0; start < 2; start += 1) {
+      const seen: string[] = [];
+      await mount(seen);
+      expect(seen).toEqual([`${SessionStatus.SIGNED_OUT}:-`]);
+      await act(async () => {
+        mounted.splice(0).forEach(renderer => renderer.unmount());
+      });
+    }
+  });
+
+  it('a restore slower than the deadline still renders children at the deadline, and then agrees with the service', async () => {
     jest.useFakeTimers();
     try {
+      await seedSession();
       await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
       await AsyncStorage.setItem(
         OnsiteStorageKey.PROFILE,
         JSON.stringify(PROFILE),
       );
-      jest
-        .mocked(Keychain.getGenericPassword)
-        .mockImplementationOnce(() => new Promise(() => {}));
+      // The install mark and the signed-out marker never answer: restore alone
+      // needs 3 s + 3 s to give up on them, longer than the provider's deadline.
+      hangMarkers();
       const seen: string[] = [];
 
       await mount(seen);
-      expect(seen).toEqual([]); // still waiting
+      expect(seen).toEqual([]); // still waiting, nothing rendered
 
       await act(async () => {
-        jest.advanceTimersByTime(3_000);
+        await jest.advanceTimersByTimeAsync(3_000);
       });
+      expect(seen).toEqual([`${SessionStatus.SIGNED_IN}:Ana`]); // the deadline's fallback
 
-      expect(new Set(seen)).toEqual(
-        new Set([`${SessionStatus.SIGNED_IN}:Ana`]),
-      );
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(10_000);
+      });
+      expect(seen.at(-1)).toBe(`${SessionStatus.SIGNED_IN}:Ana`); // the service's own answer
     } finally {
       jest.useRealTimers();
     }
   });
 
-  it('a restore that never settles with nothing cached opens as RESTORING, not signed out', async () => {
+  it('a restore that cannot settle with nothing cached opens signed out at the deadline', async () => {
     jest.useFakeTimers();
     try {
       await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
-      jest
-        .mocked(Keychain.getGenericPassword)
-        .mockImplementationOnce(() => new Promise(() => {}));
+      hangMarkers();
       const seen: string[] = [];
 
       await mount(seen);
       await act(async () => {
-        jest.advanceTimersByTime(3_000);
+        await jest.advanceTimersByTimeAsync(3_000);
       });
 
-      expect(new Set(seen)).toEqual(new Set([`${SessionStatus.RESTORING}:-`]));
+      expect(seen).toEqual([`${SessionStatus.SIGNED_OUT}:-`]);
     } finally {
       jest.useRealTimers();
     }

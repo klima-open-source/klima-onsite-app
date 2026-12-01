@@ -5,7 +5,12 @@ import type { NativeClientConfig } from '~/features/auth/types';
 import type { User } from '~/types/user';
 import { scrubError, withDeadline } from '../net/api';
 import type { TokenSource } from '../net/api';
-import type { CachedProfile, ProfileCache } from './profile-cache';
+import { forgetSessionAfterReinstall, OnsiteStorageKey } from './profile-cache';
+import type {
+  CachedProfile,
+  KeyValueStore,
+  ProfileCache,
+} from './profile-cache';
 import type { StoredTokens, TokenVault } from './session-store';
 
 export enum SessionStatus {
@@ -54,9 +59,18 @@ const AUTH_REQUEST_TIMEOUT_MS = 30_000;
 const REFRESH_ATTEMPT_TIMEOUT_MS = 2_500;
 const REFRESH_ATTEMPTS = 3;
 const REFRESH_RETRY_DELAY_MS = 250;
-/** Signing out is best effort: the remote part (renew + revoke) never keeps the person waiting longer than this. */
+/**
+ * Signing out is best effort: the remote part (renew + revoke) never keeps the
+ * person waiting longer than this. With the durable marker written alongside
+ * (3 s, in parallel), the two local clears (3 s, in parallel) and the marker
+ * again (3 s), the worst case is 10 + 3 + 3 = 16 s.
+ */
 const SIGN_OUT_REMOTE_TIMEOUT_MS = 10_000;
-/** No Keychain or storage operation may keep a renewal, a sign-in or a sign-out waiting longer than this. */
+/**
+ * No Keychain or storage operation may keep a renewal, a sign-in or a sign-out
+ * waiting longer than this; and a queue abandons an operation that has run
+ * this long, so one hung call never blocks the ones behind it.
+ */
 const VAULT_OP_TIMEOUT_MS = 3_000;
 /** What a person may read when the phone's own secure storage fails; never native English text. */
 const MESSAGE_STORAGE_FAILED =
@@ -201,15 +215,23 @@ function bounded<T>(op: () => Promise<T>): Promise<T> {
  * The session of the native app, and the only caller of `/api/auth/native/*`.
  * It knows nothing of the outbox: signing out or losing the session never
  * touches a pending report.
+ *
+ * States: SIGNED_OUT (no identity), SIGNED_IN (always with its profile),
+ * RESTORING (tokens held, profile not back yet: only ever entered when there
+ * is something to restore) and EXPIRED (the server ended the session).
+ * Whatever breaks in the phone's storage degrades to SIGNED_OUT or to "retry
+ * later", never to a new limbo.
  */
 export function createAuthService(deps: {
   baseUrl: string;
   vault: TokenVault;
   profiles: ProfileCache;
+  /** The key-value store behind the profile: it also holds the install mark and the signed-out marker. */
+  storage: KeyValueStore;
   fetchImpl?: typeof fetch;
   onChange(state: AuthState): void;
 }): AuthService {
-  const { fetchImpl } = deps;
+  const { fetchImpl, storage } = deps;
   // `credentials: 'omit'`: on the server a cookie wins over the bearer.
   const client = createFetch({
     fetch: (input, init) => (fetchImpl ?? fetch)(input, init),
@@ -220,43 +242,83 @@ export function createAuthService(deps: {
   let lastSeen: StoredTokens | null = null;
   /** A pair the server issued that the Keychain has not accepted yet. It is the session until it is saved. */
   let unsaved: StoredTokens | null = null;
+  let unsavedGeneration = 0;
   let warnedUnsaved = false;
   let flushing: Promise<void> | null = null;
   let inflight: Promise<string | null> | null = null;
+  let signingOut: Promise<void> | null = null;
   /** Bumped by every sign-in and sign-out: work that began before one must not write after it. */
   let generation = 0;
-  /** Writes and clears run one after another, each starting when the one before has really finished. */
-  let writes: Promise<unknown> = Promise.resolve();
+  /** Set with a sign-out (or a cold start that finds its marker), cleared by the next sign-in: no token is read in between. */
+  let signedOut = false;
 
   /**
-   * The caller never waits longer than `VAULT_OP_TIMEOUT_MS`, but the order
-   * holds: a clear queued behind a slow write runs after it lands, so a late
-   * write can never bring back what a sign-out cleared.
+   * One queue per store: operations run in order, each starting when the one
+   * before has finished — or when it has run for `VAULT_OP_TIMEOUT_MS`, after
+   * which it is abandoned and the next one goes. A write remembers the
+   * generation it was asked under and is skipped when its turn comes if a
+   * sign-in or sign-out happened since. The caller never waits longer than
+   * `VAULT_OP_TIMEOUT_MS` either.
    */
-  function ordered<T>(op: () => Promise<T>): Promise<T> {
-    const turn = writes.then(() => op());
-    writes = turn.then(
-      () => undefined,
-      () => undefined,
-    );
-    return withDeadline(
-      () => turn,
-      VAULT_OP_TIMEOUT_MS,
-      () => new AppError('UNKNOWN', MESSAGE_STORAGE_FAILED),
-    );
+  function createQueue() {
+    let tail: Promise<void> = Promise.resolve();
+    return function enqueue<T>(
+      op: () => Promise<T>,
+      asked?: number,
+    ): Promise<T | undefined> {
+      let release: () => void = () => undefined;
+      const head = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      const previous = tail;
+      tail = head;
+      const turn = previous.then(async () => {
+        if (asked !== undefined && asked !== generation) {
+          release();
+          return undefined;
+        }
+        const timer = setTimeout(release, VAULT_OP_TIMEOUT_MS);
+        try {
+          return await op();
+        } finally {
+          clearTimeout(timer);
+          release();
+        }
+      });
+      return withDeadline(
+        () => turn,
+        VAULT_OP_TIMEOUT_MS,
+        () => new AppError('UNKNOWN', MESSAGE_STORAGE_FAILED),
+      );
+    };
   }
+  const vaultQueue = createQueue();
+  const profileQueue = createQueue();
 
   const vault = {
     read: () => bounded(() => deps.vault.read()),
-    write: (tokens: StoredTokens) => ordered(() => deps.vault.write(tokens)),
-    clear: () => ordered(() => deps.vault.clear()),
+    write: (tokens: StoredTokens, asked: number) =>
+      vaultQueue(() => deps.vault.write(tokens), asked),
+    clear: () => vaultQueue(() => deps.vault.clear()),
   };
   const profiles = {
     read: () => bounded(() => deps.profiles.read()),
-    write: (profile: CachedProfile) =>
-      ordered(() => deps.profiles.write(profile)),
-    clear: () => ordered(() => deps.profiles.clear()),
+    write: (profile: CachedProfile, asked: number) =>
+      profileQueue(() => deps.profiles.write(profile), asked),
+    clear: () => profileQueue(() => deps.profiles.clear()),
   };
+
+  async function quietly(op: () => Promise<unknown>): Promise<void> {
+    try {
+      await bounded(op);
+    } catch (err) {
+      logger.error('auth', err);
+    }
+  }
+  const markSignedOut = () =>
+    quietly(() => storage.setItem(OnsiteStorageKey.SIGNED_OUT, '1'));
+  const unmarkSignedOut = () =>
+    quietly(() => storage.removeItem(OnsiteStorageKey.SIGNED_OUT));
 
   function emit(next: AuthState): AuthState {
     state = next;
@@ -267,6 +329,8 @@ export function createAuthService(deps: {
   function signedIn(profile: CachedProfile): AuthState {
     return { status: SessionStatus.SIGNED_IN, profile };
   }
+
+  const isSignedOut = () => state.status === SessionStatus.SIGNED_OUT;
 
   const isOpen = () =>
     state.status === SessionStatus.SIGNED_IN ||
@@ -303,8 +367,12 @@ export function createAuthService(deps: {
   async function flushUnsaved(): Promise<void> {
     const pair = unsaved;
     if (!pair) return;
+    if (unsavedGeneration !== generation) {
+      unsaved = null; // another person's session now: this pair is not ours to save
+      return;
+    }
     try {
-      await vault.write(pair);
+      await vault.write(pair, unsavedGeneration);
       if (unsaved === pair) unsaved = null;
       warnedUnsaved = false;
     } catch {
@@ -319,8 +387,9 @@ export function createAuthService(deps: {
     flushing = flushing ?? flushUnsaved().finally(() => (flushing = null));
   }
 
-  /** The pair in use: the unsaved one first (its write retried in the background), then the Keychain. */
+  /** The pair in use: none after a sign-out, the unsaved one first (its write retried in the background), then the Keychain. */
   async function currentTokens(): Promise<StoredTokens | null> {
+    if (signedOut) return null;
     if (unsaved) {
       flushInBackground();
       return unsaved;
@@ -328,17 +397,21 @@ export function createAuthService(deps: {
     return vault.read();
   }
 
-  async function persist(pair: StoredTokens): Promise<void> {
+  async function persist(pair: StoredTokens, asked: number): Promise<void> {
     unsaved = pair;
+    unsavedGeneration = asked;
     lastSeen = pair;
     await flushUnsaved();
   }
 
-  /** Ends the session for the server's reason. The profile stays. Callers check the generation first. */
+  /** Ends the session for the server's reason. The profile stays. Never after a sign-out. */
   async function expire(started: number): Promise<null> {
+    if (isSignedOut()) return null;
     await vault.clear().catch(err => logger.error('auth', err));
     const profile = await profiles.read().catch(() => null);
-    if (started !== generation) return null;
+    if (started !== generation || isSignedOut()) {
+      return null;
+    }
     lastSeen = null;
     unsaved = null;
     emit({ status: SessionStatus.EXPIRED, profile });
@@ -346,14 +419,17 @@ export function createAuthService(deps: {
   }
 
   /**
-   * One renewal attempt. Returns the new access token, null when the session is
-   * over (or the person changed), throws when the call failed. `started` is the
-   * generation when this renewal was asked for: after any await that may have
-   * let a sign-in or sign-out through, it is checked again.
+   * One renewal attempt with the pair read at the start of this `refresh()`.
+   * Returns the new access token, null when the session is over (or the person
+   * changed), throws when the call failed. `started` is the generation when this
+   * renewal was asked for: after any await that may have let a sign-in or
+   * sign-out through, it is checked again.
    */
-  async function renewOnce(started: number): Promise<string | null> {
+  async function renewOnce(
+    started: number,
+    stored: StoredTokens | null,
+  ): Promise<string | null> {
     const stale = () => started !== generation;
-    const stored = await currentTokens();
     if (stale()) return null;
     if (!stored) return isOpen() ? expire(started) : null;
     if (lastSeen && stored.refreshToken !== lastSeen.refreshToken) {
@@ -382,7 +458,7 @@ export function createAuthService(deps: {
     if (!tokens) throw malformed();
     // The server rotated the pair: keep it before looking at anything else.
     if (stale()) return null;
-    await persist(tokens);
+    await persist(tokens, started);
     if (stale()) {
       if (unsaved === tokens) unsaved = null;
       return null;
@@ -394,7 +470,9 @@ export function createAuthService(deps: {
         client: config,
         savedAt: new Date().toISOString(),
       };
-      await profiles.write(profile).catch(err => logger.error('auth', err));
+      await profiles
+        .write(profile, started)
+        .catch(err => logger.error('auth', err));
       if (!stale()) emit(signedIn(profile));
     } catch (err) {
       // The pair is good, so the request goes on with it; the profile stays as it was.
@@ -404,9 +482,12 @@ export function createAuthService(deps: {
   }
 
   async function renew(started: number): Promise<string | null> {
+    // The Keychain is read once per renewal, not per attempt: three attempts must fit in ~8 s.
+    let stored: StoredTokens | null | undefined;
     for (let attempt = 1; ; attempt += 1) {
       try {
-        return await renewOnce(started);
+        if (stored === undefined) stored = await currentTokens();
+        return await renewOnce(started, stored);
       } catch (err) {
         if (attempt < REFRESH_ATTEMPTS && isTransient(err)) {
           await sleep(REFRESH_RETRY_DELAY_MS);
@@ -431,28 +512,38 @@ export function createAuthService(deps: {
     return inflight;
   }
 
-  async function remoteSignOut(): Promise<void> {
+  /** Renew (if the access token is dead) and revoke. Best effort; `mine` is the generation of this sign-out. */
+  async function remoteSignOut(
+    held: StoredTokens | null,
+    mine: number,
+  ): Promise<void> {
     await (inflight ?? Promise.resolve()).catch(() => undefined);
-    const stored = await currentTokens();
-    if (!stored) return;
-    let accessToken: string | null = stored.accessToken;
+    if (generation !== mine) return;
+    const stored = held ?? (await vault.read());
+    if (!stored || generation !== mine) return;
+    let accessToken = stored.accessToken;
     if (isExpired(accessToken, Date.now())) {
       // The server revokes nothing for a dead token: renew first, if there is signal.
-      const renewed = await refresh().then(
-        token => token,
-        () => undefined,
-      );
-      if (renewed !== undefined) accessToken = renewed;
+      try {
+        const renewed = parseTokens(
+          await post(AuthEndpoint.REFRESH, {
+            body: { refreshToken: stored.refreshToken },
+            timeoutMs: REFRESH_ATTEMPT_TIMEOUT_MS,
+          }),
+        );
+        if (renewed) accessToken = renewed.accessToken;
+      } catch {
+        // No signal: revoke with what there is.
+      }
     }
-    if (accessToken) {
-      await post(AuthEndpoint.LOGOUT, {
-        accessToken,
-        timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
-      });
-    }
+    if (generation !== mine) return;
+    await post(AuthEndpoint.LOGOUT, {
+      accessToken,
+      timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
+    });
   }
 
-  async function clearQuietly(clear: () => Promise<void>): Promise<void> {
+  async function clearQuietly(clear: () => Promise<unknown>): Promise<void> {
     try {
       await clear();
     } catch (err) {
@@ -460,8 +551,40 @@ export function createAuthService(deps: {
     }
   }
 
-  async function restoreNow(): Promise<AuthState> {
+  /** `retry`: only ever moves RESTORING forward; it never overwrites a state that has moved on. */
+  async function restoreNow(retry = false): Promise<AuthState> {
     const started = generation;
+    const put = (next: AuthState): AuthState =>
+      retry && state.status !== SessionStatus.RESTORING ? state : emit(next);
+    // First start after an install: wipe a Keychain item that outlived the app. Bounded, so restore always settles.
+    await quietly(() =>
+      forgetSessionAfterReinstall(
+        {
+          read: () => vault.read(),
+          write: async tokens => {
+            await vault.write(tokens, generation);
+          },
+          clear: async () => {
+            await vault.clear();
+          },
+        },
+        storage,
+      ),
+    );
+    // A sign-out that never finished clearing: the marker wins over whatever is still on disk.
+    const marker = await bounded(() =>
+      storage.getItem(OnsiteStorageKey.SIGNED_OUT),
+    ).catch(() => null);
+    if (started !== generation) return state;
+    if (marker !== null) {
+      signedOut = true;
+      await Promise.all([
+        clearQuietly(() => vault.clear()),
+        clearQuietly(() => profiles.clear()),
+      ]);
+      if (started !== generation) return state;
+      return put({ status: SessionStatus.SIGNED_OUT, profile: null });
+    }
     // Independent reads: a failing Keychain must not hide the cached profile, nor the reverse.
     const profile = await profiles.read().catch(() => null);
     let stored: StoredTokens | null = null;
@@ -475,32 +598,113 @@ export function createAuthService(deps: {
     // A sign-in or sign-out got in first: what it decided stands.
     if (started !== generation) return state;
     if (unreadable) {
-      // Tokens unknown, not gone: open with what is cached, clear nothing.
-      return emit(
+      // Tokens unknown, not gone: open with what is cached and clear nothing;
+      // with nothing cached there is no identity to restore.
+      return put(
         profile
           ? signedIn(profile)
-          : { status: SessionStatus.RESTORING, profile: null },
+          : { status: SessionStatus.SIGNED_OUT, profile: null },
       );
     }
     lastSeen = stored;
     if (!stored) {
-      return emit(
+      return put(
         profile
           ? { status: SessionStatus.EXPIRED, profile }
           : { status: SessionStatus.SIGNED_OUT, profile: null },
       );
     }
     if (profile && belongsTo(stored.accessToken, profile.user.id) !== false) {
-      return emit(signedIn(profile));
+      return put(signedIn(profile));
     }
     // Tokens without a profile of theirs (lost, or left by another person's
     // interrupted sign-in): drop a foreign one, open as RESTORING, and bring
     // the profile back with a renewal nobody waits for.
     if (profile) await clearQuietly(() => profiles.clear());
     if (started !== generation) return state;
-    const next = emit({ status: SessionStatus.RESTORING, profile: null });
+    const next = put({ status: SessionStatus.RESTORING, profile: null });
     refresh().catch(() => undefined);
     return next;
+  }
+
+  async function performSignIn(
+    email: string,
+    password: string,
+  ): Promise<CachedProfile> {
+    // A sign-out still finishing must not clear what this sign-in is about to write.
+    if (signingOut) await signingOut.catch(() => undefined);
+    const raw = await post(AuthEndpoint.LOGIN, {
+      body: { email, password },
+      timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
+    });
+    // Everything is checked before anything is touched: an invalid answer changes nothing.
+    const tokens = parseTokens(raw);
+    if (!tokens) throw malformed();
+    const { user, client: config } = parseProfile(raw);
+    const before = { lastSeen, unsaved, unsavedGeneration, signedOut };
+    const previous = state.profile;
+    generation += 1;
+    const asked = generation;
+    // This pair is the session from this instant, whatever the disk says.
+    signedOut = false;
+    unsaved = tokens;
+    unsavedGeneration = asked;
+    lastSeen = tokens;
+    try {
+      await profiles.clear();
+      await vault.write(tokens, asked);
+    } catch (err) {
+      // Nothing was stored: no half-signed-in person.
+      lastSeen = before.lastSeen;
+      unsaved = before.unsaved;
+      unsavedGeneration = before.unsavedGeneration;
+      signedOut = before.signedOut;
+      if (previous)
+        await profiles.write(previous, asked).catch(() => undefined);
+      logger.error('auth', err);
+      throw new AppError('UNKNOWN', MESSAGE_STORAGE_FAILED);
+    }
+    if (unsaved === tokens) unsaved = null;
+    // Only now that the pair is on disk may a sign-out marker go.
+    await unmarkSignedOut();
+    const profile = { user, client: config, savedAt: new Date().toISOString() };
+    await profiles
+      .write(profile, asked)
+      .catch(err => logger.error('auth', err));
+    emit(signedIn(profile));
+    return profile;
+  }
+
+  async function performSignOut(): Promise<void> {
+    generation += 1;
+    const mine = generation;
+    // From this instant nothing reads a token, and nothing reads this as an open session.
+    signedOut = true;
+    const held = unsaved;
+    unsaved = null;
+    lastSeen = null;
+    state = { status: SessionStatus.SIGNED_OUT, profile: null };
+    // The durable marker goes first: if the app dies mid-way, the next start still ends the session.
+    const marked = markSignedOut();
+    try {
+      await withDeadline(
+        () => remoteSignOut(held, mine),
+        SIGN_OUT_REMOTE_TIMEOUT_MS,
+        () => new AppError('NETWORK'),
+      );
+    } catch (err) {
+      logger.error('auth', err);
+    }
+    // A renewal that lands from here on writes nothing.
+    generation += 1;
+    unsaved = null;
+    await Promise.all([
+      clearQuietly(() => vault.clear()),
+      clearQuietly(() => profiles.clear()),
+    ]);
+    await marked;
+    await markSignedOut();
+    emit({ status: SessionStatus.SIGNED_OUT, profile: null });
   }
 
   return {
@@ -520,60 +724,21 @@ export function createAuthService(deps: {
 
     refresh,
 
-    async signIn(email, password) {
-      const raw = await post(AuthEndpoint.LOGIN, {
-        body: { email, password },
-        timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
-      });
-      // Everything is checked before anything is touched: an invalid answer changes nothing.
-      const tokens = parseTokens(raw);
-      if (!tokens) throw malformed();
-      const { user, client: config } = parseProfile(raw);
-      generation += 1;
-      // This pair is the session from this instant, whatever the disk says.
-      unsaved = tokens;
-      lastSeen = tokens;
-      return guarded(async () => {
-        // The previous person's profile goes first, so an interruption can never leave B's tokens beside A's profile.
-        await profiles.clear();
-        await flushUnsaved();
-        const profile = {
-          user,
-          client: config,
-          savedAt: new Date().toISOString(),
-        };
-        await profiles.write(profile);
-        emit(signedIn(profile));
-        return profile;
-      });
-    },
+    signIn: performSignIn,
 
-    restore: restoreNow,
+    restore: () => restoreNow(),
 
     async retryRestore() {
-      if (state.status === SessionStatus.RESTORING) await restoreNow();
+      if (state.status === SessionStatus.RESTORING) await restoreNow(true);
     },
 
-    async signOut() {
-      generation += 1;
-      try {
-        await withDeadline(
-          remoteSignOut,
-          SIGN_OUT_REMOTE_TIMEOUT_MS,
-          () => new AppError('NETWORK'),
-        );
-      } catch (err) {
-        logger.error('auth', err);
-      }
-      // Whatever happened above: a renewal that lands from here on writes
-      // nothing, nothing reads this as an open session, and both stores are cleared.
-      generation += 1;
-      unsaved = null;
-      lastSeen = null;
-      state = { status: SessionStatus.SIGNED_OUT, profile: null };
-      await clearQuietly(() => vault.clear());
-      await clearQuietly(() => profiles.clear());
-      emit({ status: SessionStatus.SIGNED_OUT, profile: null });
+    signOut() {
+      signingOut =
+        signingOut ??
+        performSignOut().finally(() => {
+          signingOut = null;
+        });
+      return signingOut;
     },
   };
 }

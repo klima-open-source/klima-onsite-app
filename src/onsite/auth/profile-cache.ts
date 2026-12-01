@@ -5,6 +5,8 @@ import type { TokenVault } from './session-store';
 export enum OnsiteStorageKey {
   PROFILE = 'klima-onsite:profile',
   INSTALLED = 'klima-onsite:installed',
+  /** Written first by a sign-out and removed by the next sign-in once its tokens are saved: it survives a failed clear. */
+  SIGNED_OUT = 'klima-onsite:signed-out',
 }
 
 /** Not a secret: who signed in and what the server told the app, kept to open and record without signal. */

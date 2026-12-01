@@ -7,7 +7,10 @@ import { AppError } from '~/core/errors';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
 import type { CachedProfile } from '../../../src/onsite/auth/profile-cache';
-import { createProfileCache } from '../../../src/onsite/auth/profile-cache';
+import {
+  createProfileCache,
+  OnsiteStorageKey,
+} from '../../../src/onsite/auth/profile-cache';
 import type { KeyValueStore } from '../../../src/onsite/auth/profile-cache';
 import { createAuthService } from '../../../src/onsite/auth/auth-service';
 import type { AuthState } from '../../../src/onsite/auth/auth-service';
@@ -112,10 +115,13 @@ function setup(
     answers?: Answer[];
     /** Replaces the in-memory vault, e.g. with the real Keychain vault over the mock. */
     vault?: TokenVault;
+    /** No install mark yet: the first start after installing. */
+    freshInstall?: boolean;
   } = {},
 ) {
   const held = memoryVault(options.tokens ?? null);
   const storage = memoryStorage();
+  if (!options.freshInstall) storage.items[OnsiteStorageKey.INSTALLED] = '1';
   const profiles = createProfileCache(storage);
   const seen: Seen[] = [];
   const answers = [...(options.answers ?? [])];
@@ -132,6 +138,7 @@ function setup(
     baseUrl: BASE_URL,
     vault: options.vault ?? held.vault,
     profiles,
+    storage,
     fetchImpl: fetchImpl as unknown as typeof fetch,
     onChange: state => changes.push(state),
   });
@@ -336,6 +343,7 @@ describe('refresh', () => {
       ],
     });
     await t.ready;
+    await t.service.restore();
 
     await expect(t.service.refresh()).resolves.toBeNull();
 
@@ -667,7 +675,8 @@ describe('races and interruptions', () => {
       throw new Error('killed');
     };
 
-    await expect(t.service.signIn('b@example.com', 'x')).rejects.toBeDefined();
+    // The profile cannot be written: the person is in, the old profile is not left behind.
+    await t.service.signIn('b@example.com', 'x');
     t.profiles.write = real;
 
     expect(await t.profiles.read()).toBeNull();
@@ -1019,7 +1028,7 @@ describe('RESTORING', () => {
     });
   });
 
-  it('an unreadable vault with no cached profile is RESTORING, never signed out', async () => {
+  it('an unreadable vault with no cached profile is signed out: there is no identity to restore', async () => {
     const t = setup({
       vault: {
         read: async () => {
@@ -1031,7 +1040,12 @@ describe('RESTORING', () => {
     });
 
     expect(await t.service.restore()).toEqual({
-      status: SessionStatus.RESTORING,
+      status: SessionStatus.SIGNED_OUT,
+      profile: null,
+    });
+    // ...and again on the next cold start.
+    expect(await t.service.restore()).toEqual({
+      status: SessionStatus.SIGNED_OUT,
       profile: null,
     });
   });
@@ -1070,6 +1084,11 @@ describe('interleavings', () => {
       status: SessionStatus.SIGNED_IN,
       profile: { user: { id: 'u2' } },
     });
+    // The renewal that began mid sign-in used B's refresh token, never A's.
+    const refreshes = t.seen.filter(request =>
+      request.url.endsWith('/refresh'),
+    );
+    expect(refreshes.map(bodyOf)).toEqual([{ refreshToken: 'refresh-b' }]);
   });
 
   it('a deadline that expires while a renewal is writing, during signOut, leaves nothing behind', async () => {
@@ -1147,9 +1166,16 @@ describe('interleavings', () => {
     await t.ready;
     await t.service.restore();
 
+    // A slow Keychain read: the Keychain is emptied while it is still reading.
+    const realRead = t.vault.read;
+    t.vault.read = async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 50));
+      return realRead();
+    };
     const racing = t.service.accessToken();
     const leaving = t.service.signOut();
     t.overwrite(null);
+    await jest.advanceTimersByTimeAsync(100);
     await racing;
     await leaving;
     await jest.advanceTimersByTimeAsync(1_000);
@@ -1313,5 +1339,231 @@ describe('a phone that cannot decode a JWT', () => {
     } finally {
       globalThis.atob = real;
     }
+  });
+});
+
+describe('a sign-out that survives broken storage', () => {
+  const never = () => new Promise<never>(() => {});
+
+  it('a vault operation that never settles does not stop the clears queued behind it', async () => {
+    const held = memoryVault(PAIR);
+    held.vault.write = never; // the head of the queue hangs for good
+    const t = setup({
+      vault: held.vault,
+      profile: CACHED,
+      answers: [json(200, session(FRESH('n'), 'refresh-n')), json(204, null)],
+    });
+    await t.ready;
+    await t.service.restore();
+    const renewing = t.service.refresh().catch(() => null);
+    await jest.advanceTimersByTimeAsync(100);
+
+    const done = t.service.signOut();
+    await jest.advanceTimersByTimeAsync(30_000);
+    await done;
+    await renewing;
+
+    expect(held.peek()).toBeNull(); // the clear ran once the hung write was abandoned
+    expect(t.changes.at(-1)?.status).toBe(SessionStatus.SIGNED_OUT);
+  });
+
+  it('after a sign-out whose vault clear failed, nothing reads the old tokens and nothing expires', async () => {
+    const held = memoryVault(PAIR);
+    held.vault.clear = async () => {
+      throw new Error('keychain locked');
+    };
+    const t = setup({
+      vault: held.vault,
+      profile: CACHED,
+      answers: [json(204, null), json(401, { status: 'UNAUTHORIZED' })],
+    });
+    await t.ready;
+    await t.service.restore();
+
+    await t.service.signOut();
+
+    expect(held.peek()).toEqual(PAIR); // still on disk...
+    expect(await t.service.accessToken()).toBeNull(); // ...and never read
+    await expect(t.service.refresh()).resolves.toBeNull();
+    expect(t.changes.map(c => c.status)).not.toContain(SessionStatus.EXPIRED);
+    expect(t.changes.at(-1)?.status).toBe(SessionStatus.SIGNED_OUT);
+  });
+
+  it('a cold start that finds the signed-out marker is signed out and retries the clears', async () => {
+    const t = setup({ tokens: PAIR, profile: CACHED });
+    await t.ready;
+    await t.storage.setItem(OnsiteStorageKey.SIGNED_OUT, '1');
+
+    const restored = await t.service.restore();
+
+    expect(restored).toEqual({
+      status: SessionStatus.SIGNED_OUT,
+      profile: null,
+    });
+    expect(t.peek()).toBeNull();
+    expect(await t.profiles.read()).toBeNull();
+    expect(await t.service.accessToken()).toBeNull();
+  });
+
+  it('signing in again after that works, persists, and removes the marker', async () => {
+    const t = setup({
+      tokens: PAIR,
+      profile: CACHED,
+      answers: [json(200, session(FRESH('b'), 'refresh-b'))],
+    });
+    await t.ready;
+    await t.storage.setItem(OnsiteStorageKey.SIGNED_OUT, '1');
+    await t.service.restore();
+
+    await t.service.signIn('b@example.com', 'x');
+
+    expect(t.peek()).toEqual({
+      accessToken: FRESH('b'),
+      refreshToken: 'refresh-b',
+    });
+    expect(t.storage.items[OnsiteStorageKey.SIGNED_OUT]).toBeUndefined();
+    expect(await t.service.accessToken()).toBe(FRESH('b'));
+  });
+
+  it('a marker that cannot be removed leaves the next cold start signed out', async () => {
+    const t = setup({
+      answers: [json(200, session(FRESH('b'), 'refresh-b'))],
+    });
+    await t.storage.setItem(OnsiteStorageKey.SIGNED_OUT, '1');
+    const realRemove = t.storage.removeItem;
+    t.storage.removeItem = async key => {
+      if (key === OnsiteStorageKey.SIGNED_OUT) throw new Error('disk full');
+      await realRemove(key);
+    };
+    await t.service.restore();
+    await t.service.signIn('b@example.com', 'x');
+    expect(t.changes.at(-1)?.status).toBe(SessionStatus.SIGNED_IN);
+
+    const next = setup({ tokens: t.peek() });
+    await next.storage.setItem(OnsiteStorageKey.SIGNED_OUT, '1');
+    expect(await next.service.restore()).toEqual({
+      status: SessionStatus.SIGNED_OUT,
+      profile: null,
+    });
+  });
+
+  it('signOut writes the marker even when the clears fail', async () => {
+    const held = memoryVault(PAIR);
+    held.vault.clear = async () => {
+      throw new Error('keychain locked');
+    };
+    const t = setup({ vault: held.vault, answers: [json(204, null)] });
+
+    await t.service.signOut();
+
+    expect(t.storage.items[OnsiteStorageKey.SIGNED_OUT]).toBe('1');
+  });
+});
+
+describe('restore always settles', () => {
+  const never = () => new Promise<never>(() => {});
+
+  it('a hanging reinstall check does not hang restore', async () => {
+    const t = setup({ tokens: PAIR, profile: CACHED, freshInstall: true });
+    await t.ready;
+    t.storage.getItem = async key =>
+      key === OnsiteStorageKey.INSTALLED ? never() : null;
+
+    const settled = t.service.restore().then(() => 'settled');
+    await jest.advanceTimersByTimeAsync(10_000);
+
+    expect(await settled).toBe('settled');
+  });
+
+  it('a Keychain that always throws and nothing cached: signed out, every cold start', async () => {
+    for (let start = 0; start < 2; start += 1) {
+      const t = setup({
+        vault: {
+          read: async () => {
+            throw new Error('keychain locked');
+          },
+          write: async () => {},
+          clear: async () => {},
+        },
+      });
+      expect(await t.service.restore()).toEqual({
+        status: SessionStatus.SIGNED_OUT,
+        profile: null,
+      });
+    }
+  });
+});
+
+describe('sign-in under stress', () => {
+  it('a sign-in whose storage step fails leaves no half-signed-in person', async () => {
+    const held = memoryVault(null);
+    held.vault.write = async () => {
+      throw new Error('keychain locked');
+    };
+    const t = setup({
+      vault: held.vault,
+      answers: [json(200, session(FRESH('b'), 'refresh-b'))],
+    });
+    await t.service.restore();
+    const before = t.changes.length;
+
+    await expect(t.service.signIn('b@example.com', 'x')).rejects.toMatchObject({
+      message: expect.stringMatching(/sesión guardada/),
+    });
+
+    expect(t.changes).toHaveLength(before);
+    expect(await t.service.accessToken()).toBeNull();
+  });
+
+  it('a sign-in during a sign-out waits for it', async () => {
+    const t = setup({
+      tokens: PAIR,
+      profile: CACHED,
+      answers: [json(204, null), json(200, session(FRESH('b'), 'refresh-b'))],
+    });
+    await t.ready;
+
+    const leaving = t.service.signOut();
+    const entering = t.service.signIn('b@example.com', 'x');
+    await jest.advanceTimersByTimeAsync(5_000);
+    await Promise.all([leaving, entering]);
+
+    expect(t.seen.map(s => s.url)).toEqual([
+      nativePath('logout'),
+      nativePath('login'),
+    ]);
+    expect(t.peek()).toEqual({
+      accessToken: FRESH('b'),
+      refreshToken: 'refresh-b',
+    });
+    expect(t.changes.at(-1)?.status).toBe(SessionStatus.SIGNED_IN);
+  });
+
+  it('retryRestore never puts RESTORING over a session that already came back', async () => {
+    const t = setup({
+      tokens: PAIR,
+      answers: [json(200, session(FRESH('b'), 'refresh-b'))],
+    });
+    await t.service.restore(); // RESTORING, renewal under way
+    const retrying = t.service.retryRestore();
+    await jest.advanceTimersByTimeAsync(1_000);
+    await retrying;
+
+    expect(t.changes.at(-1)?.status).toBe(SessionStatus.SIGNED_IN);
+    const statuses = t.changes.map(c => c.status);
+    expect(statuses.lastIndexOf(SessionStatus.RESTORING)).toBeLessThan(
+      statuses.indexOf(SessionStatus.SIGNED_IN),
+    );
+  });
+
+  it('three refresh attempts read the Keychain once', async () => {
+    const fail = () => Promise.reject(new TypeError('Network request failed'));
+    const t = setup({ tokens: PAIR, answers: [fail, fail, fail] });
+
+    const outcome = t.service.refresh().catch(() => null);
+    await jest.advanceTimersByTimeAsync(10_000);
+    await outcome;
+
+    expect(t.vault.reads).toBe(1);
   });
 });

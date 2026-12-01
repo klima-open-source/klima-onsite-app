@@ -12,19 +12,19 @@ import { createOnsiteApi } from '../net/api';
 import type { OnsiteApi } from '../net/api';
 import { createAuthService, SessionStatus } from './auth-service';
 import type { AuthState } from './auth-service';
-import {
-  createProfileCache,
-  forgetSessionAfterReinstall,
-} from './profile-cache';
+import { createProfileCache } from './profile-cache';
 import type { CachedProfile } from './profile-cache';
 import { createKeychainVault } from './session-store';
 
 export interface SessionContextValue {
-  status: SessionStatus;
-  profile: CachedProfile | null;
+  /** The discriminated union: narrow on `state.status`. */
+  state: AuthState;
   api: OnsiteApi;
   signIn(email: string, password: string): Promise<void>;
+  /** May take up to ~16 s on a bad connection (see `SIGN_OUT_REMOTE_TIMEOUT_MS`): show progress. */
   signOut(): Promise<void>;
+  /** Tries again to bring the profile back while RESTORING: call it on foreground and when the signal returns. */
+  retryRestore(): Promise<void>;
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null);
@@ -32,34 +32,34 @@ const SessionContext = createContext<SessionContextValue | null>(null);
 /**
  * How long the app waits for the stored session before it opens with what it
  * knows. Attendance is mounted under this provider: it must never wait on a
- * Keychain or a storage that does not answer.
+ * Keychain or a storage that does not answer. The service bounds its own
+ * storage calls (3 s each), so it normally settles first; this is the net.
  */
 const RESTORE_DEADLINE_MS = 3_000;
 
 /**
  * Restores the session from the Keychain and the cached profile, with or
  * without signal, and renders its children as soon as it is known — or, at
- * the latest, after `RESTORE_DEADLINE_MS` with the best known state (the
- * cached profile, signed in). `RESTORING` means the profile is being brought
- * back by a renewal: it is neither signed out nor a role.
+ * the latest, after `RESTORE_DEADLINE_MS` with the best known state: the
+ * cached profile, signed in; with none, signed out (no identity to restore).
+ * The displayed state is always the service's own once `restore()` settles.
  */
 export function SessionProvider(props: {
   children: React.ReactNode;
 }): React.JSX.Element {
   const [state, setState] = useState<AuthState | null>(null);
 
-  const [{ service, vault, profiles, api }] = useState(() => {
-    const keychainVault = createKeychainVault();
+  const [{ service, profiles, api }] = useState(() => {
     const cache = createProfileCache(AsyncStorage);
     const authService = createAuthService({
       baseUrl: ONSITE_API_BASE_URLS[ONSITE_ENVIRONMENT],
-      vault: keychainVault,
+      vault: createKeychainVault(),
       profiles: cache,
+      storage: AsyncStorage,
       onChange: setState,
     });
     return {
       service: authService,
-      vault: keychainVault,
       profiles: cache,
       api: createOnsiteApi({
         baseUrl: ONSITE_API_BASE_URLS[ONSITE_ENVIRONMENT],
@@ -77,42 +77,35 @@ export function SessionProvider(props: {
         cached = profile;
       })
       .catch(() => undefined);
-    // What is known when the stored session does not answer: the cached
-    // profile, signed in; with none, the session is still being restored.
     const bestKnown = (previous: AuthState | null): AuthState =>
       previous ??
       (cached
         ? { status: SessionStatus.SIGNED_IN, profile: cached }
-        : { status: SessionStatus.RESTORING, profile: null });
+        : { status: SessionStatus.SIGNED_OUT, profile: null });
     const deadline = setTimeout(() => {
       if (!cancelled) setState(bestKnown);
     }, RESTORE_DEADLINE_MS);
-    (async () => {
-      try {
-        await forgetSessionAfterReinstall(vault, AsyncStorage);
-        // The state arrives through `onChange`.
-        await service.restore();
-      } catch (err) {
-        logger.error('auth', err);
-        if (!cancelled) setState(bestKnown);
-      }
-    })();
+    // The state arrives through `onChange`.
+    service.restore().catch(err => {
+      logger.error('auth', err);
+      if (!cancelled) setState(bestKnown);
+    });
     return () => {
       cancelled = true;
       clearTimeout(deadline);
     };
-  }, [service, vault, profiles]);
+  }, [service, profiles]);
 
   const value = useMemo<SessionContextValue | null>(
     () =>
       state && {
-        status: state.status,
-        profile: state.profile,
+        state,
         api,
         signIn: async (email, password) => {
           await service.signIn(email, password);
         },
         signOut: () => service.signOut(),
+        retryRestore: () => service.retryRestore(),
       },
     [state, api, service],
   );
