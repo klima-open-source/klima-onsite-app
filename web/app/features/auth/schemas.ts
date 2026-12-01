@@ -32,4 +32,7 @@ export const SetPasswordSchema = z.object({
 
 export type SetPasswordRequest = z.infer<typeof SetPasswordSchema>
 
+/** What the native app sends to renew its session: the refresh token it holds, nothing else. */
+export const NativeRefreshSchema = z.object({ refreshToken: z.string().min(1).max(4096) })
+
 export type LoginFormData = z.infer<typeof LoginSchema>

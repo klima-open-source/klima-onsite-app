@@ -22,4 +22,6 @@ export interface User extends BaseEntity {
   name?: string | null
   role: UserRole
   avatar?: string | null
+  /** An admin turned the native report on for this person (`app_metadata.native_report`). */
+  nativeReport?: boolean
 }

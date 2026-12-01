@@ -31,7 +31,7 @@ import type { Session } from '~~/server/utils/session'
 import { AppError, normalizeError } from '~/core/errors'
 import { logger } from '~/core/logger'
 import { isPublicRoute, loginUrl } from '~/features/auth/access'
-import { fetchMe, refreshSession } from '~~/server/utils/auth-api'
+import { fetchMe, isRejectedRefresh, refreshSession } from '~~/server/utils/auth-api'
 import { createPermissionGuard } from '~~/server/utils/guard'
 import {
   clearAuthSession,
@@ -64,8 +64,6 @@ function isAppRequest(pathname: string): boolean {
 
 /** Supabase's way of saying "this token is no good", as opposed to "I am down". */
 const TOKEN_REJECTED: readonly ErrorCode[] = ['UNAUTHORIZED', 'FORBIDDEN']
-/** An unusable refresh token comes back as a 400 (`invalid_grant`), not a 401. */
-const REFRESH_REJECTED: readonly ErrorCode[] = [...TOKEN_REJECTED, 'BAD_REQUEST']
 
 /**
  * Who the session belongs to, renewing it first when the access token has run
@@ -92,8 +90,7 @@ async function resolveSession(
     setAuthSession(event, renewed.session)
     return { user: renewed.user, accessToken: renewed.session.accessToken }
   } catch (err) {
-    const error = normalizeError(err)
-    throw REFRESH_REJECTED.includes(error.code) ? new AppError('UNAUTHORIZED', error.message) : err
+    throw isRejectedRefresh(err) ? new AppError('UNAUTHORIZED', normalizeError(err).message) : err
   }
 }
 

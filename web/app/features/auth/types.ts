@@ -17,3 +17,26 @@ export interface SignInRequest {
 export interface SessionResponse {
   user: User
 }
+
+/** What the native app reads after signing in or renewing: whether to show the native report, and the oldest build still welcome. */
+export interface NativeClientConfig {
+  reportScreen: boolean
+  /** `x.y.z`; null when there is no minimum. Below it the app asks to update — and keeps sending. */
+  minVersion: string | null
+}
+
+export interface NativeSessionTokens {
+  accessToken: string
+  refreshToken: string
+}
+
+/**
+ * What `/api/auth/native/*` answers: unlike the cookie routes, the tokens are in
+ * the body, because the native app has no cookies and keeps them in the
+ * Keychain/Keystore.
+ */
+export interface NativeSessionResponse {
+  user: User
+  session: NativeSessionTokens
+  client: NativeClientConfig
+}

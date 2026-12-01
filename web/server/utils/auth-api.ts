@@ -12,9 +12,11 @@
  * tokens can live in httpOnly cookies, and this app calls Supabase.
  */
 import type { H3Event } from 'h3'
+import type { ErrorCode } from '~/core/errors'
 import type { SignInRequest } from '~/features/auth/types'
 import type { User, UserRole } from '~/types/user'
 import type { Session } from '~~/server/utils/session'
+import { normalizeError } from '~/core/errors'
 
 // ─── The contract ────────────────────────────────────────────────────────────
 
@@ -40,7 +42,12 @@ interface ExternalUser {
   id: string
   email?: string | null
   /** Written only by an admin: the role, and the name shown in reports. */
-  app_metadata?: { role?: string | null; name?: string | null } | null
+  app_metadata?: {
+    role?: string | null
+    name?: string | null
+    /** Written only by an admin: this person may use the native report. */
+    native_report?: unknown
+  } | null
   user_metadata?: {
     name?: string | null
     full_name?: string | null
@@ -81,6 +88,10 @@ export function toUser(external: ExternalUser): User {
     avatar: external.user_metadata?.avatar_url ?? null,
     created_at: external.created_at,
     updated_at: external.updated_at ?? external.created_at,
+    // Only a literal `true` counts, and only from `app_metadata` (the user
+    // cannot write it): the pilot is something an admin turns on, never a
+    // default and never a guess.
+    ...(external.app_metadata?.native_report === true ? { nativeReport: true } : {}),
   }
 }
 
@@ -136,6 +147,13 @@ export function signIn(event: H3Event, credentials: SignInRequest): Promise<Sign
  */
 export function refreshSession(event: H3Event, refreshToken: string): Promise<SignInResult> {
   return requestTokens(event, GrantType.REFRESH, { refresh_token: refreshToken })
+}
+
+/** Supabase's "this refresh token is no good" (400/401/403), as opposed to "I am down". */
+const REFRESH_REJECTED: readonly ErrorCode[] = ['UNAUTHORIZED', 'FORBIDDEN', 'BAD_REQUEST']
+
+export function isRejectedRefresh(err: unknown): boolean {
+  return REFRESH_REJECTED.includes(normalizeError(err).code)
 }
 
 /**

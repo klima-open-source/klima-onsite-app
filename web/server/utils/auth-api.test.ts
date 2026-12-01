@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { ROLE_PERMISSIONS } from '~/config/permissions'
 import { hasPermission } from '~/core/permissions'
 import { UserRole } from '~/types/user'
-import { revokeSession, toSession, toUser } from './auth-api'
+import { AppError } from '~/core/errors'
+import { isRejectedRefresh, revokeSession, toSession, toUser } from './auth-api'
 
 // The seam between Supabase's shape and the app's. These assertions are what
 // tells you the contract still holds — and the role cases are the ones whose
@@ -97,5 +98,41 @@ describe('revokeSession', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer access-abc' }),
       }),
     )
+  })
+})
+
+describe('toUser native_report', () => {
+  it('toUser reads native_report only when it is true', () => {
+    const wire = (value: unknown) => ({
+      ...WIRE_USER,
+      app_metadata: { role: 'residente', native_report: value },
+    })
+
+    expect(toUser(wire(true)).nativeReport).toBe(true)
+    // Anything else is off: a string "true" or a 1 is not an admin's decision.
+    for (const value of [false, 'true', 1, null, undefined]) {
+      expect(toUser(wire(value)).nativeReport).toBeUndefined()
+    }
+    expect(toUser(WIRE_USER).nativeReport).toBeUndefined()
+  })
+
+  it('never takes the pilot flag from metadata the user can edit', () => {
+    const user = toUser({ ...WIRE_USER, user_metadata: { native_report: true } as never })
+
+    expect(user.nativeReport).toBeUndefined()
+  })
+})
+
+describe('isRejectedRefresh', () => {
+  it('is true for the answers that mean the refresh token is no good', () => {
+    expect(isRejectedRefresh(new AppError('BAD_REQUEST', 'Invalid Refresh Token'))).toBe(true)
+    expect(isRejectedRefresh(new AppError('UNAUTHORIZED', 'x'))).toBe(true)
+    expect(isRejectedRefresh(new AppError('FORBIDDEN', 'x'))).toBe(true)
+  })
+
+  it('is false for an outage', () => {
+    expect(isRejectedRefresh(new AppError('NETWORK', 'x'))).toBe(false)
+    expect(isRejectedRefresh(new AppError('SERVER_ERROR', 'x'))).toBe(false)
+    expect(isRejectedRefresh(new Error('boom'))).toBe(false)
   })
 })

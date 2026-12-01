@@ -36,6 +36,8 @@ const TEST_RUNTIME_CONFIG = {
   vapidSubject: 'https://klima-onsite.test',
   reminderBotEmail: 'robot@klima-onsite.test',
   reminderBotPassword: 'robot-test-password',
+  nativeReportEnabled: true,
+  nativeMinVersion: '',
   public: {
     apiBaseUrl: 'https://api.test',
     authEnabled: true,

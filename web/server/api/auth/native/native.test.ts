@@ -1,0 +1,268 @@
+import type { H3Event } from 'h3'
+import { isError } from 'h3'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { AppError } from '~/core/errors'
+import { UserRole } from '~/types/user'
+import { nativeClientConfig } from '~~/server/utils/native-client'
+import login from './login.post'
+import logout from './logout.post'
+import refresh from './refresh.post'
+
+// The three doors of a client that keeps no cookies. Supabase is a stand-in;
+// what each route answers, and what it must never do (set a cookie, echo a
+// token it was not asked for, take an outage for a bad password), are real.
+
+const authApi = vi.hoisted(() => ({
+  signIn: vi.fn(),
+  refreshSession: vi.fn(),
+  revokeSession: vi.fn(),
+}))
+vi.mock('~~/server/utils/auth-api', async (importActual) => ({
+  ...(await importActual<typeof import('~~/server/utils/auth-api')>()),
+  ...authApi,
+}))
+
+const sessionCookies = vi.hoisted(() => ({
+  setAuthSession: vi.fn(),
+  clearAuthSession: vi.fn(),
+}))
+vi.mock('~~/server/utils/session', async (importActual) => ({
+  ...(await importActual<typeof import('~~/server/utils/session')>()),
+  ...sessionCookies,
+}))
+
+const logged = vi.hoisted(() => ({ error: vi.fn(() => 'logged') }))
+vi.mock('~/core/logger', () => ({ logger: logged }))
+
+let body: unknown = null
+let headers: Record<string, string> = {}
+let status = 200
+let responseHeaders: Record<string, string> = {}
+vi.stubGlobal('readBody', async () => body)
+vi.stubGlobal('getRequestHeader', (_event: unknown, name: string) => headers[name.toLowerCase()])
+vi.stubGlobal('setResponseStatus', (_event: unknown, code: number) => {
+  status = code
+})
+vi.stubGlobal('setResponseHeader', (_event: unknown, name: string, value: string) => {
+  responseHeaders[name.toLowerCase()] = value
+})
+
+const JSON_HEADERS = { 'content-type': 'application/json' }
+const TOKENS = { accessToken: 'access-new', refreshToken: 'refresh-new' }
+
+function resident(nativeReport?: boolean) {
+  return {
+    id: '1',
+    email: 'residente@example.com',
+    name: 'Residente',
+    role: UserRole.RESIDENT,
+    avatar: null,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+    ...(nativeReport ? { nativeReport } : {}),
+  }
+}
+
+async function call(handler: (event: H3Event) => unknown) {
+  status = 200
+  try {
+    const result = await handler({ context: {} } as H3Event)
+    return { status, result }
+  } catch (err) {
+    if (!isError(err)) throw err
+    return { status: err.statusCode, result: err.data as unknown }
+  }
+}
+
+beforeEach(() => {
+  for (const mock of [...Object.values(authApi), ...Object.values(sessionCookies), logged.error]) {
+    mock.mockReset()
+  }
+  body = null
+  headers = { ...JSON_HEADERS }
+  responseHeaders = {}
+})
+
+describe('POST /api/auth/native/login', () => {
+  it('login returns the user, both tokens and the client config', async () => {
+    authApi.signIn.mockResolvedValue({ user: resident(true), session: TOKENS })
+    body = { email: 'residente@example.com', password: 'secreto-1' }
+
+    const { status: code, result } = await call(login)
+
+    expect(code).toBe(200)
+    expect(result).toEqual({
+      user: resident(true),
+      session: TOKENS,
+      client: { reportScreen: true, minVersion: null },
+    })
+    expect(authApi.signIn.mock.calls[0]?.[1]).toEqual(body)
+    // A native client has no cookies: nothing may try to set any, and the
+    // answer carries tokens, so no cache may keep it.
+    expect(sessionCookies.setAuthSession).not.toHaveBeenCalled()
+    expect(responseHeaders['cache-control']).toBe('no-store')
+  })
+
+  it('a wrong password answers 401 with the usual message', async () => {
+    authApi.signIn.mockRejectedValue(new AppError('BAD_REQUEST', 'Invalid login credentials'))
+    body = { email: 'residente@example.com', password: 'mala' }
+
+    const { status: code, result } = await call(login)
+
+    expect(code).toBe(401)
+    expect(result).toEqual({ status: 'UNAUTHORIZED', message: 'Correo o contraseña incorrectos.' })
+    expect(JSON.stringify(result)).not.toContain('mala')
+  })
+
+  it('answers 400 with the schema message when the body is not a login', async () => {
+    body = { email: 'no-es-correo', password: 'x' }
+
+    const { status: code, result } = await call(login)
+
+    expect(code).toBe(400)
+    expect(result).toEqual({ status: 'BAD_REQUEST', message: 'Escribe un correo válido.' })
+    expect(authApi.signIn).not.toHaveBeenCalled()
+  })
+
+  it('login refuses a body that is not JSON', async () => {
+    headers = { 'content-type': 'application/x-www-form-urlencoded' }
+    body = { email: 'residente@example.com', password: 'secreto-1' }
+
+    const { status: code } = await call(login)
+
+    expect(code).toBe(400)
+    expect(authApi.signIn).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/auth/native/refresh', () => {
+  it('refresh returns a new pair', async () => {
+    authApi.refreshSession.mockResolvedValue({ user: resident(), session: TOKENS })
+    body = { refreshToken: 'refresh-old' }
+
+    const { status: code, result } = await call(refresh)
+
+    expect(code).toBe(200)
+    expect(result).toEqual({
+      user: resident(),
+      session: TOKENS,
+      client: { reportScreen: false, minVersion: null },
+    })
+    expect(authApi.refreshSession.mock.calls[0]?.[1]).toBe('refresh-old')
+    expect(sessionCookies.setAuthSession).not.toHaveBeenCalled()
+    expect(responseHeaders['cache-control']).toBe('no-store')
+  })
+
+  it('a refused refresh answers 401', async () => {
+    // Supabase answers a dead refresh token with a 400 (`invalid_grant`).
+    authApi.refreshSession.mockRejectedValue(new AppError('BAD_REQUEST', 'Invalid Refresh Token'))
+    body = { refreshToken: 'refresh-old' }
+
+    const { status: code, result } = await call(refresh)
+
+    expect(code).toBe(401)
+    expect(result).toEqual({
+      status: 'UNAUTHORIZED',
+      message: 'Tu sesión venció. Inicia sesión de nuevo.',
+    })
+    expect(JSON.stringify(result)).not.toContain('refresh-old')
+  })
+
+  it('refresh during a Supabase outage answers 503, never 401', async () => {
+    // A 401 here would sign a resident out of a phone full of reports because
+    // the server was briefly down.
+    authApi.refreshSession.mockRejectedValue(new AppError('NETWORK', 'Connection refused.'))
+    body = { refreshToken: 'refresh-old' }
+
+    const { status: code, result } = await call(refresh)
+
+    expect(code).toBe(503)
+    expect(result).toEqual({
+      status: 'NETWORK',
+      message: 'No pudimos verificar tu sesión. Intenta de nuevo en un momento.',
+    })
+    expect(logged.error).toHaveBeenCalledOnce()
+  })
+
+  it('refuses an empty, oversize or missing refresh token before asking Supabase', async () => {
+    for (const sent of [{ refreshToken: '' }, { refreshToken: 'a'.repeat(4097) }, {}, null]) {
+      body = sent
+      expect((await call(refresh)).status).toBe(400)
+    }
+    expect(authApi.refreshSession).not.toHaveBeenCalled()
+  })
+
+  it('refuses a body that is not JSON', async () => {
+    headers = {}
+    body = { refreshToken: 'refresh-old' }
+
+    expect((await call(refresh)).status).toBe(400)
+    expect(authApi.refreshSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/auth/native/logout', () => {
+  it('logout revokes only this session and always answers 204', async () => {
+    authApi.revokeSession.mockResolvedValue(undefined)
+    headers = { authorization: 'Bearer access-abc' }
+
+    expect((await call(logout)).status).toBe(204)
+
+    expect(authApi.revokeSession).toHaveBeenCalledOnce()
+    expect(authApi.revokeSession.mock.calls[0]?.[1]).toBe('access-abc')
+    expect(sessionCookies.clearAuthSession).not.toHaveBeenCalled()
+  })
+
+  it('answers 204 even when Supabase refuses, and logs it without the token', async () => {
+    authApi.revokeSession.mockRejectedValue(new AppError('UNAUTHORIZED', 'jwt expired'))
+    headers = { authorization: 'Bearer access-abc' }
+
+    expect((await call(logout)).status).toBe(204)
+
+    expect(logged.error).toHaveBeenCalledOnce()
+    expect(JSON.stringify(logged.error.mock.calls)).not.toContain('access-abc')
+  })
+
+  it('answers 204 without asking Supabase when there is no usable token', async () => {
+    headers = {}
+    expect((await call(logout)).status).toBe(204)
+    headers = { authorization: 'Basic abc' }
+    expect((await call(logout)).status).toBe(204)
+
+    expect(authApi.revokeSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('nativeClientConfig', () => {
+  const config = { nativeReportEnabled: true, nativeMinVersion: '' }
+  const event = {} as H3Event
+
+  beforeEach(() => {
+    vi.stubGlobal('useRuntimeConfig', () => config)
+  })
+
+  it('reportScreen is on only with the global switch and the person’s flag', () => {
+    const cases: [boolean, boolean | undefined, boolean][] = [
+      [true, true, true],
+      [true, false, false],
+      [true, undefined, false],
+      [false, true, false],
+      [false, undefined, false],
+    ]
+    for (const [global, person, expected] of cases) {
+      config.nativeReportEnabled = global
+      const user = { ...resident(), nativeReport: person }
+      expect(nativeClientConfig(event, user).reportScreen).toBe(expected)
+    }
+  })
+
+  it('minVersion is null when unset', () => {
+    config.nativeMinVersion = ''
+    expect(nativeClientConfig(event, resident()).minVersion).toBeNull()
+  })
+
+  it('minVersion is the configured version when set', () => {
+    config.nativeMinVersion = '1.4.0'
+    expect(nativeClientConfig(event, resident()).minVersion).toBe('1.4.0')
+  })
+})

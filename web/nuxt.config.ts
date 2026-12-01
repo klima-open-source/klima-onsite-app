@@ -63,6 +63,12 @@ export default defineNuxtConfig({
     // The project's publishable (anon) key. Never the service-role key: that one
     // bypasses row-level security and this app has no use for it.
     supabaseKey: '',
+    // The native app's pilot. `nativeReportEnabled` is the global switch; each
+    // person also needs `app_metadata.native_report` (set by an admin).
+    // `nativeMinVersion` (`x.y.z`, empty for none) is the oldest build that is
+    // not asked to update — below it the app still sends what it has.
+    nativeReportEnabled: true,
+    nativeMinVersion: '',
     // The company bot's Discord token. Whoever holds it can act as the bot.
     discordBotToken: '',
     // Discord's API. Only overridden to point at a stand-in during local tests.
