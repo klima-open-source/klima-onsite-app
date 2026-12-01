@@ -18,12 +18,16 @@ import { AppError } from '~/core/errors';
 import type { OnsiteFiles } from './sqlite-store';
 
 const MEDIA_DIR = 'onsite/media';
+/** Where captures are written before they are stored: Documents, never a folder the system purges. */
+const TMP_DIR = 'onsite/tmp';
+const SAFE_NAME = /^[A-Za-z0-9_-]+$/;
 const FILE_SCHEME = 'file://';
 
+const MESSAGE_BAD_NAME = 'El archivo no tiene un nombre válido.';
 const MESSAGE_NOTHING_TO_SAVE = 'La grabación ya no está en el teléfono.';
 
 /** What a folder is created with: no cloud backup of a report not yet sent. */
-const MEDIA_DIR_OPTIONS = { NSURLIsExcludedFromBackupKey: true } as const;
+const DIR_OPTIONS = { NSURLIsExcludedFromBackupKey: true } as const;
 
 /** The part of react-native-fs these files use: what the tests replace with Node's `fs`. */
 export interface FileSystem {
@@ -37,6 +41,17 @@ export interface FileSystem {
   stat(path: string): Promise<{ size: number }>;
 }
 
+/** `a/./b/../c` as `a/c`: so a path cannot hide where it points. */
+function normalized(file: string): string {
+  const parts: string[] = [];
+  for (const part of file.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') parts.pop();
+    else parts.push(part);
+  }
+  return `/${parts.join('/')}`;
+}
+
 export function createOnsiteFiles(
   fs: FileSystem = RNFS,
   /** Read on every call: the folder of this launch, not of the one that saved the file. */
@@ -48,11 +63,28 @@ export function createOnsiteFiles(
     if (await fs.exists(target)) await fs.unlink(target);
   }
 
+  const isUnder = (file: string, relDir: string): boolean =>
+    normalized(file).startsWith(`${normalized(absolute(relDir))}/`);
+
   return {
+    async prepareTmpDir() {
+      const dir = absolute(TMP_DIR);
+      await fs.mkdir(dir, DIR_OPTIONS);
+      return dir;
+    },
+    tmpPathFor(mediaId) {
+      if (!SAFE_NAME.test(mediaId)) {
+        throw new AppError('UNKNOWN', MESSAGE_BAD_NAME);
+      }
+      return `${absolute(TMP_DIR)}/${mediaId}`;
+    },
+    isCaptureTmp: file => isUnder(file, TMP_DIR),
+    isStoredPath: file => isUnder(file, MEDIA_DIR),
+    hasTemp: file => fs.exists(file),
     async saveFrom(tmpPath, mediaId, extension) {
       const relPath = `${MEDIA_DIR}/${mediaId}.${extension}`;
       const target = absolute(relPath);
-      await fs.mkdir(absolute(MEDIA_DIR), MEDIA_DIR_OPTIONS);
+      await fs.mkdir(absolute(MEDIA_DIR), DIR_OPTIONS);
       if (!(await fs.exists(tmpPath))) {
         // A save that was cut short after the move: the stored file is the
         // only copy there is. It is kept, never deleted to be "saved again".

@@ -25,6 +25,7 @@ import {
   createSqliteLease,
   OUTBOX_LEASE_TTL_MS,
 } from '../../../src/onsite/outbox/lease';
+import type { FencedOutboxView } from '../../../src/onsite/outbox/sqlite-store';
 import { NotYourReportError } from '../../../src/onsite/outbox/sqlite-store';
 import { nodeFileSystem } from '../../../test-support/node-files';
 import {
@@ -495,6 +496,121 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       expect(kept.size).toBe(Buffer.byteLength('una grabación'));
     });
 
+    it('a recording that came from onsite/tmp goes back there when its row cannot be written; one from elsewhere stays in onsite/media', async () => {
+      const healthy = newPhone();
+      const mine = healthy.captureFile('m1', 'dentro de tmp');
+      const elsewhere = healthy.tmpFile('m2', 'fuera de tmp');
+      const full = healthy.restart({ run: fullDisk });
+
+      await expect(
+        full.store.saveFile('m1', 'r1', mine, 'audio/mp4'),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+      await expect(
+        full.store.saveFile('m2', 'r1', elsewhere, 'audio/mp4'),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+
+      // m1: back in the capture folder, nothing in the outbox's. m2: kept where it landed.
+      expect(fs.readFileSync(mine, 'utf8')).toBe('dentro de tmp');
+      expect(filesOnDisk(full)).toEqual(['m2.m4a']);
+      expect(fs.existsSync(elsewhere)).toBe(false);
+      // Both are saved by the retry.
+      const later = full.restart();
+      const first = await later.store.saveFile('m1', 'r1', mine, 'audio/mp4');
+      const second = await later.store.saveFile(
+        'm2',
+        'r1',
+        elsewhere,
+        'audio/mp4',
+      );
+      expect(fs.readFileSync(pathOf(first.uri), 'utf8')).toBe('dentro de tmp');
+      expect(fs.readFileSync(pathOf(second.uri), 'utf8')).toBe('fuera de tmp');
+    });
+
+    it('the capture folder is under Documents and excluded from the cloud backup', async () => {
+      const made: Array<{ dir: string; excluded?: boolean }> = [];
+      const phone = newPhone({
+        fs: {
+          ...nodeFileSystem,
+          mkdir: async (dir, options) => {
+            made.push({ dir, excluded: options?.NSURLIsExcludedFromBackupKey });
+            return nodeFileSystem.mkdir(dir, options);
+          },
+        },
+      });
+
+      const dir = await phone.files.prepareTmpDir();
+
+      expect(dir).toBe(path.join(phone.docs, 'onsite', 'tmp'));
+      expect(made).toEqual([{ dir, excluded: true }]);
+      expect(phone.files.tmpPathFor('abc-123')).toBe(`${dir}/abc-123`);
+      expect(() => phone.files.tmpPathFor('../x')).toThrow();
+    });
+
+    it('when a row exists its recorded size decides: a short file with no new capture is left alone and reported missing', async () => {
+      const phone = newPhone();
+      const first = await phone.store.saveFile(
+        'm1',
+        'r1',
+        phone.tmpFile('m1', 'abcdef'),
+        'audio/mp4',
+      );
+      fs.writeFileSync(pathOf(first.uri), 'abc'); // truncated by a power cut
+
+      await expect(
+        phone.store.saveFile('m1', 'r1', '/no/hay/captura.m4a', 'audio/mp4'),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+
+      expect(fs.readFileSync(pathOf(first.uri), 'utf8')).toBe('abc');
+      expect(
+        phone.db.execute('SELECT size_bytes FROM outbox_files').rows,
+      ).toEqual([{ size_bytes: 6 }]);
+      expect(await phone.store.readBlob('m1')).toBeNull();
+    });
+
+    it('a capture path that points into the outbox folder is refused before anything is touched', async () => {
+      const phone = newPhone();
+      const kept = await phone.store.saveFile(
+        'm1',
+        'r1',
+        phone.tmpFile('m1', 'la grabación'),
+        'audio/mp4',
+      );
+      const media = path.join(phone.docs, 'onsite', 'media');
+      const disguised = path.join(
+        phone.docs,
+        'onsite',
+        'tmp',
+        '..',
+        'media',
+        'm1.m4a',
+      );
+
+      for (const bad of [
+        pathOf(kept.uri),
+        disguised,
+        path.join(media, 'otra.m4a'),
+      ]) {
+        // Already stored, or not stored yet: either way never deleted or moved.
+        await expect(
+          phone.store.saveFile('m1', 'r1', bad, 'audio/mp4'),
+        ).rejects.toMatchObject({ code: 'UNKNOWN' });
+      }
+      fs.writeFileSync(path.join(media, 'otra.m4a'), 'huérfana');
+      await expect(
+        phone.store.saveFile(
+          'm2',
+          'r1',
+          path.join(media, 'otra.m4a'),
+          'audio/mp4',
+        ),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+
+      expect(fs.readFileSync(pathOf(kept.uri), 'utf8')).toBe('la grabación');
+      expect(fs.readFileSync(path.join(media, 'otra.m4a'), 'utf8')).toBe(
+        'huérfana',
+      );
+    });
+
     it('a retry after the file landed but its row did not keeps that file', async () => {
       // The file is in the outbox, the temporary one is gone, no row.
       const phone = newPhone();
@@ -757,7 +873,7 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       await expect(world.fenced.removeBlob('m1')).rejects.toMatchObject({
         code: 'UNKNOWN',
       });
-      const tmp = world.first.tmpFile('m2', 'otra');
+      const tmp = world.first.captureFile('m2', 'otra');
       await expect(
         world.fenced.saveFile('m2', 'r1', tmp, 'audio/mp4'),
       ).rejects.toMatchObject({ code: 'UNKNOWN' });
@@ -788,6 +904,33 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       });
 
       expect((await get(phone, 'r1'))?.stage).toBe(SyncStage.DONE);
+    });
+
+    it('a frozen run that thaws after another run came and went cannot renew and writes nothing', async () => {
+      const world = await twoRuntimes();
+      world.leaseA.acquire('run-a');
+      world.advance(OUTBOX_LEASE_TTL_MS + 1);
+      expect(world.leaseB.acquire('run-b')).toBe(true);
+      world.leaseB.release('run-b');
+      const before = await world.second.store.list();
+
+      expect(world.leaseA.renew('run-a')).toBe(false);
+      await expect(
+        world.fenced.update('r1', item => {
+          item.media[0].skipped = SkipReason.MISSING;
+        }),
+      ).rejects.toMatchObject({ code: 'UNKNOWN' });
+
+      expect(await world.second.store.list()).toEqual(before);
+    });
+
+    it('a function that must write under a lease cannot be handed the unfenced view', async () => {
+      const world = await twoRuntimes();
+      const needsFenced = (view: FencedOutboxView) => typeof view.list;
+
+      needsFenced(world.fenced);
+      // @ts-expect-error an unfenced view is not a FencedOutboxView
+      needsFenced(world.first.store);
     });
 
     it('a run that renewed its lease keeps writing', async () => {

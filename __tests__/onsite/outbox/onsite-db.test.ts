@@ -410,6 +410,30 @@ describe('openOnsiteDb', () => {
     expect(mockLogError).toHaveBeenCalledTimes(1);
   });
 
+  it('waits for a lock before it asks for WAL: busy_timeout is set first', () => {
+    const module = loadDbModule();
+    const sent: string[] = [];
+    mockOpen.mockImplementationOnce((options: { name: string }) => {
+      const handle = nodeOpSqliteHandle(path.join(dir, options.name));
+      mockOpened.push(handle);
+      const real = handle.executeSync;
+      handle.executeSync = (sql, params) => {
+        sent.push(sql);
+        return real(sql, params);
+      };
+      return handle;
+    });
+
+    module.openOnsiteDb();
+
+    const pragmas = sent.filter(sql => sql.startsWith('PRAGMA'));
+    expect(pragmas.slice(0, 3)).toEqual([
+      'PRAGMA busy_timeout = 5000',
+      'PRAGMA journal_mode = WAL',
+      'PRAGMA synchronous = FULL',
+    ]);
+  });
+
   it('does not log when the file is in WAL', () => {
     mockLogError.mockClear();
     loadDbModule().openOnsiteDb();

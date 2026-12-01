@@ -33,7 +33,7 @@ export interface OutboxLease {
    * wait (another runtime is writing): skip this run, try the next.
    */
   acquire(holder: string, ttlMs?: number): boolean;
-  /** Acquiring again, by the same holder: moves the expiry. False if the lease is someone else's now. */
+  /** Moves the expiry of a lease the holder still has in force. False once it lapsed or is someone else's: that run must stop. */
   renew(holder: string, ttlMs?: number): boolean;
   /** Gives it back, only if `holder` still has it. */
   release(holder: string): void;
@@ -110,13 +110,20 @@ export function createSqliteLease(
     );
   }
 
-  function acquire(holder: string, ttlMs: number): boolean {
+  /**
+   * One `BEGIN IMMEDIATE`: `mayTake` sees the lease as it is at that instant
+   * and decides; if it says yes the lease is written for `holder`.
+   */
+  function take(
+    holder: string,
+    ttlMs: number,
+    mayTake: (lease: LeaseValue | null, at: number) => boolean,
+  ): boolean {
     if (!(ttlMs > 0)) throw new RangeError('A lease needs a positive time.');
     try {
       return db.transaction(() => {
         const at = now();
-        const lease = current();
-        if (inForce(lease, at) && lease.holder !== holder) return false;
+        if (!mayTake(current(), at)) return false;
         const next: LeaseValue = { holder, expiresAt: at + ttlMs, ttlMs };
         db.execute(
           `INSERT INTO onsite_kv (key, value) VALUES (?, ?)
@@ -132,6 +139,27 @@ export function createSqliteLease(
     }
   }
 
+  /** A new run: takes it unless someone else's is in force. */
+  const acquire = (holder: string, ttlMs: number): boolean =>
+    take(
+      holder,
+      ttlMs,
+      (lease, at) => !(inForce(lease, at) && lease.holder !== holder),
+    );
+
+  /**
+   * A running run: extends its own lease only while it is still in force. One
+   * that lapsed is over, even if nobody holds the lease now — while it was
+   * frozen another run may have read, sent and released, so what this one
+   * holds in memory is stale. A new run acquires again and reads again.
+   */
+  const renew = (holder: string, ttlMs: number): boolean =>
+    take(
+      holder,
+      ttlMs,
+      (lease, at) => inForce(lease, at) && lease.holder === holder,
+    );
+
   function holds(holder: string): boolean {
     const lease = current();
     return inForce(lease, now()) && lease.holder === holder;
@@ -139,7 +167,7 @@ export function createSqliteLease(
 
   return {
     acquire: (holder, ttlMs = OUTBOX_LEASE_TTL_MS) => acquire(holder, ttlMs),
-    renew: (holder, ttlMs = OUTBOX_LEASE_TTL_MS) => acquire(holder, ttlMs),
+    renew: (holder, ttlMs = OUTBOX_LEASE_TTL_MS) => renew(holder, ttlMs),
     holds,
     fence: holder => ({ holds: () => holds(holder) }),
 

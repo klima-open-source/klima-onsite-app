@@ -22,10 +22,8 @@ const ONSITE_DB_NAME = 'onsite.db';
  */
 const PRAGMA_JOURNAL_WAL = 'PRAGMA journal_mode = WAL';
 const JOURNAL_MODE_WAL = 'wal';
-const CONNECTION_PRAGMAS: readonly string[] = [
-  'PRAGMA synchronous = FULL',
-  'PRAGMA busy_timeout = 5000',
-];
+const PRAGMA_BUSY_TIMEOUT = 'PRAGMA busy_timeout = 5000';
+const PRAGMA_SYNCHRONOUS_FULL = 'PRAGMA synchronous = FULL';
 
 interface Migration {
   version: number;
@@ -119,6 +117,9 @@ export function openOnsiteDb(): SqlDb {
     const db = sqlDbOver(
       (sql, params) => handle.executeSync(sql, [...params]).rows,
     );
+    // The wait first: switching to WAL needs a lock, and a second runtime
+    // opening at the same moment must wait for it instead of failing.
+    db.execute(PRAGMA_BUSY_TIMEOUT);
     // Without WAL a commit still survives, but a second runtime blocks the first more often.
     const journal = db.execute(PRAGMA_JOURNAL_WAL).rows[0]?.journal_mode;
     if (String(journal).toLowerCase() !== JOURNAL_MODE_WAL) {
@@ -130,7 +131,7 @@ export function openOnsiteDb(): SqlDb {
         ),
       );
     }
-    CONNECTION_PRAGMAS.forEach(pragma => db.execute(pragma));
+    db.execute(PRAGMA_SYNCHRONOUS_FULL);
     migrateOnsiteDb(db);
     opened = db;
     return db;

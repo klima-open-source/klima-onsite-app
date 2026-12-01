@@ -159,6 +159,45 @@ describe('createSqliteLease: one sender per phone, across runtimes', () => {
     expect(phone.background.holds('background')).toBe(true);
   });
 
+  it('a run whose lease lapsed cannot renew it, even when nobody holds it now', () => {
+    const phone = twoRuntimes();
+    phone.screen.acquire('screen');
+
+    phone.advance(OUTBOX_LEASE_TTL_MS);
+
+    expect(phone.screen.renew('screen')).toBe(false);
+    expect(phone.screen.holds('screen')).toBe(false);
+    // Nothing was written by the failed renewal: a new run may take it.
+    expect(phone.background.acquire('background')).toBe(true);
+  });
+
+  it('a frozen run that thaws after another run came and went cannot renew', () => {
+    const phone = twoRuntimes();
+    phone.screen.acquire('screen');
+
+    // The screen's run freezes past its TTL; the background run takes the
+    // lease, does everything and gives it back.
+    phone.advance(OUTBOX_LEASE_TTL_MS + 1);
+    expect(phone.background.acquire('background')).toBe(true);
+    phone.background.release('background');
+
+    expect(phone.screen.renew('screen')).toBe(false);
+    expect(storedLease(phone.db)).toEqual([]);
+    // A new run acquires again, as a new run.
+    expect(phone.screen.acquire('screen')).toBe(true);
+  });
+
+  it('renew on a database another runtime keeps locked is false', () => {
+    const phone = twoRuntimes();
+    phone.screen.acquire('screen');
+    phone.secondRaw.exec('BEGIN IMMEDIATE');
+
+    expect(phone.screen.renew('screen')).toBe(false);
+
+    phone.secondRaw.exec('COMMIT');
+    expect(phone.screen.renew('screen')).toBe(true);
+  });
+
   it('release gives it back only to its holder', () => {
     const phone = twoRuntimes();
     phone.screen.acquire('screen');

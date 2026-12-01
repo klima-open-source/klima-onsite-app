@@ -61,9 +61,19 @@ export interface OnsiteFiles {
     mediaId: string,
     extension: string,
   ): Promise<{ relPath: string; size: number }>;
+  /** Creates `Documents/onsite/tmp` (out of the cloud backup) and returns it: where captures are written. */
+  prepareTmpDir(): Promise<string>;
+  /** Where the capture of `mediaId` goes: under `onsite/tmp`, never a purgeable folder. */
+  tmpPathFor(mediaId: string): string;
+  /** Whether `path` is inside the capture folder. */
+  isCaptureTmp(path: string): boolean;
+  /** Whether `path` is inside the outbox's own folder: a stored file is never a capture. */
+  isStoredPath(path: string): boolean;
+  /** Whether a capture file is there. */
+  hasTemp(path: string): Promise<boolean>;
   /** The stored file's size in bytes, or null if it is not there. */
   sizeOf(relPath: string): Promise<number | null>;
-  /** Puts a stored file back where its capture came from. */
+  /** Puts a stored file back in the capture folder. */
   moveBack(relPath: string, tmpPath: string): Promise<void>;
   /** Removes a temporary file if it is there. */
   discardTemp(tmpPath: string): Promise<void>;
@@ -71,6 +81,17 @@ export interface OnsiteFiles {
   remove(relPath: string): Promise<void>;
   /** Where the file is in this launch of the app. */
   uriOf(relPath: string): string;
+}
+
+declare const fencedBrand: unique symbol;
+
+/**
+ * A view whose writes are fenced by a lease. Only `fencedBy` makes one, so a
+ * function that must write under a lease can ask for this type and cannot be
+ * handed the unfenced view by mistake.
+ */
+export interface FencedOutboxView extends OutboxOwnerView {
+  readonly [fencedBrand]: true;
 }
 
 /** What one person sees of the outbox: the shared port, bound to their reports. */
@@ -94,7 +115,7 @@ export interface OutboxOwnerView extends OutboxStore<NativeFile> {
    * in its own transaction, that the lease is still this run's, and writes
    * nothing if it is not.
    */
-  fencedBy(fence: WriteFence): OutboxOwnerView;
+  fencedBy(fence: WriteFence): FencedOutboxView;
 }
 
 export interface SqliteOutboxStore {
@@ -135,6 +156,10 @@ const MESSAGE_ASYNC_CHANGE = 'Un cambio de la bandeja no puede esperar.';
 const MESSAGE_NOT_YOURS = 'Ese reporte es de otra persona.';
 const MESSAGE_ALREADY_SAVED = 'Ese reporte ya está guardado.';
 const MESSAGE_LEASE_LOST = 'Otro envío tomó el turno; no se escribe nada.';
+const MESSAGE_STORED_PATH =
+  'Esa ruta es de un archivo ya guardado, no de una captura nueva.';
+const MESSAGE_SHORT_STORED =
+  'El archivo guardado quedó incompleto y no hay otra copia de la captura.';
 const MESSAGE_ROW_NOT_SAVED =
   'La grabación sigue en el teléfono, pero no se pudo registrar. Intenta de nuevo.';
 
@@ -336,7 +361,7 @@ export function createSqliteOutboxStore(
       pending: async () =>
         readEntries('WHERE owner_id = ?', [ownerId]).filter(isWaiting),
 
-      fencedBy: next => view(ownerId, next),
+      fencedBy: next => view(ownerId, next) as FencedOutboxView,
 
       save: async entry => {
         if (entry.ownerId !== ownerId) throw new NotYourReportError();
@@ -470,6 +495,10 @@ export function createSqliteOutboxStore(
         if (!SAFE_MEDIA_ID.test(mediaId)) {
           throw new AppError('UNKNOWN', MESSAGE_BAD_MEDIA_ID);
         }
+        // The outbox's own files are never a capture: moving or discarding one as such would delete it.
+        if (files.isStoredPath(tmpPath)) {
+          throw new AppError('UNKNOWN', MESSAGE_STORED_PATH);
+        }
         assertMine(ownerOfReport(reportId));
         const existing = ownFileRow(mediaId);
         if (existing) {
@@ -486,8 +515,13 @@ export function createSqliteOutboxStore(
             }
             return nativeFile(existing);
           }
-          // Recorded, but its file is gone or short (a save cut short, a power
-          // cut): saved again below from the capture, never from nothing.
+          // Recorded, but its file is gone or short (a power cut). The row's
+          // size is the truth: only a capture still in its temporary file may
+          // replace it. Without one, whatever is there is left untouched
+          // (and `readBlob` keeps saying it is missing, so the person is told).
+          if (!(await files.hasTemp(tmpPath))) {
+            throw new AppError('UNKNOWN', MESSAGE_SHORT_STORED);
+          }
         }
         const saved = await files.saveFrom(tmpPath, mediaId, extensionOf(mime));
         if (saved.size <= 0) {
@@ -517,12 +551,16 @@ export function createSqliteOutboxStore(
         } catch (err) {
           // The row did not go in (a full phone writes the WAL, not the move):
           // this file may be the only copy of the recording, so it is never
-          // deleted. It goes back where the capture came from; if even that
-          // fails it stays where it landed, and the retry finds it there.
-          try {
-            await files.moveBack(saved.relPath, tmpPath);
-          } catch (moveErr) {
-            logger.error(LOG_SCOPE, moveErr);
+          // deleted. A capture that came from the capture folder goes back
+          // there; anywhere else (a folder the system may purge) it stays in
+          // the outbox's folder. If the move back fails it stays too, and the
+          // retry finds it.
+          if (files.isCaptureTmp(tmpPath)) {
+            try {
+              await files.moveBack(saved.relPath, tmpPath);
+            } catch (moveErr) {
+              logger.error(LOG_SCOPE, moveErr);
+            }
           }
           logger.error(LOG_SCOPE, err);
           throw new AppError('UNKNOWN', MESSAGE_ROW_NOT_SAVED, { cause: err });
