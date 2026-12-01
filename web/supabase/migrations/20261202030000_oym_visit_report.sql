@@ -7,6 +7,14 @@
 -- The posts (which Discord message carries what) are append-only but not chained: they are
 -- the server's bookkeeping of where a report went, not something the technician said.
 --
+-- WHO WRITES WHAT. What the technician claims (`record_visit_media`, `save_visit_text`) is written
+-- with his own token. What the SERVER derives from it (a transcript, a review, a failed review,
+-- where a post went) is written ONLY by the reminders robot (`is_reminder_bot()`), never by the
+-- technician's own token: otherwise a technician could plant a transcript, or a clean review that
+-- hides a real one. The server first proves the author with his token (`visit_for_publish`), and
+-- then signs the robot in for those writes. Every file also carries what the SERVER measured of
+-- the exact bytes it stored (`content_sha256`, `byte_size`).
+--
 -- Additive only: nothing that exists changes its signature or its body.
 --
 -- NOTHING HERE CARRIES WHERE A PERSON IS. No column, parameter or key of these tables is a
@@ -47,6 +55,10 @@ create table public.om_visit_media (
   storage_path text not null unique
     check (storage_path ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]{2,5}$'),
   mime text not null check (char_length(mime) <= 80),
+  -- What the server computed over the exact bytes it stored (a photo: after its metadata was
+  -- stripped), so that a file swapped later in Storage is found.
+  content_sha256 text not null check (content_sha256 ~ '^[0-9a-f]{64}$'),
+  byte_size integer not null check (byte_size > 0),
   duration_s integer check (duration_s between 0 and 180),
   captured_at timestamptz not null,
   client_captured_at timestamptz,
@@ -157,7 +169,7 @@ revoke all on public.om_visit_media, public.om_media_transcripts, public.om_visi
 -- What the phone only claims about its own clock is not for the office: the columns that
 -- say it stay out of the grant (the visits migration does the same), and the auditors read
 -- them through their own functions.
-grant select (id, visit_id, kind, storage_path, mime, duration_s, captured_at, received_at)
+grant select (id, visit_id, kind, storage_path, mime, content_sha256, byte_size, duration_s, captured_at, received_at)
   on public.om_visit_media to authenticated;
 grant select (id, visit_id, body, written_at, received_at) on public.om_visit_texts to authenticated;
 grant select on public.om_media_transcripts, public.om_visit_reviews, public.om_visit_posts,
@@ -203,11 +215,13 @@ create trigger om_visit_reviews_chain after insert on public.om_visit_reviews
 
 -- ─── Writing the report ──────────────────────────────────────────────────────
 
--- p_media: { id, visitId, kind, storagePath, mime, durationS?, capturedAt?, clientCapturedAt? }.
--- The author, on a visit under 15 days old. The path must be `<visitId>/<id>.<ext>`: the
--- visit's own folder (22023 if not). Repeatable: the same file again saves nothing and
--- says nothing about whose it is. What is optional is stored empty when it cannot be read.
--- There is no key for a position, and none is read.
+-- p_media: { id, visitId, kind, storagePath, mime, contentSha256, byteSize, durationS?,
+-- capturedAt?, clientCapturedAt? }. The author, on a visit under 15 days old. The path must be
+-- `<visitId>/<id>.<ext>`: the visit's own folder; the hash is 64 lowercase hex digits and the
+-- size a whole number above zero (22023 if not). Repeatable: the same file again saves nothing
+-- and says nothing about whose it is; but the same id of his own visit with ANOTHER hash is
+-- 22023: a file is never overwritten, not even in the record. What is optional is stored empty
+-- when it cannot be read. There is no key for a position, and none is read.
 create function public.record_visit_media(p_media jsonb) returns void
 language plpgsql
 security definer
@@ -221,6 +235,8 @@ declare
   v_kind public.media_kind;
   v_path text;
   v_mime text;
+  v_hash text;
+  v_size integer;
   v_duration integer;
   v_captured timestamptz;
   v_client timestamptz;
@@ -237,8 +253,19 @@ begin
   select k into v_kind from unnest(enum_range(null::public.media_kind)) k where k::text = p_media ->> 'kind';
   v_path := case when jsonb_typeof(p_media -> 'storagePath') = 'string' then p_media ->> 'storagePath' end;
   v_mime := case when jsonb_typeof(p_media -> 'mime') = 'string' then p_media ->> 'mime' end;
+  v_hash := case when jsonb_typeof(p_media -> 'contentSha256') = 'string' then p_media ->> 'contentSha256' end;
+  v_size := case when jsonb_typeof(p_media -> 'byteSize') = 'number'
+                      and (p_media ->> 'byteSize')::numeric between 1 and 2147483647
+                      and (p_media ->> 'byteSize')::numeric = trunc((p_media ->> 'byteSize')::numeric)
+                 then (p_media ->> 'byteSize')::numeric::integer end;
   if v_id is null or v_kind is null or v_mime is null or char_length(v_mime) > 80
-     or v_path is null or v_path !~* ('^' || v_visit::text || '/' || v_id::text || '\.[a-z0-9]{2,5}$') then
+     or v_path is null or v_path !~* ('^' || v_visit::text || '/' || v_id::text || '\.[a-z0-9]{2,5}$')
+     or v_hash is null or v_hash !~ '^[0-9a-f]{64}$' or v_size is null then
+    raise exception 'Los datos del archivo no son válidos.' using errcode = '22023';
+  end if;
+  -- The same file again is the same file: the record is never overwritten with another content.
+  if exists (select 1 from public.om_visit_media m
+             where m.id = v_id and m.visit_id = v_visit and m.content_sha256 <> v_hash) then
     raise exception 'Los datos del archivo no son válidos.' using errcode = '22023';
   end if;
 
@@ -256,9 +283,11 @@ begin
   end if;
 
   insert into public.om_visit_media (
-    id, visit_id, kind, storage_path, mime, duration_s, captured_at, client_captured_at, received_at
+    id, visit_id, kind, storage_path, mime, content_sha256, byte_size, duration_s, captured_at,
+    client_captured_at, received_at
   ) values (
-    v_id, v_visit, v_kind, lower(v_path), v_mime, v_duration, v_captured, v_client, clock_timestamp()
+    v_id, v_visit, v_kind, lower(v_path), v_mime, v_hash, v_size, v_duration, v_captured,
+    v_client, clock_timestamp()
   )
   on conflict do nothing;
 end;
@@ -267,8 +296,10 @@ $$;
 revoke execute on function public.record_visit_media(jsonb) from public, anon;
 grant execute on function public.record_visit_media(jsonb) to authenticated;
 
--- What a voice note says, once. The author's, with no age limit: a review that ran late
--- still keeps what it paid for. A second text for the same note changes nothing.
+-- What a voice note says, once. Written by the server (the reminders robot), never by the
+-- technician's own token: the transcript is what the audio SAYS, which only the server heard. No
+-- age limit: a review that ran late still keeps what it paid for. A second text for the same note
+-- changes nothing. The note must exist (22023: a transcript of nothing is a bug, not a refusal).
 create function public.save_visit_transcript(p_media_id uuid, p_transcript text) returns void
 language plpgsql
 security definer
@@ -277,11 +308,12 @@ as $$
 declare
   v_kind public.media_kind;
 begin
-  select m.kind into v_kind
-  from public.om_visit_media m join public.om_visits v on v.id = m.visit_id
-  where m.id = p_media_id and v.technician_id = auth.uid();
+  if not public.is_reminder_bot() then
+    raise exception 'Solo el servidor puede agregar una transcripción.' using errcode = '42501';
+  end if;
+  select m.kind into v_kind from public.om_visit_media m where m.id = p_media_id;
   if not found then
-    raise exception 'No puedes agregar una transcripción a ese archivo.' using errcode = '42501';
+    raise exception 'Ese archivo no existe.' using errcode = '22023';
   end if;
   if v_kind <> 'audio' or p_transcript is null then
     raise exception 'Solo un audio tiene transcripción.' using errcode = '22023';
@@ -335,7 +367,9 @@ grant execute on function public.save_visit_text(uuid, uuid, text, timestamptz, 
 
 -- ─── The review ──────────────────────────────────────────────────────────────
 
--- A review is added, never replaced: the author, on a visit under 15 days old. What the
+-- A review is added, never replaced. Written by the server (the reminders robot) only: a
+-- technician's own token is refused, so he cannot append a "clean" review after a real one. The
+-- visit must exist and be under 15 days old (counted from its opening, as for the technician). What the
 -- alerts need is counted from the JSON itself, which is the TypeScript `extractionJson`
 -- (literals below: `EquipmentMove.REMOVED`, `FindingKind.THEFT`, `FindingKind.MISSING`).
 -- A shape that is not the one expected counts as zero, never as an error. `created_at` is
@@ -352,7 +386,13 @@ declare
   v_theft boolean := false;
   v_covered public.om_visit_point[];
 begin
-  if auth.uid() is null or not public.can_write_visit(p_visit_id) then
+  if not public.is_reminder_bot() then
+    raise exception 'Solo el servidor puede agregar una revisión.' using errcode = '42501';
+  end if;
+  if not exists (
+    select 1 from public.om_visits v
+    where v.id = p_visit_id and v.opened_at >= public.report_clock() - interval '15 days'
+  ) then
     raise exception 'No puedes agregar una revisión a esa visita.' using errcode = '42501';
   end if;
   if jsonb_typeof(p_extraction) is distinct from 'object' then
@@ -383,17 +423,28 @@ $$;
 revoke execute on function public.apply_visit_review(uuid, jsonb, public.om_visit_point[], integer) from public, anon;
 grant execute on function public.apply_visit_review(uuid, jsonb, public.om_visit_point[], integer) to authenticated;
 
--- A review that could not finish: counted and timed. The author's, with no age limit.
+-- A review that could not finish: counted and timed. Written by the server (the robot) only, with
+-- no age limit. When the visit's latest review is already a failure of the last 10 minutes this
+-- adds nothing: a phone that retries in a loop cannot grow the chain.
 create function public.record_visit_review_failure(p_visit_id uuid, p_review_ms integer) returns void
 language plpgsql
 security definer
 set search_path = ''
 as $$
 begin
-  if auth.uid() is null or not exists (
-    select 1 from public.om_visits v where v.id = p_visit_id and v.technician_id = auth.uid()
-  ) then
+  if not public.is_reminder_bot() then
+    raise exception 'Solo el servidor puede agregar una revisión.' using errcode = '42501';
+  end if;
+  if not exists (select 1 from public.om_visits v where v.id = p_visit_id) then
     raise exception 'No puedes agregar una revisión a esa visita.' using errcode = '42501';
+  end if;
+  if exists (
+    select 1 from (
+      select r.failed, r.created_at from public.om_visit_reviews r
+      where r.visit_id = p_visit_id order by r.created_at desc, r.id desc limit 1
+    ) last where last.failed and last.created_at > clock_timestamp() - interval '10 minutes'
+  ) then
+    return;
   end if;
 
   insert into public.om_visit_reviews (visit_id, extraction, covered, failed, review_ms, created_at)
@@ -407,6 +458,11 @@ grant execute on function public.record_visit_review_failure(uuid, integer) to a
 -- ─── Reading the report ──────────────────────────────────────────────────────
 
 -- One review as JSON, or null. Internal: used by the two readers below.
+-- READERS OF REVIEWS, TAKE NOTE: `p_only_good` gives the latest review that did not fail, which is
+-- for DISPLAY and for POSTING. An alert about theft or material (TOyM.7) must NOT read it: it reads
+-- ANY review of the visit that did not fail (`reported_theft`, `removed_items` over all of them),
+-- because a later voice note can retract what an earlier one said, and a retraction is not a
+-- reason to stop looking.
 create function public.om_review_json(p_visit_id uuid, p_only_good boolean) returns jsonb
 language sql stable
 security definer
@@ -429,7 +485,9 @@ language sql stable
 security definer
 set search_path = ''
 as $$
-  select jsonb_build_object('id', t.id, 'body', t.body, 'writtenAt', t.written_at)
+  -- `writtenAt` is the phone's (corrected) time; `receivedAt` is the server's, the one to compare
+  -- with the server's times (a text typed offline arrives after the review that missed it).
+  select jsonb_build_object('id', t.id, 'body', t.body, 'writtenAt', t.written_at, 'receivedAt', t.received_at)
   from (
     select x.* from public.om_visit_texts x where x.visit_id = p_visit_id
     order by x.written_at desc, x.received_at desc, x.id desc limit 1
@@ -447,7 +505,9 @@ set search_path = ''
 as $$
   select coalesce(jsonb_agg(jsonb_build_object(
     'id', m.id, 'kind', m.kind, 'storagePath', m.storage_path, 'mime', m.mime, 'durationS', m.duration_s,
-    'capturedAt', m.captured_at, 'transcript', t.transcript, 'postedMessageId', p.discord_message_id
+    'contentSha256', m.content_sha256, 'byteSize', m.byte_size, 'capturedAt', m.captured_at,
+    'receivedAt', m.received_at, 'transcript', t.transcript, 'transcriptSavedAt', t.saved_at,
+    'postedMessageId', p.discord_message_id
   ) order by m.captured_at, m.id), '[]'::jsonb)
   from public.om_visit_media m
   left join public.om_media_transcripts t on t.media_id = m.id
@@ -532,7 +592,8 @@ grant execute on function public.visit_detail(uuid) to authenticated;
 
 -- The visits of a span of days (Bogotá's days), newest first, one page at a time: the office
 -- reads all, a technician his own, anyone else nothing. `motive`, `removed_items` and
--- `reported_theft` are those of the last review that did not fail.
+-- `reported_theft` are those of the last review that did not fail: for DISPLAY. An alert reads
+-- every review that did not fail (see `om_review_json`).
 create function public.visits_between(p_from date, p_to date, p_limit integer, p_offset integer)
 returns table (
   id uuid, project_id uuid, code text, name text, technician_name text, opened_at timestamptz,
@@ -587,7 +648,8 @@ grant execute on function public.visits_between(date, date, integer, integer) to
 -- ─── Where it was posted ─────────────────────────────────────────────────────
 
 -- The visit's message in the farm's thread: once, the first stays, and the stored id is
--- returned (a retry that posted twice learns which message is the visit's). The author's.
+-- returned (a retry that posted twice learns which message is the visit's). Written by the
+-- server (the robot) only, once the author was proven with his own token; the visit must exist.
 create function public.record_visit_post(p_visit_id uuid, p_message_id text) returns text
 language plpgsql
 security definer
@@ -597,8 +659,10 @@ declare
   v_project uuid;
   v_stored text;
 begin
-  select v.project_id into v_project from public.om_visits v
-  where v.id = p_visit_id and v.technician_id = auth.uid();
+  if not public.is_reminder_bot() then
+    raise exception 'Solo el servidor puede registrar una publicación.' using errcode = '42501';
+  end if;
+  select v.project_id into v_project from public.om_visits v where v.id = p_visit_id;
   if not found then
     raise exception 'No puedes registrar esa publicación.' using errcode = '42501';
   end if;
@@ -618,16 +682,16 @@ $$;
 revoke execute on function public.record_visit_post(uuid, text) from public, anon;
 grant execute on function public.record_visit_post(uuid, text) to authenticated;
 
--- These files went out in this message: once each, the first stays. Files that are not the
--- author's are left out without a word (an id never says whose it is).
+-- These files went out in this message: once each, the first stays. Written by the server (the
+-- robot) only. An id that is not a file is left out without a word.
 create function public.record_visit_media_posts(p_media_ids uuid[], p_message_id text) returns void
 language plpgsql
 security definer
 set search_path = ''
 as $$
 begin
-  if auth.uid() is null then
-    raise exception 'No puedes registrar esa publicación.' using errcode = '42501';
+  if not public.is_reminder_bot() then
+    raise exception 'Solo el servidor puede registrar una publicación.' using errcode = '42501';
   end if;
   if p_message_id is null or p_message_id !~ '^[0-9]+$' then
     raise exception 'El identificador del mensaje no es válido.' using errcode = '22023';
@@ -635,8 +699,8 @@ begin
 
   insert into public.om_visit_media_posts (media_id, discord_message_id, posted_at)
   select m.id, p_message_id, clock_timestamp()
-  from public.om_visit_media m join public.om_visits v on v.id = m.visit_id
-  where m.id = any (coalesce(p_media_ids, '{}')) and v.technician_id = auth.uid()
+  from public.om_visit_media m
+  where m.id = any (coalesce(p_media_ids, '{}'))
   on conflict (media_id) do nothing;
 end;
 $$;
