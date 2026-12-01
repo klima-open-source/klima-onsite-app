@@ -14,6 +14,8 @@ import {
   canOpen,
   canOpenInSession,
   homeScreen,
+  landingFor,
+  LandingKind,
 } from '../../../src/onsite/auth/access';
 import {
   ONSITE_SCREEN_PERMISSIONS,
@@ -90,6 +92,24 @@ describe('canOpen', () => {
     expect(Object.keys(ONSITE_SCREEN_PERMISSIONS).sort()).toEqual(
       [...ALL_SCREENS].sort(),
     );
+  });
+
+  it('the native-only screens ask for what the plan says', () => {
+    expect({
+      [OnsiteScreen.HOY]: ONSITE_SCREEN_PERMISSIONS[OnsiteScreen.HOY],
+      [OnsiteScreen.CUAL_ES_TU_OBRA]:
+        ONSITE_SCREEN_PERMISSIONS[OnsiteScreen.CUAL_ES_TU_OBRA],
+      [OnsiteScreen.MENU]: ONSITE_SCREEN_PERMISSIONS[OnsiteScreen.MENU],
+      [OnsiteScreen.DIA]: ONSITE_SCREEN_PERMISSIONS[OnsiteScreen.DIA],
+      [OnsiteScreen.AVISO_NUEVO]:
+        ONSITE_SCREEN_PERMISSIONS[OnsiteScreen.AVISO_NUEVO],
+    }).toEqual({
+      Hoy: 'reports:create',
+      CualEsTuObra: 'reports:create',
+      Menu: 'projects:read',
+      Dia: 'board:read',
+      AvisoNuevo: 'notices:send',
+    });
   });
 
   it('the native screens and the web pages ask for the same permission', () => {
@@ -194,15 +214,18 @@ describe('homeScreen', () => {
     );
   });
 
-  it('being outdated never changes where the app opens', () => {
+  it('being outdated is not an input: the home takes only user, project and pilot flag', () => {
     const user = userWith(UserRole.RESIDENT);
-    const state = { user, hasProject: true, reportScreen: true };
-    // `outdated` is not an input any more: a band says so, the home stays.
-    expect(homeScreen(state)).toBe(OnsiteScreen.HOY);
-    const withExtra: typeof state = Object.assign({}, state, {
+    // @ts-expect-error `outdated` no longer exists on the state (UX amendment T1.6)
+    const withOutdated = {
+      user,
+      hasProject: true,
+      reportScreen: true,
       outdated: true,
-    });
-    expect(homeScreen(withExtra)).toBe(OnsiteScreen.HOY);
+    } satisfies Parameters<typeof homeScreen>[0];
+    expect(homeScreen(withOutdated)).toBe(
+      homeScreen({ user, hasProject: true, reportScreen: true }),
+    );
   });
 
   it('an unknown role has nothing: the menu that says «No tienes acceso.»', () => {
@@ -213,5 +236,52 @@ describe('homeScreen', () => {
     expect(homeScreen({ user, hasProject: true, reportScreen: true })).toBe(
       OnsiteScreen.MENU,
     );
+  });
+});
+
+describe('landingFor', () => {
+  const NO_ACCESS = { kind: LandingKind.NO_ACCESS };
+
+  it.each([true, false])(
+    'the O&M technician and an unknown role land on no-access, project %s',
+    hasProject => {
+      const users = [
+        userWith(UserRole.OM_TECHNICIAN),
+        {
+          ...userWith(UserRole.RESIDENT),
+          role: 'inventado' as unknown as UserRole,
+        },
+        { ...userWith(UserRole.RESIDENT), role: '' as unknown as UserRole },
+      ];
+      for (const user of users) {
+        for (const reportScreen of [true, false]) {
+          expect(landingFor({ user, hasProject, reportScreen })).toEqual(
+            NO_ACCESS,
+          );
+        }
+        expect(canOpen(user, OnsiteScreen.MENU)).toBe(false);
+      }
+    },
+  );
+
+  it('every other role lands on a screen it can open', () => {
+    const others = ROLES.filter(role => role !== UserRole.OM_TECHNICIAN);
+    for (const role of others) {
+      for (const hasProject of [true, false]) {
+        for (const reportScreen of [true, false]) {
+          const user = userWith(role);
+          const landing = landingFor({ user, hasProject, reportScreen });
+          expect([role, hasProject, reportScreen, landing.kind]).toEqual([
+            role,
+            hasProject,
+            reportScreen,
+            LandingKind.SCREEN,
+          ]);
+          if (landing.kind === LandingKind.SCREEN) {
+            expect(canOpen(user, landing.screen)).toBe(true);
+          }
+        }
+      }
+    }
   });
 });

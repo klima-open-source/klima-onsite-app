@@ -161,4 +161,23 @@ describe('BigActionButton', () => {
     act(() => t.pressable().props.onBlur());
     expect(styleOf(t.pressable()).borderWidth).toBe(2);
   });
+  it('the focus ring changes no layout: border plus padding stay the same', () => {
+    const t = render({ variant: ButtonVariant.OUTLINE });
+    const total = (style: ReturnType<typeof styleOf>) => [
+      (style.borderWidth ?? 0) + (style.paddingHorizontal ?? 0),
+      (style.borderWidth ?? 0) + (style.paddingVertical ?? 0),
+      style.minHeight,
+    ];
+    const before = total(styleOf(t.pressable()));
+    act(() => t.pressable().props.onFocus());
+    expect(total(styleOf(t.pressable()))).toEqual(before);
+  });
+
+  it('a clock that jumps backwards does not freeze the button', () => {
+    const t = render();
+    t.press();
+    jest.setSystemTime(Date.now() - 60_000);
+    t.press();
+    expect(t.onPress).toHaveBeenCalledTimes(2);
+  });
 });

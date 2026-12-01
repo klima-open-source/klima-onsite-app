@@ -38,7 +38,8 @@ export function canOpenInSession(
 
 /**
  * Where the app opens, as the web decides it (`homeFor`). Being outdated never
- * changes it: a band says so.
+ * changes it: a band says so. It may name a screen this person cannot open
+ * (MENU for a role with nothing): the shell asks `landingFor`, never this.
  */
 export function homeScreen(state: {
   user: User;
@@ -64,4 +65,29 @@ export function homeScreen(state: {
     case HomeView.NOTHING:
       return OnsiteScreen.MENU;
   }
+}
+
+export enum LandingKind {
+  SCREEN = 'screen',
+  NO_ACCESS = 'no-access',
+}
+
+export type Landing =
+  | { kind: LandingKind.SCREEN; screen: OnsiteScreen }
+  | { kind: LandingKind.NO_ACCESS };
+
+/**
+ * What the shell opens for a signed-in person: their home when their role can
+ * open it, otherwise «No tienes acceso.» (the O&M technician today, an unknown
+ * or empty role). Never a menu the role cannot open.
+ */
+export function landingFor(state: {
+  user: User;
+  hasProject: boolean;
+  reportScreen: boolean;
+}): Landing {
+  const screen = homeScreen(state);
+  return canOpen(state.user, screen)
+    ? { kind: LandingKind.SCREEN, screen }
+    : { kind: LandingKind.NO_ACCESS };
 }

@@ -85,9 +85,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: JORNADA_SPACE.lg,
     paddingVertical: JORNADA_SPACE.sm,
   },
+  // The ring is 1 dp thicker: the padding gives that dp back so nothing shifts.
   focused: {
     borderWidth: JORNADA_BORDER.focus,
     borderColor: JORNADA_COLORS.foco,
+    paddingHorizontal:
+      JORNADA_SPACE.lg - (JORNADA_BORDER.focus - JORNADA_BORDER.control),
+    paddingVertical:
+      JORNADA_SPACE.sm - (JORNADA_BORDER.focus - JORNADA_BORDER.control),
   },
   disabled: { opacity: DISABLED_OPACITY },
   pressed: { opacity: PRESSED_OPACITY },
@@ -126,10 +131,9 @@ export function BigActionButton(
   const handlePress = () => {
     if (refuses) return;
     const now = Date.now();
-    if (
-      lastPress.current !== null &&
-      now - lastPress.current < PRESS_SETTLE_MS
-    ) {
+    // A clock that jumped backwards must not freeze the button.
+    const elapsed = lastPress.current === null ? null : now - lastPress.current;
+    if (elapsed !== null && elapsed >= 0 && elapsed < PRESS_SETTLE_MS) {
       return;
     }
     lastPress.current = now;

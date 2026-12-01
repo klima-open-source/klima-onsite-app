@@ -215,6 +215,11 @@ export const GATE_SLOW_AFTER_MS = 8_000
 
 - [ ] Escribir `gate-texts.ts` y usarlo en los tres estados. Ningún texto técnico sin el prefijo «Detalle:».
 
+**Pendiente heredado de T1.7a** (T1.7 debe cumplirlo):
+
+- Pasar `FacialGate` a `JText` y `BigActionButton` (en T1.7a no existía).
+- Agregar a `__tests__/repo/module-boundaries.test.ts` las cuatro pruebas restantes de §2.2 (`src/day`, `src/facial`, `src/onsite`/`src/shell` y la config del backend de asistencia) a medida que existan sus carpetas.
+
 ## T1.7a — Sistema Jornada: tokens y piezas base (nueva)
 
 **Archivos**
