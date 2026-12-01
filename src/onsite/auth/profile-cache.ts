@@ -7,6 +7,8 @@ export enum OnsiteStorageKey {
   INSTALLED = 'klima-onsite:installed',
   /** Written first by a sign-out and removed by the next sign-in once its tokens are saved: it survives a failed clear. */
   SIGNED_OUT = 'klima-onsite:signed-out',
+  /** The Bogotá day the update sheet was last shown: it shows at most once a day. */
+  UPDATE_SHEET_DAY = 'klima-onsite:update-sheet-day',
 }
 
 /** Not a secret: who signed in and what the server told the app, kept to open and record without signal. */

@@ -3,15 +3,20 @@
  */
 import fs from 'fs';
 import path from 'path';
-import React from 'react';
-import { Text } from 'react-native';
-import TestRenderer, { act } from 'react-test-renderer';
-import { databaseService } from '../../src/facial/services/DatabaseService';
-import { locationService } from '../../src/facial/services/LocationService';
-import { mlService } from '../../src/facial/services/MLService';
-import FacialGate, { resetFacialStartup } from '../../src/facial/FacialGate';
+// The gate remembers its one start for the whole process, so each test loads
+// the gate, React and every mocked service afresh (see `beforeEach`).
+type TestRendererModule = typeof import('react-test-renderer');
+let React: typeof import('react');
+let Text: typeof import('react-native').Text;
+let TestRenderer: TestRendererModule;
+let act: TestRendererModule['act'];
+let FacialGate: typeof import('../../src/facial/FacialGate').default;
+let locationService: typeof import('../../src/facial/services/LocationService').locationService;
+let initialize: jest.Mock;
+let loadModels: jest.Mock;
 
 jest.mock('@react-navigation/native', () => ({
+  ...jest.requireActual('@react-navigation/native'),
   useNavigation: () => ({ goBack: jest.fn(), canGoBack: () => true }),
 }));
 jest.mock('../../src/facial/services/DatabaseService', () => ({
@@ -20,6 +25,8 @@ jest.mock('../../src/facial/services/DatabaseService', () => ({
     purgeOldSyncedRegistros: jest.fn(),
   },
 }));
+// The navigator pulls the camera's native module, which Jest cannot load; the gate and the services stay real.
+jest.mock('../../src/facial/navigation/FacialNavigator', () => () => null);
 jest.mock('../../src/facial/services/BackendService', () => ({
   publishPendingRegistros: jest.fn(),
 }));
@@ -35,8 +42,6 @@ jest.mock('../../src/facial/services/LocationService', () => ({
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 const root = path.resolve(__dirname, '..', '..');
-const initialize = databaseService.initialize as jest.Mock;
-const loadModels = mlService.loadModels as jest.Mock;
 
 function sourceFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
@@ -46,7 +51,7 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-const mounted: TestRenderer.ReactTestRenderer[] = [];
+const mounted: import('react-test-renderer').ReactTestRenderer[] = [];
 
 afterEach(() => {
   act(() => {
@@ -55,7 +60,18 @@ afterEach(() => {
 });
 
 beforeEach(() => {
-  resetFacialStartup();
+  jest.resetModules();
+  React = require('react');
+  Text = require('react-native').Text;
+  TestRenderer = require('react-test-renderer');
+  act = TestRenderer.act;
+  FacialGate = require('../../src/facial/FacialGate').default;
+  locationService =
+    require('../../src/facial/services/LocationService').locationService;
+  initialize = require('../../src/facial/services/DatabaseService')
+    .databaseService.initialize;
+  loadModels = require('../../src/facial/services/MLService').mlService
+    .loadModels;
   jest.clearAllMocks();
   initialize.mockResolvedValue(undefined);
   loadModels.mockResolvedValue(undefined);
@@ -89,7 +105,7 @@ describe('what starts when the app starts', () => {
 
   it('a gate that never finishes does not stop the rest of the app', async () => {
     loadModels.mockReturnValue(new Promise(() => {}));
-    let renderer!: TestRenderer.ReactTestRenderer;
+    let renderer!: import('react-test-renderer').ReactTestRenderer;
     await act(async () => {
       renderer = TestRenderer.create(
         <>
@@ -111,7 +127,7 @@ describe('what starts when the app starts', () => {
   it('a database that does not open, or models that fail, never throw out of the module', async () => {
     initialize.mockRejectedValue(new Error('no abre'));
     loadModels.mockRejectedValue(new Error('no carga'));
-    let renderer!: TestRenderer.ReactTestRenderer;
+    let renderer!: import('react-test-renderer').ReactTestRenderer;
     await act(async () => {
       renderer = TestRenderer.create(
         <>

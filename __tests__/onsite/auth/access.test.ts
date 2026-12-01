@@ -239,6 +239,17 @@ describe('homeScreen', () => {
   });
 });
 
+function signedIn(user: User, reportScreen: boolean): AuthState {
+  return {
+    status: SessionStatus.SIGNED_IN,
+    profile: {
+      user,
+      client: { reportScreen, minVersion: null },
+      savedAt: '2026-11-30T12:00:00.000Z',
+    },
+  };
+}
+
 describe('landingFor', () => {
   const NO_ACCESS = { kind: LandingKind.NO_ACCESS };
 
@@ -255,9 +266,9 @@ describe('landingFor', () => {
       ];
       for (const user of users) {
         for (const reportScreen of [true, false]) {
-          expect(landingFor({ user, hasProject, reportScreen })).toEqual(
-            NO_ACCESS,
-          );
+          expect(
+            landingFor(signedIn(user, reportScreen), { hasProject }),
+          ).toEqual(NO_ACCESS);
         }
         expect(canOpen(user, OnsiteScreen.MENU)).toBe(false);
       }
@@ -270,7 +281,9 @@ describe('landingFor', () => {
       for (const hasProject of [true, false]) {
         for (const reportScreen of [true, false]) {
           const user = userWith(role);
-          const landing = landingFor({ user, hasProject, reportScreen });
+          const landing = landingFor(signedIn(user, reportScreen), {
+            hasProject,
+          });
           expect([role, hasProject, reportScreen, landing.kind]).toEqual([
             role,
             hasProject,
@@ -283,5 +296,26 @@ describe('landingFor', () => {
         }
       }
     }
+  });
+
+  it('only a signed-in session lands on a screen; the others are their own kinds', () => {
+    const profile: CachedProfile = {
+      user: userWith(UserRole.ADMIN),
+      client: { reportScreen: true, minVersion: null },
+      savedAt: '2026-11-30T12:00:00.000Z',
+    };
+    const context = { hasProject: true };
+    expect(
+      landingFor({ status: SessionStatus.RESTORING, profile: null }, context),
+    ).toEqual({ kind: LandingKind.RESTORING });
+    expect(
+      landingFor({ status: SessionStatus.SIGNED_OUT, profile: null }, context),
+    ).toEqual({ kind: LandingKind.SIGNED_OUT });
+    expect(
+      landingFor({ status: SessionStatus.EXPIRED, profile: null }, context),
+    ).toEqual({ kind: LandingKind.EXPIRED, email: null });
+    expect(
+      landingFor({ status: SessionStatus.EXPIRED, profile }, context),
+    ).toEqual({ kind: LandingKind.EXPIRED, email: 'ana@example.com' });
   });
 });
