@@ -20,6 +20,9 @@ jest.mock('../../src/facial/services/DatabaseService', () => ({
     purgeOldSyncedRegistros: jest.fn(),
   },
 }));
+jest.mock('../../src/facial/services/BackendService', () => ({
+  publishPendingRegistros: jest.fn(),
+}));
 jest.mock('../../src/facial/services/MLService', () => ({
   mlService: { loadModels: jest.fn() },
 }));
@@ -73,9 +76,10 @@ describe('what starts when the app starts', () => {
     expect(locationService.startWatch).not.toHaveBeenCalled();
   });
 
-  it('loading the attendance module itself starts nothing until its gate is mounted', () => {
+  it('loading the attendance module and its bridge starts nothing until the gate is mounted or the bridge is asked', () => {
     jest.isolateModules(() => {
       require('../../src/facial/FacialGate');
+      require('../../src/facial/bridge');
     });
 
     expect(initialize).not.toHaveBeenCalled();
