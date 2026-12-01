@@ -26,7 +26,12 @@ import type {
   ReportActivity,
   ReportSubmission,
 } from '~/features/reports/schemas'
-import type { FieldStatus, SolarversoProject, SolarversoSyncItem } from '~/features/schedule/types'
+import type {
+  FieldStatus,
+  OperatingFarmItem,
+  SolarversoProject,
+  SolarversoSyncItem,
+} from '~/features/schedule/types'
 import { z } from 'zod'
 import { logger } from '~/core/logger'
 import { Region } from '~/features/assignments/types'
@@ -77,6 +82,7 @@ enum Rpc {
   RELEASE_REMINDER_SLOTS = '/rpc/release_reminder_slots',
   FORGET_PUSH_SUBSCRIPTION = '/rpc/forget_push_subscription',
   APPLY_SOLARVERSO_SYNC = '/rpc/apply_solarverso_sync',
+  APPLY_OPERATING_FARMS = '/rpc/apply_operating_farms',
 }
 
 /** One project per person: the database allows no more. */
@@ -904,6 +910,40 @@ export async function applySolarversoSync(
   })
   const [result] = z.tuple([SyncResultRowSchema]).parse(rows)
   return { updated: result.updated, added: result.added }
+}
+
+/**
+ * Tells the database which of Solarverso's projects already operate, right
+ * after the copy: it flags the ones it has and adds the new ones. Nothing
+ * a resident chooses or is reminded of changes. Same rules as the copy: an
+ * admin's token, or the robot's (`token`).
+ */
+export async function applyOperatingFarms(
+  event: H3Event,
+  farms: OperatingFarmItem[],
+  token?: string,
+): Promise<{ updated: number; added: number }> {
+  const rows = await supabaseRequest(event, SupabaseApi.REST, Rpc.APPLY_OPERATING_FARMS, {
+    method: 'POST',
+    accessToken: token,
+    body: { p_farms: farms },
+  })
+  const [result] = z.tuple([SyncResultRowSchema]).parse(rows)
+  return { updated: result.updated, added: result.added }
+}
+
+/** The projects that operate and are not under construction: farms, not works. */
+export async function listOperatingFarmIds(event: H3Event): Promise<ReadonlySet<string>> {
+  const rows = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
+    query: {
+      select: 'id',
+      in_operation: 'eq.true',
+      under_construction: 'eq.false',
+      limit: MAX_PROJECTS,
+    },
+  })
+
+  return new Set(z.array(z.object({ id: z.string() })).parse(rows).map((row) => row.id))
 }
 
 const NullableText = z.string().nullable()

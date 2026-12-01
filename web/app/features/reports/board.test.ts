@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { Region } from '~/features/assignments/types'
 import {
   boardLabel,
+  dropIdleOperatingFarms,
   filterByRegion,
   missingMoments,
   sortBoard,
@@ -222,5 +223,32 @@ describe('filterByRegion', () => {
 
   it("keeps a region's projects", () => {
     expect(filterByRegion(rows, Region.SANTANDER).map((item) => item.code)).toEqual(['0063'])
+  })
+})
+
+describe('dropIdleOperatingFarms', () => {
+  const operating = new Set(['p-0071', 'p-0072', 'p-0073'])
+
+  it('an operating farm with nobody and no report today is left out', () => {
+    const rows = [row('0054'), row('0071', { assignees: [] })]
+    expect(dropIdleOperatingFarms(rows, operating).map((r) => r.code)).toEqual(['0054'])
+  })
+
+  it('one with a resident or a report stays', () => {
+    const reported = row('0072', {
+      assignees: [],
+      moments: { [MORNING]: { ...SENT }, [MIDDAY]: null, [AFTERNOON]: null },
+    })
+    const staffed = row('0073', { assignees: ['Alvaro Pérez'] })
+    const idle = row('0071', { assignees: [] })
+    expect(dropIdleOperatingFarms([idle, reported, staffed], operating).map((r) => r.code)).toEqual([
+      '0072',
+      '0073',
+    ])
+  })
+
+  it('a project with nobody that is not operating stays: the board shows it as always', () => {
+    const rows = [row('0054', { assignees: [] })]
+    expect(dropIdleOperatingFarms(rows, operating)).toEqual(rows)
   })
 })

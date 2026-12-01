@@ -88,3 +88,20 @@ export function sortBoard(
 export function filterByRegion(rows: readonly BoardRow[], region: Region | null): BoardRow[] {
   return region === null ? [...rows] : rows.filter((row) => row.region === region)
 }
+
+/**
+ * The board keeps a farm that already operates only if someone is assigned to
+ * its terrain or reported today: the farms Solarverso brings in are not works,
+ * and a board full of rows nobody owes anything to is noise.
+ */
+export function dropIdleOperatingFarms(
+  rows: readonly BoardRow[],
+  operating: ReadonlySet<string>,
+): BoardRow[] {
+  return rows.filter(
+    (row) =>
+      !operating.has(row.projectId) ||
+      row.assignees.length > 0 ||
+      Object.values(row.moments).some((moment) => moment !== null),
+  )
+}

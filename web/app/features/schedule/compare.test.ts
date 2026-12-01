@@ -1,7 +1,7 @@
 import type { FieldStatus, SolarversoProject } from '~/features/schedule/types'
 import { describe, expect, it } from 'vitest'
 import { ScheduleAlertKind } from '~/features/schedule/types'
-import { alertsFor, compareSchedule, isSiteWork, overdueSupplies } from './compare'
+import { alertsFor, compareSchedule, isOperating, isSiteWork, overdueSupplies } from './compare'
 
 const TODAY = '2026-11-29'
 
@@ -70,6 +70,21 @@ describe('isSiteWork', () => {
   it('a farm whose phase is Operación is not site work, even in state Construcción', () => {
     expect(isSiteWork(solarverso({ state: 'Construcción', phase: 'Operación' }))).toBe(false)
     expect(isSiteWork(solarverso({ state: 'Despliegue', phase: 'Operación' }))).toBe(false)
+  })
+})
+
+describe('isOperating', () => {
+  it('a farm in phase Operación or state Operación y Mantenimiento operates', () => {
+    expect(isOperating(solarverso({ state: 'Operación y Mantenimiento' }))).toBe(true)
+    expect(isOperating(solarverso({ state: 'Construcción', phase: 'Operación' }))).toBe(true)
+    expect(isOperating(solarverso({ state: 'Despliegue', phase: 'Operación' }))).toBe(true)
+    expect(isOperating(solarverso({ state: null, phase: 'Operación' }))).toBe(true)
+  })
+
+  it('one still in works, or with no state, does not', () => {
+    expect(isOperating(solarverso())).toBe(false)
+    expect(isOperating(solarverso({ state: 'Despliegue' }))).toBe(false)
+    expect(isOperating(solarverso({ state: null, phase: null }))).toBe(false)
   })
 })
 

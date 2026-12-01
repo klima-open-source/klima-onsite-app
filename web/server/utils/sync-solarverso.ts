@@ -5,10 +5,14 @@
  * reads the copy and never waits for Solarverso.
  */
 import type { H3Event } from 'h3'
-import type { SolarversoProject, SolarversoSyncItem } from '~/features/schedule/types'
+import type {
+  OperatingFarmItem,
+  SolarversoProject,
+  SolarversoSyncItem,
+} from '~/features/schedule/types'
 import { logger } from '~/core/logger'
-import { isSiteWork } from '~/features/schedule/compare'
-import { applySolarversoSync } from '~~/server/utils/reports-repository'
+import { isOperating, isSiteWork } from '~/features/schedule/compare'
+import { applyOperatingFarms, applySolarversoSync } from '~~/server/utils/reports-repository'
 import { listSolarversoProjects } from '~~/server/utils/solarverso'
 
 const BAD_GATEWAY = 502
@@ -25,10 +29,24 @@ function toSyncItem(project: SolarversoProject): SolarversoSyncItem {
   }
 }
 
+function toOperatingFarm(project: SolarversoProject): OperatingFarmItem {
+  return {
+    solarversoId: project.id,
+    code: project.code,
+    name: project.name,
+    discordThreadId: project.discordThreadId,
+    site: project.site,
+    inOperation: isOperating(project),
+    snapshot: project,
+  }
+}
+
 /**
  * Reads Solarverso and hands the result to the database in one call. If
  * Solarverso does not answer, nothing is written: the copy stays as it was.
- * With `token`, the database call runs as that session (the robot's); without
+ * Right after, a second call tells the database which farms already operate,
+ * with the same session; if it fails, the first already stands, the failure is
+ * logged and tomorrow's copy tries again. With `token`, the database call runs as that session (the robot's); without
  * it, as the signed-in user's.
  */
 export async function syncSolarverso(
@@ -47,5 +65,14 @@ export async function syncSolarverso(
     })
   }
 
-  return applySolarversoSync(event, [...projects.values()].map(toSyncItem), token)
+  const all = [...projects.values()]
+  const result = await applySolarversoSync(event, all.map(toSyncItem), token)
+
+  try {
+    await applyOperatingFarms(event, all.map(toOperatingFarm), token)
+  } catch (err) {
+    logger.error('solarverso', err)
+  }
+
+  return result
 }
