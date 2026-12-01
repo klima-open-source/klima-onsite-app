@@ -57,6 +57,13 @@ export function EntryScreen(props: {
   const frame = useSafeAreaFrame();
   // Landscape: the doors side by side and a smaller logo, so both are in view without scrolling.
   const landscape = frame.width > frame.height;
+  const logo = (
+    <Feather
+      name="sun"
+      size={landscape ? LOGO_SIZE_LANDSCAPE : LOGO_SIZE}
+      color={JORNADA_COLORS.marca}
+    />
+  );
   return (
     <ScrollView
       style={styles.screen}
@@ -67,17 +74,25 @@ export function EntryScreen(props: {
       ]}
     >
       <View style={landscape ? styles.brandCompact : styles.brand}>
-        <Pressable
-          accessibilityRole="image"
-          accessibilityLabel={ENTRY_TEXTS.title}
-          onLongPress={props.onLogoLongPress}
-        >
-          <Feather
-            name="sun"
-            size={landscape ? LOGO_SIZE_LANDSCAPE : LOGO_SIZE}
-            color={JORNADA_COLORS.marca}
-          />
-        </Pressable>
+        {props.onLogoLongPress ? (
+          // Not a control: out of the focus order, or Android paints its grey
+          // focus square on it once the phone leaves touch mode (a key, then a rotation).
+          <Pressable
+            accessibilityRole="image"
+            accessibilityLabel={ENTRY_TEXTS.title}
+            focusable={false}
+            onLongPress={props.onLogoLongPress}
+          >
+            {logo}
+          </Pressable>
+        ) : (
+          <View
+            accessibilityRole="image"
+            accessibilityLabel={ENTRY_TEXTS.title}
+          >
+            {logo}
+          </View>
+        )}
         <View style={styles.title}>
           <JText role={TextRole.TITLE_XL} accessibilityRole="header">
             {ENTRY_TEXTS.title}

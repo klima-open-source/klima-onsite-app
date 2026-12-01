@@ -8,7 +8,10 @@ import type TestRenderer from 'react-test-renderer';
 import { act } from 'react-test-renderer';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
-import { SessionStatus } from '../../src/onsite/auth/auth-service';
+import {
+  RESTORE_AUTO_RETRY_MS,
+  SessionStatus,
+} from '../../src/onsite/auth/auth-service';
 import type { AuthState } from '../../src/onsite/auth/auth-service';
 import { OnsiteScreen } from '../../src/onsite/navigation/screens';
 import { webUrlFor } from '../../src/onsite/web-fallback';
@@ -275,8 +278,15 @@ beforeEach(() => {
   jest
     .spyOn(AppState, 'addEventListener')
     .mockImplementation((_type, handler) => {
-      appStateHandlers.push(handler as (state: string) => void);
-      return { remove: jest.fn() };
+      const listener = handler as (state: string) => void;
+      appStateHandlers.push(listener);
+      // Really removed, so a listener left behind by an effect that restarted is caught.
+      return {
+        remove: () => {
+          const at = appStateHandlers.indexOf(listener);
+          if (at >= 0) appStateHandlers.splice(at, 1);
+        },
+      };
     });
   return AsyncStorage.clear();
 });
@@ -1012,17 +1022,25 @@ describe('RootNavigator: the restore is retried a bounded number of times', () =
   it('stops its own interval after the cap, however long the profile keeps failing', async () => {
     jest.useFakeTimers();
     const renderer = await open(RESTORING);
+    const baseline = appStateHandlers.length;
     mockRetryRestore.mockClear();
     // Each try emits a brand-new RESTORING object, like the real service does.
     mockRetryRestore.mockImplementation(async () => {
       setAuth({ status: SessionStatus.RESTORING, profile: null });
     });
-    act(() => {
-      jest.advanceTimersByTime(10_000 * (RESTORE_AUTO_RETRY_MAX_TRIES + 20));
-    });
+    // One interval per act(): each emission re-renders the shell before the next tick, as on
+    // the phone. Advancing the whole span in one act() would batch every render to the end and
+    // hide an effect that restarts (and resets its count) on each render.
+    for (let tick = 0; tick < RESTORE_AUTO_RETRY_MAX_TRIES + 20; tick += 1) {
+      act(() => {
+        jest.advanceTimersByTime(RESTORE_AUTO_RETRY_MS * 2);
+      });
+    }
     expect(mockRetryRestore).toHaveBeenCalledTimes(
       RESTORE_AUTO_RETRY_MAX_TRIES,
     );
+    // Exactly one foreground listener is left: none from an earlier run of the effect.
+    expect(appStateHandlers).toHaveLength(baseline);
     // The foreground still asks: that is the person, not the clock.
     appStateHandler('active');
     expect(mockRetryRestore).toHaveBeenCalledTimes(

@@ -78,3 +78,51 @@ describe('Inicio on a phone in portrait (360×760)', () => {
     expect(rows).toEqual([]);
   });
 });
+
+describe('the logo on Inicio', () => {
+  // Android draws its default focus highlight — a light grey square — on a focused view.
+  // Once the phone leaves touch mode (a key or the back key, then a rotation) the first
+  // focusable view takes the focus: the logo must not be one, it is not a control.
+  function logoOf(renderer: TestRenderer.ReactTestRenderer) {
+    return renderer.root.find(
+      node =>
+        typeof node.type === 'string' &&
+        node.props.accessibilityRole === 'image' &&
+        node.props.accessibilityLabel === 'Klima Onsite',
+    );
+  }
+
+  function renderWith(onLogoLongPress?: () => void) {
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      renderer = TestRenderer.create(
+        <SafeAreaProvider
+          initialMetrics={{
+            frame: { x: 0, y: 0, width: 760, height: 360 },
+            insets: { top: 0, left: 0, right: 0, bottom: 0 },
+          }}
+        >
+          <EntryScreen
+            onAttendance={jest.fn()}
+            onAccount={jest.fn()}
+            onLogoLongPress={onLogoLongPress}
+          />
+        </SafeAreaProvider>,
+      );
+    });
+    return renderer;
+  }
+
+  it('in a release build it is a plain image: nothing to press, nothing to focus', () => {
+    const logo = logoOf(renderWith(undefined));
+    expect(logo.props.focusable).not.toBe(true);
+    expect(logo.props.onClick).toBeUndefined();
+    expect(logo.props.onResponderGrant).toBeUndefined();
+  });
+
+  it('with the diagnostics long press it still never takes the focus', () => {
+    const onLogoLongPress = jest.fn();
+    const logo = logoOf(renderWith(onLogoLongPress));
+    expect(logo.props.focusable).toBe(false);
+  });
+});
