@@ -1,0 +1,164 @@
+/**
+ * @jest-environment node
+ */
+import React from 'react';
+import { ActivityIndicator, StyleSheet } from 'react-native';
+import TestRenderer, { act } from 'react-test-renderer';
+import {
+  BUTTON_HEIGHT,
+  BigActionButton,
+  ButtonSize,
+  ButtonVariant,
+} from '../../src/ui/BigActionButton';
+import type { BigActionButtonProps } from '../../src/ui/BigActionButton';
+import { JORNADA_COLORS, PRESS_SETTLE_MS } from '../../src/ui/tokens';
+
+(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true;
+
+function render(props: Partial<BigActionButtonProps> = {}) {
+  const onPress = jest.fn();
+  let renderer!: TestRenderer.ReactTestRenderer;
+  act(() => {
+    renderer = TestRenderer.create(
+      <BigActionButton
+        label="ENVIAR"
+        variant={ButtonVariant.FILLED}
+        size={ButtonSize.XL}
+        onPress={onPress}
+        {...props}
+      />,
+    );
+  });
+  const pressable = () =>
+    renderer.root.findAll(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        typeof node.props.onPress === 'function',
+    )[0];
+  const press = () => act(() => pressable().props.onPress());
+  return { renderer, onPress, pressable, press };
+}
+
+function styleOf(node: TestRenderer.ReactTestInstance) {
+  const { style } = node.props;
+  return StyleSheet.flatten(
+    typeof style === 'function' ? style({ pressed: false }) : style,
+  );
+}
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: Date.parse('2026-12-01T20:00:00Z') });
+});
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+describe('BigActionButton', () => {
+  it('a press calls onPress once', () => {
+    const t = render();
+    t.press();
+    expect(t.onPress).toHaveBeenCalledTimes(1);
+  });
+
+  it('a second press within the settle time does nothing', () => {
+    const t = render();
+    t.press();
+    jest.advanceTimersByTime(PRESS_SETTLE_MS - 1);
+    t.press();
+    expect(t.onPress).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1);
+    t.press();
+    expect(t.onPress).toHaveBeenCalledTimes(2);
+  });
+
+  it('busy shows a spinner and refuses presses', () => {
+    const t = render({ busy: true });
+    expect(t.renderer.root.findAllByType(ActivityIndicator)).toHaveLength(1);
+    t.press();
+    expect(t.onPress).not.toHaveBeenCalled();
+    expect(t.pressable().props.accessibilityState).toMatchObject({
+      busy: true,
+      disabled: true,
+    });
+  });
+
+  it('disabled refuses presses and says so to screen readers', () => {
+    const t = render({ disabled: true });
+    t.press();
+    expect(t.onPress).not.toHaveBeenCalled();
+    expect(t.pressable().props.accessibilityState).toMatchObject({
+      disabled: true,
+    });
+    expect(t.renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
+    expect(styleOf(t.pressable()).opacity).toBe(0.4);
+  });
+
+  it('label, sublabel and hint reach the accessibility label', () => {
+    const t = render({
+      label: 'MARCAR ENTRADA',
+      sublabel: 'Con tu cara',
+      accessibilityHint: 'Abre la cámara',
+    });
+    expect(t.pressable().props.accessibilityRole).toBe('button');
+    expect(t.pressable().props.accessibilityLabel).toBe(
+      'MARCAR ENTRADA. Con tu cara',
+    );
+    expect(t.pressable().props.accessibilityHint).toBe('Abre la cámara');
+  });
+
+  it('every size is at least 56 dp tall, and the door is 80', () => {
+    for (const size of Object.values(ButtonSize)) {
+      const t = render({ size });
+      expect(styleOf(t.pressable()).minHeight).toBe(BUTTON_HEIGHT[size]);
+      expect(styleOf(t.pressable()).minHeight).toBeGreaterThanOrEqual(56);
+    }
+    expect(BUTTON_HEIGHT[ButtonSize.DOOR]).toBe(80);
+  });
+
+  it('the label and the sublabel are never under 18 sp', () => {
+    const t = render({ sublabel: 'Con tu cara', size: ButtonSize.L });
+    const sizes = t.renderer.root
+      .findAll(node => typeof node.type === 'string' && node.type === 'Text')
+      .map(node => StyleSheet.flatten(node.props.style).fontSize);
+    expect(sizes.length).toBeGreaterThanOrEqual(2);
+    expect(Math.min(...sizes)).toBeGreaterThanOrEqual(18);
+  });
+
+  it('the variants follow the design: filled in marca, outline and danger with a 2 dp border', () => {
+    const filled = styleOf(
+      render({ variant: ButtonVariant.FILLED }).pressable(),
+    );
+    expect(filled.backgroundColor).toBe(JORNADA_COLORS.marca);
+    const outline = styleOf(
+      render({ variant: ButtonVariant.OUTLINE }).pressable(),
+    );
+    expect([outline.borderWidth, outline.borderColor]).toEqual([
+      2,
+      JORNADA_COLORS.tinta,
+    ]);
+    const danger = styleOf(
+      render({ variant: ButtonVariant.DANGER }).pressable(),
+    );
+    expect([danger.borderWidth, danger.borderColor]).toEqual([
+      2,
+      JORNADA_COLORS.peligro,
+    ]);
+    expect(
+      styleOf(render({ variant: ButtonVariant.QUIET }).pressable()).borderColor,
+    ).toBe('transparent');
+  });
+
+  it('focus draws a 3 dp ring in the focus color', () => {
+    const t = render({ variant: ButtonVariant.OUTLINE });
+    act(() => t.pressable().props.onFocus());
+    const focused = styleOf(t.pressable());
+    expect([focused.borderWidth, focused.borderColor]).toEqual([
+      3,
+      JORNADA_COLORS.foco,
+    ]);
+    act(() => t.pressable().props.onBlur());
+    expect(styleOf(t.pressable()).borderWidth).toBe(2);
+  });
+});

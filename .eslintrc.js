@@ -16,7 +16,7 @@ module.exports = {
     {
       // El dominio compartido de Klima nombra tipos de navegador; el código
       // nativo no los lee: pasa por los adaptadores de plataforma.
-      files: ['src/shell/**', 'src/onsite/**', 'src/platform/**'],
+      files: ['src/shell/**', 'src/onsite/**', 'src/platform/**', 'src/ui/**'],
       rules: {
         'no-restricted-globals': [
           'error',
