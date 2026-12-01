@@ -5,7 +5,7 @@ import React from 'react';
 import { ScrollView } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
-import { EntryScreen } from '../../src/shell/EntryScreen';
+import { EntryScreen, LOGO_TEST_ID } from '../../src/shell/EntryScreen';
 import { buttonLabels, textsOf } from '../../test-support/screen';
 
 function renderAt(width: number, height: number) {
@@ -86,9 +86,7 @@ describe('the logo on Inicio', () => {
   function logoOf(renderer: TestRenderer.ReactTestRenderer) {
     return renderer.root.find(
       node =>
-        typeof node.type === 'string' &&
-        node.props.accessibilityRole === 'image' &&
-        node.props.accessibilityLabel === 'Klima Onsite',
+        typeof node.type === 'string' && node.props.testID === LOGO_TEST_ID,
     );
   }
 
@@ -125,4 +123,26 @@ describe('the logo on Inicio', () => {
     const logo = logoOf(renderWith(onLogoLongPress));
     expect(logo.props.focusable).toBe(false);
   });
+
+  it.each([
+    ['in a release build', undefined],
+    ['with the diagnostics long press', jest.fn()],
+  ])(
+    '%s it is decoration for a screen reader: the header names the app',
+    (_, press) => {
+      const renderer = renderWith(press);
+      const logo = logoOf(renderer);
+      expect(logo.props.accessible).toBe(false);
+      expect(logo.props.importantForAccessibility).toBe('no-hide-descendants');
+      expect(logo.props.accessibilityElementsHidden).toBe(true);
+      expect(logo.props.accessibilityLabel).toBeUndefined();
+      const header = renderer.root.find(
+        node =>
+          typeof node.type === 'string' &&
+          node.props.accessibilityRole === 'header' &&
+          JSON.stringify(node.children).includes('Klima Onsite'),
+      );
+      expect(header).toBeTruthy();
+    },
+  );
 });

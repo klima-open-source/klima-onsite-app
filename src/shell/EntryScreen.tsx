@@ -43,6 +43,15 @@ const styles = StyleSheet.create({
   maker: { alignItems: 'center', paddingVertical: JORNADA_SPACE.lg },
 });
 
+export const LOGO_TEST_ID = 'entry-logo';
+
+/** The logo is decoration: the header text beside it carries the name, so a screen reader reads it once. */
+const DECORATIVE = {
+  accessible: false,
+  importantForAccessibility: 'no-hide-descendants',
+  accessibilityElementsHidden: true,
+} as const;
+
 /**
  * Inicio: only on a phone with no face profile and no session. Two doors,
  * attendance first and filled; nothing loads here, so nothing can fail.
@@ -78,18 +87,15 @@ export function EntryScreen(props: {
           // Not a control: out of the focus order, or Android paints its grey
           // focus square on it once the phone leaves touch mode (a key, then a rotation).
           <Pressable
-            accessibilityRole="image"
-            accessibilityLabel={ENTRY_TEXTS.title}
+            testID={LOGO_TEST_ID}
+            {...DECORATIVE}
             focusable={false}
             onLongPress={props.onLogoLongPress}
           >
             {logo}
           </Pressable>
         ) : (
-          <View
-            accessibilityRole="image"
-            accessibilityLabel={ENTRY_TEXTS.title}
-          >
+          <View testID={LOGO_TEST_ID} {...DECORATIVE}>
             {logo}
           </View>
         )}

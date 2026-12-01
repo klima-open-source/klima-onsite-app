@@ -2,6 +2,7 @@ import { createFetch } from 'ofetch';
 import { AppError } from '~/core/errors';
 import { logger } from '~/core/logger';
 import type { NativeClientConfig } from '~/features/auth/types';
+import { SUBMIT_REQUEST_TIMEOUT_MS } from '~/features/reports/outbox-timeouts';
 import type { User } from '~/types/user';
 import { scrubError, withDeadline } from '../net/api';
 import type { TokenSource } from '../net/api';
@@ -45,11 +46,10 @@ enum AuthEndpoint {
 }
 
 /**
- * Sign-in and sign-out are small JSON calls. The value equals
- * `SUBMIT_REQUEST_TIMEOUT_MS` in `web/app/features/reports/services/outbox-gateway.ts`,
- * which is not a shared module, so it is not imported.
+ * Sign-in and sign-out are small JSON calls, as long as the report's first
+ * request is allowed (`web/app/features/reports/outbox-timeouts.ts`).
  */
-const AUTH_REQUEST_TIMEOUT_MS = 30_000;
+const AUTH_REQUEST_TIMEOUT_MS = SUBMIT_REQUEST_TIMEOUT_MS;
 /**
  * A renewal whose answer was lost must be retried while Supabase still accepts
  * the old refresh token (its "reuse interval", 10 s by default). So each attempt

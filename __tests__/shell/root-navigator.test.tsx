@@ -139,6 +139,7 @@ jest.mock('../../src/shell/EntryScreen', () => {
   const ReactMock = jest.requireActual('react');
   const actual = jest.requireActual('../../src/shell/EntryScreen');
   return {
+    ...actual,
     EntryScreen: (props: Record<string, unknown>) => {
       mockInicio.renders += 1;
       return ReactMock.createElement(actual.EntryScreen, props);
@@ -156,6 +157,7 @@ jest.mock('../../src/shell/DiagnosticsScreen', () => {
 import RootNavigator, {
   RESTORE_AUTO_RETRY_MAX_TRIES,
 } from '../../src/shell/RootNavigator';
+import { LOGO_TEST_ID } from '../../src/shell/EntryScreen';
 import {
   ATTENDANCE_RETRY_MS,
   AttendanceProvider,
@@ -558,7 +560,7 @@ describe('RootNavigator: the first screen of every state', () => {
     const renderer = await open(SIGNED_OUT);
     const logo = renderer.root.find(
       node =>
-        node.props.accessibilityRole === 'image' &&
+        node.props.testID === LOGO_TEST_ID &&
         typeof node.props.onLongPress === 'function',
     );
     expect(logo).toBeDefined();
