@@ -6522,13 +6522,36 @@ begin
   assert (select app_version from public.om_visits where id = '60000000-0000-0000-0000-000000010518') = '1.2.3-beta.2+45',
     'a real version is kept';
 end $$;
--- The device id is a uuid or the visit is refused as badly formed: an object or a position cannot travel in it.
-select test.refuses('otto', $$select public.open_visit(test.visit(
+-- The device id is a claim: a uuid is kept, anything else (an object, a position, nothing) is stored empty
+-- and never refuses the visit. Nothing but a uuid can travel in it.
+select test.sign_in_as('otto');
+select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010519', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:30Z',
-  '{"deviceId":{"lat":9.51}}'))$$, '22023');
-select test.refuses('otto', $$select public.open_visit(test.visit(
-  '60000000-0000-0000-0000-000000010519', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:30Z',
-  '{"deviceId":"9.51,-74.49"}'))$$, '22023');
+  '{"deviceId":{"lat":9.51}}'));
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010520', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:31Z',
+  '{"deviceId":"9.51,-74.49"}'));
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010521', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:32Z') - 'deviceId');
+do $$
+begin
+  assert (select device_id is null from public.visit_claims('60000000-0000-0000-0000-000000010519')),
+    'an object as the phone id opens the visit with no phone id';
+  assert (select device_id is null from public.visit_claims('60000000-0000-0000-0000-000000010520')),
+    'a position as the phone id opens the visit with no phone id';
+  assert (select device_id is null from public.visit_claims('60000000-0000-0000-0000-000000010521')),
+    'a missing phone id opens the visit with no phone id';
+  assert (select device_id = '70000000-0000-0000-0000-000000000001' from public.visit_claims('60000000-0000-0000-0000-000000010518')),
+    'a real phone id is kept';
+end $$;
+reset role;
+do $$
+begin
+  assert (select count(*) from public.om_visits where id in (
+            '60000000-0000-0000-0000-000000010519', '60000000-0000-0000-0000-000000010520',
+            '60000000-0000-0000-0000-000000010521') and device_id is null) = 3,
+    'the three visits are stored, with a null device id';
+end $$;
 
 -- Nothing about where he is, a permission or a point is asked: a farm with no point, outside his zones.
 select test.sign_in_as('otto');
@@ -6573,8 +6596,6 @@ begin
 end $$;
 
 -- A bad shape, or a farm that does not exist, is 22023 and saves nothing.
-select test.refuses('olivo', $$select public.open_visit(test.visit(
-  '60000000-0000-0000-0000-000000010509', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:07:00Z') - 'deviceId')$$, '22023');
 select test.refuses('olivo', $$select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010509', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:07:00Z',
   '{"id":"no es un id"}'))$$, '22023');

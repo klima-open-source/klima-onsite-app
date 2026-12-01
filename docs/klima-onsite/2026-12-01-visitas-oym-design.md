@@ -437,13 +437,13 @@ El teléfono usa el **punto efectivo** de la granja de la visita (5.3) y su radi
 máximo; `a` = precisión de la lectura. (El orden de la tabla es el de evaluación: `otra_granja` se mira antes que `cerca`.) Es una función pura del dominio compartido, con las mismas constantes y
 bordes de siempre (500 m de precisión máxima, margen de 250 m):
 
-| Lugar enviado | Condición, en este orden |
+| Lugar enviado | Condición, en este orden (el de evaluación: la granja de la visita, otra granja, `cerca`, `fuera`) |
 | --- | --- |
 | `sin_ubicacion` | Sin lectura, o `a > OM_MAX_ACCURACY_M` (500 m) (o `status` distinto de `ok`) |
 | `granja_sin_punto` | La granja de la visita no tiene punto |
 | `en_granja` | `d ≤ r + a` |
-| `cerca` | `d ≤ r + a + OM_FAR_MARGIN_M` (250 m): la banda dudosa, nunca alerta sola; guarda el radio y ninguna otra granja |
 | `otra_granja` | Está a `≤ r' + a` del punto de **otra** granja activa (se envía su id: `other_project_id`) |
+| `cerca` | `d ≤ r + a + OM_FAR_MARGIN_M` (250 m): la banda dudosa, nunca alerta sola; guarda el radio y ninguna otra granja |
 | `fuera` | Todo lo demás |
 
 El servidor guarda lo que dice el teléfono, nunca recalcula nada y solo comprueba que sea coherente: un `status`
@@ -582,7 +582,7 @@ create type public.om_close_reason as enum ('tecnico', 'siguiente_visita', 'auto
 create type public.om_fix_kind as enum ('apertura', 'durante', 'cierre');
 create type public.om_fix_status as enum ('ok', 'sin_permiso', 'gps_apagado', 'sin_lectura');
 create type public.om_place_status as enum
-  ('en_granja', 'otra_granja', 'fuera', 'sin_ubicacion', 'granja_sin_punto');
+  ('en_granja', 'cerca', 'otra_granja', 'fuera', 'sin_ubicacion', 'granja_sin_punto');
 create type public.om_visit_point as enum ('motivo', 'trabajo', 'novedades', 'equipos', 'personas');
 create type public.om_alert_rule as enum (
   'sin_reporte', 'sin_cerrar', 'lejos_de_la_granja', 'en_otra_granja', 'sin_ubicacion', 'visita_larga',
@@ -746,7 +746,7 @@ create table public.om_visits (
   in_my_regions boolean not null,
   platform public.client_platform not null,
   app_version text not null check (char_length(app_version) between 1 and 40),
-  device_id uuid not null                                -- al azar por instalación (onsite_kv)
+  device_id uuid                                         -- al azar por instalación (onsite_kv)
 );
 create index om_visits_technician_opened_idx on public.om_visits (technician_id, opened_at desc);
 create index om_visits_project_opened_idx on public.om_visits (project_id, opened_at desc);
@@ -800,7 +800,7 @@ from authenticated, anon`):
 
 | Firma | Quién | Qué hace |
 | --- | --- | --- |
-| `open_visit(p_visit jsonb) returns void` | `is_om_technician()` (si no, `42501` «No eres técnico de O&M.») y términos aceptados a la hora de la visita **o ahora** (si no, `42501` «Falta aceptar los términos.») | Llaves `id`, `projectId`, `openedAt`, `clientOpenedAt`, `platform`, `appVersion`, `deviceId`. Si el id existe y es suyo, no hace nada (con otra granja, `22023`); de otro, `42501`. `clientOpenedAt` ilegible queda vacío; `appVersion` solo se guarda con forma de versión (`1.2.3`, `1.2.3-beta.2+45`), si no es `desconocida`; `deviceId` es un uuid. Granja activa, de prueba si y solo si la cuenta es de demostración (`22023`). `openedAt` posterior a `report_clock() + 10 min` se guarda como `report_clock()` con el original en `client_opened_at`; anterior a 15 días, `22023`. `in_my_regions` según `om_regions` y la regional de la granja (sin regional, `true`). Candado por técnico: cada visita suya abierta y **anterior** (por `(opened_at, id)`) se cierra `siguiente_visita` en la apertura de **su sucesora**; una que llega tarde no cierra nada y espera su propio cierre |
+| `open_visit(p_visit jsonb) returns void` | `is_om_technician()` (si no, `42501` «No eres técnico de O&M.») y términos aceptados a la hora de la visita **o ahora** (si no, `42501` «Falta aceptar los términos.») | Llaves `id`, `projectId`, `openedAt`, `clientOpenedAt`, `platform`, `appVersion`, `deviceId`. Si el id existe y es suyo, no hace nada (con otra granja, `22023`); de otro, `42501`. `clientOpenedAt` ilegible queda vacío; `appVersion` solo se guarda con forma de versión (`1.2.3`, `1.2.3-beta.2+45`), si no es `desconocida`; `deviceId` es un uuid o nada (ilegible o ausente se guarda vacío; nunca rechaza). Granja activa, de prueba si y solo si la cuenta es de demostración (`22023`). `openedAt` posterior a `report_clock() + 10 min` se guarda como `report_clock()` con el original en `client_opened_at`; anterior a 15 días, `22023`. `in_my_regions` según `om_regions` y la regional de la granja (sin regional, `true`). Candado por técnico: cada visita suya abierta y **anterior** (por `(opened_at, id)`) se cierra `siguiente_visita` en la apertura de **su sucesora**; una que llega tarde no cierra nada y espera su propio cierre |
 | `close_visit(p_visit_id uuid, p_closed_at timestamptz, p_client_closed_at timestamptz) returns void` | autor de la visita, abierta hace < 15 días | Una vez (la segunda no hace nada, aunque ya la haya cerrado el sistema); `closed_at` = la hora dada, recortada a `report_clock()` y a la apertura de su sucesora, y **nunca antes de `opened_at`**; la afirmación del teléfono queda en `client_closed_at` |
 | `record_visit_fixes(p_visit_id uuid, p_fixes jsonb) returns table (stored integer, dropped integer, unknown_farms integer)` | autor, visita de < 15 días | ≤ 50 (`22023`). Cada uno: `id`, `kind`, `capturedAt`, `status`, `place`, `otherProjectId`, `radiusM`, `mocked`, `elapsedMs`, `bootCount`, `autoTime`, `clientCapturedAt`; **cualquier otra llave (una coordenada, una precisión, una distancia) se ignora y no se guarda**. Una hora más de 10 min adelante del servidor es la del servidor, con la afirmación en `client_captured_at`. Solo descarta lo que no se puede guardar (sin `id`, `kind` ni `capturedAt` válidos) y lo de un momento sin términos aceptados. `on conflict (id) do nothing` |
 
@@ -999,7 +999,7 @@ app nativa). `Guid = z.guid()`, `IsoDateTime = z.iso.datetime({ offset: true })`
 | `GET /api/terms` | `terms:accept` | — | `TermsStatus = { version: string; required: boolean; text: string; decision: { version: string; accepted: boolean; decidedAt: string } \| null }` |
 | `POST /api/terms` | `terms:accept` | `TermsDecisionSchema = z.object({ version: z.literal(TERMS_VERSION), accepted: z.boolean(), platform: z.enum(ClientPlatform), appVersion: z.string().min(1).max(40), clientDecidedAt: IsoDateTime })` | 204. El servidor calcula el hash del texto de esa versión |
 | `GET /api/visits/farms` | `visits:create` | — | `VisitableFarm[]` (≤ 500; catálogo para guardar en el teléfono) |
-| `POST /api/visits` | `visits:create` | `VisitOpenRequestSchema = z.object({ id: Guid, projectId: Guid, openedAt: IsoDateTime, clientNow: IsoDateTime, platform: z.enum(ClientPlatform), appVersion: z.string().min(1).max(40), deviceId: Guid })` | 204. Corrige `openedAt` con `correctedCapturedAt`; después, sin esperar, `checkVisitAlerts` |
+| `POST /api/visits` | `visits:create` | `VisitOpenRequestSchema = z.object({ id: Guid, projectId: Guid, openedAt: IsoDateTime, clientNow: IsoDateTime, platform: z.enum(ClientPlatform), appVersion: z.string().max(40).regex(<la forma de versión de la base>).optional().catch(undefined), deviceId: Guid.optional().catch(undefined) })`: una versión o un id del teléfono ilegibles se guardan vacíos (`desconocida` / nulo), nunca rechazan la visita | 204. Corrige `openedAt` con `correctedCapturedAt`; después, sin esperar, `checkVisitAlerts` |
 | `POST /api/visits/[id]/fixes` | `visits:create` | `z.object({ fixes: z.array(VisitFixSchema).min(1).max(50), clientNow: IsoDateTime })`; `VisitFixSchema = z.object({ id: Guid, kind: z.enum(FixKind), status: z.enum(FixStatus), capturedAt: IsoDateTime, place: z.enum(PlaceStatus), otherProjectId: Guid.nullable(), radiusM: z.number().int().min(100).max(2000).nullable(), mocked: z.boolean().nullable(), elapsedMs: z.number().int().min(0).nullable(), bootCount: z.number().int().nullable(), autoTime: z.boolean().nullable() })` | `{ stored: number; dropped: number; unknownFarms: number }` |
 | `POST /api/visits/[id]/media` | `visits:create` | multipart: `id`, `kind`, `capturedAt`, `clientNow`, `durationS` (opcional), `file` (mismos tipos y tope que el reporte, `MAX_MEDIA_BYTES`) | 204 |
 | `PUT /api/visits/[id]/text` | `visits:create` | `z.object({ id: Guid, body: z.string().max(4000), writtenAt: IsoDateTime, clientNow: IsoDateTime })` | 204 |
@@ -1115,7 +1115,7 @@ las pruebas de acceso en sus bordes:
 | `sin_cerrar` | «Visita sin cerrar (se cerró sola)» | Cierre `automatico` | media |
 | `lejos_de_la_granja` | «Lejos de la granja» (pendiente de enmienda: ahora, `fuera`) | Alguna lectura `apertura` o `cierre` en `fuera`. **Alta** si ninguna lectura de la visita fue `en_granja`; **media** si alguna lo fue | alta / media |
 | `en_otra_granja` | «En otra granja» | Lectura `apertura` o `cierre` en `otra_granja` y ninguna `en_granja` | media |
-| `sin_ubicacion` | «Sin ubicación» (pendiente de enmienda) | Ninguna lectura de la visita con `place` en `en_granja`, `fuera` u `otra_granja` (detalle: `sin_permiso`, `gps_apagado`, `sin_lectura` o precisión mala) | media |
+| `sin_ubicacion` | «Sin ubicación» (pendiente de enmienda) | Ninguna lectura de la visita con `place` en `en_granja`, `cerca`, `fuera` u `otra_granja` (detalle: `sin_permiso`, `gps_apagado`, `sin_lectura` o precisión mala) | media |
 | `visita_larga` | «Visita muy larga» | `closed_at − opened_at > 8 h` (y no `automatico`) | baja |
 | `fuera_de_horario` | «Fuera de horario» | `opened_at`, `closed_at` o una lectura entre las 20:00 y las 5:00 → **alta**; si no, en domingo o entre 5:00–6:00 / 18:00–20:00 → **media** | alta / media |
 | `reloj_corrido` | «Reloj del teléfono corrido» | Algún `client_*` a más de 10 min de su hora corregida, o `auto_time = false` | media |
@@ -1449,7 +1449,7 @@ Cada una: decisión · por qué · costo si está equivocada.
 7. **Después de aceptar, nada en la app menciona la ubicación.** · Instrucción del dueño y regla de Klima. · El
    técnico no sabe que una lectura falló; la alerta llega a auditoría, que puede preguntarle.
 8. **Nunca se bloquea una visita ni su reporte.** · Una granja con un inversor caído no puede esperar a un GPS;
-   y un bloqueo enseña a evitar la app. · Hay que leer alertas en vez de confiar en que «no se pudo abrir».
+   y un bloqueo enseña a evitar la app. · Hay que leer alertas en vez de confiar en que «no se pudo abrir». **La única excepción es la regla de 15 días** (una visita más vieja ya no podría reportarse); ni un identificador del teléfono ilegible la rechaza.
 9. **La oficina ve visitas y reportes; solo auditoría (≤ 3, bandera `auditor`) ve ubicaciones y alertas; los
    líderes regionales no ven O&M.** · Minimización y no alertar a quien podría estar involucrado. · Si un líder
    necesita las visitas de su zona, es una política más (`leads_project`).

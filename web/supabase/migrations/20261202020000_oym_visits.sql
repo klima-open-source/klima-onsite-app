@@ -76,7 +76,8 @@ create table public.om_visits (
   in_my_regions boolean not null,
   platform public.client_platform not null,
   app_version text not null check (char_length(app_version) between 1 and 40),
-  device_id uuid not null
+  -- Which phone, as the phone says; empty when it said nothing usable (never a reason to refuse).
+  device_id uuid
 );
 
 create index om_visits_technician_opened_idx on public.om_visits (technician_id, opened_at desc);
@@ -451,14 +452,19 @@ begin
     v_project := (p_visit ->> 'projectId')::uuid;
     v_claimed := (p_visit ->> 'openedAt')::timestamptz;
     v_platform := (p_visit ->> 'platform')::public.client_platform;
-    v_device := (p_visit ->> 'deviceId')::uuid;
   exception when data_exception then
     raise exception 'Los datos de la visita no son válidos.' using errcode = '22023';
   end;
-  if v_id is null or v_project is null or v_claimed is null or v_platform is null or v_device is null then
+  if v_id is null or v_project is null or v_claimed is null or v_platform is null then
     raise exception 'Los datos de la visita no son válidos.' using errcode = '22023';
   end if;
   v_client := public.om_try_timestamptz(p_visit ->> 'clientOpenedAt');
+  -- The phone's id is a claim: a uuid or nothing, never a reason to refuse the visit.
+  v_device := case
+    when jsonb_typeof(p_visit -> 'deviceId') = 'string'
+      and p_visit ->> 'deviceId' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    then (p_visit ->> 'deviceId')::uuid
+  end;
   -- Free text from the phone is never stored as it comes: the version must be a string of the
   -- shape of a version (1.2, 1.2.3, 1.2.3-beta.2, 1.2.3+45), whatever else is 'desconocida'.
   -- That keeps a position (or anything) from travelling in it. The device id is a uuid, opaque.

@@ -817,7 +817,7 @@ borra o se cambia aparece como un eslabón roto (`verify_om_ledger`). Ninguna co
 estas tablas: el teléfono manda solo si está dentro del radio de una granja.
 
 **La excepción a «nunca se bloquea una visita»:** una visita cuya hora de apertura corregida tenga más de 15 días
-se rechaza (ya no podría reportarse).
+se rechaza (ya no podría reportarse). Es la única: un identificador del teléfono (`deviceId`) o una versión de la app ilegibles se guardan vacíos y la visita abre.
 
 **Después de la primera copia:** entra como admin a `/asignaciones` → Obras y ponle **región** a cada
 granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los técnicos.
