@@ -12,9 +12,12 @@ renglón como dicho o faltante; corregir es grabar otro audio.
 El servidor es la autoridad de lo que antes adivinaba el teléfono: el **momento** y el **día** salen
 de la hora de Bogotá de la primera captura, y el **sello de ubicación** (en obra, fuera de obra, sin
 ubicación) de la posición de ese momento. Cada persona tiene **una obra**, asignada por un
-administrador y con historia. Cada obra tiene **un mensaje de Discord por día**, que se completa con
-cada reporte. La oficina ve un tablero por momentos, envía avisos y su **reporte de oficina** de
-lunes, miércoles y viernes, y cada quien ve su **racha** y la **tabla de la semana**.
+administrador y con historia. Las obras que comparten sitio —tres minigranjas una al lado de la otra,
+cada una con su hilo— forman un **terreno**: quien tiene una obra cubre las de su terreno, graba un
+solo reporte por momento y ese reporte sale en el hilo de cada una. Cada obra tiene **un mensaje de
+Discord por día**, que se completa con cada reporte de su terreno. La oficina ve un tablero por
+momentos, envía avisos y su **reporte de oficina** de lunes, miércoles y viernes, y cada quien ve su
+**racha** y la **tabla de la semana**.
 
 ## Qué no hace (todavía)
 
@@ -27,8 +30,9 @@ lunes, miércoles y viernes, y cada quien ve su **racha** y la **tabla de la sem
 - No sincroniza entre teléfonos lo que aún no se ha enviado: la cola vive en cada dispositivo.
 - No recupera contraseñas por correo (no hay SMTP): un admin la restablece
   ([`operacion.md`](./operacion.md)).
-- Los roles y el hilo de Discord de una obra se cambian en Supabase; obras, regionales y líderes,
-  en `/asignaciones`.
+- Los roles y el hilo de Discord de una obra se cambian en Supabase; obras, terrenos, regionales y
+  líderes, en `/asignaciones`.
+- No junta sola en un terreno una obra nueva que llega de Solarverso: llega sola y un admin la junta.
 
 ## Stack y por qué
 
@@ -59,7 +63,9 @@ AUDIO / FOTO / texto ─► outbox (IndexedDB)
                  │      ◄── renglones dichos y faltantes         ├───────► Claude (extrae y marca)
                  │                                               └───────► RPC apply_report_extraction
                  └─ POST /api/reports/:id/publish ► publishReport ───────► Discord (mensaje del día
-                    (al tocar ENVIAR)                  └─ record_day_message    de la obra, editado)
+                    (al tocar ENVIAR)                  ├─ record_day_message    en el hilo de cada obra
+                                                       ├─ record_site_day_message  del terreno, editado)
+                                                       └─ record_media_posts
 ```
 
 1. **Captura.** Con el primer audio, foto o texto, la app crea en la bandeja de salida un reporte
@@ -76,12 +82,23 @@ AUDIO / FOTO / texto ─► outbox (IndexedDB)
    servidor (y se conserva la del teléfono); nunca se rechaza un reporte por el reloj ni por no
    tener ubicación. Lo que mande la app vieja en `kind` y `reportDate` se ignora.
 4. **ENVIAR** marca la entrada como terminada. Siempre se puede enviar, falte lo que falte.
-5. **Publicar.** Cada reporte publica. La obra tiene **un mensaje de texto por día**
-   (`project_day_messages`), que se vuelve a escribir con todos los reportes del día cada vez que
-   llega uno, en el orden de la oficina: momento, residente, hora y sello; qué van a hacer y qué
-   hicieron; problemas y logros; gente, faltas y horas extra. Las fotos y notas de voz de cada
-   reporte van en mensajes aparte, justo debajo. Si el día no cabe en 2.000 caracteres, se abrevian
-   primero los reportes más viejos y el tablero lo muestra completo.
+5. **Publicar.** Cada reporte publica. Cada obra tiene **un mensaje de texto por día**
+   (`project_day_messages`), que se vuelve a escribir con todos los reportes del día de su terreno
+   cada vez que llega uno, en el orden de la oficina: momento, residente, hora y sello; qué van a
+   hacer y qué hicieron; problemas y logros; gente, faltas y horas extra. Las fotos y notas de voz
+   de cada reporte van en mensajes aparte, justo debajo. Si el día no cabe en 2.000 caracteres, se
+   abrevian primero los reportes más viejos y el tablero lo muestra completo. En un terreno de
+   varias obras, el reporte sale igual **en el hilo de cada obra que tenga hilo** —primero el de su
+   obra, luego las otras por código—, cada una con su propio mensaje del día
+   («**0055 · Magangué Occidente 2** (con 0054 y 0056) — lunes 30 de noviembre») y su propia copia de
+   los archivos. Cada hilo se escribe y se comprueba por su cuenta: si uno falla, los otros salen
+   igual, el reporte no cuenta como publicado y el teléfono reintenta, y el reintento no repite nada
+   de lo que ya salió. Un hilo de **otra** obra en el que el bot no puede escribir (Discord responde
+   403 o 404 al publicar) se salta y queda en el registro; el reporte cuenta como publicado cuando
+   está en todos los hilos a su alcance, y el siguiente reporte del terreno lo vuelve a intentar. El
+   hilo de su propia obra cuenta como siempre. Una obra que sale del terreno mientras el reporte se
+   publica se deja de escribir, y el teléfono oye «reintenta», nunca «no». Solo si ninguna obra del
+   terreno tiene hilo, no sale en ninguna parte.
 
 **Sin señal.** Nada se pierde: audios, fotos, texto y ENVIAR esperan en la bandeja. No hay revisión;
 la pantalla lo dice en una sola franja («Sin señal. Se guarda y se envía solo.») y la lista de qué
@@ -100,9 +117,13 @@ rechazado, con «Reintentar».
 
 Cada paso se puede repetir sin duplicar nada: el id del reporte se genera en el teléfono, un
 archivo ya subido se da por bueno, cada mensaje a Discord lleva un `nonce` derivado de su contenido
-y cada archivo guarda su `discord_message_id` al publicarse. Si Groq o Claude fallan, el reporte
-queda guardado sin datos estructurados (`extraction_failed`), el mensaje cae al texto transcrito o
-al audio, y la revisión se reintenta antes de publicar. Nunca se bloquea el envío.
+(el del día, de la obra y el día; el de los archivos, de los archivos y, fuera de la obra del
+reporte, de la obra del hilo), cada hilo en que sale un archivo queda anotado
+(`report_media_posts`) y cada archivo guarda su `discord_message_id` cuando ya está en todos. Discord
+solo reconoce un `nonce` unos minutos; lo anotado es lo que impide repetir un archivo en un hilo
+cuando el reintento llega horas después. Si Groq o Claude fallan, el reporte queda guardado sin
+datos estructurados (`extraction_failed`), el mensaje cae al texto transcrito o al audio, y la
+revisión se reintenta antes de publicar. Nunca se bloquea el envío.
 
 **El navegador nunca habla con Supabase ni con Discord.** Todo pasa por `server/api/*` con la
 sesión del usuario (cookies httpOnly). El servidor llama a Supabase con el token de ese usuario,
@@ -219,7 +240,8 @@ app/
 │                      useReportGuard, useSettling
 ├── features/
 │   ├── auth/          de la plantilla
-│   ├── assignments/   una obra por persona, regionales y «¿Cuál es tu obra?» (home.ts decide el inicio)
+│   ├── assignments/   una obra por persona, terrenos (site.ts), regionales y «¿Cuál es tu obra?»
+│   │                  (home.ts decide el inicio)
 │   ├── reports/       el reporte por voz
 │   │   ├── types.ts, schemas.ts, labels.ts   dominio y formas (zod), compartidas con el servidor
 │   │   ├── moments.ts          el momento de una hora y el reloj del teléfono
@@ -231,7 +253,7 @@ app/
 │   │   ├── board.ts            el tablero por momentos
 │   │   ├── reminders.ts        texto, turnos y destino de los recordatorios
 │   │   ├── outbox.ts           lógica de la cola de envío (pura, con puertos)
-│   │   ├── discord-message.ts  el mensaje del día de la obra (puro)
+│   │   ├── discord-message.ts  el mensaje del día de una obra, con su terreno (puro)
 │   │   ├── media.ts, photo.ts, recording.ts   adjuntos, compresión de fotos, grabación
 │   │   ├── storage/outbox-idb.ts   la cola en IndexedDB
 │   │   ├── services/           llamadas a /api/*
@@ -264,9 +286,10 @@ service-worker/        sw.ts: copia de la app, envío en segundo plano y toque d
 supabase/
 ├── migrations/        esquema, RLS y funciones
 ├── seed.sql           proyectos reales con su hilo de Discord
-└── tests/             stubs.sql + legacy-memberships.sql + access.sql (pruebas de acceso)
+└── tests/             stubs.sql + legacy-*.sql (lo que encuentran las migraciones con paso de datos)
+                       + access.sql (pruebas de acceso)
 scripts/
-├── test-db.sh         corre las pruebas de acceso en un Postgres desechable (STOP_BEFORE=…)
+├── test-db.sh         corre las pruebas de acceso en un Postgres desechable (SKIP=…, STOP_BEFORE=…)
 └── local-stack/       Postgres + PostgREST + auth/storage/Discord simulados, para desarrollo
 ```
 
@@ -286,28 +309,31 @@ scripts/
 
 ## Modelo de datos
 
-| Tabla / columnas                                                              | Qué guarda                                                                                                                                                                                  | RLS                                                                                                                                         |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `projects`                                                                    | Obra: `code`, `name`, `discord_thread_id` (único), `active`, `is_test`, `region`, `solarverso_id`                                                                                           | Quien reporta en ella, el líder de su regional y quien lee todo; solo admin escribe                                                         |
-| `projects.site_latitude`, `site_longitude`                                    | Dónde está la obra (de Solarverso); las dos o ninguna                                                                                                                                       | Las de `projects`                                                                                                                           |
-| `projects.solarverso_snapshot`, `solarverso_synced_at`, `under_construction`  | Lo que dijo Solarverso en la última copia y si la obra está en construcción                                                                                                                 | Las de `projects`; solo `apply_solarverso_sync` las llena                                                                                   |
-| `project_assignments`                                                         | Una obra por persona, con historia: quién, en cuál, quién la asignó y cuándo, y cuándo terminó. A lo sumo una en curso por persona (índice único)                                           | Cada quien lee las suyas, quien lee todo todas y el líder las de su regional; solo se escribe por funciones                                 |
-| `region_leaders`                                                              | Qué regionales sigue cada líder regional                                                                                                                                                    | Cada quien lee las suyas y los supervisores todas; solo se escribe por función                                                              |
-| `reports`                                                                     | Un reporte: `moment`, `report_date`, `captured_at` (y `client_captured_at` si el reloj del teléfono decía otra cosa), sello, personal (`crew`), ubicación, notas, id del mensaje de Discord | Se lee en la obra y por el autor; nadie lo inserta, edita ni borra directo: solo `submit_report`                                            |
-| `reports.site_status`, `site_distance_m`                                      | El sello de ubicación y a qué distancia del sitio se escribió                                                                                                                               | Las de `reports`                                                                                                                            |
-| `reports.resident_text`, `resident_text_at`                                   | Lo que el residente escribió en vez de hablar, y cuándo cambió por última vez                                                                                                               | Las de `reports`                                                                                                                            |
-| `reports.achievements`, `absences`, `overtime`                                | Logros, ausencias y horas extra (con `check` de forma y de tamaño)                                                                                                                          | Las de `reports`                                                                                                                            |
-| `reports.weather`, `safety_topic`, `tomorrow_plan`, `contractor_issues`       | Dato histórico: lo que guardaron los reportes de antes del rediseño. Ya no se piden ni se extraen                                                                                           | Las de `reports`                                                                                                                            |
-| `reports.extracted_at`, `review_count`, `last_review_ms`, `extraction_failed` | Cuándo se leyó, cuántas revisiones tuvo, cuánto tardó la última y si la última falló                                                                                                        | Las de `reports`                                                                                                                            |
-| `report_activities`                                                           | Actividades del reporte: estado, avance %, motivo, partida (`edt`)                                                                                                                          | Se leen como su reporte; solo las escriben `submit_report` y `apply_report_extraction`                                                      |
-| `report_media`                                                                | Fotos y notas de voz (con transcripción y ubicación de cada una); el archivo vive en el bucket privado `report-media`                                                                       | Autor, hasta 15 días y en la carpeta de su reporte, solo con las columnas que manda el servidor; transcripción y publicación, por funciones |
-| `blockers`                                                                    | Problemas que frenan la obra: tipo, abierto/cerrado, qué reporte lo abrió y lo cerró                                                                                                        | Se leen en la obra; solo los escriben `submit_report` y `apply_report_extraction`                                                           |
-| `project_day_messages`                                                        | El mensaje de Discord de cada obra y día                                                                                                                                                    | Se lee como los reportes de la obra; solo lo escribe `record_day_message`                                                                   |
-| `location_pings`                                                              | Un punto cada vez que se abre la app: quién, cuándo, dónde, precisión                                                                                                                       | Cada quien lee los suyos y los supervisores todos; nadie escribe directo                                                                    |
-| `push_subscriptions`                                                          | Los teléfonos que activaron notificaciones (endpoint y llaves)                                                                                                                              | Cada quien ve, guarda y borra solo las suyas                                                                                                |
-| `reminder_claims`                                                             | Quién fue recordado de qué turno y día (garantiza «nunca dos veces»)                                                                                                                        | Sin políticas ni permisos: solo las funciones del robot                                                                                     |
-| `notices`, `notice_projects`, `notice_recipients`                             | Avisos y reportes de oficina (`kind`, audio opcional), las obras a las que van con su mensaje de Discord, y quién los recibió y cuándo los leyó                                             | Cada quien lee los que le llegaron y los que envió; supervisores todos; se escribe por funciones                                            |
-| `usage_events`                                                                | Eventos de uso: nombre, hora, props con fijos, números y sí/no                                                                                                                              | Cada quien inserta a su nombre y con hora creíble; solo supervisores leen; nadie edita ni borra                                             |
+| Tabla / columnas                                                              | Qué guarda                                                                                                                                                                                  | RLS                                                                                                                                                                                            |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `projects`                                                                    | Obra: `code`, `name`, `discord_thread_id` (único), `active`, `is_test`, `region`, `solarverso_id`                                                                                           | Quien reporta en ella, el líder de su regional y quien lee todo; solo admin escribe                                                                                                            |
+| `projects.site_latitude`, `site_longitude`                                    | Dónde está la obra (de Solarverso); las dos o ninguna                                                                                                                                       | Las de `projects`                                                                                                                                                                              |
+| `projects.solarverso_snapshot`, `solarverso_synced_at`, `under_construction`  | Lo que dijo Solarverso en la última copia y si la obra está en construcción                                                                                                                 | Las de `projects`; solo `apply_solarverso_sync` las llena                                                                                                                                      |
+| `projects.keeps_site_work`                                                    | Un admin la deja «Sigue en obra»: en construcción diga lo que diga Solarverso                                                                                                               | Las de `projects`; la escribe un admin (`set_keeps_site_work` desde `/asignaciones`, o directo, como cualquier columna de `projects`) o el operador por SQL; la copia de Solarverso la respeta |
+| `projects.site_group`                                                         | El terreno: el mismo valor en las obras que comparten sitio; una obra sola es un terreno de una. Solo cuentan las activas que no son de prueba (`site_projects`)                            | Las de `projects`; un admin lo cambia con `set_site_group`                                                                                                                                     |
+| `project_assignments`                                                         | Una obra por persona, con historia: quién, en cuál, quién la asignó y cuándo, y cuándo terminó. A lo sumo una en curso por persona (índice único)                                           | Cada quien lee las suyas, quien lee todo todas y el líder las de su regional; solo se escribe por funciones                                                                                    |
+| `region_leaders`                                                              | Qué regionales sigue cada líder regional                                                                                                                                                    | Cada quien lee las suyas y los supervisores todas; solo se escribe por función                                                                                                                 |
+| `reports`                                                                     | Un reporte: `moment`, `report_date`, `captured_at` (y `client_captured_at` si el reloj del teléfono decía otra cosa), sello, personal (`crew`), ubicación, notas, id del mensaje de Discord | Se lee en la obra y por el autor; nadie lo inserta, edita ni borra directo: solo `submit_report`                                                                                               |
+| `reports.site_status`, `site_distance_m`                                      | El sello de ubicación y a qué distancia del sitio se escribió                                                                                                                               | Las de `reports`                                                                                                                                                                               |
+| `reports.resident_text`, `resident_text_at`                                   | Lo que el residente escribió en vez de hablar, y cuándo cambió por última vez                                                                                                               | Las de `reports`                                                                                                                                                                               |
+| `reports.achievements`, `absences`, `overtime`                                | Logros, ausencias y horas extra (con `check` de forma y de tamaño)                                                                                                                          | Las de `reports`                                                                                                                                                                               |
+| `reports.weather`, `safety_topic`, `tomorrow_plan`, `contractor_issues`       | Dato histórico: lo que guardaron los reportes de antes del rediseño. Ya no se piden ni se extraen                                                                                           | Las de `reports`                                                                                                                                                                               |
+| `reports.extracted_at`, `review_count`, `last_review_ms`, `extraction_failed` | Cuándo se leyó, cuántas revisiones tuvo, cuánto tardó la última y si la última falló                                                                                                        | Las de `reports`                                                                                                                                                                               |
+| `report_activities`                                                           | Actividades del reporte: estado, avance %, motivo, partida (`edt`)                                                                                                                          | Se leen como su reporte; solo las escriben `submit_report` y `apply_report_extraction`                                                                                                         |
+| `report_media`                                                                | Fotos y notas de voz (con transcripción y ubicación de cada una); el archivo vive en el bucket privado `report-media`                                                                       | Autor, hasta 15 días y en la carpeta de su reporte, solo con las columnas que manda el servidor; transcripción y publicación, por funciones                                                    |
+| `blockers`                                                                    | Problemas que frenan la obra: tipo, abierto/cerrado, qué reporte lo abrió y lo cerró                                                                                                        | Se leen en la obra; solo los escriben `submit_report` y `apply_report_extraction`                                                                                                              |
+| `project_day_messages`                                                        | El mensaje de Discord de cada obra y día, en su hilo; en un terreno, uno por obra                                                                                                           | Se lee como los reportes de la obra; solo lo escriben `record_day_message` y `record_site_day_message`                                                                                         |
+| `report_media_posts`                                                          | En qué hilos del terreno salió ya cada foto o nota de voz, y con qué mensaje                                                                                                                | Se lee como el archivo; solo lo escribe `record_media_posts`                                                                                                                                   |
+| `location_pings`                                                              | Un punto cada vez que se abre la app: quién, cuándo, dónde, precisión                                                                                                                       | Cada quien lee los suyos y los supervisores todos; nadie escribe directo                                                                                                                       |
+| `push_subscriptions`                                                          | Los teléfonos que activaron notificaciones (endpoint y llaves)                                                                                                                              | Cada quien ve, guarda y borra solo las suyas                                                                                                                                                   |
+| `reminder_claims`                                                             | Quién fue recordado de qué turno y día (garantiza «nunca dos veces»)                                                                                                                        | Sin políticas ni permisos: solo las funciones del robot                                                                                                                                        |
+| `notices`, `notice_projects`, `notice_recipients`                             | Avisos y reportes de oficina (`kind`, audio opcional), las obras a las que van con su mensaje de Discord, y quién los recibió y cuándo los leyó                                             | Cada quien lee los que le llegaron y los que envió; supervisores todos; se escribe por funciones                                                                                               |
+| `usage_events`                                                                | Eventos de uso: nombre, hora, props con fijos, números y sí/no                                                                                                                              | Cada quien inserta a su nombre y con hora creíble; solo supervisores leen; nadie edita ni borra                                                                                                |
 
 Hasta que se aplica `20261130130000_drop_legacy` (días después del lanzamiento; ver
 [`operacion.md`](./operacion.md)) la base conserva además lo que el rediseño reemplazó y nadie lee:
@@ -320,11 +346,18 @@ sin ellas; `access.sql` se corre en los dos estados.
 Funciones (las `security definer` empiezan por comprobar quién llama):
 
 - Reportes: `submit_report` (guarda todo en una transacción y decide día, momento y sello),
-  `mark_report_published`, `mark_media_published`, `save_media_transcript`, `save_resident_text`,
-  `apply_report_extraction` (solo el autor y hasta 15 días; reemplaza lo que guardó la revisión
-  anterior y los bloqueos que ese reporte abrió; cierra los indicados), `record_review_failure`,
-  `record_day_message`, `project_day_reports` (el día de una obra, para su mensaje) y
-  `project_day_board` (el tablero por momentos, con los permisos de quien llama).
+  `mark_report_published`, `mark_media_published` (cuando ya salió en todos los hilos del terreno),
+  `save_media_transcript`, `save_resident_text`, `apply_report_extraction` (solo el autor y hasta
+  15 días; reemplaza lo que guardó la revisión anterior y los bloqueos que ese reporte abrió; cierra
+  los indicados), `record_review_failure`, `record_day_message`, `record_site_day_message` (el
+  mensaje del día de otra obra del terreno del reporte, solo su autor), `record_media_posts` (en qué
+  hilo salió cada archivo), `project_day_reports` (el día del terreno de una obra, con el hilo y el
+  mensaje de cada obra) y `project_day_board` (el tablero por terreno y momento, con los permisos de
+  quien llama).
+- Terrenos: `site_projects` (las obras del terreno de una obra: la única definición de terreno),
+  `site_codes` y `site_thread_codes` (columnas calculadas con los códigos del terreno y los de las
+  que tienen hilo) y `set_site_group` (solo admin: junta obras en un terreno o separa una).
+- Obras que ya operan: `set_keeps_site_work` (solo admin: «Sigue en obra»).
 - Tabla de la semana: `weekly_compliance` (para cualquier rol de la app).
 - Ubicación: `record_location_pings`.
 - Recordatorios (solo el robot): `pending_moment_reminders`, `pending_office_reminders`,
@@ -334,9 +367,10 @@ Funciones (las `security definer` empiezan por comprobar quién llama):
   `notice_audience` (la única regla de quién recibe), `mark_notice_posted`, `acknowledge_notice`,
   `notice_status`, `notice_unread`, `notice_push_targets`.
 - Asignaciones: `assign_project` (solo admin: termina la obra que la persona tenía y guarda la
-  nueva), `choose_my_project` y `choosable_projects` («¿Cuál es tu obra?», una sola vez y entre las
-  que tenía), `assignable_people` y `set_region_leader`.
-- Solarverso: `apply_solarverso_sync` (admin o robot; nunca borra ni desactiva).
+  nueva; no cambia terrenos), `choose_my_project` y `choosable_projects` («¿Cuál es tu obra?», una
+  sola vez, entre las que tenía y una por terreno), `assignable_people` y `set_region_leader`.
+- Solarverso: `apply_solarverso_sync` (admin o robot; nunca borra ni desactiva, y no saca de
+  construcción una obra que un admin dejó «Sigue en obra»).
 - Uso: `record_usage_events`, `usage_summary`, `usage_by_user`.
 
 ## Roles y RLS
@@ -348,6 +382,9 @@ escribir. Una cuenta nueva no tiene rol y no puede hacer nada. Un solo rol por c
 - **Reportar:** el permiso `reports:create` y una asignación vigente (o terminada hace menos de 15
   días, para lo que quedó grabado): `can_report_in`. Un líder regional o un admin con obra reporta
   en ella.
+- **Leer su terreno:** quien tiene asignada hoy una obra lee los reportes, bloqueos, archivos y
+  mensajes del día de todas las obras de su terreno (`is_project_member`), y publica en sus hilos.
+  Solo lee: el reporte se guarda en la obra asignada.
 - **Leer por regional:** el rol `lider_regional` y una fila en `region_leaders` (`leads_region`,
   `leads_project`): obras, reportes, bloqueos, archivos y asignaciones de sus regionales.
 - **Leer todo:** `admin`, `coordinador` y `calidad` (`is_supervisor`).
@@ -373,13 +410,13 @@ Rutas sin sesión: `/login`, `/logout`, `/authorize`, `/auth/google`, `/api/auth
 se autentica sola con el secreto del programador). Una página o ruta no declarada se deniega, y un
 handler de `server/api/` sin `requirePermission` lo detecta `endpoints.guard.test.ts`.
 
-| Rol                      | En la base (RLS)                                                                                               |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `residente`              | Lee su obra de hoy; escribe en ella y, durante 15 días, en la que dejó; siempre lee sus propios reportes       |
-| `lider_regional`         | Lee las obras, reportes, bloqueos y archivos de sus regionales; reporta solo en la obra que un admin le asigne |
-| `coordinador`, `calidad` | Leen todas las obras, ubicaciones y avisos; no reportan ni asignan                                             |
-| `admin`                  | Lee todo, asigna obras y regionales, crea proyectos; reporta si tiene obra                                     |
-| `robot_recordatorios`    | No tiene obra ni supervisa: solo sus funciones de recordatorios y de Solarverso; sin permisos en la app        |
+| Rol                      | En la base (RLS)                                                                                                             |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `residente`              | Lee su obra de hoy y las de su terreno; escribe en ella y, durante 15 días, en la que dejó; siempre lee sus propios reportes |
+| `lider_regional`         | Lee las obras, reportes, bloqueos y archivos de sus regionales; reporta solo en la obra que un admin le asigne               |
+| `coordinador`, `calidad` | Leen todas las obras, ubicaciones y avisos; no reportan ni asignan                                                           |
+| `admin`                  | Lee todo, asigna obras y regionales, crea proyectos; reporta si tiene obra                                                   |
+| `robot_recordatorios`    | No tiene obra ni supervisa: solo sus funciones de recordatorios y de Solarverso; sin permisos en la app                      |
 
 Son dos controles independientes: los permisos de la app deciden qué pantallas y endpoints se
 abren; RLS decide qué filas se alcanzan. Un reporte guardado no se puede editar ni borrar; lo único
@@ -387,8 +424,9 @@ que cambia después es lo que permiten las funciones de arriba, a su autor y mie
 está abierto (15 días).
 
 `./scripts/test-db.sh` verifica todo esto contra un Postgres real: otro residente, un visitante sin
-sesión y un rol desconocido no leen ni escriben nada ajeno. Con `STOP_BEFORE=20261130130000` corre
-las mismas pruebas sin la limpieza, como queda producción entre el lanzamiento y esa migración.
+sesión y un rol desconocido no leen ni escriben nada ajeno; un residente de otro terreno no lee nada
+del terreno. Con `SKIP=20261130130000` corre las mismas pruebas sin la limpieza y con todo lo demás,
+como queda producción hasta aplicarla.
 
 ## Solarverso
 
@@ -405,19 +443,27 @@ residentes nunca hablan con Solarverso y la app nunca lo espera para dejar repor
 - **Qué copia:** el sitio, si está en construcción y una foto reducida (hito actual, suministros,
   avance) en `solarverso_snapshot`; agrega las obras que tiene en construcción y nunca borra ni
   desactiva. Lo que trae el robot no da hilo a una obra nueva (lo pone un admin) ni mueve un sitio
-  ya puesto (solo llena uno vacío); la copia de un admin (`POST /api/projects/sync`) sí.
+  ya puesto (solo llena uno vacío); la copia de un admin (`POST /api/projects/sync`) sí. Una obra
+  nueva llega como terreno de una: si comparte sitio con otras, un admin la junta en `/asignaciones`.
+- **En construcción** (`isSiteWork`): estado «Construcción» o «Despliegue», salvo que la fase sea
+  «Operación» —Solarverso deja las granjas que ya operan en «Construcción»—. Una obra fuera de
+  construcción no se ofrece para elegir ni recuerda a su gente; un admin la mantiene en obra con
+  «Sigue en obra» (`keeps_site_work`), y la copia lo respeta.
 - **Comparación:** `/cronograma` (oficina) junta el tablero con la copia y nombra las brechas
   (`app/features/schedule/compare.ts`): obra en construcción sin residente, reportes que se
   detuvieron, suministros cuya fecha de llegada pasó sin estar en campo, hitos vencidos, retraso
   frente al contrato y obras que Solarverso ya no tiene en construcción. Dice de cuándo es la copia.
+  Sigue por obra, y cada obra de un terreno muestra el estado de campo del terreno: sus residentes,
+  su último reporte y sus problemas abiertos.
 - Solarverso devuelve también cédulas y correos de personas; el parser los descarta y nunca llegan
   a la base.
 
 ## Tablero
 
-`/tablero` (`board:read`): una fila por obra con sus tres momentos del día —hora del último
-reporte, cuántos hubo y su sello—, quién trabaja ahí y hasta tres problemas abiertos, los más
-viejos primero. Primero salen las que no han reportado un momento ya empezado («Falta»). Cada quien
+`/tablero` (`board:read`): una fila por terreno —una obra sola, o las obras que comparten sitio,
+como «Magangué Occidente · 0054, 0055, 0056» con el nombre de la de código menor— con sus tres
+momentos del día —hora del último reporte, cuántos hubo y su sello—, quién trabaja en cualquiera de
+sus obras y hasta tres problemas abiertos, los más viejos primero. Primero salen las que no han reportado un momento ya empezado («Falta»). Cada quien
 ve lo suyo (`project_day_board` corre con sus permisos): el líder, su regional; quien lee todo,
 todas, con filtro por regional. Al tocar un momento se abre el día completo, como lo dice Discord
 pero sin recortar.
@@ -456,9 +502,10 @@ líderes regionales.
 - **Base** (`20261130020000_notices.sql`, `20261130100000_office_reports.sql`): nadie escribe en las
   tablas por la API. `post_notice` guarda una sola vez por id (un doble toque o un reintento no
   envía dos veces) y fija los destinatarios al enviar a partir de `notice_audience`, la única regla
-  de quién recibe: quien tenga una asignación vigente en la obra, del rol que sea; «Todos» deja
-  fuera las obras de prueba. Un residente solo lee lo que le llegó; quien envía, lo que envió.
-- **Discord:** cada envío sale al hilo de cada obra elegida y se marca con `mark_notice_posted`;
+  de quién recibe: quien tenga una asignación vigente en cualquier obra del terreno de la obra, del
+  rol que sea; «Todos» deja fuera las obras de prueba. Un residente solo lee lo que le llegó; quien envía, lo que envió.
+- **Discord:** cada envío sale al hilo de cada obra elegida —solo esas, no las de su terreno— y se
+  marca con `mark_notice_posted`;
   donde no salió, «Reintentar» lo publica solo ahí.
 - **Notificaciones:** con la sesión de quien envía. `notice_push_targets` solo responde a quien
   envió ese aviso, y `forget_push_subscription` le deja borrar solo los celulares muertos de sus
@@ -566,6 +613,7 @@ reglas también viven allí:
 | Momento                    | `ReportMoment` (`manana`, `mediodia`, `tarde`)             | La parte del día de un reporte, por la hora de Bogotá de su primera captura (11:00 y 15:00 la dividen)             |
 | Sello de ubicación         | `SiteStatus` (`en_obra`, `fuera_de_obra`, `sin_ubicacion`) | Si el reporte se escribió en la obra; lo pone la base y solo lo ve la oficina                                      |
 | Asignación                 | `project_assignments`                                      | La obra de una persona, con quién la asignó, cuándo y cuándo terminó; a lo sumo una en curso                       |
+| Terreno                    | `projects.site_group`, `site_projects`                     | Las obras que comparten sitio; quien tiene una las cubre todas y su reporte sale en el hilo de cada una            |
 | Regional                   | `Region` (`cesar_guajira`, `santander`, `sabana_costa`)    | Grupo de obras que sigue un líder regional; cada obra lleva la suya, nula hasta que un admin la pone               |
 | Renglones                  | `ChecklistItem`, `CHECKLIST`                               | Los cuatro puntos de qué contar, que la revisión marca como dichos o faltantes                                     |
 | Revisión                   | `reviewReport`, `ReviewOutcome`                            | Lectura que hace Claude de lo dicho: guarda los datos y marca los renglones                                        |
@@ -576,8 +624,8 @@ reglas también viven allí:
 | Motivo                     | `VarianceReason`                                           | Por qué no se cumplió algo; misma lista para actividades y bloqueos                                                |
 | Bloqueo / problema         | `Blocker`                                                  | Algo que frena la obra, abierto hasta que un reporte lo cierre                                                     |
 | Cola / bandeja de salida   | `outbox`, `OutboxEntry`, `SyncStage`                       | Reportes guardados en el teléfono y su estado de envío                                                             |
-| Mensaje del día            | `project_day_messages`, `formatDayMessage`                 | El mensaje de Discord de una obra y un día, que se reescribe con cada reporte                                      |
-| Tablero                    | `BoardRow`, `project_day_board`                            | Vista de la oficina por obra y momento                                                                             |
+| Mensaje del día            | `project_day_messages`, `formatDayMessage`                 | El mensaje de Discord de una obra y un día, que se reescribe con cada reporte de su terreno                        |
+| Tablero                    | `BoardRow`, `project_day_board`                            | Vista de la oficina por terreno y momento                                                                          |
 | Hilo                       | `discord_thread_id`                                        | Hilo de la obra en el foro de Discord                                                                              |
 | Tabla de la semana         | `ComplianceRow`, `weekly_compliance`                       | Momentos cubiertos de los posibles en la semana, por persona                                                       |
 | Racha                      | `streak`, `streakLine`                                     | Días hábiles seguidos con los tres momentos                                                                        |

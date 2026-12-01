@@ -22,7 +22,24 @@ function trackedFiles(): string[] {
 describe('web snapshot', () => {
   it('records the source commit', () => {
     const recorded = fs.readFileSync(path.join(web, '.klima-snapshot'), 'utf8');
-    expect(recorded).toMatch(/^[0-9a-f]{40} \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n$/);
+    expect(recorded).toMatch(/^[0-9a-f]{40} corte-servidor\n$/);
+  });
+
+  it('the sync refuses when web/ has its own commits', () => {
+    const script = path.join(root, 'scripts', 'sync-web-snapshot.sh');
+    const before = fs.readFileSync(path.join(web, '.klima-snapshot'), 'utf8');
+    let status = 0;
+    let stderr = '';
+    try {
+      execFileSync('bash', [script, root, 'HEAD'], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
+    } catch (error) {
+      const failure = error as { status: number; stderr: string };
+      status = failure.status;
+      stderr = failure.stderr;
+    }
+    expect(status).not.toBe(0);
+    expect(stderr).toContain('bloqueado');
+    expect(fs.readFileSync(path.join(web, '.klima-snapshot'), 'utf8')).toBe(before);
   });
 
   it('brings no secrets, staff data nor agent tooling', () => {

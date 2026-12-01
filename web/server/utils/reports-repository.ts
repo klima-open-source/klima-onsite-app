@@ -63,6 +63,8 @@ enum Rpc {
   APPLY_REPORT_EXTRACTION = '/rpc/apply_report_extraction',
   RECORD_REVIEW_FAILURE = '/rpc/record_review_failure',
   RECORD_DAY_MESSAGE = '/rpc/record_day_message',
+  RECORD_SITE_DAY_MESSAGE = '/rpc/record_site_day_message',
+  RECORD_MEDIA_POSTS = '/rpc/record_media_posts',
   PROJECT_DAY_REPORTS = '/rpc/project_day_reports',
   PROJECT_DAY_BOARD = '/rpc/project_day_board',
   WEEKLY_COMPLIANCE = '/rpc/weekly_compliance',
@@ -107,6 +109,8 @@ const ProjectRowSchema = z.object({
   region: z.enum(Region).nullable(),
   site_latitude: z.number().nullable(),
   site_longitude: z.number().nullable(),
+  site_codes: z.array(z.string()),
+  site_thread_codes: z.array(z.string()),
   blockers: z.array(BlockerRowSchema),
 })
 
@@ -117,6 +121,7 @@ const MediaRowSchema = z.object({
   mime: z.string(),
   discord_message_id: z.string().nullable(),
   transcript: z.string().nullable(),
+  posts: z.array(z.object({ project_id: z.string(), discord_message_id: z.string() })),
 })
 
 /** A list read from a jsonb column: an item that does not fit is dropped, not the whole day. */
@@ -146,11 +151,7 @@ const ReportRowSchema = z.object({
   extracted_at: z.string().nullable(),
   review_count: z.number(),
   extraction_failed: z.boolean(),
-  project: z.object({
-    code: z.string(),
-    name: z.string(),
-    discord_thread_id: z.string().nullable(),
-  }),
+  project: z.object({ code: z.string(), name: z.string() }),
   activities: z.array(
     z.object({
       description: z.string(),
@@ -178,6 +179,7 @@ const BoardMomentRowSchema = z.object({
   last_by: z.string().nullable(),
   last_site_status: z.enum(SiteStatus).nullable(),
   open_blockers: z.array(z.string()),
+  site_codes: z.array(z.string()),
 })
 
 type BlockerRow = z.infer<typeof BlockerRowSchema>
@@ -203,16 +205,17 @@ const BLOCKER_COLUMNS =
 // ─── Projects ────────────────────────────────────────────────────────────────
 
 /**
- * The project the user is assigned to today, with its open blockers: a list of
- * one, or of none. Still a list because the app a phone has in its cache reads
- * it as one. Filtered by assignment explicitly: a coordinator's policies let
- * them read every project, and a resident's the one they just left, but "my
- * project" is a narrower question than "what may I see".
+ * The project the user is assigned to today, with its open blockers and the
+ * codes of its terrain: a list of one, or of none. Still a list because the app
+ * a phone has in its cache reads it as one. Filtered by assignment explicitly:
+ * a coordinator's policies let them read every project, and a resident's the
+ * one they just left and the rest of her terrain, but "my project" is a
+ * narrower question than "what may I see".
  */
 export async function listAssignedProjects(event: H3Event, userId: string): Promise<Project[]> {
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
     query: {
-      select: `id,code,name,region,site_latitude,site_longitude,project_assignments!inner(user_id),blockers(${BLOCKER_COLUMNS})`,
+      select: `id,code,name,region,site_latitude,site_longitude,site_codes,site_thread_codes,project_assignments!inner(user_id),blockers(${BLOCKER_COLUMNS})`,
       'project_assignments.user_id': `eq.${userId}`,
       'project_assignments.ended_at': 'is.null',
       'blockers.status': `eq.${BlockerStatus.OPEN}`,
@@ -233,6 +236,8 @@ export async function listAssignedProjects(event: H3Event, userId: string): Prom
       region: row.region,
       site: siteOf(row.site_latitude, row.site_longitude),
       openBlockers: row.blockers.map(toBlocker),
+      siteCodes: row.site_codes,
+      siteThreadCodes: row.site_thread_codes,
     }))
 }
 
@@ -328,10 +333,12 @@ export interface StoredMedia {
   kind: MediaKind
   storagePath: string
   mime: string
-  /** Set once this file has been posted. */
+  /** Set once this file has been posted: in every thread of its terrain. */
   discordMessageId: string | null
   /** What a voice note says, once transcribed: empty when nothing in it is speech. */
   transcript: string | null
+  /** The threads of its terrain it already went out in, by project, with the message that carried it. */
+  posts: Array<{ projectId: string; messageId: string }>
 }
 
 /** One saved report with what reviewing and posting it need. */
@@ -346,9 +353,7 @@ export interface PublishableReport {
   /** The part of the day the server filed it under, from the capture time. */
   moment: ReportMoment
   capturedAt: string
-  /** Null when the project has no Discord thread configured yet. */
-  discordThreadId: string | null
-  /** Set once the report has gone out in a Discord message. */
+  /** Set once the report has gone out: in the day's message of every thread of its terrain. */
   discordMessageId: string | null
   /** What the resident typed instead of speaking. */
   residentText: string | null
@@ -365,7 +370,7 @@ export interface PublishableReport {
 }
 
 const REPORT_SELECT =
-  '*,project:projects(code,name,discord_thread_id),activities:report_activities(*),media:report_media(id,kind,storage_path,mime,discord_message_id,transcript)'
+  '*,project:projects(code,name),activities:report_activities(*),media:report_media(id,kind,storage_path,mime,discord_message_id,transcript,posts:report_media_posts(project_id,discord_message_id))'
 
 /** A resident writes three reports a day; this is a guard, not a page size. */
 const MAX_REPORTS_PER_DAY = 20
@@ -382,7 +387,6 @@ function toPublishableReport(row: ReportRow): PublishableReport {
     moment: row.moment,
     capturedAt: row.captured_at,
     reportDate: row.report_date,
-    discordThreadId: row.project.discord_thread_id,
     discordMessageId: row.discord_message_id,
     residentText: row.resident_text,
     extractedAt: row.extracted_at,
@@ -404,6 +408,10 @@ function toPublishableReport(row: ReportRow): PublishableReport {
       mime: item.mime,
       discordMessageId: item.discord_message_id,
       transcript: item.transcript,
+      posts: item.posts.map((post) => ({
+        projectId: post.project_id,
+        messageId: post.discord_message_id,
+      })),
     })),
   }
 }
@@ -470,26 +478,46 @@ const DayReportRowSchema = z.object({
   voice_notes: z.number(),
 })
 
+const SiteDayProjectRowSchema = z.object({
+  project_id: z.string(),
+  code: z.string(),
+  name: z.string(),
+  discord_thread_id: z.string().nullable(),
+  message_id: z.string().nullable(),
+})
+
 const ProjectDaySchema = z.object({
   code: z.string(),
   name: z.string(),
-  message_id: z.string().nullable(),
+  site: z.array(SiteDayProjectRowSchema),
   reports: z.array(DayReportRowSchema),
 })
 
-/** A project's day as its Discord message is written from it. */
-interface ProjectDay {
-  /** The day's message in the project's thread; null until one is recorded. */
+/** One project of a terrain on a day: its thread, and the day's message in it. */
+export interface SiteDayProject {
+  projectId: string
+  code: string
+  name: string
+  /** Null for a project without a Discord thread. */
+  threadId: string | null
+  /** Null until one is recorded. */
   messageId: string | null
-  /** Everything but the time it is written at. */
+}
+
+/** A project's day as its Discord message is written from it. */
+export interface ProjectDay {
+  /** Everything but the time it is written at, as the message of the project asked for says it. */
   day: Omit<DayMessage, 'now'>
+  /** Every project of its terrain, by code, the one asked for included. */
+  site: SiteDayProject[]
 }
 
 /**
- * Every report of a project's day, by anyone, with what each said, and the
- * day's message. The database answers whoever reads the project, and an author
- * moved to another project for a day she reported in — her late reports edit
- * that day's message too, which must not lose everyone else's.
+ * Every report of a project's terrain that day, by anyone, with what each said,
+ * and each project of the terrain with its thread and its message of the day.
+ * The database answers whoever reads the terrain, and an author moved away for
+ * a day she reported in — her late reports edit that day's messages too, which
+ * must not lose everyone else's.
  */
 export async function loadProjectDay(
   event: H3Event,
@@ -504,10 +532,17 @@ export async function loadProjectDay(
 
   const row = ProjectDaySchema.parse(answer)
   return {
-    messageId: row.message_id,
+    site: row.site.map((project) => ({
+      projectId: project.project_id,
+      code: project.code,
+      name: project.name,
+      threadId: project.discord_thread_id,
+      messageId: project.message_id,
+    })),
     day: {
       projectCode: row.code,
       projectName: row.name,
+      siteCodes: row.site.map((project) => project.code),
       reportDate: date,
       reports: row.reports.map((report) => ({
         moment: report.moment,
@@ -552,6 +587,46 @@ export async function recordDayMessage(
     body: { p_report_id: reportId, p_message_id: messageId, p_replace: replace },
   })
   return z.string().parse(stored)
+}
+
+/**
+ * The same, for another project of the report's terrain: its message of the
+ * day, in its own thread. The database refuses a project of another terrain.
+ */
+export async function recordSiteDayMessage(
+  event: H3Event,
+  reportId: string,
+  projectId: string,
+  messageId: string,
+  replace: boolean,
+): Promise<string> {
+  const stored = await supabaseRequest(event, SupabaseApi.REST, Rpc.RECORD_SITE_DAY_MESSAGE, {
+    method: 'POST',
+    body: {
+      p_report_id: reportId,
+      p_project_id: projectId,
+      p_message_id: messageId,
+      p_replace: replace,
+    },
+  })
+  return z.string().parse(stored)
+}
+
+/**
+ * Records that these files of one report went out in one message in
+ * `projectId`'s thread: a retry, however late, posts them only where they are
+ * missing. The first record stays.
+ */
+export async function recordMediaPosts(
+  event: H3Event,
+  mediaIds: string[],
+  projectId: string,
+  messageId: string,
+): Promise<void> {
+  await supabaseRequest(event, SupabaseApi.REST, Rpc.RECORD_MEDIA_POSTS, {
+    method: 'POST',
+    body: { p_media_ids: mediaIds, p_project_id: projectId, p_message_id: messageId },
+  })
 }
 
 const OpenBlockerRowSchema = z.object({ id: z.string(), description: z.string() })
@@ -674,8 +749,8 @@ export async function recordReviewFailure(
 
 /**
  * The day on the board, as the database adds it up for whoever asks: one row
- * per active project and moment with reports, one without a moment for a
- * project with none.
+ * per terrain and moment with reports, one without a moment for a terrain with
+ * none.
  */
 export async function loadDayBoard(event: H3Event, date: string): Promise<BoardMomentRow[]> {
   const rows = await supabaseRequest(event, SupabaseApi.REST, Rpc.PROJECT_DAY_BOARD, {
@@ -699,6 +774,7 @@ export async function loadDayBoard(event: H3Event, date: string): Promise<BoardM
       lastBy: row.last_by,
       lastSiteStatus: row.last_site_status,
       openBlockers: row.open_blockers,
+      siteCodes: row.site_codes,
     }))
 }
 
@@ -707,6 +783,8 @@ const FieldStatusRowSchema = z.object({
   code: z.string(),
   name: z.string(),
   solarverso_id: z.number().nullable(),
+  site_codes: z.array(z.string()),
+  keeps_site_work: z.boolean(),
   project_assignments: z.array(z.object({ user_id: z.string() })),
   blockers: z.array(z.object({ id: z.string() })),
   reports: z.array(z.object({ report_date: z.string() })),
@@ -714,15 +792,16 @@ const FieldStatusRowSchema = z.object({
 
 /**
  * What the field side says of each active project the user may see, for
- * `/cronograma`: who works there, its open blockers, and the last day anyone
- * reported up to `date`.
+ * `/cronograma`: who works there, its open blockers, the last day anyone
+ * reported up to `date`, the codes of its terrain, and whether an admin keeps
+ * it in works.
  */
 export async function loadFieldStatus(event: H3Event, date: string): Promise<FieldStatus[]> {
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
     query: {
       // The hint names the one relation meant: blockers also join reports to projects.
       select:
-        'id,code,name,solarverso_id,project_assignments(user_id),blockers(id),reports!reports_project_id_fkey(report_date)',
+        'id,code,name,solarverso_id,site_codes,keeps_site_work,project_assignments(user_id),blockers(id),reports!reports_project_id_fkey(report_date)',
       active: 'eq.true',
       'project_assignments.ended_at': 'is.null',
       'blockers.status': `eq.${BlockerStatus.OPEN}`,
@@ -745,6 +824,8 @@ export async function loadFieldStatus(event: H3Event, date: string): Promise<Fie
       residents: row.project_assignments.length,
       lastReportDate: row.reports[0]?.report_date ?? null,
       openBlockers: row.blockers.length,
+      siteCodes: row.site_codes,
+      keepsSiteWork: row.keeps_site_work,
     }))
 }
 

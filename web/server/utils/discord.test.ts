@@ -1,7 +1,14 @@
 import type { H3Event } from 'h3'
 import { createFetch } from 'ofetch'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { deleteMessage, DiscordEdit, editMessage, messageNonce, postToThread } from './discord'
+import {
+  deleteMessage,
+  DiscordEdit,
+  editMessage,
+  messageNonce,
+  postToThread,
+  threadRefusal,
+} from './discord'
 
 // Silenced: the failure case logs on purpose.
 vi.mock('~/core/logger', () => ({ logger: { error: vi.fn(() => 'logged') } }))
@@ -85,6 +92,67 @@ describe('postToThread', () => {
       id: MESSAGE,
       content: 'Lo que ya decía',
     })
+  })
+})
+
+describe('threadRefusal', () => {
+  /** What postToThread threw when Discord answered `status` with `body`. */
+  async function refusedWith(status: number, body: unknown): Promise<unknown> {
+    answers(status, body)
+    return postToThread(EVENT, THREAD, 'Reporte', [], 'key').then(
+      () => null,
+      (err: unknown) => err,
+    )
+  }
+
+  it('tells a thread the bot cannot post in, with what Discord said', async () => {
+    const missingAccess = await refusedWith(403, { message: 'Missing Access', code: 50001 })
+    expect(missingAccess).toMatchObject({ data: { status: 'SERVER_ERROR' } })
+    expect(threadRefusal(missingAccess)).toEqual({ status: 403, code: 50001 })
+
+    const noPermission = await refusedWith(403, { message: 'Missing Permissions', code: 50013 })
+    expect(threadRefusal(noPermission)).toEqual({ status: 403, code: 50013 })
+
+    const unknownChannel = await refusedWith(404, { message: 'Unknown Channel', code: 10003 })
+    expect(threadRefusal(unknownChannel)).toEqual({ status: 404, code: 10003 })
+  })
+
+  it('a 403 or 404 without one of those codes is not a refusal: the post is tried again', async () => {
+    // A bare refusal, as from something in front of Discord, or one Discord words otherwise.
+    expect(threadRefusal(await refusedWith(403, 'no es JSON'))).toBeNull()
+    expect(threadRefusal(await refusedWith(403, { message: 'Forbidden' }))).toBeNull()
+    expect(
+      threadRefusal(await refusedWith(403, { message: 'Cannot send messages', code: 50007 })),
+    ).toBeNull()
+    expect(threadRefusal(await refusedWith(404, { message: 'Not Found' }))).toBeNull()
+    // Unknown Channel only counts as a 404, and Missing Access only as a 403.
+    expect(
+      threadRefusal(await refusedWith(403, { message: 'Unknown Channel', code: 10003 })),
+    ).toBeNull()
+    expect(
+      threadRefusal(await refusedWith(404, { message: 'Missing Access', code: 50001 })),
+    ).toBeNull()
+  })
+
+  it('a moment of trouble is not a refusal: the post is tried again', async () => {
+    expect(threadRefusal(await refusedWith(500, { message: 'Internal Server Error' }))).toBeNull()
+    expect(
+      threadRefusal(await refusedWith(429, { message: 'You are being rate limited.' })),
+    ).toBeNull()
+    expect(
+      threadRefusal(await refusedWith(400, { message: 'Invalid Form Body', code: 50035 })),
+    ).toBeNull()
+    expect(threadRefusal(new Error('nada que ver'))).toBeNull()
+    expect(threadRefusal('nada')).toBeNull()
+  })
+
+  it("an edit is never one: a message gone or not the bot's has its own answer", async () => {
+    answers(500, { message: 'Internal Server Error' })
+    const failedEdit = await editMessage(EVENT, THREAD, MESSAGE, 'Hola').then(
+      () => null,
+      (err: unknown) => err,
+    )
+    expect(threadRefusal(failedEdit)).toBeNull()
   })
 })
 

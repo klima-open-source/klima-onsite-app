@@ -12,7 +12,7 @@ import type {
   AssignablePerson,
   ManagedProject,
   Page,
-  ProjectOption,
+  SiteProjectOption,
 } from '~/features/assignments/types'
 import { FetchError } from 'ofetch'
 import { z } from 'zod'
@@ -32,6 +32,8 @@ enum Rpc {
   ASSIGNABLE_PEOPLE = '/rpc/assignable_people',
   ASSIGN_PROJECT = '/rpc/assign_project',
   SET_REGION_LEADER = '/rpc/set_region_leader',
+  SET_SITE_GROUP = '/rpc/set_site_group',
+  SET_KEEPS_SITE_WORK = '/rpc/set_keeps_site_work',
 }
 
 /** PostgREST's statuses for the refusals these functions raise themselves. */
@@ -52,6 +54,8 @@ const ALREADY_ASSIGNED = 'Tu obra ya está asignada. Pide el cambio a un adminis
 const CANNOT_ASSIGN =
   'No se pudo guardar: esa persona o esa obra ya no admiten el cambio. Vuelve a cargar la página.'
 const NOT_ADMIN = 'Solo un administrador cambia las asignaciones.'
+const CANNOT_REGROUP =
+  'No se pudo guardar: solo se juntan obras activas que no son de prueba. Vuelve a cargar la página.'
 
 /**
  * Calls a function that changes something, putting its refusals in words of
@@ -93,16 +97,28 @@ function toPage<T>(rows: T[]): Page<T> {
 
 // ─── «¿Cuál es tu obra?» ─────────────────────────────────────────────────────
 
-const ProjectOptionRowSchema = z.object({ id: z.string(), code: z.string(), name: z.string() })
+const ProjectOptionRowSchema = z.object({
+  id: z.string(),
+  code: z.string(),
+  name: z.string(),
+  site_codes: z.array(z.string()),
+})
 
-/** The projects the caller may pick as their own — among those she had before — by code. Empty for whoever may not choose. */
-export async function listChoosableProjects(event: H3Event): Promise<ProjectOption[]> {
+/**
+ * The projects the caller may pick as their own — among those she had before —
+ * by code, one per terrain, with the codes of its terrain. Empty for whoever
+ * may not choose.
+ */
+export async function listChoosableProjects(event: H3Event): Promise<SiteProjectOption[]> {
   const rows = await supabaseRequest(event, SupabaseApi.REST, Rpc.CHOOSABLE_PROJECTS, {
     method: 'POST',
     query: { limit: MAX_CHOOSABLE_PROJECTS },
     body: {},
   })
-  return z.array(ProjectOptionRowSchema).parse(rows)
+  return z
+    .array(ProjectOptionRowSchema)
+    .parse(rows)
+    .map((row) => ({ id: row.id, code: row.code, name: row.name, siteCodes: row.site_codes }))
 }
 
 /** The caller's own project, chosen once. Refused, in the database's words, to whoever already has one. */
@@ -207,17 +223,25 @@ const ManagedProjectRowSchema = z.object({
   code: z.string(),
   name: z.string(),
   region: z.enum(Region).nullable(),
+  site_codes: z.array(z.string()),
+  site_thread_codes: z.array(z.string()),
+  under_construction: z.boolean(),
+  keeps_site_work: z.boolean(),
   project_assignments: z.array(z.object({ user_name: z.string() })),
 })
 
-/** The active projects with their region and who works there today; those without a region first. */
+/**
+ * The active projects with their terrain, their region, who works there today
+ * and whether they are in works; those without a region first.
+ */
 export async function listManagedProjects(
   event: H3Event,
   page: number,
 ): Promise<Page<ManagedProject>> {
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
     query: {
-      select: 'id,code,name,region,project_assignments(user_name)',
+      select:
+        'id,code,name,region,site_codes,site_thread_codes,under_construction,keeps_site_work,project_assignments(user_name)',
       'project_assignments.ended_at': 'is.null',
       'project_assignments.order': 'user_name',
       active: 'eq.true',
@@ -235,7 +259,11 @@ export async function listManagedProjects(
         code: row.code,
         name: row.name,
         region: row.region,
+        siteCodes: row.site_codes,
+        siteThreadCodes: row.site_thread_codes,
         assignees: row.project_assignments.map((assignment) => assignment.user_name),
+        underConstruction: row.under_construction,
+        keepsSiteWork: row.keeps_site_work,
       })),
   )
 }
@@ -262,6 +290,43 @@ export async function setProjectRegion(
   if (z.array(UpdatedRowSchema).parse(rows).length === 0) {
     throw apiError('NOT_FOUND', 'No encontramos esa obra.')
   }
+}
+
+/**
+ * Puts these projects on one terrain of their own, out of whatever terrain each
+ * was on; one alone is separated from its terrain. From then on whoever works
+ * on one of them reports to all of them.
+ */
+export async function setSiteGroup(event: H3Event, projectIds: string[]): Promise<void> {
+  await change(
+    event,
+    Rpc.SET_SITE_GROUP,
+    { p_project_ids: projectIds },
+    {
+      [Refusal.INVALID]: ['BAD_REQUEST', CANNOT_REGROUP],
+      [Refusal.FORBIDDEN]: ['FORBIDDEN', NOT_ADMIN],
+    },
+  )
+}
+
+/**
+ * Keeps a project in works whatever Solarverso says, or lets it go. Kept, it is
+ * under construction at once; let go, the next daily copy decides.
+ */
+export async function setKeepsSiteWork(
+  event: H3Event,
+  projectId: string,
+  keeps: boolean,
+): Promise<void> {
+  await change(
+    event,
+    Rpc.SET_KEEPS_SITE_WORK,
+    { p_project_id: projectId, p_keeps: keeps },
+    {
+      [Refusal.INVALID]: ['NOT_FOUND', 'No encontramos esa obra.'],
+      [Refusal.FORBIDDEN]: ['FORBIDDEN', NOT_ADMIN],
+    },
+  )
 }
 
 /** Replaces the regions a regional leader follows. */

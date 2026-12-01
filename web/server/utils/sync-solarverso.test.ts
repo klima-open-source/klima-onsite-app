@@ -94,6 +94,16 @@ describe('syncSolarverso', () => {
     })
   })
 
+  it('a farm whose phase is Operación goes as out of construction, even in state Construcción', async () => {
+    const running: SolarversoProject = { ...MAGANGUE, id: 9101, code: '0091', phase: 'Operación' }
+    solarverso.listSolarversoProjects.mockResolvedValue(new Map([[running.id, running]]))
+
+    await syncSolarverso(event, 'robot-token')
+
+    const [, items] = repository.applySolarversoSync.mock.calls[0]!
+    expect(items).toEqual([expect.objectContaining({ code: '0091', underConstruction: false })])
+  })
+
   it('runs as the signed-in user when no session is given', async () => {
     await syncSolarverso(event)
 

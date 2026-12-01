@@ -1,15 +1,15 @@
 /**
  * «¿Cuál es tu obra?»: the projects a resident nobody has assigned may pick
- * from, and the picking. It happens once; afterwards only an admin changes it.
+ * from — one per terrain — and the picking. It happens once; afterwards only an admin changes it.
  * Needs signal for both: an assignment is the server's to keep.
  */
 import type { AppError } from '~/core/errors'
-import type { ProjectOption } from '~/features/assignments/types'
+import type { SiteProjectOption } from '~/features/assignments/types'
 import { normalizeError } from '~/core/errors'
 import { AssignmentsService } from '~/features/assignments/services/assignments'
 
 export function useMyProject() {
-  const options = useQuery<ProjectOption[]>()
+  const options = useQuery<SiteProjectOption[]>()
   /** Why the choice was not taken, in the server's own words. */
   const refusal = shallowRef<AppError | null>(null)
   const isChoosing = ref(false)

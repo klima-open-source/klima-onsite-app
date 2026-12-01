@@ -34,4 +34,12 @@ describe('matchProjects', () => {
   it('finds nothing for a search that matches nothing', () => {
     expect(matchProjects(ALL, 'bogotá')).toEqual([])
   })
+
+  it('finds a terrain by the code of any of its projects', () => {
+    const terrain = { ...MAGANGUE, siteCodes: ['0054', '0055', '0056'] }
+    const alone = { ...GIRON, siteCodes: ['0063'] }
+
+    expect(matchProjects([terrain, alone], '0056')).toEqual([terrain])
+    expect(matchProjects([terrain, alone], '0063')).toEqual([alone])
+  })
 })

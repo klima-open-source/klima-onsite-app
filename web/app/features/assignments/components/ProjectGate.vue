@@ -2,11 +2,13 @@
 import { CheckIcon, LoaderCircleIcon, SearchIcon } from '@lucide/vue'
 import { useEventListener, useOnline } from '@vueuse/core'
 import { matchProjects } from '~/features/assignments/search'
+import { siteMatesLine } from '~/features/assignments/site'
 
 /**
  * «¿Cuál es tu obra?»: what a resident nobody has assigned sees on first entry,
  * and only then. They search, pick one project and confirm; from there on the
- * project is theirs and only an admin changes it.
+ * project is theirs and only an admin changes it. Projects that share a
+ * terrain come as one entry, with every code: choosing it covers them all.
  */
 const emit = defineEmits<{ chosen: [] }>()
 defineSlots<{
@@ -100,7 +102,12 @@ async function confirm() {
             @click="selectedId = item.id"
           >
             <CheckIcon v-if="item.id === selectedId" class="size-6 shrink-0" aria-hidden="true" />
-            <span>{{ item.code }} · {{ item.name }}</span>
+            <span>
+              {{ item.code }} · {{ item.name }}
+              <span v-if="siteMatesLine(item)" class="block text-lg font-normal">
+                {{ siteMatesLine(item) }}
+              </span>
+            </span>
           </Button>
         </li>
       </ul>

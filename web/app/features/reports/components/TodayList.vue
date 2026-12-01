@@ -20,7 +20,7 @@ const props = defineProps<{
   reports: TodayReport[]
   /** The report just sent: its confirmation shows, and its row says so. */
   sentId: string | null
-  /** «0054 · Magangué Occidente»: where it went. */
+  /** «0054 · Magangué Occidente», or «… y 2 más» on a terrain: where it went. */
   projectLabel: string
   /** What became of the report just sent (`sentCard`): «Enviado» only once it went out. */
   sent: SentCard | null

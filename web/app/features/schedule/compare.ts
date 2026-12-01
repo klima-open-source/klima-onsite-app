@@ -17,6 +17,12 @@ import { ScheduleAlertKind } from '~/features/schedule/types'
 /** Solarverso states in which there is work on site to report. */
 export const SITE_WORK_STATES = ['Construcción', 'Despliegue'] as const
 
+/**
+ * The execution phase of a farm that already runs: no work on site to report,
+ * whatever its state says — Solarverso keeps finished farms in «Construcción».
+ */
+export const OPERATING_PHASE = 'Operación'
+
 /** Supply states that mean the item is already on site. */
 const ON_SITE_STATES = ['en campo', 'entregado', 'instalado'] as const
 
@@ -44,7 +50,21 @@ export function isOnSite(supply: SolarversoSupply): boolean {
 }
 
 export function isSiteWork(project: SolarversoProject): boolean {
-  return SITE_WORK_STATES.some((state) => state === project.state)
+  return (
+    project.phase !== OPERATING_PHASE && SITE_WORK_STATES.some((state) => state === project.state)
+  )
+}
+
+/** Site work for the schedule: as Solarverso says, unless an admin keeps the project in works. */
+function hasSiteWork(field: FieldStatus, project: SolarversoProject): boolean {
+  return field.keepsSiteWork || isSiteWork(project)
+}
+
+/** What Solarverso says that takes the project off site work: its phase, or its state. */
+function offSiteWorkAs(project: SolarversoProject): string {
+  return project.phase === OPERATING_PHASE
+    ? `la fase "${OPERATING_PHASE}"`
+    : `"${project.state ?? 'sin estado'}"`
 }
 
 /** Supplies whose arrival date has passed without Solarverso showing them on site. */
@@ -77,7 +97,7 @@ export function alertsFor(
     })
   }
 
-  if (project && isSiteWork(project) && field.residents === 0) {
+  if (project && hasSiteWork(field, project) && field.residents === 0) {
     alerts.push({
       kind: ScheduleAlertKind.NO_RESIDENT,
       message: `En ${project.state?.toLowerCase()} según Solarverso, sin residente asignado en la app.`,
@@ -101,10 +121,10 @@ export function alertsFor(
 
   if (!project) return alerts
 
-  if (field.residents > 0 && !isSiteWork(project) && project.state) {
+  if (field.residents > 0 && !hasSiteWork(field, project) && project.state) {
     alerts.push({
       kind: ScheduleAlertKind.STATE_MISMATCH,
-      message: `Tiene residentes reportando, pero Solarverso lo marca en "${project.state}".`,
+      message: `Tiene residentes reportando, pero Solarverso la marca en ${offSiteWorkAs(project)}.`,
     })
   }
 
@@ -145,9 +165,38 @@ export function alertsFor(
 }
 
 /**
+ * The field state of each project's terrain, on each of its projects: whoever
+ * works on any of them reports for all, so a project of a terrain is staffed,
+ * reported on and blocked as the terrain is.
+ */
+function terrainField(field: readonly FieldStatus[]): FieldStatus[] {
+  const terrains = new Map<string, FieldStatus[]>()
+  for (const row of field) {
+    const key = row.siteCodes.join(',')
+    terrains.set(key, [...(terrains.get(key) ?? []), row])
+  }
+  return field.map((row) => {
+    const terrain = terrains.get(row.siteCodes.join(',')) ?? [row]
+    return {
+      ...row,
+      residents: terrain.reduce((sum, item) => sum + item.residents, 0),
+      lastReportDate: terrain.reduce<string | null>(
+        (last, item) =>
+          item.lastReportDate !== null && (last === null || item.lastReportDate > last)
+            ? item.lastReportDate
+            : last,
+        null,
+      ),
+      openBlockers: terrain.reduce((sum, item) => sum + item.openBlockers, 0),
+    }
+  })
+}
+
+/**
  * One row per project, the ones with the most to look at first. Projects that
  * are neither assigned to anyone nor under construction carry nothing worth a
- * coordinator's time and are left out.
+ * coordinator's time and are left out. The projects of a terrain each show the
+ * terrain's field state.
  */
 export function compareSchedule(
   field: readonly FieldStatus[],
@@ -155,21 +204,24 @@ export function compareSchedule(
   projects: ReadonlyMap<number, SolarversoProject> | null,
   today: string,
 ): ScheduleRow[] {
-  return field
-    .map((row) => {
-      const project =
-        row.solarversoId === null || !projects ? null : (projects.get(row.solarversoId) ?? null)
-      return {
-        projectId: row.projectId,
-        code: row.code,
-        name: row.name,
-        residents: row.residents,
-        lastReportDate: row.lastReportDate,
-        openBlockers: row.openBlockers,
-        solarverso: project,
-        alerts: alertsFor(row, project, today, projects !== null),
-      }
-    })
-    .filter((row) => row.residents > 0 || (row.solarverso !== null && isSiteWork(row.solarverso)))
+  return terrainField(field)
+    .map((row) => ({
+      row,
+      project:
+        row.solarversoId === null || !projects ? null : (projects.get(row.solarversoId) ?? null),
+    }))
+    .filter(
+      ({ row, project }) => row.residents > 0 || (project !== null && hasSiteWork(row, project)),
+    )
+    .map(({ row, project }) => ({
+      projectId: row.projectId,
+      code: row.code,
+      name: row.name,
+      residents: row.residents,
+      lastReportDate: row.lastReportDate,
+      openBlockers: row.openBlockers,
+      solarverso: project,
+      alerts: alertsFor(row, project, today, projects !== null),
+    }))
     .sort((a, b) => b.alerts.length - a.alerts.length || a.code.localeCompare(b.code))
 }

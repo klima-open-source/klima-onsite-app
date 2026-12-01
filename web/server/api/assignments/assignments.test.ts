@@ -10,7 +10,9 @@ import setLeader from './leaders/[id].put'
 import assign from './people/[id].put'
 import people from './people.get'
 import setRegion from './projects/[id].put'
+import setSiteWork from './projects/[id]/site-work.put'
 import projects from './projects.get'
+import setSite from './sites.post'
 
 // Who works where, from the request to the repository. Supabase is a stand-in;
 // what each handler asks permission for, what it refuses and what it passes on
@@ -25,12 +27,20 @@ const repository = vi.hoisted(() => ({
   listManagedProjects: vi.fn<typeof AssignmentsRepository.listManagedProjects>(),
   setProjectRegion: vi.fn<typeof AssignmentsRepository.setProjectRegion>(),
   setLeaderRegions: vi.fn<typeof AssignmentsRepository.setLeaderRegions>(),
+  setSiteGroup: vi.fn<typeof AssignmentsRepository.setSiteGroup>(),
+  setKeepsSiteWork: vi.fn<typeof AssignmentsRepository.setKeepsSiteWork>(),
 }))
 vi.mock('~~/server/utils/assignments-repository', () => repository)
 
 const ANA = '00000000-0000-4000-8000-00000000000a'
 const MAGANGUE = '2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091'
-const OPTION = { id: MAGANGUE, code: '0054', name: 'Magangué Occidente' }
+const MAGANGUE_2 = '3c4d5e6f-7081-4923-8b4c-5d6e7f809102'
+const OPTION = {
+  id: MAGANGUE,
+  code: '0054',
+  name: 'Magangué Occidente',
+  siteCodes: ['0054', '0055'],
+}
 
 let body: unknown = null
 let query: Record<string, unknown> = {}
@@ -165,7 +175,16 @@ describe('GET /api/assignments/projects', () => {
   it('reads the page asked for', async () => {
     query = { page: '2' }
     const page = {
-      items: [{ ...OPTION, region: null, assignees: ['Ana Residente'] }],
+      items: [
+        {
+          ...OPTION,
+          siteThreadCodes: ['0054', '0055'],
+          region: null,
+          assignees: ['Ana Residente'],
+          underConstruction: true,
+          keepsSiteWork: false,
+        },
+      ],
       hasMore: true,
     }
     repository.listManagedProjects.mockResolvedValue(page)
@@ -256,4 +275,67 @@ describe('PUT /api/assignments/leaders/[id]', () => {
       expect(repository.setLeaderRegions).not.toHaveBeenCalled()
     },
   )
+})
+
+describe('POST /api/assignments/sites', () => {
+  it('puts the projects on one terrain', async () => {
+    const event = eventFor()
+    body = { projectIds: [MAGANGUE, MAGANGUE_2] }
+
+    await expect(setSite(event)).resolves.toBeNull()
+    expect(event.context.requirePermission).toHaveBeenCalledWith('assignments:manage')
+    expect(repository.setSiteGroup).toHaveBeenCalledExactlyOnceWith(event, [MAGANGUE, MAGANGUE_2])
+    expect(setResponseStatus).toHaveBeenCalledWith(event, 204)
+  })
+
+  it('separates one project from its terrain', async () => {
+    const event = eventFor()
+    body = { projectIds: [MAGANGUE_2] }
+
+    await setSite(event)
+    expect(repository.setSiteGroup).toHaveBeenCalledExactlyOnceWith(event, [MAGANGUE_2])
+  })
+
+  it.each([{ projectIds: [] }, { projectIds: ['0054'] }, { projectIds: MAGANGUE }, {}, null])(
+    'refuses the body %j before it reaches the database',
+    async (sent) => {
+      body = sent
+
+      expect(await statusOf(() => setSite(eventFor()))).toBe(400)
+      expect(repository.setSiteGroup).not.toHaveBeenCalled()
+    },
+  )
+})
+
+describe('PUT /api/assignments/projects/[id]/site-work', () => {
+  it('keeps the project of the route in works, or lets it go', async () => {
+    const event = eventFor(MAGANGUE)
+    body = { keepsSiteWork: true }
+
+    await expect(setSiteWork(event)).resolves.toBeNull()
+    expect(event.context.requirePermission).toHaveBeenCalledWith('assignments:manage')
+    expect(repository.setKeepsSiteWork).toHaveBeenCalledExactlyOnceWith(event, MAGANGUE, true)
+    expect(setResponseStatus).toHaveBeenCalledWith(event, 204)
+
+    body = { keepsSiteWork: false }
+    await setSiteWork(eventFor(MAGANGUE))
+    expect(repository.setKeepsSiteWork).toHaveBeenLastCalledWith(expect.anything(), MAGANGUE, false)
+  })
+
+  it.each([{ keepsSiteWork: 'sí' }, { keepsSiteWork: null }, {}, null])(
+    'refuses the body %j before it reaches the database',
+    async (sent) => {
+      body = sent
+
+      expect(await statusOf(() => setSiteWork(eventFor(MAGANGUE)))).toBe(400)
+      expect(repository.setKeepsSiteWork).not.toHaveBeenCalled()
+    },
+  )
+
+  it('refuses a project id that is not one', async () => {
+    body = { keepsSiteWork: true }
+
+    expect(await statusOf(() => setSiteWork(eventFor('0054')))).toBe(400)
+    expect(repository.setKeepsSiteWork).not.toHaveBeenCalled()
+  })
 })

@@ -1,7 +1,13 @@
 import type { BoardMomentRow, BoardRow } from '~/features/reports/types'
 import { describe, expect, it } from 'vitest'
 import { Region } from '~/features/assignments/types'
-import { filterByRegion, missingMoments, sortBoard, toBoardRows } from '~/features/reports/board'
+import {
+  boardLabel,
+  filterByRegion,
+  missingMoments,
+  sortBoard,
+  toBoardRows,
+} from '~/features/reports/board'
 import { ReportMoment, SiteStatus } from '~/features/reports/types'
 
 const { MORNING, MIDDAY, AFTERNOON } = ReportMoment
@@ -22,6 +28,7 @@ function dbRow(overrides: Partial<BoardMomentRow>): BoardMomentRow {
     lastBy: null,
     lastSiteStatus: null,
     openBlockers: [],
+    siteCodes: ['0054'],
     ...overrides,
   }
 }
@@ -35,6 +42,7 @@ function row(code: string, overrides: Partial<BoardRow> = {}): BoardRow {
     assignees: ['Alvaro Pérez'],
     moments: { [MORNING]: null, [MIDDAY]: null, [AFTERNOON]: null },
     openBlockers: [],
+    siteCodes: [code],
     ...overrides,
   }
 }
@@ -71,6 +79,7 @@ describe('toBoardRows', () => {
         name: 'Girón Occidente',
         region: null,
         assignees: [],
+        siteCodes: ['0063'],
       }),
     ])
 
@@ -97,6 +106,7 @@ describe('toBoardRows', () => {
           },
         },
         openBlockers: ['Falta cable de 35 mm'],
+        siteCodes: ['0054'],
       },
       {
         projectId: 'p-0063',
@@ -106,8 +116,49 @@ describe('toBoardRows', () => {
         assignees: [],
         moments: { [MORNING]: null, [MIDDAY]: null, [AFTERNOON]: null },
         openBlockers: [],
+        siteCodes: ['0063'],
       },
     ])
+  })
+
+  it('a site is one row, named by its lowest code, with every code', () => {
+    const site = ['0054', '0055', '0056']
+    const [row] = toBoardRows([
+      dbRow({
+        moment: MORNING,
+        reports: 1,
+        lastAt: '2026-11-30T12:00:00+00:00',
+        lastBy: 'Ana',
+        lastSiteStatus: SiteStatus.ON_SITE,
+        siteCodes: site,
+      }),
+      dbRow({
+        moment: MIDDAY,
+        reports: 2,
+        lastAt: '2026-11-30T17:00:00+00:00',
+        lastBy: 'Beto',
+        lastSiteStatus: SiteStatus.ON_SITE,
+        siteCodes: site,
+      }),
+    ])
+
+    expect(row?.siteCodes).toEqual(site)
+    expect(row?.moments[MIDDAY]?.lastBy).toBe('Beto')
+    expect(boardLabel(row!)).toBe('Magangué Occidente · 0054, 0055, 0056')
+  })
+})
+
+describe('boardLabel', () => {
+  it('a project alone is its code and name', () => {
+    expect(boardLabel(row('0054', { name: 'Magangué Occidente' }))).toBe(
+      '0054 · Magangué Occidente',
+    )
+  })
+
+  it('a site is its common name and every code', () => {
+    expect(
+      boardLabel(row('0054', { name: 'Magangué Occidente', siteCodes: ['0054', '0055'] })),
+    ).toBe('Magangué Occidente · 0054, 0055')
   })
 })
 
@@ -152,6 +203,13 @@ describe('sortBoard', () => {
 })
 
 describe('filterByRegion', () => {
+  it("keeps a region's sites as rows", () => {
+    const site = row('0054', { siteCodes: ['0054', '0055'] })
+    expect(
+      filterByRegion([site, row('0063', { region: Region.SANTANDER })], Region.SABANA_COSTA),
+    ).toEqual([site])
+  })
+
   const rows = [
     row('0054'),
     row('0063', { region: Region.SANTANDER }),

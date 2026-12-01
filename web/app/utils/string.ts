@@ -26,3 +26,13 @@ export function capitalize(text: string): string {
   if (!text) return ''
   return text.charAt(0).toUpperCase() + text.slice(1).toLowerCase()
 }
+
+/**
+ * «0055», «0055 y 0056», «0054, 0055 y 0056»: a list as it is said in Spanish.
+ * Joined by hand, not with `Intl.ListFormat`: an older phone without it would
+ * break the screen that shows it.
+ */
+export function joinedWithY(items: readonly string[]): string {
+  if (items.length < 2) return items.join('')
+  return `${items.slice(0, -1).join(', ')} y ${items.at(-1)}`
+}

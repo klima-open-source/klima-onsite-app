@@ -2,8 +2,8 @@ import type {
   AssignablePerson,
   ManagedProject,
   Page,
-  ProjectOption,
   Region,
+  SiteProjectOption,
 } from '~/features/assignments/types'
 import { BaseService } from '~/core/service'
 
@@ -13,6 +13,7 @@ enum AssignmentsEndpoint {
   PEOPLE = '/api/assignments/people',
   PROJECTS = '/api/assignments/projects',
   LEADERS = '/api/assignments/leaders',
+  SITES = '/api/assignments/sites',
 }
 
 /** Who works where: a resident's own choice, and the admin's screen. Same-origin, with the session cookie. */
@@ -22,9 +23,9 @@ export class AssignmentsService extends BaseService {
     super('', '')
   }
 
-  /** «¿Cuál es tu obra?»: what the signed-in resident may pick from. */
+  /** «¿Cuál es tu obra?»: what the signed-in resident may pick from, one per terrain. */
   listMyOptions() {
-    return this.api<ProjectOption[]>(AssignmentsEndpoint.MY_PROJECT_OPTIONS)
+    return this.api<SiteProjectOption[]>(AssignmentsEndpoint.MY_PROJECT_OPTIONS)
   }
 
   /** «ESTA ES MI OBRA». */
@@ -53,6 +54,19 @@ export class AssignmentsService extends BaseService {
       method: 'PUT',
       body: { region },
     })
+  }
+
+  /** «Sigue en obra»: keeps the project in works whatever Solarverso says, or lets it go. */
+  setKeepsSiteWork(projectId: string, keepsSiteWork: boolean) {
+    return this.api<null>(
+      `${AssignmentsEndpoint.PROJECTS}/${encodeURIComponent(projectId)}/site-work`,
+      { method: 'PUT', body: { keepsSiteWork } },
+    )
+  }
+
+  /** Puts these projects on one terrain of their own; one alone is separated from its terrain. */
+  setSite(projectIds: string[]) {
+    return this.api<null>(AssignmentsEndpoint.SITES, { method: 'POST', body: { projectIds } })
   }
 
   setLeaderRegions(userId: string, regions: Region[]) {

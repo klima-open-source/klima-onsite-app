@@ -8,6 +8,7 @@
  */
 import type { H3Event } from 'h3'
 import { createHash } from 'node:crypto'
+import { FetchError } from 'ofetch'
 import { z } from 'zod'
 import { normalizeError } from '~/core/errors'
 import { logger } from '~/core/logger'
@@ -62,6 +63,36 @@ export enum DiscordEdit {
 /** Discord's own error code for an edit in an archived thread. */
 const THREAD_ARCHIVED = 50083
 
+/** Discord's own error codes for a post the bot can never make in a thread. */
+enum NoPostingThere {
+  MISSING_ACCESS = 50001,
+  MISSING_PERMISSIONS = 50013,
+  UNKNOWN_CHANNEL = 10003,
+}
+
+/**
+ * The HTTP status Discord answers each of them with. A 403 or a 404 without one
+ * of these codes — from something in front of Discord, or worded otherwise —
+ * is not one: it is tried again, like an outage.
+ */
+const NO_POSTING_STATUS: Record<NoPostingThere, number> = {
+  [NoPostingThere.MISSING_ACCESS]: 403,
+  [NoPostingThere.MISSING_PERMISSIONS]: 403,
+  [NoPostingThere.UNKNOWN_CHANNEL]: 404,
+}
+
+/** What Discord said to a post the bot cannot make in that thread. */
+export interface ThreadRefusal {
+  /** The HTTP status: 403 or 404. */
+  status: number
+  /** Discord's own error code: Missing Access, Missing Permissions or Unknown Channel. */
+  code: NoPostingThere
+}
+
+function isNoPostingThere(code: number | null): code is NoPostingThere {
+  return code !== null && Object.values(NoPostingThere).includes(code)
+}
+
 /** The `code` in the body of a Discord refusal, when there is one. */
 const DiscordErrorSchema = z.object({ code: z.number() })
 
@@ -79,10 +110,17 @@ export function messageNonce(key: string): string {
   return createHash('sha256').update(key).digest('base64url').slice(0, 25)
 }
 
-/** Always "try again later", whatever Discord said: the report is already safe in the database. */
+/**
+ * Always "try again later", whatever Discord said: the report is already safe
+ * in the database. What Discord said stays underneath, for `threadRefusal`.
+ */
 function notPublished(err: unknown) {
   logger.error('discord', err)
-  return apiError('SERVER_ERROR', 'El reporte se guardó, pero aún no se pudo publicar en Discord.')
+  return apiError(
+    'SERVER_ERROR',
+    'El reporte se guardó, pero aún no se pudo publicar en Discord.',
+    err,
+  )
 }
 
 /**
@@ -128,6 +166,24 @@ export async function postToThread(
     // aside as refused.
     throw notPublished(err)
   }
+}
+
+/**
+ * Whether a failed post — what `postToThread` threw — means the bot cannot post
+ * in that thread at all: Discord said so, with its status and one of its codes
+ * for it (`NoPostingThere`). What it said, then; null for anything else — a
+ * rate limit, an outage, no answer in time, a bare 403 — which is tried again.
+ * Edits never give one: a message gone or not the bot's has its own answer
+ * (`DiscordEdit`).
+ */
+export function threadRefusal(err: unknown): ThreadRefusal | null {
+  const cause = err instanceof Error ? err.cause : undefined
+  if (!(cause instanceof FetchError)) return null
+  if ((cause.options?.method ?? '').toUpperCase() !== 'POST') return null
+  const status = cause.response?.status
+  const code = discordErrorCode(cause)
+  if (!isNoPostingThere(code) || status !== NO_POSTING_STATUS[code]) return null
+  return { status, code }
 }
 
 /** Discord answers 404 for a message it no longer has, or one outside the thread asked. */

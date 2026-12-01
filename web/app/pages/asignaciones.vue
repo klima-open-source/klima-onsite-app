@@ -86,6 +86,17 @@ function setRegions(leader: AssignablePerson, regions: Region[]) {
   return save(leader.id, () => service.setLeaderRegions(leader.id, regions))
 }
 
+/** «Sigue en obra»: keeps the project in works whatever Solarverso says, or lets it go. */
+function setKeepsSiteWork(project: ManagedProject, keeps: boolean) {
+  return save(project.id, () => service.setKeepsSiteWork(project.id, keeps))
+}
+
+/** Joins projects into one terrain, or separates one: both lists show who covers what. */
+function setSite(projectIds: string[]) {
+  const [first] = projectIds
+  if (first) return save(first, () => service.setSite(projectIds))
+}
+
 onMounted(() => {
   void people.reload()
   void projects.reload()
@@ -96,7 +107,7 @@ onMounted(() => {
   <div class="flex flex-col gap-6">
     <PageHeader
       title="Asignaciones"
-      description="Cada persona reporta en una sola obra. Aquí se decide cuál, la regional de cada obra y las regionales que sigue cada líder."
+      description="Cada persona reporta en una sola obra, y cubre las de su terreno. Aquí se decide cuál, qué obras forman un terreno, la regional de cada obra y las regionales que sigue cada líder."
     />
 
     <Alert v-if="saveError" variant="destructive">
@@ -142,7 +153,13 @@ onMounted(() => {
         <p v-if="projects.error" role="alert" class="py-6 text-center text-sm text-destructive">
           No pudimos cargar las obras. {{ projects.error.message }}
         </p>
-        <ProjectsTable :projects="projects.items" :saving-id="savingId" @set-region="setRegion" />
+        <ProjectsTable
+          :projects="projects.items"
+          :saving-id="savingId"
+          @set-region="setRegion"
+          @set-site="setSite"
+          @set-keeps-site-work="setKeepsSiteWork"
+        />
         <p
           v-if="projects.items.length === 0 && !projects.isLoading && !projects.error"
           class="py-6 text-center text-sm text-muted-foreground"

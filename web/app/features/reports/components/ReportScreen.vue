@@ -7,6 +7,7 @@ import { useEventListener, useOnline, usePermission, useTimeoutFn } from '@vueus
 import { AUTH_LOGIN_PATH } from '~/config/app'
 import { normalizeError } from '~/core/errors'
 import { logger } from '~/core/logger'
+import { siteMatesLine, siteSentLabel } from '~/features/assignments/site'
 import FieldMenu from '~/features/reports/components/FieldMenu.vue'
 import MicrophoneHelp from '~/features/reports/components/MicrophoneHelp.vue'
 import OutboxStatus from '~/features/reports/components/OutboxStatus.vue'
@@ -114,6 +115,10 @@ const help = microphoneHelpOf({
 })
 
 const projectLabel = computed(() => `${props.project.code} · ${props.project.name}`)
+/** «y 0055, 0056»: the rest of the terrain the report also goes to; null for a project alone. */
+const siteLine = computed(() => siteMatesLine(props.project))
+/** «0054 · Magangué Occidente y 2 más»: where a report sent from here went. */
+const sentTo = computed(() => siteSentLabel(props.project))
 
 /** Writing instead of speaking, chosen in the menu. A report started by typing reopens on its text. */
 const writing = ref(Boolean(entry.value?.residentText))
@@ -492,10 +497,14 @@ watch(
 <template>
   <div class="flex min-h-dvh flex-col" @pointerdown.capture="onPhotoClosed">
     <header class="flex min-h-[60px] items-center gap-2 border-b-2 py-0.5 pr-2 pl-4">
-      <!-- The person's one project, never a choice. A name too long breaks instead of overflowing. -->
-      <p class="min-w-0 flex-1 text-lg leading-6 font-semibold wrap-anywhere text-foreground/80">
-        <span class="sr-only">Obra: </span>{{ projectLabel }}
-      </p>
+      <!--
+        The person's one project, never a choice, and under it the rest of its terrain. A name
+        too long breaks instead of overflowing.
+      -->
+      <div class="min-w-0 flex-1 text-lg leading-6 wrap-anywhere text-foreground/80">
+        <p class="font-semibold"><span class="sr-only">Obra: </span>{{ projectLabel }}</p>
+        <p v-if="siteLine">{{ siteLine }}</p>
+      </div>
       <FieldMenu :disabled="micOpen" on-report :writing="writing" @toggle-writing="toggleWriting" />
     </header>
 
@@ -609,7 +618,7 @@ watch(
           class="absolute inset-0"
           :reports="todayReports"
           :sent-id="sentReport?.id ?? null"
-          :project-label="projectLabel"
+          :project-label="sentTo"
           :sent="sentState"
         />
       </div>

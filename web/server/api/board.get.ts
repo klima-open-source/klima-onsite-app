@@ -8,7 +8,7 @@ const QuerySchema = z.object({
   date: CalendarDateSchema,
 })
 
-/** Each project the user may see, with its three moments of the given day. */
+/** Each terrain the user may see — a project alone, or the projects of a site — with its three moments of the given day. */
 export default defineEventHandler(async (event): Promise<BoardRow[]> => {
   event.context.requirePermission('board:read')
 

@@ -3,7 +3,7 @@ import type { BoardRow, DayText } from '~/features/reports/types'
 import { APP_TIME_ZONE } from '~/config/app'
 import { REGION_LABELS } from '~/features/assignments/labels'
 import { Region } from '~/features/assignments/types'
-import { filterByRegion, missingMoments, sortBoard } from '~/features/reports/board'
+import { boardLabel, filterByRegion, missingMoments, sortBoard } from '~/features/reports/board'
 import BoardMoment from '~/features/reports/components/BoardMoment.vue'
 import { REPORT_MOMENT_LABELS } from '~/features/reports/labels'
 import { ReportsService } from '~/features/reports/services/reports'
@@ -34,7 +34,7 @@ function hasReports(row: BoardRow): boolean {
   return MOMENTS.some((moment) => row.moments[moment] !== null)
 }
 
-/** Projects with someone working there, and any that reported: a report is never hidden. */
+/** Terrains with someone working there, and any that reported: a report is never hidden. */
 const shown = computed(() =>
   (board.data ?? []).filter((row) => row.assignees.length > 0 || hasReports(row)),
 )
@@ -56,7 +56,7 @@ function isMissing(row: BoardRow, moment: ReportMoment): boolean {
 // ─── The day's text, as Discord has it but whole ─────────────────────────────
 
 /**
- * One query per opening, so the sheet shows only the answer for the project it
+ * One query per opening, so the sheet shows only the answer for the terrain it
  * is open on: one asked for before, still on its way, lands in a query nobody
  * shows any more.
  */
@@ -108,12 +108,12 @@ function openDay(row: BoardRow) {
           </NativeSelectOption>
         </NativeSelect>
 
-        <!-- On a phone, each project is a card with its three moments. -->
+        <!-- On a phone, each terrain is a card with its three moments. -->
         <ul class="flex flex-col gap-3 md:hidden">
           <li v-for="row in rows" :key="row.projectId">
             <Card class="gap-3 py-4">
               <CardHeader class="px-4">
-                <CardTitle class="text-base">{{ row.code }} · {{ row.name }}</CardTitle>
+                <CardTitle class="text-base">{{ boardLabel(row) }}</CardTitle>
                 <CardDescription v-if="row.assignees.length > 0">
                   {{ row.assignees.join(', ') }}
                 </CardDescription>
@@ -165,7 +165,7 @@ function openDay(row: BoardRow) {
             <GTableBody>
               <GTableRow v-for="row in rows" :key="row.projectId">
                 <GTableCell class="align-top whitespace-normal">
-                  <span class="font-medium">{{ row.code }} · {{ row.name }}</span>
+                  <span class="font-medium">{{ boardLabel(row) }}</span>
                   <span v-if="row.assignees.length > 0" class="block text-sm text-muted-foreground">
                     {{ row.assignees.join(', ') }}
                   </span>
@@ -208,7 +208,7 @@ function openDay(row: BoardRow) {
         class="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-lg"
       >
         <SheetHeader>
-          <SheetTitle>{{ dayRow ? `${dayRow.code} · ${dayRow.name}` : '' }}</SheetTitle>
+          <SheetTitle>{{ dayRow ? boardLabel(dayRow) : '' }}</SheetTitle>
         </SheetHeader>
         <div class="px-4 pb-6">
           <AsyncView :query="day">

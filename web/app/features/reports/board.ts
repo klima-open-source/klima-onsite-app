@@ -1,7 +1,8 @@
 /**
- * The office's board: one row per project with its three moments of the day.
- * Pure: the database adds the day up (`project_day_board`), the server hands
- * the rows over, and the page orders and filters them with these.
+ * The office's board: one row per terrain — a project alone, or the projects
+ * that share a piece of land — with its three moments of the day. Pure: the
+ * database adds the day up (`project_day_board`), the server hands the rows
+ * over, and the page orders, filters and names them with these.
  */
 import type { Region } from '~/features/assignments/types'
 import type { BoardMomentRow, BoardRow, MomentCell } from '~/features/reports/types'
@@ -18,7 +19,7 @@ function noMoments(): Record<ReportMoment, MomentCell | null> {
   }
 }
 
-/** The database's rows, one per project and moment, as one row per project, in the order given. */
+/** The database's rows, one per terrain and moment, as one row per terrain, in the order given. */
 export function toBoardRows(rows: readonly BoardMomentRow[]): BoardRow[] {
   const byProject = new Map<string, BoardRow>()
 
@@ -33,6 +34,7 @@ export function toBoardRows(rows: readonly BoardMomentRow[]): BoardRow[] {
         assignees: row.assignees,
         moments: noMoments(),
         openBlockers: row.openBlockers,
+        siteCodes: row.siteCodes,
       }
       byProject.set(row.projectId, project)
     }
@@ -47,6 +49,17 @@ export function toBoardRows(rows: readonly BoardMomentRow[]): BoardRow[] {
   }
 
   return [...byProject.values()]
+}
+
+/**
+ * What the board calls a row: «0054 · Magangué Occidente» for a project alone,
+ * «Magangué Occidente · 0054, 0055, 0056» for a terrain — the name of its
+ * lowest code, and every code.
+ */
+export function boardLabel(row: Pick<BoardRow, 'code' | 'name' | 'siteCodes'>): string {
+  return row.siteCodes.length > 1
+    ? `${row.name} · ${row.siteCodes.join(', ')}`
+    : `${row.code} · ${row.name}`
 }
 
 /**

@@ -27,6 +27,7 @@ function voiceNote(id: string, transcript: string | null = null): Repository.Sto
     mime: 'audio/webm',
     discordMessageId: null,
     transcript,
+    posts: [],
   }
 }
 

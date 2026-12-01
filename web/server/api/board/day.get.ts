@@ -10,9 +10,10 @@ const QuerySchema = z.object({
 })
 
 /**
- * A project's day as its Discord message tells it, but whole: what the thread
- * shortens when the day does not fit is read here. The database decides who
- * reads which project — a regional leader, only her region's.
+ * A project's day — its terrain's — as its Discord message tells it, but
+ * whole: what the thread shortens when the day does not fit is read here. The
+ * database decides who reads which project — a regional leader, only her
+ * region's.
  */
 export default defineEventHandler(async (event): Promise<DayText> => {
   event.context.requirePermission('board:read')

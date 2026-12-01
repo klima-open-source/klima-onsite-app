@@ -1,7 +1,7 @@
 import type { FieldStatus, SolarversoProject } from '~/features/schedule/types'
 import { describe, expect, it } from 'vitest'
 import { ScheduleAlertKind } from '~/features/schedule/types'
-import { alertsFor, compareSchedule, overdueSupplies } from './compare'
+import { alertsFor, compareSchedule, isSiteWork, overdueSupplies } from './compare'
 
 const TODAY = '2026-11-29'
 
@@ -14,6 +14,9 @@ function board(overrides: Partial<FieldStatus> = {}): FieldStatus {
     residents: 1,
     lastReportDate: '2026-11-28',
     solarversoId: 197,
+    keepsSiteWork: false,
+    // A project alone, unless a test puts it on a terrain.
+    siteCodes: [overrides.code ?? '0054'],
     ...overrides,
   }
 }
@@ -53,6 +56,20 @@ describe('overdueSupplies', () => {
     })
 
     expect(overdueSupplies(project, TODAY).map((supply) => supply.product)).toEqual(['tracker'])
+  })
+})
+
+describe('isSiteWork', () => {
+  it('is work on site while Solarverso has it in construction or deployment', () => {
+    expect(isSiteWork(solarverso())).toBe(true)
+    expect(isSiteWork(solarverso({ state: 'Despliegue' }))).toBe(true)
+    expect(isSiteWork(solarverso({ state: 'Operación y Mantenimiento' }))).toBe(false)
+    expect(isSiteWork(solarverso({ state: null }))).toBe(false)
+  })
+
+  it('a farm whose phase is Operación is not site work, even in state Construcción', () => {
+    expect(isSiteWork(solarverso({ state: 'Construcción', phase: 'Operación' }))).toBe(false)
+    expect(isSiteWork(solarverso({ state: 'Despliegue', phase: 'Operación' }))).toBe(false)
   })
 })
 
@@ -101,6 +118,33 @@ describe('alertsFor', () => {
     expect(
       kinds(alertsFor(board(), solarverso({ state: 'Operación y Mantenimiento' }), TODAY)),
     ).toEqual([ScheduleAlertKind.STATE_MISMATCH])
+  })
+
+  it('a farm already in operation asks for no resident, and one with residents says why it is off', () => {
+    const running = solarverso({ state: 'Construcción', phase: 'Operación' })
+
+    expect(alertsFor(board({ residents: 0, lastReportDate: null }), running, TODAY)).toEqual([])
+    expect(alertsFor(board(), running, TODAY)).toEqual([
+      {
+        kind: ScheduleAlertKind.STATE_MISMATCH,
+        message: 'Tiene residentes reportando, pero Solarverso la marca en la fase "Operación".',
+      },
+    ])
+  })
+
+  it('a project an admin keeps in works counts as site work, whatever Solarverso says', () => {
+    const running = solarverso({ state: 'Construcción', phase: 'Operación' })
+
+    expect(alertsFor(board({ keepsSiteWork: true }), running, TODAY)).toEqual([])
+    expect(
+      kinds(
+        alertsFor(
+          board({ keepsSiteWork: true, residents: 0, lastReportDate: null }),
+          running,
+          TODAY,
+        ),
+      ),
+    ).toEqual([ScheduleAlertKind.NO_RESIDENT])
   })
 
   it('flags a milestone past its date and short of its target', () => {
@@ -166,6 +210,43 @@ describe('compareSchedule', () => {
     expect(rows.map((row) => [row.code, row.alerts.length])).toEqual([
       ['0063', 2],
       ['0054', 0],
+    ])
+  })
+
+  it('each project of a terrain shows the field state of the whole terrain', () => {
+    const terrain = ['0054', '0055']
+    const rows = compareSchedule(
+      [
+        board({ projectId: 'a', code: '0054', openBlockers: 1, siteCodes: terrain }),
+        // Nobody is assigned to 0055 itself: the resident of 0054 covers it, and reports for both.
+        board({
+          projectId: 'b',
+          code: '0055',
+          solarversoId: 2,
+          residents: 0,
+          lastReportDate: null,
+          openBlockers: 2,
+          siteCodes: terrain,
+        }),
+      ],
+      new Map([
+        [197, solarverso()],
+        [2, solarverso({ id: 2, code: '0055' })],
+      ]),
+      TODAY,
+    )
+
+    expect(
+      rows.map((row) => [
+        row.code,
+        row.residents,
+        row.lastReportDate,
+        row.openBlockers,
+        row.alerts,
+      ]),
+    ).toEqual([
+      ['0054', 1, '2026-11-28', 3, []],
+      ['0055', 1, '2026-11-28', 3, []],
     ])
   })
 })

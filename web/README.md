@@ -87,7 +87,7 @@ bun run lint         # sin errores
 bun run typecheck    # cero errores
 bun run test         # Vitest
 ./scripts/test-db.sh # si tocaste supabase/: reglas de acceso (RLS) contra un Postgres desechable
-STOP_BEFORE=20261130130000 ./scripts/test-db.sh   # las mismas, sin la limpieza (producción hasta aplicarla)
+SKIP=20261130130000 ./scripts/test-db.sh   # las mismas, sin la limpieza (producción hasta aplicarla)
 ```
 
 ## Scripts

@@ -7,9 +7,9 @@
 --
 -- They pass in both states production goes through: with every migration
 -- (`./scripts/test-db.sh`), and without the clean-up that removes what the
--- redesign replaced (`STOP_BEFORE=20261130130000 ./scripts/test-db.sh`) —
--- production from the release until that clean-up is applied, days later.
--- Block 69 checks what is particular to each.
+-- redesign replaced (`SKIP=20261130130000 ./scripts/test-db.sh`) — production
+-- from the release until that clean-up is applied, days later, with every
+-- migration after it. Block 69 checks what is particular to each.
 
 \set ON_ERROR_STOP on
 
@@ -133,6 +133,35 @@ delete from public.projects where code in ('L001', 'L002', 'L003');
 delete from auth.users where id in (
   '00000000-0000-0000-0000-000000000021', '00000000-0000-0000-0000-000000000022',
   '00000000-0000-0000-0000-000000000023', '00000000-0000-0000-0000-000000000024');
+
+\echo '0b. site groups are built from shared coordinates, and only where the same people cover them'
+-- Seeded by legacy-sites.sql before the site groups migration ran.
+do $$
+declare
+  site_of jsonb := (select jsonb_object_agg(code, site_group) from public.projects where code like 'S0%');
+begin
+  assert (select count(distinct site_of ->> c) from unnest(array['S011', 'S012', 'S013']) c) = 1,
+    'one cluster covered by the same person is one site, whatever an admin ended there';
+  assert (select count(distinct site_of ->> c) from unnest(array['S011', 'S014', 'S015', 'S071']) c) = 4,
+    'a test project, one not running and one without a site stay alone, even with the same person';
+  assert site_of ->> 'S021' <> site_of ->> 'S022', 'different people on one cluster: each alone';
+  assert site_of ->> 'S031' = site_of ->> 'S032', 'a project nobody covers joins the only set of its cluster';
+  assert site_of ->> 'S041' = site_of ->> 'S042', 'two projects with the same people are one site';
+  assert (select count(distinct site_of ->> c) from unnest(array['S041', 'S043', 'S044']) c) = 3,
+    'with two sets in a cluster, each set is its own site and the one nobody covers joins neither';
+  assert site_of ->> 'S051' = site_of ->> 'S052', 'a cluster nobody covers is one site';
+  assert site_of ->> 'S061' <> site_of ->> 'S062', '(0, 0) is no site: nothing is grouped by it';
+  -- Four sites of several projects, five projects fewer than sites: nothing else was grouped.
+  assert (select count(distinct site_group) from public.projects) = (select count(*) from public.projects) - 5,
+    'and nothing else was grouped';
+end $$;
+-- Out of the way, like the memberships above.
+delete from public.project_assignments where user_id in (
+  select id from auth.users where email in ('ulises@x.test', 'victor@x.test', 'wendy@x.test',
+    'ximena@x.test', 'yago@x.test', 'zoe@x.test', 'abel@x.test'));
+delete from public.projects where code like 'S0%';
+delete from auth.users where email in ('ulises@x.test', 'victor@x.test', 'wendy@x.test',
+  'ximena@x.test', 'yago@x.test', 'zoe@x.test', 'abel@x.test', 'bruno@x.test');
 
 \echo '1. a resident saves a morning report on their own project'
 begin;
@@ -4465,5 +4494,797 @@ begin
 end $$;
 rollback;
 \endif
+
+-- ─── Terrains ────────────────────────────────────────────────────────────────
+-- Projects that share a piece of land report together. Terreno Norte: T101 and
+-- T102, each with its thread, in Sabana y Costa; Rosa works on T101 and Raúl on
+-- T102. Terreno Sur: T201, with a thread, and T202, without one, in Santander;
+-- Sara works on T201. Obra Sola, T301, is Tomás's alone. Uma had T101 and T102
+-- before the redesign and has not chosen yet. A test project, T401, and one no
+-- longer running, T402, carry Terreno Norte's site_group — as an old grouping, or
+-- a project stopped after it, could leave them — and are no part of it.
+-- Thursday the 27th: Rosa reports the morning on T101, Raúl the midday on T102,
+-- Sara and Tomás the morning.
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000000701', 'rosa@x.test', '{"role":"residente","name":"Rosa Norte"}'),
+  ('00000000-0000-0000-0000-000000000702', 'raul@x.test', '{"role":"residente","name":"Raúl Norte"}'),
+  ('00000000-0000-0000-0000-000000000703', 'sara@x.test', '{"role":"residente","name":"Sara Sur"}'),
+  ('00000000-0000-0000-0000-000000000704', 'tomas@x.test', '{"role":"residente","name":"Tomás Solo"}'),
+  ('00000000-0000-0000-0000-000000000705', 'uma@x.test', '{"role":"residente","name":"Uma Elige"}');
+insert into public.projects (id, code, name, discord_thread_id, region, site_latitude, site_longitude, active, is_test) values
+  ('10000000-0000-0000-0000-000000007101', 'T101', 'Terreno Norte', '9101000000000000001', 'sabana_costa', 9.3, -74.8, true, false),
+  ('10000000-0000-0000-0000-000000007102', 'T102', 'Terreno Norte 2', '9102000000000000001', 'sabana_costa', 9.3, -74.8, true, false),
+  ('10000000-0000-0000-0000-000000007201', 'T201', 'Terreno Sur', '9201000000000000001', 'santander', 7.1, -73.1, true, false),
+  ('10000000-0000-0000-0000-000000007202', 'T202', 'Terreno Sur 2', null, 'santander', 7.1, -73.1, true, false),
+  ('10000000-0000-0000-0000-000000007301', 'T301', 'Obra Sola', '9301000000000000001', 'sabana_costa', 9.5, -74.9, true, false),
+  ('10000000-0000-0000-0000-000000007401', 'T401', 'Obra de prueba', '9401000000000000001', null, null, null, true, true),
+  ('10000000-0000-0000-0000-000000007402', 'T402', 'Obra terminada', '9402000000000000001', null, null, null, false, false);
+update public.projects set site_group = 'a0000000-0000-0000-0000-000000000001'
+  where code in ('T101', 'T102', 'T401', 'T402');
+update public.projects set site_group = 'a0000000-0000-0000-0000-000000000002' where code in ('T201', 'T202');
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by) values
+  ('00000000-0000-0000-0000-000000000701', 'Rosa Norte', '10000000-0000-0000-0000-000000007101', '00000000-0000-0000-0000-00000000000d'),
+  ('00000000-0000-0000-0000-000000000702', 'Raúl Norte', '10000000-0000-0000-0000-000000007102', '00000000-0000-0000-0000-00000000000d'),
+  ('00000000-0000-0000-0000-000000000703', 'Sara Sur', '10000000-0000-0000-0000-000000007201', '00000000-0000-0000-0000-00000000000d'),
+  ('00000000-0000-0000-0000-000000000704', 'Tomás Solo', '10000000-0000-0000-0000-000000007301', '00000000-0000-0000-0000-00000000000d');
+-- Uma's, as the assignments migration carried them over: by nobody, ended.
+insert into public.project_assignments (user_id, user_name, project_id, ended_at) values
+  ('00000000-0000-0000-0000-000000000705', 'Uma Elige', '10000000-0000-0000-0000-000000007101', now()),
+  ('00000000-0000-0000-0000-000000000705', 'Uma Elige', '10000000-0000-0000-0000-000000007102', now());
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000007001', '10000000-0000-0000-0000-000000007101', 'inicio',
+  '{"capturedAt":"2026-11-27T13:00:00Z","newBlockers":[{"id":"30000000-0000-0000-0000-000000007001",
+    "description":"zanja inundada","category":"clima","owner":null,"dueDate":null}]}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000702', 'residente');
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000007002', '10000000-0000-0000-0000-000000007102', 'mediodia',
+  '{"capturedAt":"2026-11-27T18:00:00Z","newBlockers":[{"id":"30000000-0000-0000-0000-000000007002",
+    "description":"falta tornillería","category":"materiales","owner":null,"dueDate":null}]}'));
+insert into public.report_media (id, report_id, kind, storage_path, mime) values (
+  '40000000-0000-0000-0000-000000007002', '20000000-0000-0000-0000-000000007002', 'foto',
+  '10000000-0000-0000-0000-000000007102/20000000-0000-0000-0000-000000007002/40000000-0000-0000-0000-000000007002.jpg',
+  'image/jpeg');
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000703', 'residente');
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000007003', '10000000-0000-0000-0000-000000007201', 'inicio',
+  '{"capturedAt":"2026-11-27T13:30:00Z"}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000704', 'residente');
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000007004', '10000000-0000-0000-0000-000000007301', 'inicio',
+  '{"capturedAt":"2026-11-27T13:10:00Z"}'));
+reset role;
+insert into storage.objects (bucket_id, name, owner_id) values (
+  'report-media',
+  '10000000-0000-0000-0000-000000007102/20000000-0000-0000-0000-000000007002/40000000-0000-0000-0000-000000007002.jpg',
+  '00000000-0000-0000-0000-000000000702');
+commit;
+
+\echo '70. whoever covers a project reads its whole site, and nothing else'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+do $$
+begin
+  assert (select array_agg(code order by code) from public.projects) = array['T101', 'T102'],
+    'Rosa reads both projects of her terrain, and no other';
+  assert (select public.site_codes(p) from public.projects p where p.code = 'T102') = array['T101', 'T102'],
+    'each names every project of its terrain, and not the test nor the stopped one sharing its group';
+  assert (select public.site_thread_codes(p) from public.projects p where p.code = 'T102') = array['T101', 'T102'],
+    'and those of them with a thread';
+  assert (select array_agg(s order by s) from public.site_projects('10000000-0000-0000-0000-000000007102') s)
+    = array['10000000-0000-0000-0000-000000007101', '10000000-0000-0000-0000-000000007102']::uuid[],
+    'asked from either project, the terrain is the same';
+  assert (select count(*) from public.site_projects('10000000-0000-0000-0000-000000007201')) = 0,
+    'of a terrain that is not hers she is told nothing';
+  assert (select array_agg(id order by captured_at) from public.reports)
+    = array['20000000-0000-0000-0000-000000007001', '20000000-0000-0000-0000-000000007002']::uuid[],
+    'she reads Raúl''s report on T102 with her own, and no one else''s';
+  assert (select array_agg(description order by description) from public.blockers)
+    = array['falta tornillería', 'zanja inundada'], 'and the problems of both projects';
+  assert (select count(*) from public.report_media) = 1
+     and (select count(*) from storage.objects where bucket_id = 'report-media') = 1,
+    'and their files, stored ones included';
+  assert (select array_agg(user_id) from public.project_assignments)
+    = array['00000000-0000-0000-0000-000000000701']::uuid[], 'whose assignment is whose stays as it was';
+  -- Covering, asked directly: her terrain, not the test or stopped project in its group, not another terrain.
+  assert public.is_project_member('10000000-0000-0000-0000-000000007101')
+     and public.is_project_member('10000000-0000-0000-0000-000000007102')
+     and not public.is_project_member('10000000-0000-0000-0000-000000007401')
+     and not public.is_project_member('10000000-0000-0000-0000-000000007402')
+     and not public.is_project_member('10000000-0000-0000-0000-000000007201')
+     and not public.is_project_member('10000000-0000-0000-0000-000000007301'),
+    'she covers exactly the running, real projects of her terrain';
+  assert not has_function_privilege('anon', 'public.is_project_member(uuid)', 'execute'),
+    'a visitor cannot ask';
+end $$;
+-- Reading is all it widens: she still writes only in the project she is given.
+do $$
+begin
+  perform public.submit_report(test.report(
+    '20000000-0000-0000-0000-000000007009', '10000000-0000-0000-0000-000000007102', 'inicio',
+    '{"capturedAt":"2026-11-27T14:00:00Z"}'));
+  raise exception 'Rosa saved a report in T102, which her terrain has but she is not assigned to';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  insert into storage.objects (bucket_id, name)
+  values ('report-media', '10000000-0000-0000-0000-000000007102/20000000-0000-0000-0000-000000007009/x.jpg');
+  raise exception 'Rosa stored a file in T102''s folder';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000704', 'residente');
+do $$
+begin
+  assert (select array_agg(code) from public.projects) = array['T301'], 'Tomás reads his project';
+  assert (select public.site_codes(p) from public.projects p) = array['T301'], 'a terrain of one';
+  assert (select array_agg(id) from public.reports) = array['20000000-0000-0000-0000-000000007004']::uuid[],
+    'and only its reports';
+  assert (select count(*) from public.blockers) = 0 and (select count(*) from public.report_media) = 0
+     and (select count(*) from storage.objects where bucket_id = 'report-media') = 0,
+    'nothing of Terreno Norte';
+  assert (select count(*) from public.site_projects('10000000-0000-0000-0000-000000007101')) = 0,
+    'not even which projects it has';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+begin
+  assert (select array_agg(code order by code) from public.projects where code like 'T%')
+    = array['T101', 'T102', 'T301'], 'a regional leader reads her region''s projects, as before';
+  assert (select array_agg(id order by captured_at) from public.reports where id::text like '20000000-0000-0000-0000-00000000700%')
+    = array['20000000-0000-0000-0000-000000007001', '20000000-0000-0000-0000-000000007004',
+            '20000000-0000-0000-0000-000000007002']::uuid[], 'and their reports, not Santander''s';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000e', 'jefe_de_algo');
+do $$
+begin
+  assert (select count(*) from public.site_projects('10000000-0000-0000-0000-000000007101')) = 0,
+    'a role the app never defined is told nothing';
+end $$;
+-- Moved off the terrain, Rosa keeps the project she left for its 15 days, and loses the rest.
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-000000000701', '10000000-0000-0000-0000-000000007301');
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+do $$
+begin
+  assert (select array_agg(code order by code) from public.projects) = array['T101', 'T301'],
+    'the project she left, for its 15 days, and her new one';
+  assert not exists (select 1 from public.reports where id = '20000000-0000-0000-0000-000000007002'),
+    'Raúl''s report is no longer hers to read';
+  assert exists (select 1 from public.reports where id = '20000000-0000-0000-0000-000000007001'),
+    'her own still is';
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  perform public.site_projects('10000000-0000-0000-0000-000000007101');
+  raise exception 'a visitor asked for a terrain';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+
+\echo '71. the day''s reports of a site are one list'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000702', 'residente');
+do $$
+declare
+  day jsonb := public.project_day_reports('10000000-0000-0000-0000-000000007101', '2026-11-27');
+begin
+  assert day ->> 'code' = 'T101' and day ->> 'name' = 'Terreno Norte', 'the project asked for';
+  assert (select array_agg(r ->> 'author_name' order by n)
+          from jsonb_array_elements(day -> 'reports') with ordinality as t (r, n))
+    = array['Rosa Norte', 'Raúl Norte'],
+    'every report of the terrain that day, whichever project it was filed in, in the order captured';
+  assert (select array_agg(concat_ws(' ', p ->> 'project_id', p ->> 'code', p ->> 'discord_thread_id') order by n)
+          from jsonb_array_elements(day -> 'site') with ordinality as t (p, n))
+    = array['10000000-0000-0000-0000-000000007101 T101 9101000000000000001',
+            '10000000-0000-0000-0000-000000007102 T102 9102000000000000001'],
+    'and every project of the terrain, by code, with its thread';
+  assert jsonb_array_length(public.project_day_reports('10000000-0000-0000-0000-000000007102', '2026-11-27') -> 'reports') = 2,
+    'asked from either project, the same day';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000703', 'residente');
+do $$
+declare
+  day jsonb := public.project_day_reports('10000000-0000-0000-0000-000000007202', '2026-11-27');
+begin
+  assert (select array_agg(r ->> 'author_name') from jsonb_array_elements(day -> 'reports') r) = array['Sara Sur'],
+    'Sara''s report, filed in T201, is T202''s day too';
+  assert (select array_agg(concat_ws(' ', p ->> 'code', coalesce(p ->> 'discord_thread_id', 'sin hilo')) order by p ->> 'code')
+          from jsonb_array_elements(day -> 'site') p)
+    = array['T201 9201000000000000001', 'T202 sin hilo'], 'a project without a thread is listed as such';
+  assert (select public.site_codes(p) from public.projects p where p.code = 'T202') = array['T201', 'T202']
+     and (select public.site_thread_codes(p) from public.projects p where p.code = 'T202') = array['T201'],
+    'its codes name both projects, its threads only the one that has one';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000704', 'residente');
+do $$
+begin
+  perform public.project_day_reports('10000000-0000-0000-0000-000000007102', '2026-11-27');
+  raise exception 'Tomás read the day of a terrain that is not his';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+begin
+  assert jsonb_array_length(public.project_day_reports('10000000-0000-0000-0000-000000007102', '2026-11-27') -> 'reports') = 2,
+    'the leader of its region reads it';
+  perform public.project_day_reports('10000000-0000-0000-0000-000000007201', '2026-11-27');
+  raise exception 'a regional leader read a terrain outside her region';
+exception when insufficient_privilege then null;
+end $$;
+-- A terrain whose projects an admin put in two regions: the leader reads only hers.
+reset role;
+update public.projects set region = 'santander' where code = 'T102';
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+declare
+  day jsonb := public.project_day_reports('10000000-0000-0000-0000-000000007101', '2026-11-27');
+begin
+  assert (select array_agg(r ->> 'author_name') from jsonb_array_elements(day -> 'reports') r) = array['Rosa Norte']
+     and jsonb_array_length(day -> 'site') = 1, 'a leader reads no further than her region, terrain or not';
+end $$;
+-- Rosa is moved away: the day she reported in, she still reads whole.
+reset role;
+update public.projects set region = 'sabana_costa' where code = 'T102';
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-000000000701', '10000000-0000-0000-0000-000000007301');
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+do $$
+begin
+  assert jsonb_array_length(public.project_day_reports('10000000-0000-0000-0000-000000007102', '2026-11-27') -> 'reports') = 2,
+    'a reassigned author reads the terrain''s day she reported in, from either project';
+  perform public.project_day_reports('10000000-0000-0000-0000-000000007102', '2026-11-26');
+  raise exception 'a reassigned author read a day she did not report in';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+
+\echo '72. a message is recorded for a sibling project, never for a stranger''s'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+do $$
+begin
+  assert public.record_day_message('20000000-0000-0000-0000-000000007001', '7100000000000000001', false)
+    = '7100000000000000001', 'her own project''s message of the day, as before';
+  assert public.record_site_day_message('20000000-0000-0000-0000-000000007001',
+      '10000000-0000-0000-0000-000000007102', '7100000000000000002', false)
+    = '7100000000000000002', 'and the other project''s of her terrain';
+  assert public.record_site_day_message('20000000-0000-0000-0000-000000007001',
+      '10000000-0000-0000-0000-000000007102', '7100000000000000003', false)
+    = '7100000000000000002', 'a second one gets the first back';
+  assert (select array_agg(p.code || ' ' || m.discord_message_id order by p.code)
+          from public.project_day_messages m join public.projects p on p.id = m.project_id
+          where m.report_date = '2026-11-27')
+    = array['T101 7100000000000000001', 'T102 7100000000000000002'],
+    'one row per project, the day taken from the report';
+  begin
+    perform public.record_site_day_message('20000000-0000-0000-0000-000000007001',
+      '10000000-0000-0000-0000-000000007301', '7100000000000000004', false);
+    raise exception 'a message was recorded for a project of another terrain';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.record_site_day_message('20000000-0000-0000-0000-000000007001', null, '7100000000000000004', false);
+    raise exception 'a message was recorded for no project';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.record_site_day_message('20000000-0000-0000-0000-000000007001',
+      '10000000-0000-0000-0000-000000007102', 'no es un id', true);
+    raise exception 'a message id that is not Discord''s was recorded';
+  exception when invalid_parameter_value then null;
+  end;
+  assert public.record_site_day_message('20000000-0000-0000-0000-000000007001',
+      '10000000-0000-0000-0000-000000007102', '7100000000000000005', true)
+    = '7100000000000000005', 'a message Discord no longer has is replaced';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000702', 'residente');
+do $$
+begin
+  assert public.record_site_day_message('20000000-0000-0000-0000-000000007002',
+      '10000000-0000-0000-0000-000000007101', '7100000000000000009', false)
+    = '7100000000000000001', 'Raúl''s report finds Rosa''s message in T101: they share it';
+  assert public.record_day_message('20000000-0000-0000-0000-000000007002', '7100000000000000010', false)
+    = '7100000000000000005', 'and in his own T102';
+  begin
+    perform public.record_site_day_message('20000000-0000-0000-0000-000000007001',
+      '10000000-0000-0000-0000-000000007102', '7100000000000000011', true);
+    raise exception 'Raúl recorded a message with Rosa''s report';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000704', 'residente');
+do $$
+begin
+  assert (select count(*) from public.project_day_messages) = 0, 'a stranger reads none of them';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+begin
+  perform public.record_site_day_message('20000000-0000-0000-0000-000000007001',
+    '10000000-0000-0000-0000-000000007102', '7100000000000000012', true);
+  raise exception 'an admin recorded the message of someone else''s report';
+exception when insufficient_privilege then null;
+end $$;
+-- Past its 15 days a report records nothing, in its project or in its terrain's.
+reset role;
+update public.reports set created_at = '2026-11-01' where id = '20000000-0000-0000-0000-000000007001';
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+do $$
+begin
+  perform public.record_site_day_message('20000000-0000-0000-0000-000000007001',
+    '10000000-0000-0000-0000-000000007102', '7100000000000000013', true);
+  raise exception 'a report past its 15 days recorded a message';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+-- Where each file went out, project by project: only its author, only in its terrain,
+-- and at any age, like mark_media_published: a report published late still records its files.
+begin;
+update public.reports set created_at = '2026-10-01' where id = '20000000-0000-0000-0000-000000007002';
+select test.sign_in('00000000-0000-0000-0000-000000000702', 'residente');
+select public.record_media_posts(array['40000000-0000-0000-0000-000000007002']::uuid[],
+  '10000000-0000-0000-0000-000000007101', '7200000000000000001');
+do $$
+begin
+  assert (select count(*) from public.report_media_posts) = 1, 'an old report''s author records its file posts';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+do $$
+begin
+  perform public.record_media_posts(array['40000000-0000-0000-0000-000000007002']::uuid[],
+    '10000000-0000-0000-0000-000000007102', '7200000000000000002');
+  raise exception 'Rosa recorded where the file of Raúl''s old report went';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000702', 'residente');
+select public.record_media_posts(array['40000000-0000-0000-0000-000000007002']::uuid[],
+  '10000000-0000-0000-0000-000000007101', '7200000000000000001');
+select public.record_media_posts(array['40000000-0000-0000-0000-000000007002']::uuid[],
+  '10000000-0000-0000-0000-000000007101', '7200000000000000009');
+do $$
+begin
+  assert (select array_agg(p.code || ' ' || x.discord_message_id)
+          from public.report_media_posts x join public.projects p on p.id = x.project_id)
+    = array['T101 7200000000000000001'], 'recorded once per project: the first stays';
+  begin
+    perform public.record_media_posts(array['40000000-0000-0000-0000-000000007002']::uuid[],
+      '10000000-0000-0000-0000-000000007301', '7200000000000000002');
+    raise exception 'a file was recorded as posted in a project of another terrain';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.record_media_posts('{}', '10000000-0000-0000-0000-000000007101', '7200000000000000002');
+    raise exception 'no file was recorded as posted';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.record_media_posts(array['40000000-0000-0000-0000-000000007002']::uuid[],
+      '10000000-0000-0000-0000-000000007102', 'no es un id');
+    raise exception 'a message id that is not Discord''s was recorded for a file';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    insert into public.report_media_posts (media_id, project_id, discord_message_id)
+    values ('40000000-0000-0000-0000-000000007002', '10000000-0000-0000-0000-000000007102', '1');
+    raise exception 'a file''s post was written by hand';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+do $$
+begin
+  assert (select count(*) from public.report_media_posts) = 1, 'the terrain reads where its files went';
+  perform public.record_media_posts(array['40000000-0000-0000-0000-000000007002']::uuid[],
+    '10000000-0000-0000-0000-000000007102', '7200000000000000003');
+  raise exception 'Rosa recorded where Raúl''s file went';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000704', 'residente');
+do $$
+begin
+  assert (select count(*) from public.report_media_posts) = 0, 'a stranger does not';
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  begin
+    perform public.record_site_day_message('20000000-0000-0000-0000-000000007001',
+      '10000000-0000-0000-0000-000000007102', '1', false);
+    raise exception 'a visitor recorded a message';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.record_media_posts(array['40000000-0000-0000-0000-000000007002']::uuid[],
+      '10000000-0000-0000-0000-000000007102', '1');
+    raise exception 'a visitor recorded a file''s post';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform count(*) from public.report_media_posts;
+    raise exception 'a visitor read where files went';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+rollback;
+
+\echo '73. the board has one row per site'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+declare
+  morning record;
+  midday record;
+begin
+  assert not exists (select 1 from public.project_day_board('2026-11-27') where code in ('T102', 'T202')),
+    'a project of a terrain is not a row of its own';
+  select * into strict morning from public.project_day_board('2026-11-27') where code = 'T101' and moment = 'manana';
+  select * into strict midday from public.project_day_board('2026-11-27') where code = 'T101' and moment = 'mediodia';
+  assert (morning.reports, morning.last_by, midday.reports, midday.last_by) = (1, 'Rosa Norte'::text, 1, 'Raúl Norte'::text),
+    'its moments count the reports of every project of the terrain';
+  assert morning.name = 'Terreno Norte' and morning.site_codes = array['T101', 'T102']
+     and morning.site_group = 'a0000000-0000-0000-0000-000000000001' and morning.region = 'sabana_costa',
+    'named by its lowest code, with every code';
+  assert morning.assignees = array['Raúl Norte', 'Rosa Norte'], 'whoever works on any of its projects';
+  assert morning.open_blockers = array['zanja inundada', 'falta tornillería'],
+    'the open problems of the whole terrain, oldest first';
+  assert (select site_codes from public.project_day_board('2026-11-27') where code = 'T201') = array['T201', 'T202'],
+    'a terrain with a project without a thread is one row too';
+  assert (select site_codes from public.project_day_board('2026-11-27') where code = 'T301') = array['T301'],
+    'a project alone is a terrain of one';
+  -- T401 and T402 carry Terreno Norte's group: a test project is a row of its own, one stopped is none.
+  assert (select array_agg(distinct site_codes) from public.project_day_board('2026-11-27') where code = 'T401')
+    = array[array['T401']], 'a test project sharing a terrain''s group is still alone';
+  assert not exists (select 1 from public.project_day_board('2026-11-27') where code = 'T402'),
+    'a project no longer running is not on the board';
+  assert (select array_agg(s order by s) from public.site_projects('10000000-0000-0000-0000-000000007101') s)
+    = array['10000000-0000-0000-0000-000000007101', '10000000-0000-0000-0000-000000007102']::uuid[]
+     and (select array_agg(s) from public.site_projects('10000000-0000-0000-0000-000000007401') s)
+       = array['10000000-0000-0000-0000-000000007401']::uuid[]
+     and (select array_agg(s) from public.site_projects('10000000-0000-0000-0000-000000007402') s)
+       = array['10000000-0000-0000-0000-000000007402']::uuid[],
+    'whoever reads every project sees the terrain without them, and each of them alone';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+do $$
+begin
+  assert (select array_agg(distinct code) from public.project_day_board('2026-11-27')) = array['T101'],
+    'a resident''s board is her terrain, as one row';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+begin
+  assert exists (select 1 from public.project_day_board('2026-11-27') where code = 'T101')
+     and not exists (select 1 from public.project_day_board('2026-11-27') where code like 'T2%'),
+    'a regional leader''s, the terrains of her region';
+end $$;
+rollback;
+
+\echo '74. a notice to one project reaches the whole site''s people'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+declare
+  sent record;
+  rosa_and_raul uuid[] := array['00000000-0000-0000-0000-000000000701', '00000000-0000-0000-0000-000000000702'];
+begin
+  assert (select resident_ids from public.notice_audience() where project_id = '10000000-0000-0000-0000-000000007102')
+    = rosa_and_raul, 'T102 reaches whoever covers its terrain';
+  assert (select resident_ids from public.notice_audience() where project_id = '10000000-0000-0000-0000-000000007101')
+    = rosa_and_raul, 'and so does T101';
+  assert (select resident_ids from public.notice_audience() where project_id = '10000000-0000-0000-0000-000000007202')
+    = array['00000000-0000-0000-0000-000000000703']::uuid[], 'a project nobody is assigned to reaches its terrain''s people';
+  assert (select resident_ids from public.notice_audience() where project_id = '10000000-0000-0000-0000-000000007301')
+    = array['00000000-0000-0000-0000-000000000704']::uuid[], 'a project alone, its own';
+  select * into sent from public.post_notice('60000000-0000-0000-0000-000000007401', 'aviso',
+    'Mañana llega el tracker.', array['10000000-0000-0000-0000-000000007102']::uuid[], null);
+  assert sent.recipients = 2
+     and (select array_agg(user_id order by user_id) from public.notice_recipients
+          where notice_id = '60000000-0000-0000-0000-000000007401') = rosa_and_raul,
+    'a notice to T102 reaches Rosa and Raúl';
+  assert (select array_agg(project_id) from public.notice_projects where notice_id = '60000000-0000-0000-0000-000000007401')
+    = array['10000000-0000-0000-0000-000000007102']::uuid[], 'and goes to the thread of the project chosen, only';
+end $$;
+rollback;
+
+\echo '75. choosing offers a site once'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000705', 'residente');
+do $$
+begin
+  assert (select array_agg(code || ' ' || array_to_string(site_codes, ',')) from public.choosable_projects())
+    = array['T101 T101,T102'], 'one entry for the terrain, by its lowest code, with every code';
+  perform public.choose_my_project('10000000-0000-0000-0000-000000007102');
+  raise exception 'Uma chose a project the list does not offer';
+exception when insufficient_privilege then null;
+end $$;
+select public.choose_my_project('10000000-0000-0000-0000-000000007101');
+do $$
+begin
+  assert (select array_agg(id order by captured_at) from public.reports)
+    = array['20000000-0000-0000-0000-000000007001', '20000000-0000-0000-0000-000000007002']::uuid[],
+    'choosing it covers the terrain: she reads both projects';
+  assert (select count(*) from public.choosable_projects()) = 0, 'and is offered nothing more';
+end $$;
+rollback;
+
+\echo '76. only an admin regroups'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+do $$
+begin
+  perform public.set_site_group(array['10000000-0000-0000-0000-000000007101', '10000000-0000-0000-0000-000000007301']::uuid[]);
+  raise exception 'a resident regrouped projects';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  perform public.set_site_group(array['10000000-0000-0000-0000-000000007102']::uuid[]);
+  raise exception 'a coordinator separated a project';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+begin
+  perform public.set_site_group(array['10000000-0000-0000-0000-000000007101', '10000000-0000-0000-0000-000000007301']::uuid[]);
+  raise exception 'a regional leader regrouped the projects of her region';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000012', 'calidad');
+do $$
+begin
+  perform public.set_site_group(array['10000000-0000-0000-0000-000000007102']::uuid[]);
+  raise exception 'quality separated a project';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000e', 'jefe_de_algo');
+do $$
+begin
+  perform public.set_site_group(array['10000000-0000-0000-0000-000000007102']::uuid[]);
+  raise exception 'a role the app never defined separated a project';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  perform public.set_site_group(array['10000000-0000-0000-0000-000000007102']::uuid[]);
+  raise exception 'a visitor separated a project';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+-- The admin separates T102, then joins Terreno Norte and Obra Sola.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.set_site_group(array['10000000-0000-0000-0000-000000007102']::uuid[]);
+do $$
+begin
+  assert (select count(distinct site_group) from public.projects where code in ('T101', 'T102')) = 2,
+    'one project alone is separated from its terrain';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+do $$
+begin
+  assert (select array_agg(code) from public.projects) = array['T101'], 'Rosa no longer reads T102';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+declare
+  joined uuid := public.set_site_group(array['10000000-0000-0000-0000-000000007101',
+    '10000000-0000-0000-0000-000000007102', '10000000-0000-0000-0000-000000007301']::uuid[]);
+begin
+  assert (select array_agg(distinct site_group) from public.projects where code in ('T101', 'T102', 'T301'))
+    = array[joined], 'several are joined in one new terrain, whose id comes back';
+  begin
+    perform public.set_site_group(array['10000000-0000-0000-0000-000000007101', '10000000-0000-0000-0000-000000007401']::uuid[]);
+    raise exception 'a test project joined a terrain';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.set_site_group(array['10000000-0000-0000-0000-000000007101', '10000000-0000-0000-0000-000000007402']::uuid[]);
+    raise exception 'a project no longer running joined a terrain';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.set_site_group(array['10000000-0000-0000-0000-000000007101', gen_random_uuid()]);
+    raise exception 'a project that does not exist joined a terrain';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.set_site_group('{}');
+    raise exception 'an empty terrain was made';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.set_site_group(null);
+    raise exception 'a terrain of nothing was made';
+  exception when invalid_parameter_value then null;
+  end;
+  assert (select site_group from public.projects where code = 'T101') = joined, 'a refusal changes nothing';
+  -- A test project may still be put on its own.
+  perform public.set_site_group(array['10000000-0000-0000-0000-000000007401']::uuid[]);
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000704', 'residente');
+do $$
+begin
+  assert (select array_agg(id order by captured_at) from public.reports)
+    = array['20000000-0000-0000-0000-000000007001', '20000000-0000-0000-0000-000000007004',
+            '20000000-0000-0000-0000-000000007002']::uuid[],
+    'joined, Tomás covers the terrain: he reads Rosa''s and Raúl''s reports with his';
+end $$;
+rollback;
+
+\echo '77. «Sigue en obra»: only an admin keeps a project in works, and the daily copy respects it'
+-- T501 and T502 are in construction and linked to Solarverso. The robot's copy
+-- will say neither is any more (a farm that already operates).
+insert into public.projects (id, code, name, solarverso_id) values
+  ('10000000-0000-0000-0000-000000007501', 'T501', 'Ya opera pero sigue en obra', 9501),
+  ('10000000-0000-0000-0000-000000007502', 'T502', 'Ya opera', 9502);
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000701', 'residente');
+do $$
+begin
+  perform public.set_keeps_site_work('10000000-0000-0000-0000-000000007501', true);
+  raise exception 'a resident kept a project in works';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  perform public.set_keeps_site_work('10000000-0000-0000-0000-000000007501', true);
+  raise exception 'a coordinator kept a project in works';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+begin
+  perform public.set_keeps_site_work('10000000-0000-0000-0000-000000007501', true);
+  raise exception 'a regional leader kept a project in works';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000012', 'calidad');
+do $$
+begin
+  perform public.set_keeps_site_work('10000000-0000-0000-0000-000000007501', true);
+  raise exception 'quality kept a project in works';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  perform public.set_keeps_site_work('10000000-0000-0000-0000-000000007501', true);
+  raise exception 'the robot kept a project in works';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000e', 'jefe_de_algo');
+do $$
+begin
+  perform public.set_keeps_site_work('10000000-0000-0000-0000-000000007501', true);
+  raise exception 'a role the app never defined kept a project in works';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+do $$
+begin
+  assert not (select keeps_site_work from public.projects where code = 'T501'), 'and none of them changed it';
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  perform public.set_keeps_site_work('10000000-0000-0000-0000-000000007501', true);
+  raise exception 'a visitor kept a project in works';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+-- The admin keeps T501 in works; the robot's copy says both operate.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.set_keeps_site_work('10000000-0000-0000-0000-000000007501', true);
+do $$
+begin
+  begin
+    perform public.set_keeps_site_work(gen_random_uuid(), true);
+    raise exception 'a project that does not exist was kept in works';
+  exception when invalid_parameter_value then null;
+  end;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+select * from public.apply_solarverso_sync('[
+  {"solarversoId":9501,"code":"T501","name":"T501","discordThreadId":null,"site":null,
+   "underConstruction":false,"snapshot":{"id":9501,"state":"Construcción","phase":"Operación"}},
+  {"solarversoId":9502,"code":"T502","name":"T502","discordThreadId":null,"site":null,
+   "underConstruction":false,"snapshot":{"id":9502,"state":"Construcción","phase":"Operación"}}
+]');
+reset role;
+do $$
+begin
+  assert (select (keeps_site_work, under_construction) from public.projects where code = 'T501') = (true, true),
+    'the copy leaves a project an admin keeps in works under construction';
+  assert (select (keeps_site_work, under_construction) from public.projects where code = 'T502') = (false, false),
+    'and takes one nobody keeps out of construction, as before';
+  assert (select solarverso_snapshot ->> 'phase' from public.projects where code = 'T501') = 'Operación',
+    'everything else the copy brings is written as before';
+end $$;
+-- A later copy: the flag survives it.
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+select * from public.apply_solarverso_sync('[
+  {"solarversoId":9501,"code":"T501","name":"T501","discordThreadId":null,"site":null,
+   "underConstruction":false,"snapshot":{"id":9501,"state":"Construcción","phase":"Operación"}}
+]');
+reset role;
+do $$
+begin
+  assert (select (keeps_site_work, under_construction) from public.projects where code = 'T501') = (true, true),
+    'the flag survives a later copy';
+end $$;
+-- Keeping one in works puts it under construction at once; letting it go leaves that to the next copy.
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.set_keeps_site_work('10000000-0000-0000-0000-000000007502', true);
+select public.set_keeps_site_work('10000000-0000-0000-0000-000000007501', false);
+reset role;
+do $$
+begin
+  assert (select (keeps_site_work, under_construction) from public.projects where code = 'T502') = (true, true),
+    'kept in works, it is under construction at once, without waiting for the copy';
+  assert (select (keeps_site_work, under_construction) from public.projects where code = 'T501') = (false, true),
+    'let go, it stays as it is until the next copy decides';
+end $$;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+select * from public.apply_solarverso_sync('[
+  {"solarversoId":9501,"code":"T501","name":"T501","discordThreadId":null,"site":null,
+   "underConstruction":false,"snapshot":{"id":9501,"state":"Construcción","phase":"Operación"}}
+]');
+reset role;
+do $$
+begin
+  assert (select under_construction from public.projects where code = 'T501') = false,
+    'and the next copy takes it out of construction';
+end $$;
+rollback;
 
 \echo 'ALL ACCESS CHECKS PASSED'

@@ -46,9 +46,71 @@ Para saber si ya la instaló, mira `/uso`.
   «Pide tu obra a un administrador». Después, solo un admin la cambia.
 - **Obras:** la regional de cada obra (`Cesar, La Guajira y Magdalena`, `Santander y sur del Cesar`
   o `Sucre, Córdoba, Atlántico y Bolívar`). Primero salen las que no tienen. Una obra sin regional
-  solo la ven quienes leen todo (`admin`, `calidad`, `coordinador`).
+  solo la ven quienes leen todo (`admin`, `calidad`, `coordinador`). Ahí también se juntan obras en
+  un terreno y se separan (ver «Terrenos»).
 - **Líderes regionales:** qué regionales sigue cada líder. La cuenta necesita además el rol
   `lider_regional`: sin el rol, las regionales no le dan nada.
+
+## Terrenos: obras que comparten sitio
+
+Un **terreno** es un grupo de obras en el mismo sitio —las minigranjas de Magangué Occidente 1, 2 y
+3, cada una con su hilo de Discord—. La persona asignada a **una** obra del terreno lo cubre entero:
+
+- **Su pantalla** dice su obra y, debajo, las otras del terreno («0054 · Magangué Occidente» /
+  «y 0055, 0056»). Graba **un solo reporte por momento**, que se guarda en su obra y sale en el hilo
+  de **cada** obra del terreno que tenga hilo, con sus fotos y audios; al enviar ve «Enviado» /
+  «a 0054 · Magangué Occidente y 2 más» (cuenta solo las obras con hilo). En cada hilo el mensaje
+  del día dice su obra y las otras: «**0055 · Magangué Occidente 2** (con 0054 y 0056) — lunes 30
+  de noviembre».
+- **Si el bot no puede escribir en el hilo de otra obra del terreno** (Discord le niega el acceso,
+  o el hilo ya no existe), ese hilo se salta: el reporte sale en los demás y cuenta como enviado, y
+  el registro del servidor dice qué obra y qué hilo se saltaron (`Se salta el hilo de la obra …`).
+  El siguiente reporte del terreno lo vuelve a intentar. Si el que falla es el hilo de su propia
+  obra, el reporte no cuenta como enviado y el teléfono lo reintenta, como siempre.
+- **Lee** los reportes del terreno entero: si dos residentes cubren obras distintas del mismo
+  terreno, comparten el mensaje del día de cada hilo.
+- **«¿Cuál es tu obra?»** muestra el terreno una sola vez, con sus códigos; elegirlo lo cubre todo.
+- **El tablero** muestra el terreno como una fila («Magangué Occidente · 0054, 0055, 0056»), con la
+  gente de todas sus obras. `/cronograma` sigue por obra, y cada obra muestra el estado del terreno.
+- **Avisos:** se eligen obras como siempre y salen en el hilo de las obras elegidas; los recibe la
+  gente de todo el terreno de cada una.
+- **Recordatorios y tabla de la semana:** por persona, como siempre: cada residente debe su reporte.
+
+**Juntar y separar** (`/asignaciones`, pestaña **Obras**, solo `admin`). Cada obra de un terreno
+dice «Terreno: 0054, 0055, 0056». Para juntar, marca las obras que forman el terreno —todas, también
+las que ya estaban juntas— y toca **Juntar en un terreno**; para sacar una, **Separar del terreno**.
+Las dos piden confirmar y dicen qué cambia; si juntas solo una parte de un terreno, el aviso dice
+qué obras quedan aparte («0056 queda en su terreno aparte.»). Solo se juntan obras activas que no
+son de prueba. Nada se reagrupa solo: ni asignar a alguien ni una obra nueva de Solarverso cambian
+terrenos.
+
+**Antes de asignar a alguien en un terreno**, mira la línea bajo la obra elegida en la pestaña
+**Residentes**: «Cubre también 0055 y 0056: su reporte saldrá en esos hilos.» (las obras con hilo; una
+sin hilo se nombra aparte: «(0056 no tiene hilo de Discord)»). Si esas obras son de otro
+inversionista o tienen otro residente, **separa primero** la obra del terreno: el reporte de una
+obra no debe salir en el hilo de otra que no es suya.
+
+Para ver los terrenos de varias obras en el editor SQL:
+
+```sql
+select string_agg(code || ' ' || name, ', ' order by code) as terreno
+from public.projects
+where active and not is_test
+group by site_group having count(*) > 1
+order by 1;
+```
+
+## Obras que ya operan
+
+Una obra **sale de obra** cuando Solarverso la tiene en estado «Operación y Mantenimiento» o en la
+fase «Operación», aunque su estado siga diciendo «Construcción»: la copia de las 4:00 a. m. la marca
+fuera de construcción, ya no se ofrece en «¿Cuál es tu obra?» y su gente deja de recibir
+recordatorios. No pierde nada: conserva su historia, y quien ya la tiene asignada sigue pudiendo
+reportar en ella. Algunas apenas entran en operación y todavía tienen trabajo en sitio (CCTV, por
+ejemplo): en `/asignaciones`, pestaña **Obras**, el interruptor **Sigue en obra** («Aunque
+Solarverso diga que ya opera, se sigue reportando.») la deja en construcción al momento, y la copia
+diaria la respeta hasta que lo apagues; apagado, la siguiente copia decide. Ahí mismo, una obra
+fuera de construcción dice «Fuera de obra: no se ofrece para elegir ni recibe recordatorios.»
 
 ## Darle a una obra su hilo de Discord
 
@@ -501,7 +563,8 @@ Magdalena`, `Santander y sur del Cesar`, `Sucre, Córdoba, Atlántico y Bolívar
 
 **Después de la primera copia de Solarverso** (4:00–4:59 a. m.), mira qué obras marcó como fuera
 de construcción y tienen gente asignada. Una obra fuera de construcción deja de ofrecerse para
-elegir y sus residentes dejan de recibir recordatorios:
+elegir y sus residentes dejan de recibir recordatorios (estado «Operación y Mantenimiento», o fase
+«Operación»: ver «Obras que ya operan»):
 
 ```sql
 select p.code, p.name, p.solarverso_snapshot ->> 'state' as estado, p.solarverso_synced_at
@@ -556,11 +619,160 @@ group by 1 order by 3 desc;
 
    (con `psql`, `--single-transaction`, y el `set local lock_timeout` al principio del archivo.)
 
-3. `./scripts/test-db.sh` la prueba encima de todo lo demás, y `STOP_BEFORE=20261130130000
-./scripts/test-db.sh` prueba la base sin ella, como queda entre el lanzamiento y este paso.
+3. `./scripts/test-db.sh` la prueba con todas las migraciones, y `SKIP=20261130130000
+./scripts/test-db.sh` prueba la base sin ella, como queda entre el lanzamiento y este paso. Nada de
+   `20261201000000_site_groups` depende de lo que borra, así que se aplica igual después de ella.
 
 **Después:** comprueba que funcionó y, solo entonces, borra el respaldo
 (`drop schema backup_20261201 cascade;`).
+
+## Desplegar los terrenos: migrar `20261201000000_site_groups` → desplegar
+
+**El orden: migración → SQL del operador (paso 4) → despliegue, todo antes de la copia de
+Solarverso de las 4:00 a. m.** La razón:
+
+- Si el despliegue se atrasa a después de las 4:00 a. m., la copia del código de hoy vuelve a poner
+  «en obra» las granjas que ya operan y agrega como nueva una obra que ya está en operación.
+- Si se salta el SQL del paso 4, la copia del código nuevo saca de obra las que apenas entran en
+  operación y todavía se reportan.
+
+Entre la migración y el despliegue, el código de hoy funciona con ella: publica en el hilo de la
+obra del reporte como siempre (el mensaje del día ya trae los reportes de todo el terreno), el
+tablero muestra una fila por terreno y los avisos llegan a la gente del terreno. Desde el
+despliegue, cada reporte sale en todos los hilos de su terreno. `drop_legacy` se puede aplicar antes
+o después de esta.
+
+1. **Antes, solo lectura: qué obras se van a juntar.** La migración junta las obras activas, que no
+   son de prueba, cuyos sitios coinciden a dos decimales **y** que cubren las mismas personas (las
+   de la asignación vigente y las que se trajeron del sistema anterior). Una obra que no cubre nadie
+   se une solo si las demás de ese sitio las cubren las mismas personas; si en el sitio hay dos
+   grupos de personas distintos, cada grupo forma su terreno y la obra sin nadie queda sola. Esta
+   consulta muestra el resultado antes de aplicarla, para revisarlo con el dueño: por obra, quién la
+   cubre (nombre, inicial y rol; nunca correos), quién está «en gracia» (un admin la sacó hace menos
+   de 15 días y aún puede enviar reportes atrasados ahí), si está en construcción, si tiene hilo y en
+   qué terreno queda:
+
+   ```sql
+   with person as (
+     -- Nombre e inicial, y el rol: nunca el correo.
+     select u.id,
+       coalesce(nullif(split_part(trim(u.raw_app_meta_data ->> 'name'), ' ', 1), ''), 'sin nombre')
+         || coalesce(' ' || nullif(left(split_part(trim(u.raw_app_meta_data ->> 'name'), ' ', 2), 1), '') || '.', '')
+         || ' (' || coalesce(nullif(u.raw_app_meta_data ->> 'role', ''), 'sin rol') || ')' as label
+     from auth.users u
+   ),
+   placed as (
+     select p.id, p.code, p.name, p.under_construction, p.discord_thread_id,
+       round(p.site_latitude::numeric, 2) as latitude,
+       round(p.site_longitude::numeric, 2) as longitude,
+       coalesce((
+         select array_agg(distinct a.user_id order by a.user_id)
+         from public.project_assignments a
+         where a.project_id = p.id
+           and (a.ended_at is null or (a.assigned_by is null and a.ended_by is null))
+       ), '{}') as people
+     from public.projects p
+     where p.active and not p.is_test
+       and p.site_latitude is not null
+       and not (p.site_latitude = 0 and p.site_longitude = 0)
+   ),
+   land as (
+     select latitude, longitude, count(*) as projects,
+       count(distinct people) filter (where cardinality(people) > 0) as sets
+     from placed group by latitude, longitude
+   ),
+   keyed as (
+     select pl.*, case
+         when l.sets <= 1 then '{}'::uuid[]
+         when cardinality(pl.people) > 0 then pl.people
+         else array[pl.id]
+       end as key
+     from placed pl join land l using (latitude, longitude)
+     where l.projects > 1
+   )
+   select
+     k.latitude || ', ' || k.longitude as tierra,
+     k.code || ' · ' || k.name as obra,
+     coalesce((
+       select string_agg(pe.label, ', ' order by pe.label) from person pe where pe.id = any (k.people)
+     ), '(nadie)') as quien_la_cubre,
+     -- Quien un admin sacó de la obra hace menos de 15 días: aún puede enviar reportes atrasados ahí.
+     (
+       select 'en gracia: ' || string_agg(distinct pe.label, ', ' order by pe.label)
+       from public.project_assignments a join person pe on pe.id = a.user_id
+       where a.project_id = k.id and a.ended_by is not null and a.ended_at > now() - interval '15 days'
+     ) as en_gracia,
+     case when k.under_construction then 'sí' else 'no' end as en_obra,
+     case when k.discord_thread_id is not null then 'sí' else 'no' end as hilo,
+     case
+       when count(*) over terreno > 1
+         then 'terreno: ' || array_to_string(array_agg(k.code) over terreno, ', ')
+       else 'sola'
+     end as queda
+   from keyed k
+   window terreno as (
+     partition by k.latitude, k.longitude, k.key order by k.code
+     rows between unbounded preceding and unbounded following
+   )
+   order by k.latitude, k.longitude, k.code;
+   ```
+
+   **Obras que comparten sitio pero quedan aparte** (salen `sola`, o en terrenos distintos en el
+   mismo sitio): la regla solo junta lo que cubren las mismas personas. Si el dueño confirma que son
+   del mismo terreno, júntalas después en `/asignaciones` («Juntar en un terreno»).
+
+2. **Aplicar, en UNA sola llamada.** Con `execute_sql` (o el editor SQL), envía todo junto:
+
+   ```sql
+   begin;
+   set local lock_timeout = '5s';
+   -- aquí, el archivo 20261201000000_site_groups.sql tal cual, completo
+   commit;
+   ```
+
+   `apply_migration` recibe solo el archivo y **no** lleva el `lock_timeout`: sin él, si algo tiene
+   tomada la tabla `projects`, la migración espera sin límite. Con `psql`: `--single-transaction`
+   y el `set local lock_timeout = '5s';` al principio del archivo.
+
+   Si responde `canceling statement due to lock timeout`, **no se aplicó nada** (todo va en una
+   transacción): espera un momento y vuelve a enviar la misma llamada.
+
+3. **Comprobar:** `select to_regprocedure('public.site_projects(uuid)') is not null;` da `true`, y
+   esta consulta muestra los terrenos de varias obras, los mismos del paso 1:
+
+   ```sql
+   select string_agg(code || ' ' || name, ', ' order by code) as terreno
+   from public.projects
+   where active and not is_test
+   group by site_group having count(*) > 1
+   order by 1;
+   ```
+
+   Si algo quedó junto que no debía, sepáralo en `/asignaciones` («Separar del terreno»), o en el
+   editor SQL con `update public.projects set site_group = gen_random_uuid() where code = '<código>';`.
+
+4. **Obras que siguen en obra: justo después de la migración y ANTES del despliegue.** En el editor
+   SQL, marca las que el dueño quiere seguir reportando aunque Solarverso diga que ya operan (ver
+   «Obras que ya operan»): Mompox Norte 1 y 2, y San Luis de Sincé Occidente 1 (entrando en
+   operación) y 2 (en construcción):
+
+   ```sql
+   update public.projects set keeps_site_work = true, under_construction = true
+   where code in ('0044', '0045', '0091', '0092');
+   ```
+
+   Si una ya estaba fuera de obra, esto la vuelve a poner en obra, que es lo esperado. Va con la
+   sesión del editor, que es la dueña de la base; `set_keeps_site_work` es para la pantalla, que va
+   con la sesión de un admin.
+
+5. **Desplegar** como siempre.
+
+6. **Volver atrás.**
+   - **El agrupamiento, al instante y solo con datos:**
+     `update public.projects set site_group = gen_random_uuid();` deja cada obra sola otra vez (como
+     antes de la migración). Se puede volver a juntar en `/asignaciones`.
+   - **El código:** el despliegue anterior funciona con esta migración (comprobado con el código de
+     hoy), así que basta volver a él; la migración se queda.
 
 ## El día del lanzamiento: qué decirle a la gente
 
@@ -607,8 +819,8 @@ Dos mensajes listos para reenviar, antes de las 6:00 a. m.
   máximo.
 - **Sin ubicación con la app cerrada:** el sello solo sabe lo que el teléfono sabía al reportar.
 - **Sin recuperación de contraseña por correo** (ver arriba).
-- **Asignaciones con pantalla, el resto no:** la obra de cada persona, las regionales de las obras
-  y las de los líderes se manejan en `/asignaciones` (solo `admin`). Los roles de las cuentas y el
+- **Asignaciones con pantalla, el resto no:** la obra de cada persona, los terrenos, las regionales
+  de las obras y las de los líderes se manejan en `/asignaciones` (solo `admin`). Los roles de las cuentas y el
   hilo de Discord de una obra se siguen cambiando en Supabase.
 - **Revisión con Claude:** necesita señal. Sin ella el reporte se guarda y se envía igual, y se
   revisa después; nunca se bloquea.

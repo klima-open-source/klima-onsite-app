@@ -26,6 +26,15 @@ export interface ProjectOption {
   name: string
 }
 
+/**
+ * A project with its terrain: the projects that share its piece of land, which
+ * whoever is assigned to it covers and reports to.
+ */
+export interface SiteProjectOption extends ProjectOption {
+  /** The code of every project of its terrain, its own included, in order. */
+  siteCodes: string[]
+}
+
 /** One page of a list, and whether there is more after it. */
 export interface Page<T> {
   items: T[]
@@ -46,8 +55,14 @@ export interface AssignablePerson {
   regions: Region[]
 }
 
-/** A project on the admin's screen: its region and who works there today. */
-export interface ManagedProject extends ProjectOption {
+/** A project on the admin's screen: its terrain, its region, who works there today and whether it is in works. */
+export interface ManagedProject extends SiteProjectOption {
+  /** Those of `siteCodes` with a Discord thread: where a report of the terrain is posted. */
+  siteThreadCodes: string[]
   region: Region | null
   assignees: string[]
+  /** Offered for choosing, and its people reminded: Solarverso says so, or an admin keeps it. */
+  underConstruction: boolean
+  /** An admin keeps it in works whatever Solarverso says («Sigue en obra»). */
+  keepsSiteWork: boolean
 }

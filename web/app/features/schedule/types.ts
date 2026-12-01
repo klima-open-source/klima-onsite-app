@@ -76,6 +76,10 @@ export interface FieldStatus {
   /** The last day anyone reported, up to the day asked about. */
   lastReportDate: string | null
   openBlockers: number
+  /** The code of every project of its terrain, its own included: they share one field state. */
+  siteCodes: string[]
+  /** An admin keeps it in works: site work, whatever Solarverso says. */
+  keepsSiteWork: boolean
 }
 
 /** One project, field and schedule side by side. */

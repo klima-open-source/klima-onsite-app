@@ -90,6 +90,14 @@ export interface Project {
   openBlockers: Blocker[]
   /** Where the work site is; null when nobody has placed it. */
   site: LatLng | null
+  /**
+   * The code of every project of its terrain, its own included: its reports go
+   * to all of them. Missing from a copy the previous app kept on the phone,
+   * which reads as a project alone until the server answers.
+   */
+  siteCodes?: string[]
+  /** Those of them with a Discord thread: where its reports are posted. Missing as above. */
+  siteThreadCodes?: string[]
 }
 
 /** One moment of a project's day on the board: how many reports, and the last one's time, author and stamp. */
@@ -101,23 +109,29 @@ export interface MomentCell {
   siteStatus: SiteStatus
 }
 
-/** One row of the board: a project on a given day, by moments. */
+/**
+ * One row of the board: a terrain on a given day, by moments — a project alone,
+ * or the projects that share a piece of land, named by the one of lowest code.
+ */
 export interface BoardRow {
+  /** The project of lowest code: its day is the terrain's. */
   projectId: string
   code: string
   name: string
   region: Region | null
-  /** Who works there. With nobody, nobody is expected to report. */
+  /** Who works on any of its projects. With nobody, nobody is expected to report. */
   assignees: string[]
   /** Null for a moment nobody reported. */
   moments: Record<ReportMoment, MomentCell | null>
   /** What is stopping the work: up to three open blockers, the oldest first. */
   openBlockers: string[]
+  /** The code of every project of the terrain, in order; just its own for a project alone. */
+  siteCodes: string[]
 }
 
 /**
- * The board as the database adds it up: one row per project and moment that
- * has reports, and one without a moment for a project with none that day.
+ * The board as the database adds it up: one row per terrain and moment that
+ * has reports, and one without a moment for a terrain with none that day.
  */
 export interface BoardMomentRow {
   projectId: string
@@ -131,9 +145,10 @@ export interface BoardMomentRow {
   lastBy: string | null
   lastSiteStatus: SiteStatus | null
   openBlockers: string[]
+  siteCodes: string[]
 }
 
-/** A project's day as the Discord message tells it, whole, for the board. */
+/** A terrain's day as the Discord message tells it, whole, for the board. */
 export interface DayText {
   text: string
 }

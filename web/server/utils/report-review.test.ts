@@ -69,7 +69,6 @@ function report(
     authorId: USER_ID,
     moment,
     reportDate: '2026-11-30',
-    discordThreadId: null,
     discordMessageId: null,
     residentText: null,
     extractedAt: null,
@@ -93,6 +92,7 @@ function voiceNote(id: string, transcript: string | null = null): Repository.Sto
     mime: 'audio/webm',
     discordMessageId: null,
     transcript,
+    posts: [],
   }
 }
 
@@ -104,6 +104,7 @@ function photo(id: string): Repository.StoredMedia {
     mime: 'image/jpeg',
     discordMessageId: null,
     transcript: null,
+    posts: [],
   }
 }
 

@@ -16,11 +16,13 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   UNKNOWN: 500,
 }
 
-export function apiError(code: ErrorCode, message: string) {
+/** `cause`, when given, is what went wrong underneath: for the server's own reading, never sent. */
+export function apiError(code: ErrorCode, message: string, cause?: unknown) {
   return createError({
     statusCode: HTTP_STATUS[code],
     statusMessage: code,
     // The body carries the real message: an HTTP status line is ASCII-only.
     data: { status: code, message },
+    cause,
   })
 }

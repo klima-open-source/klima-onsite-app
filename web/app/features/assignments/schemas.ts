@@ -18,6 +18,22 @@ export const ProjectRegionSchema = z.object({
   region: z.enum(Region, 'Regional inválida.').nullable(),
 })
 
+/** «Sigue en obra»: whether an admin keeps the project in works. */
+export const KeepsSiteWorkSchema = z.object({
+  keepsSiteWork: z.boolean('Falta si sigue en obra.'),
+})
+
+/** More projects than any piece of land holds: a guard, not a rule. */
+const MAX_SITE_PROJECTS = 20
+
+/** The projects an admin puts on one terrain of their own; one alone is separated from its terrain. */
+export const SiteProjectsSchema = z.object({
+  projectIds: z
+    .array(ProjectIdSchema)
+    .min(1, 'Elige al menos una obra.')
+    .max(MAX_SITE_PROJECTS, 'Son demasiadas obras para un terreno.'),
+})
+
 /** Every region a regional leader follows; the list replaces the one before. */
 export const LeaderRegionsSchema = z.object({
   regions: z.array(z.enum(Region, 'Regional inválida.')).max(Object.values(Region).length),

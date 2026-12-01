@@ -22,6 +22,7 @@
     "web/app/features/assignments/labels.ts",
     "web/app/features/assignments/schemas.ts",
     "web/app/features/assignments/search.ts",
+    "web/app/features/assignments/site.ts",
     "web/app/features/reports/types.ts",
     "web/app/features/reports/schemas.ts",
     "web/app/features/reports/labels.ts",

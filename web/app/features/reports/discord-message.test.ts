@@ -35,6 +35,7 @@ function day(reports: DayReport[], now = '2026-11-30T21:00:00.000Z'): DayMessage
   return {
     projectCode: '0054',
     projectName: 'Magangué Occidente',
+    siteCodes: ['0054'],
     reportDate: '2026-11-30',
     reports,
     now: new Date(now),
@@ -89,6 +90,35 @@ describe('formatDayMessage', () => {
         '**Mediodía** · sin reporte',
         '**Tarde** · sin reporte',
       ].join('\n'),
+    )
+  })
+
+  it('names the other projects of its site, in every thread of the site', () => {
+    const site = { ...day([MORNING]), siteCodes: ['0054', '0055', '0056'] }
+    const title = (message: string) => message.slice(0, message.indexOf('\n'))
+
+    expect(title(formatDayMessage(site))).toBe(
+      '**0054 · Magangué Occidente** (con 0055 y 0056) — lunes 30 de noviembre',
+    )
+    expect(
+      title(
+        formatDayMessage({ ...site, projectCode: '0055', projectName: 'Magangué Occidente 2' }),
+      ),
+    ).toBe('**0055 · Magangué Occidente 2** (con 0054 y 0056) — lunes 30 de noviembre')
+    expect(title(formatDayMessage({ ...site, siteCodes: ['0054', '0055'] }))).toBe(
+      '**0054 · Magangué Occidente** (con 0055) — lunes 30 de noviembre',
+    )
+    // The rest of the message is the site's day, the same in every thread.
+    expect(formatDayMessage(site).slice(title(formatDayMessage(site)).length)).toBe(
+      formatDayMessage(day([MORNING])).slice(
+        '**0054 · Magangué Occidente** — lunes 30 de noviembre'.length,
+      ),
+    )
+  })
+
+  it('a project alone keeps its header as it was', () => {
+    expect(formatDayMessage({ ...day([MORNING]), siteCodes: ['0054'] })).toMatch(
+      /^\*\*0054 · Magangué Occidente\*\* — lunes 30 de noviembre\n/,
     )
   })
 

@@ -3,7 +3,9 @@
  * day, written again with every report that arrives, in the office's order —
  * each report's moment, author, time and stamp; what they will do and did;
  * problems and achievements; people, absences and overtime. Each report's
- * files go in messages of their own, below it.
+ * files go in messages of their own, below it. Projects that share a terrain
+ * share the day: each thread of the terrain gets the same reports, under a
+ * header that names its project and the others.
  *
  * Pure on purpose: no Discord, no database, no clock (the time it is written
  * comes in `now`), no model. The server gathers the day and posts the result,
@@ -20,6 +22,7 @@ import {
 import { startedMoments } from '~/features/reports/moments'
 import { ActivityStatus, ReportMoment, SiteStatus } from '~/features/reports/types'
 import { dayAndMonth, timeOfDay, weekdayName } from '~/utils/date'
+import { joinedWithY } from '~/utils/string'
 
 /** Discord rejects a message whose content is longer than this. */
 export const DISCORD_CONTENT_LIMIT = 2000
@@ -68,9 +71,11 @@ interface DayReport {
 export interface DayMessage {
   projectCode: string
   projectName: string
+  /** The code of every project of its terrain, its own included; just its own when it is alone. */
+  siteCodes: string[]
   /** `YYYY-MM-DD`, the day in Bogotá. */
   reportDate: string
-  /** Everything reported in the project that day, by anyone, in any order. */
+  /** Everything reported in its terrain that day, by anyone, in any order. */
   reports: DayReport[]
   /** When it is written: a moment that has not begun is not "sin reporte" yet. */
   now: Date
@@ -254,10 +259,16 @@ function fitDayMessage(title: string, blocks: Block[], limit: number): string {
   return `${content.slice(0, limit - SHORTENED.length - 1)}\n${SHORTENED.trimStart()}`
 }
 
+/** « (con 0055 y 0056)»: the other projects of the terrain; nothing for a project alone. */
+function company(day: DayMessage): string {
+  const others = day.siteCodes.filter((code) => code !== day.projectCode).map(plain)
+  return others.length > 0 ? ` (con ${joinedWithY(others)})` : ''
+}
+
 export function formatDayMessage(day: DayMessage, limit = DISCORD_CONTENT_LIMIT): string {
   // Noon in Bogotá, so the day named is the day meant whatever the server's zone.
   const noon = `${day.reportDate}T12:00:00${APP_UTC_OFFSET}`
-  const title = `**${plain(day.projectCode)} · ${plain(day.projectName)}** — ${weekdayName(noon, APP_TIME_ZONE)} ${dayAndMonth(noon, APP_TIME_ZONE)}`
+  const title = `**${plain(day.projectCode)} · ${plain(day.projectName)}**${company(day)} — ${weekdayName(noon, APP_TIME_ZONE)} ${dayAndMonth(noon, APP_TIME_ZONE)}`
   const started = startedMoments(day.reportDate, day.now)
   const byTime = [...day.reports].sort((a, b) => a.capturedAt.localeCompare(b.capturedAt))
 

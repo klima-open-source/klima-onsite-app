@@ -1,18 +1,20 @@
 <script setup lang="ts">
-import type { AssignablePerson, ProjectOption } from '~/features/assignments/types'
+import type { AssignablePerson, ManagedProject, ProjectOption } from '~/features/assignments/types'
 import { APP_LOCALE } from '~/config/app'
 import { ROLE_LABELS } from '~/config/permissions'
+import { coversLine } from '~/features/assignments/site'
 import { UserRole } from '~/types/user'
 
 /**
  * «Residentes»: everyone who can carry a project, with the one each has, who
  * assigned it and when. Changing a project someone already has asks first:
- * from then on their reports go to the new one.
+ * from then on their reports go to the new one. A project on a terrain says,
+ * beside the choice, which other threads the person's reports will reach.
  */
 const props = defineProps<{
   people: AssignablePerson[]
-  /** What the selector offers. */
-  projects: ProjectOption[]
+  /** What the selector offers, with each one's terrain. */
+  projects: ManagedProject[]
   /** The person whose change is on its way, if any. */
   savingId: string | null
 }>()
@@ -40,11 +42,17 @@ function draftOf(person: AssignablePerson): string {
 }
 
 /** The projects on offer, plus the person's own when the list does not have it (it ended, or is on a later page). */
-function optionsFor(person: AssignablePerson): ProjectOption[] {
+function optionsFor(person: AssignablePerson): Array<ProjectOption | ManagedProject> {
   const own = person.project
   return own && !props.projects.some(({ id }) => id === own.id)
     ? [own, ...props.projects]
     : props.projects
+}
+
+/** «Cubre también 0055 y 0056…» for the project picked, when it is on a terrain. */
+function coversOf(person: AssignablePerson): string | null {
+  const chosen = optionsFor(person).find(({ id }) => id === draftOf(person))
+  return chosen ? coversLine(chosen) : null
 }
 
 function save(person: AssignablePerson) {
@@ -101,7 +109,7 @@ function assignedLine(person: AssignablePerson): string {
         <GTableCell class="hidden text-muted-foreground md:table-cell">
           {{ assignedLine(person) }}
         </GTableCell>
-        <GTableCell>
+        <GTableCell class="whitespace-normal">
           <div class="flex items-center gap-2">
             <NativeSelect
               :model-value="draftOf(person)"
@@ -127,6 +135,9 @@ function assignedLine(person: AssignablePerson): string {
               Guardar
             </Button>
           </div>
+          <p v-if="coversOf(person)" class="mt-1 max-w-80 text-sm text-muted-foreground">
+            {{ coversOf(person) }}
+          </p>
         </GTableCell>
       </GTableRow>
     </GTableBody>

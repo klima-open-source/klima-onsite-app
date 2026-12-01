@@ -2,6 +2,9 @@
 # Trae a web/ el árbol de un commit de klima-onsite, sin su historia.
 # Uso: scripts/sync-web-snapshot.sh <ruta-al-repo-klima-onsite> <sha>
 set -euo pipefail
+# BLOQUEADO (TOyM.0): web/ es la fuente del servidor y tiene trabajo propio; rsync --delete lo borraría.
+echo "scripts/sync-web-snapshot.sh está bloqueado: web/ ya es la fuente del servidor (TOyM.0). Trae cambios de klima-onsite con un parche de tres vías (git apply --3way --directory=web), no con este script." >&2
+exit 1
 src="$1"; sha="$2"
 root="$(git rev-parse --show-toplevel)"
 dest="$root/web"
