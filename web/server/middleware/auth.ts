@@ -33,7 +33,12 @@ import { logger } from '~/core/logger'
 import { isPublicRoute, loginUrl } from '~/features/auth/access'
 import { fetchMe, refreshSession } from '~~/server/utils/auth-api'
 import { createPermissionGuard } from '~~/server/utils/guard'
-import { clearAuthSession, getAuthSession, setAuthSession } from '~~/server/utils/session'
+import {
+  clearAuthSession,
+  getAuthSession,
+  getBearerToken,
+  setAuthSession,
+} from '~~/server/utils/session'
 
 /**
  * Endpoints get a status; page requests get sent to the login page. A `fetch()`
@@ -113,7 +118,13 @@ export default defineEventHandler(async (event) => {
   if (isPublicRoute(pathname)) return
 
   const session = getAuthSession(event)
-  if (!session) return endSession(event, pathname, search)
+  if (!session) {
+    // A client with no cookies (the native app) identifies itself with a bearer
+    // token, on endpoints only: a page is for a browser and a browser has cookies.
+    const bearer = isEndpointRequest(pathname) ? getBearerToken(event) : null
+    if (bearer) return resolveBearer(event, bearer)
+    return endSession(event, pathname, search)
+  }
 
   try {
     const resolved = await resolveSession(event, session)
@@ -133,6 +144,26 @@ export default defineEventHandler(async (event) => {
     return endSession(event, pathname, search)
   }
 })
+
+/** A native client: never refreshed here, never answered with cookies or a redirect. */
+async function resolveBearer(event: H3Event, accessToken: string): Promise<void> {
+  try {
+    event.context.user = await fetchMe(event, accessToken)
+    event.context.accessToken = accessToken
+  } catch (err) {
+    if (TOKEN_REJECTED.includes(normalizeError(err).code)) {
+      throw createError({
+        statusCode: 401,
+        statusMessage: 'Tu sesión venció. Inicia sesión de nuevo.',
+      })
+    }
+    logger.error('auth', err)
+    throw createError({
+      statusCode: 503,
+      statusMessage: 'No pudimos verificar tu sesión. Intenta de nuevo en un momento.',
+    })
+  }
+}
 
 /**
  * An endpoint answers 401 and leaves the cookies alone. When signal returns,

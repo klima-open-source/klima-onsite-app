@@ -55,6 +55,20 @@ export function getAuthSession(event: H3Event): Session | null {
   return { accessToken, refreshToken }
 }
 
+/** `Authorization: Bearer <token>`: the token alphabet of a JWT, 1 to 4096 characters, nothing else. */
+const BEARER_PATTERN = /^Bearer ([A-Za-z0-9._~+/=-]{1,4096})$/
+
+/**
+ * The token of a client that keeps no cookies — the native app — from
+ * `Authorization: Bearer <token>`. Null when absent or malformed. Cookies win:
+ * the middleware only asks here when there is no cookie session.
+ */
+export function getBearerToken(event: H3Event): string | null {
+  const header = getRequestHeader(event, 'authorization')
+  if (!header) return null
+  return BEARER_PATTERN.exec(header)?.[1] ?? null
+}
+
 export function setAuthSession(event: H3Event, session: Session): void {
   const options = cookieOptions(event, useRuntimeConfig(event).authCookieMaxAge)
   setCookie(event, ACCESS_TOKEN_COOKIE, session.accessToken, options)

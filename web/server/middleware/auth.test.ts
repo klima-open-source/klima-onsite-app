@@ -14,14 +14,24 @@ const { fetchMe, refreshSession } = vi.hoisted(() => ({
   fetchMe: vi.fn(),
   refreshSession: vi.fn(),
 }))
-vi.mock('~~/server/utils/auth-api', () => ({ fetchMe, refreshSession }))
+vi.mock('~~/server/utils/auth-api', async (importActual) => ({
+  ...(await importActual<typeof import('~~/server/utils/auth-api')>()),
+  fetchMe,
+  refreshSession,
+}))
 
-const { getAuthSession, clearAuthSession, setAuthSession } = vi.hoisted(() => ({
+const { getAuthSession, clearAuthSession, setAuthSession, getBearerToken } = vi.hoisted(() => ({
   getAuthSession: vi.fn(),
   clearAuthSession: vi.fn(),
   setAuthSession: vi.fn(),
+  getBearerToken: vi.fn<() => string | null>(),
 }))
-vi.mock('~~/server/utils/session', () => ({ getAuthSession, clearAuthSession, setAuthSession }))
+vi.mock('~~/server/utils/session', () => ({
+  getAuthSession,
+  clearAuthSession,
+  setAuthSession,
+  getBearerToken,
+}))
 
 // Silenced on purpose: the outage case logs, and its own behaviour is covered
 // by app/core/logger.test.ts.
@@ -73,6 +83,7 @@ beforeEach(() => {
   refreshSession.mockReset()
   clearAuthSession.mockClear()
   setAuthSession.mockClear()
+  getBearerToken.mockReset().mockReturnValue(null)
 })
 
 describe('auth middleware', () => {
@@ -225,5 +236,80 @@ describe('auth middleware on endpoints', () => {
     expect(outcome).toEqual({ kind: 'resolved' })
     // ...and the handler's own call is what refuses.
     expect(() => context.requirePermission('projects:read')).toThrow()
+  })
+})
+
+// The native app keeps no cookies and sends `Authorization: Bearer`. It is
+// honoured only on an endpoint and only when no cookie session exists, and it
+// is never refreshed here: the app renews its own pair through /api/auth/native.
+describe('auth middleware with a bearer token', () => {
+  const BEARER = 'bearer-token-1'
+
+  it('a request with session cookies ignores the bearer header', async () => {
+    getBearerToken.mockReturnValue(BEARER)
+    fetchMe.mockResolvedValue(userWith(UserRole.RESIDENT))
+
+    const { outcome, context } = await callAuth('/api/reports', SESSION)
+
+    expect(outcome).toEqual({ kind: 'resolved' })
+    expect(fetchMe.mock.calls.map((call) => call[1])).toEqual([SESSION.accessToken])
+    expect(context.accessToken).toBe(SESSION.accessToken)
+  })
+
+  it('a bearer request to /api resolves the user from the token', async () => {
+    getBearerToken.mockReturnValue(BEARER)
+    fetchMe.mockResolvedValue(userWith(UserRole.RESIDENT))
+
+    const { outcome, context, cleared } = await callAuth('/api/reports')
+
+    expect(outcome).toEqual({ kind: 'resolved' })
+    expect(fetchMe.mock.calls[0]?.[1]).toBe(BEARER)
+    expect(context.user?.role).toBe(UserRole.RESIDENT)
+    expect(context.accessToken).toBe(BEARER)
+    expect(() => context.requirePermission('projects:read')).not.toThrow()
+    expect(cleared).toBe(false)
+  })
+
+  it('a rejected bearer token answers 401 without refreshing or setting cookies', async () => {
+    getBearerToken.mockReturnValue(BEARER)
+    fetchMe.mockRejectedValue(new AppError('UNAUTHORIZED', 'Token expired.'))
+
+    const { outcome, cleared } = await callAuth('/api/reports')
+
+    expect(outcome).toEqual({ kind: 'error', status: 401 })
+    expect(refreshSession).not.toHaveBeenCalled()
+    expect(setAuthSession).not.toHaveBeenCalled()
+    expect(cleared).toBe(false)
+  })
+
+  it('a bearer request while Supabase is down answers 503', async () => {
+    getBearerToken.mockReturnValue(BEARER)
+    fetchMe.mockRejectedValue(new AppError('NETWORK', 'Connection refused.'))
+
+    const { outcome, cleared } = await callAuth('/api/reports')
+
+    expect(outcome).toEqual({ kind: 'error', status: 503 })
+    expect(refreshSession).not.toHaveBeenCalled()
+    expect(cleared).toBe(false)
+  })
+
+  it('a bearer token is never accepted for a page request', async () => {
+    getBearerToken.mockReturnValue(BEARER)
+
+    const { outcome } = await callAuth('/tablero')
+
+    expect(outcome).toMatchObject({ kind: 'redirect' })
+    expect((outcome as { location: string }).location).toMatch(/^\/login\?redirect=/)
+    expect(fetchMe).not.toHaveBeenCalled()
+  })
+
+  it('a malformed Authorization header is treated as no session', async () => {
+    // `getBearerToken` answers null for anything it does not accept.
+    getBearerToken.mockReturnValue(null)
+
+    const { outcome } = await callAuth('/api/reports')
+
+    expect(outcome).toEqual({ kind: 'error', status: 401 })
+    expect(fetchMe).not.toHaveBeenCalled()
   })
 })
