@@ -30,35 +30,63 @@ export interface SessionContextValue {
 const SessionContext = createContext<SessionContextValue | null>(null);
 
 /**
+ * How long the app waits for the stored session before it opens with what it
+ * knows. Attendance is mounted under this provider: it must never wait on a
+ * Keychain or a storage that does not answer.
+ */
+const RESTORE_DEADLINE_MS = 3_000;
+
+/**
  * Restores the session from the Keychain and the cached profile, with or
- * without signal, and renders its children only once that is known: nothing
- * below ever sees a status that is about to change.
+ * without signal, and renders its children as soon as it is known — or, at
+ * the latest, after `RESTORE_DEADLINE_MS` with the best known state (the
+ * cached profile, signed in). A `SIGNED_IN` status with no profile means the
+ * profile is being brought back by a renewal.
  */
 export function SessionProvider(props: {
   children: React.ReactNode;
 }): React.JSX.Element {
   const [state, setState] = useState<AuthState | null>(null);
 
-  const { service, vault, api } = useMemo(() => {
+  const [{ service, vault, profiles, api }] = useState(() => {
     const keychainVault = createKeychainVault();
+    const cache = createProfileCache(AsyncStorage);
     const authService = createAuthService({
       baseUrl: ONSITE_API_BASE_URLS[ONSITE_ENVIRONMENT],
       vault: keychainVault,
-      profiles: createProfileCache(AsyncStorage),
+      profiles: cache,
       onChange: setState,
     });
     return {
       service: authService,
       vault: keychainVault,
+      profiles: cache,
       api: createOnsiteApi({
         baseUrl: ONSITE_API_BASE_URLS[ONSITE_ENVIRONMENT],
         tokens: authService,
       }),
     };
-  }, []);
+  });
 
   useEffect(() => {
     let cancelled = false;
+    let cached: CachedProfile | null = null;
+    profiles
+      .read()
+      .then(profile => {
+        cached = profile;
+      })
+      .catch(() => undefined);
+    const deadline = setTimeout(() => {
+      if (cancelled) return;
+      setState(
+        previous =>
+          previous ??
+          (cached
+            ? { status: SessionStatus.SIGNED_IN, profile: cached }
+            : { status: SessionStatus.SIGNED_OUT, profile: null }),
+      );
+    }, RESTORE_DEADLINE_MS);
     (async () => {
       try {
         await forgetSessionAfterReinstall(vault, AsyncStorage);
@@ -67,14 +95,18 @@ export function SessionProvider(props: {
       } catch (err) {
         logger.error('auth', err);
         if (!cancelled) {
-          setState({ status: SessionStatus.SIGNED_OUT, profile: null });
+          setState(
+            previous =>
+              previous ?? { status: SessionStatus.SIGNED_OUT, profile: null },
+          );
         }
       }
     })();
     return () => {
       cancelled = true;
+      clearTimeout(deadline);
     };
-  }, [service, vault]);
+  }, [service, vault, profiles]);
 
   const value = useMemo<SessionContextValue | null>(
     () =>

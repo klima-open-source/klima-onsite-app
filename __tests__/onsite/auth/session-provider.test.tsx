@@ -20,6 +20,15 @@ import { SESSION_KEYCHAIN_SERVICE } from '../../../src/onsite/auth/session-store
 
 const mocked = Keychain as unknown as { __reset(): void };
 
+function jwtFor(sub: string): string {
+  const encode = (value: object) =>
+    Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'HS256' })}.${encode({
+    sub,
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  })}.sig`;
+}
+
 const PROFILE = {
   user: {
     id: 'u1',
@@ -39,6 +48,8 @@ function Probe({ seen }: { seen: string[] }) {
   return null;
 }
 
+const mounted: TestRenderer.ReactTestRenderer[] = [];
+
 async function mount(seen: string[]) {
   let renderer!: TestRenderer.ReactTestRenderer;
   await act(async () => {
@@ -48,8 +59,15 @@ async function mount(seen: string[]) {
       </SessionProvider>,
     );
   });
+  mounted.push(renderer);
   return renderer;
 }
+
+afterEach(async () => {
+  await act(async () => {
+    mounted.splice(0).forEach(renderer => renderer.unmount());
+  });
+});
 
 beforeEach(async () => {
   mocked.__reset();
@@ -60,7 +78,7 @@ describe('SessionProvider', () => {
   it('children see the restored status', async () => {
     await Keychain.setGenericPassword(
       'session',
-      JSON.stringify({ accessToken: 'a', refreshToken: 'r' }),
+      JSON.stringify({ accessToken: jwtFor('u1'), refreshToken: 'r' }),
       { service: SESSION_KEYCHAIN_SERVICE },
     );
     await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
@@ -97,5 +115,53 @@ describe('SessionProvider', () => {
     expect(
       await Keychain.getGenericPassword({ service: SESSION_KEYCHAIN_SERVICE }),
     ).toBe(false);
+  });
+
+  it('a restore that never settles renders its children after the deadline, with the cached profile', async () => {
+    jest.useFakeTimers();
+    try {
+      await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
+      await AsyncStorage.setItem(
+        OnsiteStorageKey.PROFILE,
+        JSON.stringify(PROFILE),
+      );
+      jest
+        .mocked(Keychain.getGenericPassword)
+        .mockImplementation(() => new Promise(() => {}));
+      const seen: string[] = [];
+
+      await mount(seen);
+      expect(seen).toEqual([]); // still waiting
+
+      await act(async () => {
+        jest.advanceTimersByTime(3_000);
+      });
+
+      expect(seen).toEqual([`${SessionStatus.SIGNED_IN}:Ana`]);
+    } finally {
+      jest.mocked(Keychain.getGenericPassword).mockReset();
+      jest.useRealTimers();
+    }
+  });
+
+  it('a restore that never settles with nothing cached opens signed out', async () => {
+    jest.useFakeTimers();
+    try {
+      await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
+      jest
+        .mocked(Keychain.getGenericPassword)
+        .mockImplementation(() => new Promise(() => {}));
+      const seen: string[] = [];
+
+      await mount(seen);
+      await act(async () => {
+        jest.advanceTimersByTime(3_000);
+      });
+
+      expect(seen).toEqual([`${SessionStatus.SIGNED_OUT}:-`]);
+    } finally {
+      jest.mocked(Keychain.getGenericPassword).mockReset();
+      jest.useRealTimers();
+    }
   });
 });

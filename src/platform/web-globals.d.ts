@@ -23,8 +23,8 @@ declare const navigator: Navigator;
 
 /**
  * `newReport()` (`web/app/features/reports/today.ts:115`) calls
- * `crypto.randomUUID` on the phone. Hermes has no `crypto`: the polyfill over
- * `react-native-get-random-values` arrives in Phase 1 (T1.3).
+ * `crypto.randomUUID` on the phone. Hermes has no `crypto`: `polyfills.ts`
+ * defines it over `react-native-get-random-values` before anything else runs.
  */
 declare const crypto: { randomUUID(): string };
 

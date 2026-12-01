@@ -244,6 +244,52 @@ describe('onsite api', () => {
   });
 });
 
+describe('replaying after a 401', () => {
+  it('replays with the current token, without refreshing, when another call already renewed', async () => {
+    let current = 'access-1';
+    const { api, seen, source } = setup(
+      [json(401, {}), json(200, { ok: true })],
+      {
+        accessToken: jest.fn(async () => {
+          const token = current;
+          current = 'access-renewed'; // renewed by someone else while the call was in flight
+          return token;
+        }),
+      },
+    );
+
+    await expect(api.request('/api/me', { timeoutMs: 1000 })).resolves.toEqual({
+      ok: true,
+    });
+
+    expect(source.refresh).not.toHaveBeenCalled();
+    expect(headerOf(seen[1].init, 'authorization')).toBe(
+      'Bearer access-renewed',
+    );
+  });
+
+  it('a FormData body is sent again whole after a 401', async () => {
+    const { api, seen } = setup([json(401, {}), json(200, {})]);
+    const form = new FormData();
+    form.append('kind', 'photo');
+    form.append('id', 'abc');
+
+    await api.request('/api/media', {
+      method: HttpMethod.POST,
+      body: form,
+      timeoutMs: 1000,
+    });
+
+    expect(seen).toHaveLength(2);
+    for (const { init } of seen) {
+      expect(init.body).toBeInstanceOf(FormData);
+      const sent = init.body as FormData;
+      expect(sent.get('kind')).toBe('photo');
+      expect(sent.get('id')).toBe('abc');
+    }
+  });
+});
+
 describe('what an error carries', () => {
   it('never keeps the request: no cause, no token in what gets logged', async () => {
     const { api } = setup([

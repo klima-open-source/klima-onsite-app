@@ -13,13 +13,24 @@ const ACCESSIBLE = {
 
 const DEFAULT_SERVICE = 'default';
 
+// Failure injection: `__failNext(method)` fails one call, `__failAlways(method)` all of them.
+const failNext = new Set();
+const failAlways = new Set();
+function maybeFail(method) {
+  if (failAlways.has(method) || failNext.delete(method)) {
+    throw new Error(`keychain ${method} failed`);
+  }
+}
+
 const setGenericPassword = jest.fn(async (username, password, options = {}) => {
+  maybeFail('setGenericPassword');
   const service = options.service ?? DEFAULT_SERVICE;
   slots.set(service, { username, password, service, options });
   return { service, storage: 'mock' };
 });
 
 const getGenericPassword = jest.fn(async (options = {}) => {
+  maybeFail('getGenericPassword');
   const slot = slots.get(options.service ?? DEFAULT_SERVICE);
   return slot
     ? {
@@ -31,13 +42,23 @@ const getGenericPassword = jest.fn(async (options = {}) => {
     : false;
 });
 
-const resetGenericPassword = jest.fn(async (options = {}) =>
-  slots.delete(options.service ?? DEFAULT_SERVICE),
-);
+const resetGenericPassword = jest.fn(async (options = {}) => {
+  maybeFail('resetGenericPassword');
+  return slots.delete(options.service ?? DEFAULT_SERVICE);
+});
 
 /** Test helper: empties the Keychain and the call history. */
+function __failNext(method) {
+  failNext.add(method);
+}
+function __failAlways(method) {
+  failAlways.add(method);
+}
+
 function __reset() {
   slots.clear();
+  failNext.clear();
+  failAlways.clear();
   setGenericPassword.mockClear();
   getGenericPassword.mockClear();
   resetGenericPassword.mockClear();
@@ -54,5 +75,7 @@ module.exports = {
   getGenericPassword,
   resetGenericPassword,
   __reset,
+  __failNext,
+  __failAlways,
   __slot,
 };

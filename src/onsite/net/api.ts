@@ -106,16 +106,20 @@ export function createOnsiteApi(deps: {
     init: OnsiteRequest,
     signal: AbortSignal,
   ): Promise<T> {
-    const accessToken = await tokens.accessToken();
-    if (!accessToken) throw new AppError('UNAUTHORIZED');
+    const used = await tokens.accessToken();
+    if (!used) throw new AppError('UNAUTHORIZED');
     try {
-      return await send<T>(path, init, accessToken, signal);
+      return await send<T>(path, init, used, signal);
     } catch (err) {
       if (!isUnauthorized(err)) throw err;
     }
-    const renewed = await tokens.refresh();
-    if (!renewed) throw new AppError('UNAUTHORIZED');
-    return send<T>(path, init, renewed, signal);
+    // Another call may have renewed while this one was in flight: if the
+    // current token is not the one that was refused, replay with it instead of
+    // spending the refresh token a second time.
+    const current = await tokens.accessToken();
+    const next = current && current !== used ? current : await tokens.refresh();
+    if (!next) throw new AppError('UNAUTHORIZED');
+    return send<T>(path, init, next, signal);
   }
 
   return {
