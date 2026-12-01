@@ -1,0 +1,75 @@
+import type { NativeClientConfig } from '~/features/auth/types';
+import type { User } from '~/types/user';
+import type { TokenVault } from './session-store';
+
+export enum OnsiteStorageKey {
+  PROFILE = 'klima-onsite:profile',
+  INSTALLED = 'klima-onsite:installed',
+}
+
+/** Not a secret: who signed in and what the server told the app, kept to open and record without signal. */
+export interface CachedProfile {
+  user: User;
+  client: NativeClientConfig;
+  savedAt: string;
+}
+
+export interface KeyValueStore {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+  removeItem(key: string): Promise<void>;
+}
+
+export interface ProfileCache {
+  read(): Promise<CachedProfile | null>;
+  write(profile: CachedProfile): Promise<void>;
+  clear(): Promise<void>;
+}
+
+function isCachedProfile(value: unknown): value is CachedProfile {
+  if (typeof value !== 'object' || value === null) return false;
+  const { user, client, savedAt } = value as Record<string, unknown>;
+  return (
+    typeof user === 'object' &&
+    user !== null &&
+    typeof (user as Record<string, unknown>).id === 'string' &&
+    typeof client === 'object' &&
+    client !== null &&
+    typeof savedAt === 'string'
+  );
+}
+
+export function createProfileCache(storage: KeyValueStore): ProfileCache {
+  return {
+    async read() {
+      const raw = await storage.getItem(OnsiteStorageKey.PROFILE);
+      if (raw === null) return null;
+      try {
+        const value: unknown = JSON.parse(raw);
+        return isCachedProfile(value) ? value : null;
+      } catch {
+        return null;
+      }
+    },
+    async write(profile) {
+      await storage.setItem(OnsiteStorageKey.PROFILE, JSON.stringify(profile));
+    },
+    async clear() {
+      await storage.removeItem(OnsiteStorageKey.PROFILE);
+    },
+  };
+}
+
+/**
+ * iOS keeps the keychain across a reinstall: with no install mark, the vault is
+ * wiped before it is read. The vault is cleared first and the mark written
+ * after, so a crash in between wipes again instead of trusting a stale item.
+ */
+export async function forgetSessionAfterReinstall(
+  vault: TokenVault,
+  storage: KeyValueStore,
+): Promise<void> {
+  if ((await storage.getItem(OnsiteStorageKey.INSTALLED)) !== null) return;
+  await vault.clear();
+  await storage.setItem(OnsiteStorageKey.INSTALLED, '1');
+}
