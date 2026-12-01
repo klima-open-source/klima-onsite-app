@@ -818,6 +818,9 @@ create table public.om_visit_media (
   kind public.media_kind not null,
   storage_path text not null unique,
   mime text not null check (char_length(mime) <= 80),
+  -- Lo que el servidor midió sobre los bytes exactos que almacenó (la foto, ya sin metadatos).
+  content_sha256 text not null check (content_sha256 ~ '^[0-9a-f]{64}$'),
+  byte_size integer not null check (byte_size > 0),
   duration_s integer check (duration_s between 0 and 180),
   captured_at timestamptz not null,
   client_captured_at timestamptz,
@@ -876,14 +879,14 @@ RLS: las cinco tablas se leen como su visita (técnico autor o `is_supervisor()`
 
 | Firma | Quién | Qué hace |
 | --- | --- | --- |
-| `record_visit_media(p_media jsonb) returns void` | autor, < 15 días | `id`, `visitId`, `kind`, `storagePath` (en la carpeta de su visita, `22023` si no), `mime`, `durationS`, `capturedAt`, `clientCapturedAt`; repetible; las fotos suben sin su EXIF de GPS |
-| `save_visit_transcript(p_media_id uuid, p_transcript text) returns void` | autor | Una vez (`on conflict do nothing`) |
+| `record_visit_media(p_media jsonb) returns void` | autor, < 15 días | `id`, `visitId`, `kind`, `storagePath` (en la carpeta de su visita, `22023` si no), `mime`, `contentSha256` y `byteSize` (los calcula el servidor; `22023` si no son 64 hex en minúscula y un entero > 0), `durationS`, `capturedAt`, `clientCapturedAt`; repetible, pero el mismo id con otra huella es `22023`; las fotos suben sin su EXIF de GPS |
+| `save_visit_transcript(p_media_id uuid, p_transcript text) returns void` | **solo el robot** (`is_reminder_bot()`); el token del técnico, `42501` | Una vez (`on conflict do nothing`); el archivo debe existir |
 | `save_visit_text(p_visit_id uuid, p_text_id uuid, p_body text, p_written_at timestamptz) returns void` | autor, < 15 días | Inserta; el último por `written_at` vale |
-| `apply_visit_review(p_visit_id uuid, p_extraction jsonb, p_covered public.om_visit_point[], p_review_ms integer) returns void` | autor, < 15 días | Inserta una revisión; calcula `removed_items` (filas `equipos` con `retirado`) y `reported_theft` (`novedades` con `robo` o `faltante`) del propio JSON |
-| `record_visit_review_failure(p_visit_id uuid, p_review_ms integer) returns void` | autor | Revisión fallida (`extraction` nula) |
+| `apply_visit_review(p_visit_id uuid, p_extraction jsonb, p_covered public.om_visit_point[], p_review_ms integer) returns void` | **solo el robot**; la visita debe existir y tener < 15 días | Inserta una revisión; calcula `removed_items` (filas `equipos` con `retirado`) y `reported_theft` (`novedades` con `robo` o `faltante`) del propio JSON |
+| `record_visit_review_failure(p_visit_id uuid, p_review_ms integer) returns void` | **solo el robot** | Revisión fallida (`extraction` nula); no agrega fila si la última revisión de la visita ya es un fallo de los últimos 10 minutos |
 | `visit_for_publish(p_visit_id uuid) returns jsonb` | autor | Visita, cierre, granja (código, nombre, hilo), última revisión, último texto, archivos con transcripción y qué archivos ya salieron |
-| `record_visit_post(p_visit_id uuid, p_message_id text) returns text` | autor | Inserta una vez; devuelve el id guardado (el primero gana) |
-| `record_visit_media_posts(p_media_ids uuid[], p_message_id text) returns void` | autor | Una vez por archivo |
+| `record_visit_post(p_visit_id uuid, p_message_id text) returns text` | **solo el robot** | Inserta una vez; devuelve el id guardado (el primero gana) |
+| `record_visit_media_posts(p_media_ids uuid[], p_message_id text) returns void` | **solo el robot** | Una vez por archivo |
 | `visits_between(p_from date, p_to date, p_limit integer, p_offset integer) returns table (id uuid, project_id uuid, code text, name text, technician_name text, opened_at timestamptz, closed_at timestamptz, close_reason public.om_close_reason, has_report boolean, motive text, removed_items integer, reported_theft boolean, synced_late boolean, published boolean)` | de quien llama (RLS: la oficina ve todo, el técnico lo suyo) | Por `opened_at` en Bogotá, más nuevas primero; límite 1–100; `synced_late` = llegó > 1 h después de abrir |
 | `visit_detail(p_visit_id uuid) returns jsonb` | de quien llama | Lo de `visit_for_publish` sin hilo ni ids de Discord, más `has_report` y `published` |
 
@@ -1003,7 +1006,7 @@ app nativa). `Guid = z.guid()`, `IsoDateTime = z.iso.datetime({ offset: true })`
 | `POST /api/visits` | `visits:create` | `VisitOpenRequestSchema = z.object({ id: Guid, projectId: Guid, openedAt: IsoDateTime, clientNow: IsoDateTime.optional().catch(undefined), platform: z.enum(ClientPlatform), appVersion: z.string().max(40).regex(<la forma de versión de la base>).optional().catch(undefined), deviceId: Guid.optional().catch(undefined) })`: una versión o un id del teléfono ilegibles se guardan vacíos (`desconocida` / nulo), nunca rechazan la visita | 204. Corrige `openedAt` con `correctedCapturedAt`; después, sin esperar, `checkVisitAlerts` |
 | `POST /api/visits/[id]/fixes` | `visits:create` | `z.object({ fixes: z.array(z.unknown()).min(1).max(50), clientNow: IsoDateTime.optional().catch(undefined) })`; el handler lee cada elemento con `VisitFixSchema = z.object({ id: Guid, kind: z.enum(FixKind), status: z.enum(FixStatus).catch(NO_READING), capturedAt: IsoDateTime, place: z.enum(PlaceStatus).catch(UNKNOWN), otherProjectId, radiusM (100–2000), mocked, elapsedMs, bootCount, autoTime })`: las afirmaciones del teléfono ilegibles quedan vacías; un elemento sin `id`, `kind` o `capturedAt` legibles se descarta y se cuenta en `dropped`, nunca rechaza el lote | `{ stored: number; dropped: number; unknownFarms: number }` |
 | `POST /api/visits/[id]/media` | `visits:create` | multipart: `id`, `kind`, `capturedAt`, `clientNow`, `durationS` (opcional), `file` (mismos tipos y tope que el reporte, `MAX_MEDIA_BYTES`) | 204 |
-| `PUT /api/visits/[id]/text` | `visits:create` | `z.object({ id: Guid, body: z.string().max(4000), writtenAt: IsoDateTime, clientNow: IsoDateTime })` | 204 |
+| `PUT /api/visits/[id]/text` | `visits:create` | `z.object({ id: Guid, text: z.string().max(4000), writtenAt: IsoDateTime.optional(), clientNow: IsoDateTime.optional() })` (el campo del cuerpo es `text`; la columna sigue siendo `body`; `writtenAt` y `clientNow` son opcionales y tolerantes: uno que no se puede leer es la hora del servidor) | 204 |
 | `POST /api/visits/[id]/review` | `visits:create` | — | `VisitReviewOutcome = { status: ReviewStatus; covered: VisitPoint[]; missing: VisitPoint[]; inaudible: boolean }` |
 | `POST /api/visits/[id]/close` | `visits:create` | `z.object({ closedAt: IsoDateTime.optional().catch(undefined), clientNow: IsoDateTime.optional().catch(undefined) })` (sin `closedAt` legible, la base cierra a su `now`) | 204 |
 | `POST /api/visits/[id]/publish` | `visits:create` | — | `{ outcome: VisitPublishOutcome }` (`published`, `already_published`, `no_channel`); después, sin esperar, `checkVisitAlerts` |

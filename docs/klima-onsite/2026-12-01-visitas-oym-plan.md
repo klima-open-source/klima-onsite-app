@@ -666,12 +666,29 @@ antes de publicarla.»); `ensureVisitReviewed`; armar el texto; publicar con la 
 **Pasos**
 
 - [ ] Pruebas: fallan. Implementar sobre `postToThread`, `messageNonce`, `MAX_FILES_PER_MESSAGE` y `plain()`.
+- [ ] Antes de publicar cada foto: volver a quitarle todos los metadatos (`stripPhotoMetadata`) y verificar su
+  `content_sha256` contra lo guardado en Storage. Una subida directa a Storage con el token del técnico se salta la
+  limpieza del servidor (la política lo permite), y es lo que esta verificación atrapa: una foto cuya huella no
+  coincide, o que ya no se puede limpiar, no se publica.
+- [ ] Publicar desde `goodReview` (la última revisión que no falló), nunca desde la última a secas. Las
+  escrituras que se derivan (`record_visit_post`, `record_visit_media_posts`) las hace el robot, una vez probado el
+  autor con el token del técnico (`visit_for_publish` es solo del autor): una sola sesión del robot por petición, como
+  en `reviewVisit`.
+- [ ] Decidir (y probar) si una visita a una granja desactivada publica en el hilo de esa granja: hoy una granja
+  desactivada recibe la visita en la base (el teléfono pudo bajar el catálogo antes), pero su hilo puede estar
+  archivado; la decisión es publicar o devolver `NO_CHANNEL`.
 - [ ] `bun run lint && bun run typecheck && bun run test`.
 - [ ] Commit: `feat(oym): cada visita sale en el hilo de su granja, sin ubicación`
 
 ## TOyM.7 — Alertas: reglas en la base, robot, canal privado y barrido diario
 
 > Enmiendas de TOyM.3 para esta tarea: (1) el barrido cierra (`automatico`) a `least(opened_at + 12 h, apertura de su sucesora)`, con la sucesora por `(opened_at, id)`, y respeta el orden de candados (por técnico, luego el del registro; ningún candado por técnico después del primer insert encadenado); (2) las reglas basadas en distancia (`lejos_de_la_granja`, `punto_dudoso`) se re-planean sobre los lugares `fuera`/`otra_granja`/`sin_ubicacion` que manda el teléfono (pendiente de enmienda); (3) un hueco en `om_ledger.seq` es una transacción deshecha, no un borrado.
+
+> Regla de lectura para TOyM.7 (revisiones): las alertas de robo y de material (`robo_reportado`,
+> `material_retirado`) leen CUALQUIER revisión de la visita que no haya fallado (`reported_theft` y `removed_items`
+> sobre todas), no solo la última: una nota de voz posterior puede retractar lo dicho antes. `goodReview` (la última
+> que no falló) es solo para mostrar y para publicar. Lo escribe en un comentario junto a cada lector
+> (`om_review_json`, `visits_between`, `visit-review.ts`).
 
 > Más para TOyM.7: `lejos_de_la_granja` solo con `fuera`, nunca con `cerca`. Las horas de cierre `siguiente_visita` y
 > `automatico` son cotas superiores (se excluyen de `visita_larga` y se rotulan «inferida»). La verificación del
@@ -875,6 +892,11 @@ detiene la corrida. Las reglas son las de `~/features/reports/outbox.ts` (mismos
 
 ## TOyM.10 — Documentación, versión publicada de los términos y despliegue (controlador)
 
+> Antes de OyM 1 (junto con TOyM.6): en el servidor, neutralizar en `audio/mp4` las cajas de ubicación `©xyz` y `loci`
+> (renombrar la caja a `free`, con el mismo tamaño, sin mover ningún otro byte), igual que `photo-privacy.ts` lo hace
+> con las fotos. Hoy el audio no se inspecciona: la grabadora de la app no escribe ubicación, pero el servidor no debe
+> confiar en eso. No se implementa en TOyM.5.
+
 **Archivos**
 
 - Crear: `web/docs/adr/0003-visitas-oym.md` (las decisiones 1, 5, 9, 11, 16 y 17 del diseño, con su costo)
@@ -1044,6 +1066,9 @@ export function deviceId(): string
 ## TOyM.14 — «Hoy» del técnico: abrir, contar y cerrar
 
 **Depende de:** T1.7a, T1.7b, T2.7 (grabadora), T2.8 (fotos), TOyM.12, TOyM.13.
+
+> Regla para la grabadora nativa (T2.7, y su uso aquí): la grabadora nunca fija una ubicación en el archivo. Se
+> comprueba con un `m4a` real grabado por la app: no debe tener las cajas `©xyz` ni `loci` (Apéndice OyM-B, O18).
 
 **Archivos**
 
@@ -1409,7 +1434,10 @@ con el dueño presente.
 | O15 | (OyM 2) Reiniciar el teléfono | Las geocercas vuelven (≤ 6 h en Android, al primer cambio significativo en iOS) |
 | O16 | (OyM 2) Estar 30 min en una granja sin abrir visita | `presencia_sin_visita` en el canal privado |
 | O17 | (OyM 2) Cerrar sesión | Ninguna geocerca queda registrada (comprobado en el registro del sistema) |
+| O18 | Grabar una nota de voz en iPhone y abrir el `m4a` que sube la app (con `xxd` o `exiftool`) | No tiene las cajas `©xyz` ni `loci`: la grabadora nunca fija una ubicación |
 
 ## Enmiendas del 2 de diciembre
 
-- La migración de visitantes es `20261202027000_oym_visitors.sql` (no `20261202025000`, que es `oym_catalog_fetches`); el documento de enmiendas vive en la rama `unified`, en `docs/klima-onsite/2026-12-02-oym-enmiendas.md` (el controlador fusionará las ramas).
+- La migración de visitantes es `20261202035000_oym_visitors.sql` (después de `20261202030000_oym_visit_report`, antes de `20261202040000_oym_alerts`; no `20261202027000` ni `20261202025000`, que es `oym_catalog_fetches`). `public.om_try_uuid(text)` la crea `20261202029000_oym_visit_storage.sql` y la migración de visitantes la reutiliza, no la vuelve a crear; el documento de enmiendas vive en la rama `unified`, en `docs/klima-onsite/2026-12-02-oym-enmiendas.md` (el controlador fusionará las ramas).
+- Las políticas de `storage.objects` del reporte viven en su propia migración mínima, `20261202029000_oym_visit_storage.sql` (el `create policy` toma ACCESS EXCLUSIVE sobre `storage.objects` y frena todo Storage mientras dure la transacción).
+- Lo que el servidor deriva de una visita (transcripciones, revisiones, fallos de revisión, registros de publicación) lo escribe solo el robot (`is_reminder_bot()`); el token del técnico recibe 42501. Cada archivo guarda `content_sha256` y `byte_size`, calculados por el servidor sobre los bytes exactos que almacenó.

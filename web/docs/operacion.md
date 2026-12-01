@@ -819,6 +819,50 @@ estas tablas: el teléfono manda solo si está dentro del radio de una granja.
 **La excepción a «nunca se bloquea una visita»:** una visita cuya hora de apertura corregida tenga más de 15 días
 se rechaza (ya no podría reportarse). Las negativas son exactamente: no ser técnico, términos sin aceptar, esa regla de 15 días, no ser el autor, ids obligatorios mal formados, una granja desconocida o de la otra clase (prueba/real) y más de 50 lecturas. Una granja desactivada después de que el teléfono bajó su catálogo sí recibe la visita. Un identificador del teléfono (`deviceId`) o una versión de la app ilegibles se guardan vacíos y la visita abre.
 
+## Desplegar el reporte de la visita (TOyM.5: `20261202029000_oym_visit_storage` y `20261202030000_oym_visit_report`)
+
+**Orden de todas las migraciones de O&M**, cada una en su propia llamada, una a la vez y de menor a mayor número:
+`20261202000000_oym_role_terms`, `20261202010000_oym_farms`, `20261202020000_oym_visits`,
+`20261202025000_oym_catalog_fetches`, **`20261202029000_oym_visit_storage`**, **`20261202030000_oym_visit_report`**,
+`20261202035000_oym_visitors` (reutiliza `public.om_try_uuid`, que crea la 029000; no la vuelve a crear),
+`20261202040000_oym_alerts`. Cada migración nueva se aplica **sola**: nunca dos en una misma llamada, y la de
+visitantes nunca junto con las del reporte.
+
+**Cómo se aplica cada una** (nunca con `apply_migration`, que no deja poner el tiempo de espera): una llamada
+`begin; set local lock_timeout = '3s'; <el archivo completo>; commit;`.
+
+**Por qué la 029000 va aparte y con cuidado.** `create policy` sobre `storage.objects` toma ACCESS EXCLUSIVE sobre
+esa tabla: espera a lo que esté leyendo o escribiendo archivos y detiene detrás de sí toda lectura y escritura de
+Storage, **también las fotos y audios de los residentes**, hasta que la transacción termina. Por eso esa migración es
+mínima (el bucket, `om_try_uuid` y dos políticas) y el bloqueo dura milisegundos. La 030000 no toca `storage.objects`
+(solo `om_visits` y `projects`, con SHARE ROW EXCLUSIVE por las llaves foráneas).
+
+1. **Fuera de hora pico** (no a las horas de los reportes de inicio, mediodía y cierre).
+2. **Antes de la 029000,** mira que no haya transacciones largas sobre Storage (solo lectura):
+
+   ```sql
+   select pid, now() - xact_start as dura, state, left(query, 80) as consulta
+   from pg_stat_activity
+   where datname = current_database() and pid <> pg_backend_pid()
+     and xact_start < now() - interval '5 seconds'
+     and (query ilike '%storage.objects%' or query ilike '%storage.buckets%')
+   order by xact_start;
+   ```
+
+   Si hay alguna, espera a que termine. Con `lock_timeout = '3s'` la migración falla sin dejar nada y se reintenta.
+3. Aplica la 029000; luego, en otra llamada, la 030000.
+4. **Después, comprueba que un residente sigue subiendo y viendo su foto:** con una cuenta de residente, envía un
+   reporte con una foto y ábrelo en la oficina (o desde el hilo de Discord). Si falla, no sigas: el bucket
+   `report-media` y sus políticas no se tocan en estas migraciones, así que mira primero
+   `select polname from pg_policy where polrelid = 'storage.objects'::regclass;`.
+
+**Quién escribe qué.** La transcripción, la revisión (y su fallo) y el registro de lo publicado los escribe solo el
+robot de recordatorios (`NUXT_REMINDER_BOT_EMAIL` / `NUXT_REMINDER_BOT_PASSWORD` deben estar puestos en el
+entorno del despliegue; sin ellos la revisión responde «no disponible» y queda en el registro con el ámbito
+`visit-review`, y el reporte se guarda igual). El token del técnico recibe `42501` en esas cinco funciones. Cada archivo
+guarda `content_sha256` y `byte_size`, calculados por el servidor; **las columnas de `om_visit_media`,
+`om_media_transcripts`, `om_visit_texts` y `om_visit_reviews` no cambian nunca después del primer despliegue.**
+
 **Después de la primera copia:** entra como admin a `/asignaciones` → Obras y ponle **región** a cada
 granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los técnicos.
 
