@@ -5,12 +5,13 @@ import type * as Repository from '~~/server/utils/visits-repository'
 import type * as Robot from '~~/server/utils/reminder-bot'
 import type * as Transcription from '~~/server/utils/transcription'
 import type { VisitForReview, VisitMediaItem } from '~/features/visits/types'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { logger } from '~/core/logger'
 import { ReviewStatus } from '~/features/reports/review'
 import { MediaKind } from '~/features/reports/types'
 import { VisitPoint } from '~/features/visits/points'
 import { ensureVisitReviewed, reviewVisit } from '~~/server/utils/visit-review'
+import { RobotRefusedError } from '~~/server/utils/visits-repository'
 
 // How the review of a visit is carried out: what is saved, in what order, and when Claude is not
 // asked at all. Supabase, Groq and Claude are stand-ins; the prompt, the parser and the outcome
@@ -24,7 +25,10 @@ const repository = vi.hoisted(() => ({
   saveVisitTranscript: vi.fn<typeof Repository.saveVisitTranscript>(),
   canWriteVisit: vi.fn<typeof Repository.canWriteVisit>(),
 }))
-vi.mock('~~/server/utils/visits-repository', () => repository)
+vi.mock('~~/server/utils/visits-repository', async (importOriginal) => ({
+  ...(await importOriginal<typeof Repository>()),
+  ...repository,
+}))
 
 const robot = vi.hoisted(() => ({
   botSession: vi.fn<typeof Robot.botSession>(),
@@ -86,6 +90,7 @@ function visit(changes: Partial<VisitForReview> = {}): VisitForReview {
     review: null,
     goodReview: null,
     text: null,
+    textsReceivedAt: null,
     media: [],
     postedMessageId: null,
     ...changes,
@@ -115,7 +120,16 @@ function saved(failed: boolean, covered: VisitPoint[] = [], createdAt = '2026-12
   }
 }
 
+/** The server's clock in these tests: an hour after the reviews the cases hold (15:00). */
+const NOW = '2026-12-02T16:00:00.000Z'
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(NOW))
   vi.resetAllMocks()
   held = visit()
   repository.findVisitForReview.mockImplementation(async () => held)
@@ -235,7 +249,71 @@ describe('reviewVisit', () => {
 
     expect(outcome.inaudible).toBe(true)
     expect(repository.saveVisitReview).not.toHaveBeenCalled()
+    // Recorded as a failure row, so that the 10-minute dedupe of the database caps the calls; the cause stays in the log.
+    expect(repository.recordVisitReviewFailure).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith('visit-review', expect.objectContaining({ message: expect.stringContaining('sin_reporte') }))
+  })
+
+  it('a visit judged as noise does not call Claude again while nothing is new and the failure is fresh', async () => {
+    const noise = 'Gracias por ver el video, hasta la próxima vez'
+    // Judged as noise 3 minutes ago: the failure row says so.
+    held = visit({ media: [note(NOTE_1, noise)], review: saved(true, [], '2026-12-02T15:57:00.000Z') })
+
+    const outcome = await reviewVisit(event, VISIT_ID)
+
+    expect(outcome.status).toBe(ReviewStatus.UNAVAILABLE)
+    expect(modelAccess).not.toHaveBeenCalled()
+    expect(robot.botSession).not.toHaveBeenCalled()
     expect(repository.recordVisitReviewFailure).not.toHaveBeenCalled()
+  })
+
+  it('something new, or ten minutes, make a failed visit worth asking Claude about again', async () => {
+    const heard = 'Cambié un fusible en el string cuatro.'
+    const cases: VisitForReview[] = [
+      // 11 minutes ago, nothing new.
+      visit({ media: [note(NOTE_1, heard)], review: saved(true, [], '2026-12-02T15:49:00.000Z') }),
+      // 3 minutes ago, but a text arrived after it.
+      visit({
+        media: [note(NOTE_1, heard)],
+        review: saved(true, [], '2026-12-02T15:57:00.000Z'),
+        text: { id: TEXT_ID, body: 'Y retiré un módulo.', writtenAt: '2026-12-02T15:58:00.000Z', receivedAt: '2026-12-02T15:58:01.000Z' },
+      }),
+    ]
+    for (const item of cases) {
+      held = item
+      create.mockClear()
+      claudeAnswers({ trabajos: [{ descripcion: 'Cambió un fusible', estado: 'hecho' }], cubiertos: ['trabajo'] })
+      await reviewVisit(event, VISIT_ID)
+      expect(create).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('a robot refused as not the robot is the server\'s setup: logged, answered unavailable, never «Solo quien abrió»', async () => {
+    held = visit({ media: [note(NOTE_1, 'Cambié un fusible en el string cuatro.')] })
+    claudeAnswers({ trabajos: [{ descripcion: 'Cambió un fusible', estado: 'hecho' }], cubiertos: ['trabajo'] })
+    repository.saveVisitReview.mockRejectedValue(new RobotRefusedError('/rpc/apply_visit_review'))
+
+    const outcome = await reviewVisit(event, VISIT_ID)
+
+    expect(outcome).toEqual({ status: ReviewStatus.UNAVAILABLE, covered: [], missing: [], inaudible: false })
+    // The session was still signed out.
+    expect(robot.endBotSession).toHaveBeenCalledWith(event, ROBOT)
+  })
+
+  it('a robot refused while a note is transcribed is unavailable too, and ensureVisitReviewed stays quiet about it', async () => {
+    held = visit({ media: [note(NOTE_1)] })
+    transcribe.mockResolvedValue('Cambié un fusible en el string cuatro.')
+    repository.saveVisitTranscript.mockRejectedValue(new RobotRefusedError('/rpc/save_visit_transcript'))
+
+    expect((await reviewVisit(event, VISIT_ID)).status).toBe(ReviewStatus.UNAVAILABLE)
+    await expect(ensureVisitReviewed(event, VISIT_ID)).resolves.toBeUndefined()
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('a refusal of the author, before the robot is involved, still says who may review', async () => {
+    held = visit({ media: [note(NOTE_1)] })
+    repository.canWriteVisit.mockResolvedValue(false)
+    await expect(reviewVisit(event, VISIT_ID)).rejects.toMatchObject({ statusCode: 403 })
   })
 
   it('an unreadable reply is asked for once more, and then recorded as a failure with nothing of it in the log', async () => {
@@ -351,6 +429,13 @@ describe('reviewVisit', () => {
       visit({
         media: [note(NOTE_1, 'Cambié un fusible en el string cuatro.')],
         text: { id: TEXT_ID, body: 'Y retiré un módulo.', writtenAt: '2026-12-02T14:00:00.000Z', receivedAt: '2026-12-02T15:01:00.000Z' },
+        goodReview,
+      }),
+      // A text cleared after the review leaves no text, but the clearing reached the server after it.
+      visit({
+        media: [note(NOTE_1, 'Cambié un fusible en el string cuatro.')],
+        text: null,
+        textsReceivedAt: '2026-12-02T15:30:00.000Z',
         goodReview,
       }),
     ]

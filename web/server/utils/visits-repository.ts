@@ -27,6 +27,7 @@ import { MediaKind } from '~/features/reports/types'
 import { extractionJson } from '~/features/visits/extraction'
 import { VisitPoint } from '~/features/visits/points'
 import { apiError } from '~~/server/utils/api-error'
+import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
 import { isStorageDuplicate, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
 
 /** The private bucket of the files of visits: `<visit_id>/<media_id>.<ext>`. */
@@ -121,9 +122,11 @@ const MEDIA_FORBIDDEN_WORDS: [ErrorCode, string] = [
   'No se pudo guardar. Solo quien abrió la visita puede agregarle archivos, y hasta 15 días después.',
 ]
 
+const MEDIA_INVALID_WORDS: [ErrorCode, string] = ['BAD_REQUEST', 'Ese archivo no es válido.']
+
 const MEDIA_REFUSALS: Record<string, [ErrorCode, string]> = {
   [DbMessage.MEDIA_FORBIDDEN]: MEDIA_FORBIDDEN_WORDS,
-  [DbMessage.MEDIA_INVALID]: ['BAD_REQUEST', 'Ese archivo no es válido.'],
+  [DbMessage.MEDIA_INVALID]: MEDIA_INVALID_WORDS,
 }
 
 const TRANSCRIPT_REFUSALS: Record<string, [ErrorCode, string]> = {
@@ -171,9 +174,30 @@ function dbMessageOf(err: FetchError): string | undefined {
 }
 
 /**
+ * What the database says to a write that only the server may make, when the server made it with a
+ * token that is not the robot's: the server's own setup is wrong (a robot without its role, or one
+ * of another project). Never the author's doing, so never an answer that blames him.
+ */
+const ROBOT_ONLY_MESSAGES: readonly DbMessage[] = [DbMessage.REVIEW_SERVER_ONLY, DbMessage.TRANSCRIPT_FORBIDDEN]
+
+/**
+ * A write the server makes with the robot's session was refused as not the robot's: the author was
+ * already proven, so this is the server's setup and not the technician's. Logged where it is raised
+ * (the database's words only, nothing of the visit); what answers is a retryable «unavailable».
+ */
+export class RobotRefusedError extends Error {
+  constructor(rpc: string) {
+    super(`The robot's session was refused by ${rpc}: the server's robot account is misconfigured`)
+    this.name = 'RobotRefusedError'
+  }
+}
+
+/**
  * Calls a function that changes something, putting the database's refusals in words
  * of the visit's own: the transport's generic ones talk about reports. What the call
  * answers is returned; a refusal is thrown, and nothing of what was sent is logged.
+ * `accessToken` is the robot's for what the server derives: then a refusal as not the
+ * robot's is a `RobotRefusedError`.
  */
 async function change(
   event: H3Event,
@@ -184,6 +208,7 @@ async function change(
 ): Promise<unknown> {
   let refused: [ErrorCode, string] | undefined
   let unforeseen: unknown
+  let misconfigured = false
 
   const answer = await supabaseRequest(event, SupabaseApi.REST, rpc, {
     method: 'POST',
@@ -195,7 +220,9 @@ async function change(
         return false
       }
       const message = dbMessageOf(err)
-      if (message !== undefined && Object.hasOwn(refusals, message)) {
+      if (accessToken !== undefined && ROBOT_ONLY_MESSAGES.some((own) => own === message)) {
+        misconfigured = true
+      } else if (message !== undefined && Object.hasOwn(refusals, message)) {
         refused = refusals[message]
       } else {
         refused = UNKNOWN_REFUSALS[status]
@@ -207,6 +234,11 @@ async function change(
 
   // The log's own words name the status and the path, never what was sent.
   if (unforeseen !== undefined) logger.error('visits', unforeseen)
+  if (misconfigured) {
+    const fault = new RobotRefusedError(rpc)
+    logger.error('visits', fault)
+    throw fault
+  }
   if (refused) throw apiError(...refused)
   return answer
 }
@@ -383,6 +415,38 @@ function measured(bytes: Uint8Array): { contentSha256: string; byteSize: number 
 }
 
 /**
+ * What the server records when the file was already in Storage: the bytes read back from it. A
+ * technician can write his visit's folder directly, so a file may be there that this server never
+ * stripped, at the path the phone chose for the retry. Equal to what this request carries, it is
+ * the upload that finished. Different: a photo is accepted only if it is already clean (stripping
+ * it changes nothing), and otherwise refused as invalid and logged by id and sizes; a voice note
+ * is recorded as stored, and the difference is logged. Nothing of what is in a file is logged.
+ */
+async function acceptedDuplicate(
+  event: H3Event,
+  storagePath: string,
+  file: VisitMediaFile,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const stored = new Uint8Array(await (await downloadVisitMedia(event, storagePath)).arrayBuffer())
+  if (Buffer.from(stored).equals(file.bytes)) return stored
+
+  const sizes = `media ${file.id}, stored ${stored.length} bytes, sent ${file.bytes.length} bytes`
+  if (file.kind === MediaKind.PHOTO) {
+    const clean = stripPhotoMetadata(stored)
+    if (clean === null || !Buffer.from(clean).equals(stored)) {
+      logger.error(
+        'visits',
+        new Error(`Stored photo differs from what the server stores and is not clean (${sizes})`),
+      )
+      throw apiError(...MEDIA_INVALID_WORDS)
+    }
+    return stored
+  }
+  logger.error('visits', new Error(`Stored audio differs from what was sent (${sizes})`))
+  return stored
+}
+
+/**
  * Stores a photo or voice note and links it to its visit. Safe to repeat, whatever stopped it
  * before: the file goes first and the row after, so a retry after the file went in and the row
  * did not finds the file in place (never overwritten) and writes the row, which the database
@@ -421,9 +485,7 @@ export async function saveVisitMedia(event: H3Event, visitId: string, file: Visi
     throw apiError(...RETRY_WORDS)
   }
 
-  const stored = duplicate
-    ? new Uint8Array(await (await downloadVisitMedia(event, storagePath)).arrayBuffer())
-    : file.bytes
+  const stored = duplicate ? await acceptedDuplicate(event, storagePath, file) : file.bytes
   await change(
     event,
     Rpc.RECORD_VISIT_MEDIA,
@@ -528,6 +590,7 @@ const VisitForReviewSchema = z.object({
   review: ReviewRecordSchema.nullable(),
   goodReview: ReviewRecordSchema.nullable(),
   text: z.object({ id: z.guid(), body: z.string(), writtenAt: z.string(), receivedAt: z.string() }).nullable(),
+  textsReceivedAt: z.string().nullable(),
   media: z.array(
     z.object({
       id: z.guid(),

@@ -13,6 +13,7 @@ import { hasPermission } from '~/core/permissions'
 import { UserRole } from '~/types/user'
 import { SupabaseApi } from '~~/server/utils/supabase'
 import { PHOTO_WITH_GPS } from '~~/server/utils/fixtures/photo-with-gps'
+import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
 import close from './[id]/close.post'
 import fixes from './[id]/fixes.post'
 import media from './[id]/media.post'
@@ -668,6 +669,8 @@ const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
 
 const VOICE = file(new Uint8Array([1, 2, 3, 4]), 'audio/webm;codecs=opus')
 const PHOTO = file(PHOTO_WITH_GPS, 'image/jpeg')
+/** How many bytes the server stores of that photo: what is left after the strip. */
+const strippedLength = () => stripPhotoMetadata(PHOTO_WITH_GPS)?.length
 
 /** What the request ended in, call by call: which API, which path, and what it carried. */
 function calls() {
@@ -858,6 +861,49 @@ describe('POST /api/visits/[id]/media', () => {
       `/object/authenticated/visit-media/${VISIT}/${MEDIA_ID}.webm`,
       '/rpc/record_visit_media',
     ])
+  })
+
+  it('a photo pre-planted at the path with its metadata is refused and never recorded', async () => {
+    // Anyone may write the visit's folder directly: what is there is not what this server would store.
+    storageHolds(new Uint8Array(PHOTO_WITH_GPS))
+    parts = upload(PHOTO)
+
+    const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+    expect(await statusOf(media(event))).toBe(400)
+    expect(await messageOf(media(event))).toBe('Ese archivo no es válido.')
+    expect(calls().every((call) => call.path !== '/rpc/record_visit_media')).toBe(true)
+    // Which file and how big, never what is in it.
+    const [scope, logged] = vi.mocked(logger.error).mock.calls[0] ?? []
+    expect(scope).toBe('visits')
+    expect(String((logged as Error).message)).toBe(
+      `Stored photo differs from what the server stores and is not clean (media ${MEDIA_ID}, stored ${PHOTO_WITH_GPS.length} bytes, sent ${strippedLength()} bytes)`,
+    )
+  })
+
+  it('a photo already in place that is clean is recorded as it is, even when it differs from this retry', async () => {
+    const clean = stripPhotoMetadata(PHOTO_WITH_GPS)
+    expect(clean).not.toBeNull()
+    // A clean photo that is not the one this request carries: stripping it changes nothing.
+    storageHolds(clean as Uint8Array<ArrayBuffer>)
+    parts = upload(file(new Uint8Array(PHOTO_WITH_GPS), 'image/jpeg'))
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+    expect(calls().find((call) => call.path === '/rpc/record_visit_media')?.request?.body).toMatchObject({
+      p_media: { contentSha256: sha256(clean as Uint8Array), byteSize: (clean as Uint8Array).length },
+    })
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('a voice note already in place that differs is recorded as stored, and the mismatch is logged', async () => {
+    storageHolds(new Uint8Array([9, 9, 9, 9, 9, 9]))
+    parts = upload(VOICE)
+
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+    expect(calls().find((call) => call.path === '/rpc/record_visit_media')?.request?.body).toMatchObject({
+      p_media: { contentSha256: sha256(new Uint8Array([9, 9, 9, 9, 9, 9])), byteSize: 6 },
+    })
+    const [scope, logged] = vi.mocked(logger.error).mock.calls[0] ?? []
+    expect(scope).toBe('visits')
+    expect(String((logged as Error).message)).toBe(`Stored audio differs from what was sent (media ${MEDIA_ID}, stored 6 bytes, sent 4 bytes)`)
   })
 
   it('a failure after the file went in leaves a retry that finds the file and writes the row', async () => {

@@ -55,6 +55,7 @@ import {
   downloadVisitMedia,
   findVisitForReview,
   recordVisitReviewFailure,
+  RobotRefusedError,
   saveVisitReview,
   saveVisitTranscript,
 } from '~~/server/utils/visits-repository'
@@ -76,6 +77,13 @@ const REVIEW_MAX_RETRIES = 0
  */
 const MAX_READ_ATTEMPTS = 2
 const MIN_RETRY_MS = 8_000
+/**
+ * The database adds no failed review while the last one is a failure of the last 10 minutes
+ * (`record_visit_review_failure`); Claude is not asked either, for the same window, while nothing
+ * new has reached the server. So a visit judged as noise (recorded as a failure) or a Claude that
+ * is down costs one call every 10 minutes at most, however often the phone asks.
+ */
+const FAILURE_DEDUPE_MS = 10 * 60_000
 
 type VisitReply = NonNullable<ReturnType<typeof parseVisitExtraction>>
 
@@ -166,7 +174,14 @@ function refuseUnwritable(): never {
 export async function reviewVisit(event: H3Event, visitId: string): Promise<VisitReviewOutcome> {
   const visit = await findVisitForReview(event, visitId)
   if (!(await canWriteVisit(event, visitId))) refuseUnwritable()
-  return withRobot(event, (robot) => reviewReadVisit(event, visit, robot))
+  try {
+    return await withRobot(event, (robot) => reviewReadVisit(event, visit, robot))
+  } catch (err) {
+    // The author was proven: a refusal of the ROBOT's session is the server's setup (already logged
+    // by the repository), never something to tell him. It is retryable, and nothing is lost.
+    if (err instanceof RobotRefusedError) return unreviewedVisit(ReviewStatus.UNAVAILABLE)
+    throw err
+  }
 }
 
 async function reviewReadVisit(event: H3Event, visit: VisitForReview, robot: Robot): Promise<VisitReviewOutcome> {
@@ -180,6 +195,8 @@ async function reviewReadVisit(event: H3Event, visit: VisitForReview, robot: Rob
   if (visit.goodReview && !hasNewSince(visit, visit.goodReview.createdAt) && !hasUnheardNote(visit)) {
     return outcomeOfSavedReview(visit.goodReview)
   }
+  // The last try failed a moment ago (or judged the visit as noise) and nothing is new: not again yet.
+  if (isFailureStillFresh(visit)) return unreviewedVisit(ReviewStatus.UNAVAILABLE)
   // Without the robot nothing derived can be kept, so nothing is derived (and nothing is paid for).
   const token = await robot.token()
   if (token === null) return unreviewedVisit(ReviewStatus.UNAVAILABLE)
@@ -225,11 +242,27 @@ async function reviewReadVisit(event: H3Event, visit: VisitForReview, robot: Rob
     photoCount: visit.media.filter((media) => media.kind === MediaKind.PHOTO).length,
   })
   if (!reply) return failed()
-  // Noise, or what Whisper invented over it: answered as nothing heard, and nothing is recorded.
-  if (reply === 'sin_reporte') return outcome(reply)
+  // Noise, or what Whisper invented over it: answered as nothing heard. It is recorded as a failure
+  // (the cause only here: the table has no column for it) so that the dedupe above caps the calls.
+  if (reply === 'sin_reporte') {
+    logger.error('visit-review', new Error('The visit was judged as noise (sin_reporte): recorded as a failed review'))
+    await recordVisitReviewFailure(event, token, visitId, elapsedMs())
+    return outcome(reply)
+  }
 
   await saveVisitReview(event, token, visitId, reply.extraction, outcome(reply).covered, elapsedMs())
   return outcome(reply)
+}
+
+/**
+ * The visit's last review is a failure from the last `FAILURE_DEDUPE_MS`, nothing reached the server
+ * since, and every note was heard: Claude would be asked the same thing again.
+ */
+function isFailureStillFresh(visit: VisitForReview): boolean {
+  const last = visit.review
+  if (last === null || !last.failed || hasUnheardNote(visit)) return false
+  if (Date.now() - new Date(last.createdAt).getTime() >= FAILURE_DEDUPE_MS) return false
+  return !hasNewSince(visit, last.createdAt)
 }
 
 /** A voice note never transcribed: something in the visit has not been read yet. */
@@ -260,6 +293,7 @@ export async function ensureVisitReviewed(event: H3Event, visitId: string): Prom
     if (!(await canWriteVisit(event, visitId))) return
     await withRobot(event, (robot) => reviewReadVisit(event, visit, robot))
   } catch (err) {
-    logger.error('visit-review', err)
+    // A robot refused is already logged where it was raised.
+    if (!(err instanceof RobotRefusedError)) logger.error('visit-review', err)
   }
 }

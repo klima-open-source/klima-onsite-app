@@ -106,6 +106,12 @@ describe('hasNewSince', () => {
   })
 
   it('nothing at all is not new', () => {
-    expect(hasNewSince({ ...base, media: [], text: null }, REVIEWED_AT)).toBe(false)
+    expect(hasNewSince({ ...base, media: [], text: null, textsReceivedAt: null }, REVIEWED_AT)).toBe(false)
+  })
+
+  it('a text cleared after the review is new: no text is left, but the last one received counts', () => {
+    const cleared = { ...base, media: [], text: null }
+    expect(hasNewSince({ ...cleared, textsReceivedAt: '2026-12-02T15:20:00.000Z' }, REVIEWED_AT)).toBe(true)
+    expect(hasNewSince({ ...cleared, textsReceivedAt: '2026-12-02T14:20:00.000Z' }, REVIEWED_AT)).toBe(false)
   })
 })

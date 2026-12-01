@@ -537,6 +537,9 @@ begin
     'review', public.om_review_json(v.id, false),
     'goodReview', public.om_review_json(v.id, true),
     'text', public.om_text_json(v.id),
+    -- When the server last received ANY text of the visit, an empty one (a clearing) included: the
+    -- text above is null when it was cleared, and a clearing after the last review is news too.
+    'textsReceivedAt', (select max(t.received_at) from public.om_visit_texts t where t.visit_id = v.id),
     'media', public.om_media_json(v.id),
     'postedMessageId', (select o.discord_message_id from public.om_visit_posts o where o.visit_id = v.id)
   ) into v_result

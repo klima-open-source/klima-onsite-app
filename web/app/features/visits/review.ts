@@ -93,6 +93,8 @@ export function hasNewSince(visit: VisitForReview, since: string): boolean {
   const later = (time: string | null) => time !== null && new Date(time).getTime() > limit
   return (
     later(visit.text?.receivedAt ?? null) ||
+    // A text cleared after the review has no text left to carry its time: this is the time of the last one.
+    later(visit.textsReceivedAt) ||
     visit.media.some((item) => later(item.receivedAt) || later(item.transcriptSavedAt))
   )
 }

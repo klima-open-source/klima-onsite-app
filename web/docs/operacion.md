@@ -838,18 +838,20 @@ mínima (el bucket, `om_try_uuid` y dos políticas) y el bloqueo dura milisegund
 (solo `om_visits` y `projects`, con SHARE ROW EXCLUSIVE por las llaves foráneas).
 
 1. **Fuera de hora pico** (no a las horas de los reportes de inicio, mediodía y cierre).
-2. **Antes de la 029000,** mira que no haya transacciones largas sobre Storage (solo lectura):
+2. **Antes de la 029000,** mira quién tiene o espera un candado sobre `storage.objects` (solo lectura). Es la consulta
+   que cuenta, porque `create policy` espera a todo el que toque esa tabla, aunque su consulta no la nombre:
 
    ```sql
-   select pid, now() - xact_start as dura, state, left(query, 80) as consulta
-   from pg_stat_activity
-   where datname = current_database() and pid <> pg_backend_pid()
-     and xact_start < now() - interval '5 seconds'
-     and (query ilike '%storage.objects%' or query ilike '%storage.buckets%')
-   order by xact_start;
+   select l.pid, l.mode, l.granted, now() - a.xact_start as dura, a.state, left(a.query, 80) as consulta
+   from pg_locks l
+   join pg_stat_activity a on a.pid = l.pid
+   where l.relation = 'storage.objects'::regclass
+     and l.pid <> pg_backend_pid()
+   order by a.xact_start;
    ```
 
-   Si hay alguna, espera a que termine. Con `lock_timeout = '3s'` la migración falla sin dejar nada y se reintenta.
+   Si hay alguna fila con `granted` en `t` y una `dura` de más de unos segundos, espera a que termine; las de `granted`
+   en `f` ya están esperando detrás de otra. Con `lock_timeout = '3s'` la migración falla sin dejar nada y se reintenta.
 3. Aplica la 029000; luego, en otra llamada, la 030000.
 4. **Después, comprueba que un residente sigue subiendo y viendo su foto:** con una cuenta de residente, envía un
    reporte con una foto y ábrelo en la oficina (o desde el hilo de Discord). Si falla, no sigas: el bucket
@@ -862,6 +864,17 @@ entorno del despliegue; sin ellos la revisión responde «no disponible» y qued
 `visit-review`, y el reporte se guarda igual). El token del técnico recibe `42501` en esas cinco funciones. Cada archivo
 guarda `content_sha256` y `byte_size`, calculados por el servidor; **las columnas de `om_visit_media`,
 `om_media_transcripts`, `om_visit_texts` y `om_visit_reviews` no cambian nunca después del primer despliegue.**
+
+**El robot de recordatorios, en el reporte y en la publicación de la visita.** Cada revisión o publicación que deriva
+filas (transcripciones, revisión, registro de lo publicado) abre **una sesión del robot y la cierra al terminar**
+(un inicio y un cierre de sesión por petición; las revisiones que no derivan nada no la abren). Antes de OyM 1,
+comprueba en Supabase (Authentication → Rate Limits) que el límite de inicios de sesión alcance para el uso esperado
+de los técnicos. Las variables de Vercel que hacen falta son `NUXT_REMINDER_BOT_EMAIL` y `NUXT_REMINDER_BOT_PASSWORD`, y la
+cuenta debe tener `app_metadata.role = 'robot_recordatorios'`: si el rol falta o es otro, la base responde que
+solo el servidor puede escribir esas filas; el servidor lo registra con el ámbito `visits` y le contesta al técnico
+«no disponible» (reintentable), nunca un mensaje que lo culpe. **La contraseña del robot ahora también puede falsificar
+transcripciones, revisiones y publicaciones de O&M:** protégela igual que antes (solo Vercel, rotación como en el ADR 0002) y,
+más adelante, considera una cuenta robot propia para O&M, con su propio rol.
 
 **Después de la primera copia:** entra como admin a `/asignaciones` → Obras y ponle **región** a cada
 granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los técnicos.

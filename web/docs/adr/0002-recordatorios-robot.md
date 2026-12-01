@@ -202,6 +202,21 @@ responde con error; el resto de la app funciona igual.
   residente debe volver a activar los recordatorios. Hoy la app no detecta sola ese cambio (ver
   pendientes).
 
+## Qué más escribe el robot: O&M (revisión y publicación de visitas)
+
+Desde las visitas de O&M, el robot también escribe lo que el **servidor** deriva de una visita: la transcripción de
+un audio, la revisión de Claude (y su fallo) y dónde se publicó cada mensaje (`record_visit_post`,
+`record_visit_media_posts`). La base se lo niega al token del técnico: si no, podría sembrar una transcripción o una
+revisión limpia que esconda una real. El servidor prueba primero quién es el autor con el token del técnico y solo
+entonces inicia la sesión del robot. Consecuencias:
+
+- **Costo:** cada revisión o publicación que deriva filas cuesta un inicio y un cierre de sesión del robot. Hay que
+  comprobar el límite de inicios de sesión de Supabase Auth antes de OyM 1.
+- **Riesgo:** la contraseña del robot puede ahora falsificar transcripciones, revisiones y publicaciones de O&M.
+  Debe estar tan protegida como antes; una cuenta robot propia de O&M (con su rol) reduciría el alcance de una fuga.
+- **Configuración:** `NUXT_REMINDER_BOT_EMAIL`, `NUXT_REMINDER_BOT_PASSWORD` y `app_metadata.role` de la cuenta.
+  Un robot mal configurado nunca le muestra al técnico un 403: se registra y la respuesta es «no disponible».
+
 ## Pendientes
 
 - Festivos de Colombia: hoy se recuerda también en festivo (siguiente fase, según el diseño).

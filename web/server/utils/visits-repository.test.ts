@@ -3,9 +3,11 @@ import type * as Supabase from '~~/server/utils/supabase'
 import { isError } from 'h3'
 import { FetchError } from 'ofetch'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { logger } from '~/core/logger'
 import {
   canWriteVisit,
   recordVisitReviewFailure,
+  RobotRefusedError,
   saveVisitReview,
   saveVisitTranscript,
 } from '~~/server/utils/visits-repository'
@@ -31,7 +33,10 @@ function lastRequest() {
   return { path, request }
 }
 
+vi.mock('~/core/logger', () => ({ logger: { error: vi.fn(() => 'logged') } }))
+
 beforeEach(() => {
+  vi.mocked(logger.error).mockClear()
   supabase.supabaseRequest.mockReset()
   supabase.supabaseRequest.mockResolvedValue(null)
 })
@@ -59,7 +64,7 @@ describe('what the server derives is written with the robot\'s token', () => {
     expect(lastRequest().request?.accessToken).toBeUndefined()
   })
 
-  it('a refusal to a token that is not the robot\'s is a 403 in words that name nothing', async () => {
+  it('a refusal as not the robot, to a write the server made with the robot\'s session, is the server\'s setup: logged, never a 403 for the author', async () => {
     supabase.supabaseRequest.mockImplementation(async (_event, _api, _path, request) => {
       const err = Object.assign(new FetchError('refused'), {
         response: { status: 403 },
@@ -69,8 +74,37 @@ describe('what the server derives is written with the robot\'s token', () => {
       throw err
     })
 
-    const refused = await recordVisitReviewFailure(event, 'otro', VISIT, 1).catch((err: unknown) => err)
+    const refused = await recordVisitReviewFailure(event, ROBOT, VISIT, 1).catch((err: unknown) => err)
+
+    expect(refused).toBeInstanceOf(RobotRefusedError)
+    expect(isError(refused)).toBe(false)
+    expect(logger.error).toHaveBeenCalledWith('visits', refused)
+    expect(String((refused as Error).message)).not.toMatch(/abrió/)
+
+    supabase.supabaseRequest.mockImplementation(async (_event, _api, _path, request) => {
+      const err = Object.assign(new FetchError('refused'), {
+        response: { status: 403 },
+        data: { message: 'Solo el servidor puede agregar una transcripción.' },
+      })
+      if (request?.tolerate?.(err)) return null
+      throw err
+    })
+    await expect(saveVisitTranscript(event, ROBOT, NOTE, 'x')).rejects.toBeInstanceOf(RobotRefusedError)
+  })
+
+  it('a refusal of the 15 days, or of anything else, to the robot is still the author\'s words', async () => {
+    supabase.supabaseRequest.mockImplementation(async (_event, _api, _path, request) => {
+      const err = Object.assign(new FetchError('refused'), {
+        response: { status: 403 },
+        data: { message: 'No puedes agregar una revisión a esa visita.' },
+      })
+      if (request?.tolerate?.(err)) return null
+      throw err
+    })
+
+    const refused = await saveVisitReview(event, ROBOT, VISIT, NOTHING, [], 1).catch((err: unknown) => err)
 
     expect(isError(refused) && refused.statusCode).toBe(403)
+    expect(logger.error).not.toHaveBeenCalled()
   })
 })

@@ -103,6 +103,11 @@ export interface VisitForReview {
    * (corrected) time; `receivedAt` the server's, which is the one to compare with a review's.
    */
   text: { id: string; body: string; writtenAt: string; receivedAt: string } | null
+  /**
+   * When the server last received ANY text of the visit, a clearing included (`text` is null then):
+   * the server's clock, to tell that something reached it after a review. Null with no text ever.
+   */
+  textsReceivedAt: string | null
   media: VisitMediaItem[]
   postedMessageId: string | null
 }

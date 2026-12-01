@@ -8020,6 +8020,23 @@ begin
   assert v_publish -> 'closing' = 'null'::jsonb and v_publish -> 'postedMessageId' = 'null'::jsonb, 'an open visit that was not posted';
 end $$;
 reset role;
+-- A text cleared after the last review is news: `textsReceivedAt` covers every text, empty ones too.
+select test.sign_in_as('olivo');
+savepoint text_cleared;
+do $$
+declare
+  v_before timestamptz := (public.visit_for_publish('60000000-0000-0000-0000-000000011001') ->> 'textsReceivedAt')::timestamptz;
+  v_after jsonb;
+begin
+  assert v_before = (select max(received_at) from public.om_visit_texts where visit_id = '60000000-0000-0000-0000-000000011001'),
+    'the time of the last text received, whatever it said';
+  perform public.save_visit_text('60000000-0000-0000-0000-000000011001', '62000000-0000-0000-0000-000000011099', '', null, null);
+  v_after := public.visit_for_publish('60000000-0000-0000-0000-000000011001');
+  assert v_after -> 'text' = 'null'::jsonb, 'a cleared text is no text';
+  assert (v_after ->> 'textsReceivedAt')::timestamptz > v_before, 'but the clearing is something received after the last review';
+end $$;
+rollback to savepoint text_cleared;
+reset role;
 -- A failure and a review with no data are the two things a review cannot be.
 select test.sign_in_as('robot');
 select test.expect_error($$select public.apply_visit_review('60000000-0000-0000-0000-000000011001', null, '{}', 1)$$, '22023');
