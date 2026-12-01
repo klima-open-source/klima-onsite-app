@@ -1,0 +1,135 @@
+import { createFetch, FetchError } from 'ofetch';
+import type { ErrorCode } from '~/core/errors';
+import { AppError, normalizeError } from '~/core/errors';
+
+export enum HttpMethod {
+  GET = 'GET',
+  POST = 'POST',
+  PUT = 'PUT',
+  DELETE = 'DELETE',
+}
+
+const HTTP_UNAUTHORIZED = 401;
+
+export interface TokenSource {
+  accessToken(): Promise<string | null>;
+  /** Renews once and returns the new access token, or null when the session is over. */
+  refresh(): Promise<string | null>;
+}
+
+export interface OnsiteRequest {
+  method?: HttpMethod;
+  body?: Record<string, unknown> | FormData;
+  query?: Record<string, string | number>;
+  /** A deadline for the whole call, kept even if the platform never settles the request (iOS uploads). */
+  timeoutMs: number;
+  /** How a call that ran out of time fails: NETWORK by default; the review uses SERVER_ERROR. */
+  timeoutCode?: Extract<ErrorCode, 'NETWORK' | 'SERVER_ERROR'>;
+  timeoutMessage?: string;
+}
+
+export interface OnsiteApi {
+  request<T>(path: string, init: OnsiteRequest): Promise<T>;
+}
+
+/**
+ * Two guarantees are needed and each mechanism gives only one: `abort()` cancels
+ * the request for real (no ghost duplicates after the caller saw a timeout), and
+ * the race settles on schedule even if the platform never acknowledges the abort
+ * (`src/facial/services/BackendService.ts`, `fetchWithTimeout`).
+ */
+export function withDeadline<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  onTimeout: () => AppError,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(onTimeout());
+    }, ms);
+  });
+  return Promise.race([work(controller.signal), deadline]).finally(() =>
+    clearTimeout(timer),
+  );
+}
+
+/**
+ * `normalizeError` keeps the original `FetchError` as `cause`, and that one
+ * holds the request it came from: the `Authorization` header and, for a
+ * renewal, the refresh token in the body. `logger.error` prints the whole
+ * error, so what leaves this module is the code, the message and the context
+ * (method, URL, status: no headers), never the cause.
+ */
+export function scrubError(err: unknown): AppError {
+  const error = normalizeError(err);
+  return new AppError(error.code, error.message, { context: error.context });
+}
+
+function isUnauthorized(err: unknown): boolean {
+  return (
+    err instanceof FetchError && err.response?.status === HTTP_UNAUTHORIZED
+  );
+}
+
+export function createOnsiteApi(deps: {
+  baseUrl: string;
+  tokens: TokenSource;
+  fetchImpl?: typeof fetch;
+}): OnsiteApi {
+  const { fetchImpl, tokens } = deps;
+  // `credentials: 'omit'`: on the server a cookie wins over the bearer, so no
+  // cookie from the platform's HTTP stack may ever ride along.
+  const client = createFetch({
+    fetch: (input, init) => (fetchImpl ?? fetch)(input, init),
+  }).create({ baseURL: deps.baseUrl, credentials: 'omit', retry: 0 });
+
+  async function send<T>(
+    path: string,
+    init: OnsiteRequest,
+    accessToken: string,
+    signal: AbortSignal,
+  ): Promise<T> {
+    return client<T>(path, {
+      method: init.method ?? HttpMethod.GET,
+      body: init.body,
+      query: init.query,
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal,
+    });
+  }
+
+  async function attempt<T>(
+    path: string,
+    init: OnsiteRequest,
+    signal: AbortSignal,
+  ): Promise<T> {
+    const accessToken = await tokens.accessToken();
+    if (!accessToken) throw new AppError('UNAUTHORIZED');
+    try {
+      return await send<T>(path, init, accessToken, signal);
+    } catch (err) {
+      if (!isUnauthorized(err)) throw err;
+    }
+    const renewed = await tokens.refresh();
+    if (!renewed) throw new AppError('UNAUTHORIZED');
+    return send<T>(path, init, renewed, signal);
+  }
+
+  return {
+    async request<T>(path: string, init: OnsiteRequest): Promise<T> {
+      try {
+        return await withDeadline(
+          signal => attempt<T>(path, init, signal),
+          init.timeoutMs,
+          () =>
+            new AppError(init.timeoutCode ?? 'NETWORK', init.timeoutMessage),
+        );
+      } catch (err) {
+        throw scrubError(err);
+      }
+    },
+  };
+}

@@ -1,0 +1,312 @@
+/**
+ * @jest-environment node
+ */
+import { inspect } from 'node:util';
+import { AppError } from '~/core/errors';
+import {
+  createOnsiteApi,
+  HttpMethod,
+  TokenSource,
+  withDeadline,
+} from '../../../src/onsite/net/api';
+
+const BASE_URL = 'https://onsite.test';
+
+interface Seen {
+  url: string;
+  init: RequestInit;
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function headerOf(init: RequestInit, name: string): string | null {
+  return new Headers(init.headers).get(name);
+}
+
+function setup(
+  answers: Array<Response | (() => Promise<Response>)>,
+  tokens?: Partial<TokenSource>,
+) {
+  const seen: Seen[] = [];
+  const fetchImpl = jest.fn(
+    async (input: unknown, init?: RequestInit): Promise<Response> => {
+      seen.push({ url: String(input), init: init ?? {} });
+      const next = answers.shift();
+      if (!next) throw new Error('no answer left');
+      return typeof next === 'function' ? next() : next;
+    },
+  );
+  const source: TokenSource = {
+    accessToken: jest.fn(async () => 'access-1'),
+    refresh: jest.fn(async () => 'access-2'),
+    ...tokens,
+  };
+  const api = createOnsiteApi({
+    baseUrl: BASE_URL,
+    tokens: source,
+    fetchImpl: fetchImpl as unknown as typeof fetch,
+  });
+  return { api, seen, source, fetchImpl };
+}
+
+describe('onsite api', () => {
+  it('sends the bearer token and never cookies', async () => {
+    const { api, seen } = setup([json(200, { ok: true })]);
+
+    const result = await api.request<{ ok: boolean }>('/api/me', {
+      timeoutMs: 1000,
+      query: { page: 2 },
+    });
+
+    expect(result).toEqual({ ok: true });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toBe(`${BASE_URL}/api/me?page=2`);
+    expect(headerOf(seen[0].init, 'authorization')).toBe('Bearer access-1');
+    expect(seen[0].init.method).toBe('GET');
+  });
+
+  it('no request carries a Cookie header', async () => {
+    const { api, seen } = setup([json(200, {}), json(200, {})]);
+
+    await api.request('/api/a', { timeoutMs: 1000 });
+    await api.request('/api/b', {
+      method: HttpMethod.POST,
+      body: { a: 1 },
+      timeoutMs: 1000,
+    });
+
+    expect(seen).toHaveLength(2);
+    for (const { init } of seen) {
+      expect(init.credentials).toBe('omit');
+      expect(headerOf(init, 'cookie')).toBeNull();
+    }
+  });
+
+  it('sends a JSON body for objects', async () => {
+    const { api, seen } = setup([json(200, {})]);
+
+    await api.request('/api/x', {
+      method: HttpMethod.POST,
+      body: { a: 1 },
+      timeoutMs: 1000,
+    });
+
+    expect(seen[0].init.method).toBe('POST');
+    expect(seen[0].init.body).toBe('{"a":1}');
+  });
+
+  it('a 401 refreshes once and repeats the call', async () => {
+    const { api, seen, source } = setup([
+      json(401, { status: 'UNAUTHORIZED' }),
+      json(200, { ok: true }),
+    ]);
+
+    await expect(api.request('/api/me', { timeoutMs: 1000 })).resolves.toEqual({
+      ok: true,
+    });
+
+    expect(source.refresh).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveLength(2);
+    expect(headerOf(seen[0].init, 'authorization')).toBe('Bearer access-1');
+    expect(headerOf(seen[1].init, 'authorization')).toBe('Bearer access-2');
+  });
+
+  it('a second 401 ends as UNAUTHORIZED', async () => {
+    const { api, seen, source } = setup([
+      json(401, { status: 'UNAUTHORIZED' }),
+      json(401, { status: 'UNAUTHORIZED' }),
+      json(200, {}),
+    ]);
+
+    await expect(
+      api.request('/api/me', { timeoutMs: 1000 }),
+    ).rejects.toMatchObject({ name: 'AppError', code: 'UNAUTHORIZED' });
+
+    expect(source.refresh).toHaveBeenCalledTimes(1);
+    expect(seen).toHaveLength(2);
+  });
+
+  it('a refresh that ends the session fails as UNAUTHORIZED without repeating', async () => {
+    const { api, seen } = setup([json(401, {})], {
+      refresh: jest.fn(async () => null),
+    });
+
+    await expect(
+      api.request('/api/me', { timeoutMs: 1000 }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a refused 503 never refreshes', async () => {
+    const { api, source } = setup([json(503, { status: 'NETWORK' })]);
+
+    await expect(
+      api.request('/api/me', { timeoutMs: 1000 }),
+    ).rejects.toMatchObject({ code: 'NETWORK' });
+    expect(source.refresh).not.toHaveBeenCalled();
+  });
+
+  it('without a token it fails as UNAUTHORIZED and calls nothing', async () => {
+    const { api, fetchImpl, source } = setup([json(200, {})], {
+      accessToken: jest.fn(async () => null),
+    });
+
+    await expect(
+      api.request('/api/me', { timeoutMs: 1000 }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(source.refresh).not.toHaveBeenCalled();
+  });
+
+  it('a call that never settles ends at its deadline as NETWORK', async () => {
+    jest.useFakeTimers();
+    try {
+      const { api } = setup([
+        () =>
+          new Promise<Response>(() => {
+            // iOS: the platform never answers, not even to an abort.
+          }),
+      ]);
+      const pending = api.request('/api/slow', { timeoutMs: 5000 });
+      const outcome = pending.then(
+        () => null,
+        (err: unknown) => err,
+      );
+
+      await jest.advanceTimersByTimeAsync(5000);
+      const err = await outcome;
+
+      expect(err).toBeInstanceOf(AppError);
+      expect((err as AppError).code).toBe('NETWORK');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a review that runs out of time ends as SERVER_ERROR with its own message', async () => {
+    jest.useFakeTimers();
+    try {
+      const { api } = setup([() => new Promise<Response>(() => {})]);
+      const outcome = api
+        .request('/api/review', {
+          timeoutMs: 45_000,
+          timeoutCode: 'SERVER_ERROR',
+          timeoutMessage: 'La revisión tardó demasiado.',
+        })
+        .then(
+          () => null,
+          (err: unknown) => err,
+        );
+
+      await jest.advanceTimersByTimeAsync(45_000);
+      const err = await outcome;
+
+      expect(err).toBeInstanceOf(AppError);
+      expect((err as AppError).code).toBe('SERVER_ERROR');
+      expect((err as AppError).message).toBe('La revisión tardó demasiado.');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('an error body { status, message } arrives as that AppError', async () => {
+    const { api } = setup([
+      json(409, { status: 'CONFLICT', message: 'Ya estaba guardado.' }),
+    ]);
+
+    const err = await api
+      .request('/api/reports', { timeoutMs: 1000 })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(AppError);
+    expect((err as AppError).code).toBe('CONFLICT');
+    expect((err as AppError).message).toBe('Ya estaba guardado.');
+  });
+
+  it('a network failure arrives as NETWORK and never carries the token', async () => {
+    const { api } = setup([
+      () => Promise.reject(new TypeError('Network request failed')),
+    ]);
+
+    const err = (await api
+      .request('/api/me', { timeoutMs: 1000 })
+      .catch((e: unknown) => e)) as AppError;
+
+    expect(err.code).toBe('NETWORK');
+    expect(JSON.stringify([err.message, err.context])).not.toContain(
+      'access-1',
+    );
+  });
+});
+
+describe('what an error carries', () => {
+  it('never keeps the request: no cause, no token in what gets logged', async () => {
+    const { api } = setup([
+      json(401, {}),
+      json(500, { status: 'SERVER_ERROR' }),
+    ]);
+
+    const err = (await api
+      .request('/api/me', {
+        method: HttpMethod.POST,
+        body: { a: 1 },
+        timeoutMs: 1000,
+      })
+      .catch((e: unknown) => e)) as AppError;
+
+    expect(err.code).toBe('SERVER_ERROR');
+    expect(err.cause).toBeUndefined();
+    const printed = inspect(err, { depth: 10 });
+    expect(printed).not.toContain('access-1');
+    expect(printed).not.toContain('access-2');
+    expect(printed).not.toContain('Bearer');
+  });
+});
+
+describe('withDeadline', () => {
+  it('aborts the work and rejects with onTimeout at the deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const outcome = withDeadline(
+        s => {
+          signal = s;
+          return new Promise<string>(() => {});
+        },
+        100,
+        () => new AppError('NETWORK', 'late'),
+      ).then(
+        () => null,
+        (err: unknown) => err,
+      );
+
+      await jest.advanceTimersByTimeAsync(100);
+
+      expect(((await outcome) as AppError).message).toBe('late');
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('returns the result and leaves no timer behind when the work is faster', async () => {
+    jest.useFakeTimers();
+    try {
+      const result = await withDeadline(
+        async () => 'done',
+        100,
+        () => new AppError('NETWORK'),
+      );
+
+      expect(result).toBe('done');
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});

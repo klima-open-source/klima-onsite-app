@@ -14,6 +14,9 @@ module.exports = {
   moduleNameMapper: {
     'react-native-reanimated/plugin': '<rootDir>/__mocks__/babelPluginStub.js',
     'react-native-worklets-core/plugin': '<rootDir>/__mocks__/babelPluginStub.js',
+    // One copy of ofetch, as Metro and tsc resolve it: `web/app/core/errors.ts`
+    // tests `instanceof FetchError`, which fails across two copies.
+    '^ofetch$': '<rootDir>/node_modules/ofetch',
     '^~/(.*)$': '<rootDir>/web/app/$1',
   },
 };
