@@ -315,7 +315,16 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
   );
 
   let band: React.JSX.Element | null = null;
-  if (start.kind === LandingKind.EXPIRED) {
+  if (signOut.signingOut) {
+    // Always on screen while it runs, whether or not the sheet or the row that started it is.
+    band = (
+      <StatusBand
+        text={SESSION_TEXTS.signingOut}
+        tone={BandTone.NEUTRAL}
+        actions={[]}
+      />
+    );
+  } else if (start.kind === LandingKind.EXPIRED) {
     band = (
       <StatusBand
         text={COPIED_TEXTS.sessionEnded}

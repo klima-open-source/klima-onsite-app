@@ -50,7 +50,8 @@ jest.mock('../../src/onsite/auth/SessionProvider', () => {
         state: mockAuth,
         signIn: mockSignIn,
         signOut: mockSignOut,
-        retryRestore: mockRetryRestore,
+        // A new function on every render, as a provider that does not memoize would give.
+        retryRestore: () => mockRetryRestore(),
       };
     },
   };
@@ -410,6 +411,26 @@ describe('RootNavigator: the first screen of every state', () => {
     mockSnapshot.mockReturnValue(new Promise(() => undefined));
     const renderer = render(app());
     expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
+  });
+
+  it('a later change in the profile count never moves an untouched Inicio when the first read was known', async () => {
+    jest.useFakeTimers();
+    mockSnapshot
+      .mockResolvedValueOnce(snapshotWith(0))
+      .mockResolvedValue(snapshotWith(2, 'Juan'));
+    mockAuth = SIGNED_OUT;
+    const renderer = render(app());
+    await flush();
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+
+    appStateHandler('active');
+    await flush();
+    act(() => {
+      jest.advanceTimersByTime(ATTENDANCE_RETRY_MS + 10);
+    });
+    await flush();
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+    expect(mockGate.mounts).toBe(0);
   });
 
   describe('when the first read was unknown and a later one finds face profiles', () => {
@@ -992,6 +1013,10 @@ describe('RootNavigator: the restore is retried a bounded number of times', () =
     jest.useFakeTimers();
     const renderer = await open(RESTORING);
     mockRetryRestore.mockClear();
+    // Each try emits a brand-new RESTORING object, like the real service does.
+    mockRetryRestore.mockImplementation(async () => {
+      setAuth({ status: SessionStatus.RESTORING, profile: null });
+    });
     act(() => {
       jest.advanceTimersByTime(10_000 * (RESTORE_AUTO_RETRY_MAX_TRIES + 20));
     });

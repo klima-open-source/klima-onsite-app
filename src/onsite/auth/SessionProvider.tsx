@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -104,18 +105,20 @@ export function SessionProvider(props: {
     };
   }, [service, profiles, storage]);
 
+  // Stable identities: consumers put these in effect dependencies, and a new function on
+  // every state change would restart (and so un-bound) whatever those effects count.
+  const signIn = useCallback(
+    async (email: string, password: string) => {
+      await service.signIn(email, password);
+    },
+    [service],
+  );
+  const signOut = useCallback(() => service.signOut(), [service]);
+  const retryRestore = useCallback(() => service.retryRestore(), [service]);
+
   const value = useMemo<SessionContextValue | null>(
-    () =>
-      state && {
-        state,
-        api,
-        signIn: async (email, password) => {
-          await service.signIn(email, password);
-        },
-        signOut: () => service.signOut(),
-        retryRestore: () => service.retryRestore(),
-      },
-    [state, api, service],
+    () => state && { state, api, signIn, signOut, retryRestore },
+    [state, api, signIn, signOut, retryRestore],
   );
 
   return (

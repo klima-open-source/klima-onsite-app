@@ -66,7 +66,14 @@ describe('shared core in the native app', () => {
         {
           ownerId: OWNER,
           submission: submission(),
-          media: [{ id: 'm1', kind: MediaKind.PHOTO, mime: 'image/jpeg', uploaded: false }],
+          media: [
+            {
+              id: 'm1',
+              kind: MediaKind.PHOTO,
+              mime: 'image/jpeg',
+              uploaded: false,
+            },
+          ],
           stage: SyncStage.PENDING,
           lastError: null,
           residentText: 'Hoy éramos 4.',
@@ -120,7 +127,9 @@ describe('shared core in the native app', () => {
   });
 
   it('the report screen rules run unchanged', () => {
-    expect(primaryAction({ said: false, review: null })).toBe(PrimaryAction.RECORD);
+    expect(primaryAction({ said: false, review: null })).toBe(
+      PrimaryAction.RECORD,
+    );
     expect(listTitle(null)).toBe('Cuenta en el audio:');
     expect(
       screenBand({

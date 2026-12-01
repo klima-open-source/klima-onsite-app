@@ -18,6 +18,8 @@ export interface AttendanceView {
   snapshot: AttendanceSnapshot | null;
   /** True once the first read finished, whatever it said — or ran out of time. */
   settled: boolean;
+  /** null until the first read settled; then whether that FIRST read was unknown (timeout or failure). Never changes after. */
+  firstReadUnknown: boolean | null;
   refresh: () => void;
 }
 
@@ -44,7 +46,8 @@ export function useAttendanceSnapshot(): AttendanceView {
   const [view, setView] = useState<{
     snapshot: AttendanceSnapshot | null;
     settled: boolean;
-  }>({ snapshot: null, settled: false });
+    firstReadUnknown: boolean | null;
+  }>({ snapshot: null, settled: false, firstReadUnknown: null });
   const mounted = useRef(true);
   const retriesLeft = useRef(MAX_UNKNOWN_RETRIES);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -66,6 +69,9 @@ export function useAttendanceSnapshot(): AttendanceView {
         setView(previous => ({
           snapshot: snapshot ?? previous.snapshot,
           settled: true,
+          firstReadUnknown: previous.settled
+            ? previous.firstReadUnknown
+            : snapshot === null,
         }));
         if (snapshot === null && retriesLeft.current > 0) {
           retriesLeft.current -= 1;
@@ -97,6 +103,7 @@ export function useAttendanceSnapshot(): AttendanceView {
 export const AttendanceContext = createContext<AttendanceView>({
   snapshot: null,
   settled: false,
+  firstReadUnknown: null,
   refresh: () => undefined,
 });
 

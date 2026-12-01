@@ -82,7 +82,11 @@ function reachedImports(): { from: string; specifier: string }[] {
 }
 
 function isPackage(specifier: string): boolean {
-  return !specifier.startsWith('~') && !specifier.startsWith('.') && !specifier.startsWith('#');
+  return (
+    !specifier.startsWith('~') &&
+    !specifier.startsWith('.') &&
+    !specifier.startsWith('#')
+  );
 }
 
 describe('shared core boundary', () => {
@@ -100,7 +104,9 @@ describe('shared core boundary', () => {
   it('every shared module loads without a DOM', () => {
     // The React Native Jest setup aliases `window` to the global object; what
     // must be absent is the DOM itself.
-    expect(typeof (globalThis as { document?: unknown }).document).toBe('undefined');
+    expect(typeof (globalThis as { document?: unknown }).document).toBe(
+      'undefined',
+    );
     for (const file of SHARED_FILES) {
       expect(() => require(file)).not.toThrow();
     }

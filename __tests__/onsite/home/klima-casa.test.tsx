@@ -414,6 +414,36 @@ describe('KlimaCasa: signing out', () => {
     ).toMatchObject({ disabled: false });
   });
 
+  it('the progress band stays on screen after the sheet is closed, and everything stays refused', async () => {
+    const run = pending();
+    const { props, actions: given } = casa({
+      attendance: { profiles: 1, ownerName: 'Juan Pérez' },
+    });
+    given.signOut.mockReturnValue(run.promise);
+    const renderer = render(<KlimaCasa {...props} />);
+    press(renderer, 'Menú');
+    press(renderer, 'Cerrar sesión');
+    await flush();
+    const sheet = renderer.root
+      .findAllByType(Modal)
+      .find(modal => modal.props.visible);
+    act(() => sheet?.props.onRequestClose());
+    await flush();
+
+    expect(textsOf(renderer)).not.toContain('Ranking de la semana'); // the sheet is closed
+    expect(textsOf(renderer)).toContain('Cerrando sesión…'); // the band is not
+    later();
+    expect(
+      findButton(renderer, 'MARCAR ASISTENCIA').props.accessibilityState,
+    ).toMatchObject({ disabled: true });
+    press(renderer, 'MARCAR ASISTENCIA');
+    expect(given.openAttendance).not.toHaveBeenCalled();
+
+    run.finish();
+    await flush();
+    expect(textsOf(renderer)).not.toContain('Cerrando sesión…');
+  });
+
   it('the attendance door of «sin acceso» is refused too while it runs', async () => {
     const run = pending();
     const { props, actions: given } = casa({

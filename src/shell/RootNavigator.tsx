@@ -289,16 +289,24 @@ function Shell(): React.JSX.Element {
       }).route,
   );
   const signInEditing = useRef(false);
+  // Always the latest function, without being a reason to restart the retry timer below.
+  const retry = useRef(retryRestore);
+  retry.current = retryRestore;
+  const restoreTries = useRef(0);
   /** Any touch on the app, before it reaches a screen: from then on nothing moves the person by itself. */
   const touched = useRef(false);
+  /** The late redirect happens at most once per launch. */
+  const lateRedirected = useRef(false);
 
-  // The first read was unknown (it timed out), so the app opened on Inicio; a later one
-  // found face profiles. Only an untouched Inicio, with nothing opened over it, goes to
+  // The FIRST read was unknown (it timed out), so the app opened on Inicio; a later one
+  // found face profiles. Once per launch, and only an untouched Inicio, with nothing opened over it, goes to
   // attendance — never after the person did anything.
   useEffect(() => {
     if (
       state.status !== SessionStatus.SIGNED_OUT ||
       !faceProfiles ||
+      attendance.firstReadUnknown !== true ||
+      lateRedirected.current ||
       touched.current ||
       !navigationRef.isReady()
     ) {
@@ -306,9 +314,10 @@ function Shell(): React.JSX.Element {
     }
     const root = navigationRef.getRootState();
     if (root.routes.length === 1 && root.routes[0].name === ShellRoute.INICIO) {
+      lateRedirected.current = true;
       resetTo(ShellRoute.ASISTENCIA);
     }
-  }, [state.status, faceProfiles]);
+  }, [state.status, faceProfiles, attendance.firstReadUnknown]);
 
   const previous = useRef(state.status);
   useEffect(() => {
@@ -331,25 +340,26 @@ function Shell(): React.JSX.Element {
   // keep rotating tokens for ever).
   useEffect(() => {
     const sub = AppState.addEventListener('change', next => {
-      if (next === 'active') retryRestore().catch(() => undefined);
+      if (next === 'active') retry.current().catch(() => undefined);
     });
-    let tries = 0;
     const timer =
       state.status === SessionStatus.RESTORING
         ? setInterval(() => {
-            tries += 1;
-            if (tries > RESTORE_AUTO_RETRY_MAX_TRIES) {
+            restoreTries.current += 1;
+            if (restoreTries.current > RESTORE_AUTO_RETRY_MAX_TRIES) {
               clearInterval(timer);
               return;
             }
-            retryRestore().catch(() => undefined);
+            retry.current().catch(() => undefined);
           }, RESTORE_AUTO_RETRY_MS * 2)
         : undefined;
+    // Only the status restarts the timer; a fresh RESTORING object per try must not reset the count.
+    if (state.status !== SessionStatus.RESTORING) restoreTries.current = 0;
     return () => {
       sub.remove();
       if (timer) clearInterval(timer);
     };
-  }, [state.status, retryRestore]);
+  }, [state.status]);
 
   return (
     <SignInEditingContext.Provider value={signInEditing}>

@@ -1201,7 +1201,9 @@ Queda escrita para que nadie la improvise. Cada parte exige lo que dice.
   los mensajes bajo cada campo; «‹ Volver» arriba a la izquierda.
 - **B31 Versión mínima (T1.8):** con `min_version` mayor que la app, franja y hoja de actualización una vez al
   día; con `1.4` o `2` (sin tres partes) también.
-- **B32 Modo oscuro y primer cuadro (T1.8):** el cuadro de arranque y la pantalla neutra son blancos; nada
-  parpadea en negro al abrir en modo oscuro.
-- **B33 Tamaño de letra 1,4 (T1.8/T1.9):** cambiarlo con la app abierta no la reinicia ni borra lo escrito;
+- **B32 Modo oscuro y primer cuadro (T1.8):** la ventana de arranque es blanca (`windowBackground` blanco en
+  `AppTheme`, sin `values-night`) y la pantalla neutra usa el token `fondo`; con el teléfono en modo oscuro no hay
+  destello negro al abrir.
+- **B33 Tamaño de letra 1,4 (T1.8/T1.9):** cambiarlo con la app abierta no la reinicia ni borra lo escrito (el
+  cambio de densidad sí recrea la actividad, como en la plantilla de RN);
   «Mostrar»/«Ocultar» no toca su borde; Inicio en horizontal muestra las dos puertas.
