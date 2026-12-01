@@ -366,7 +366,7 @@ const DOOR_FILES: Array<{
   },
   {
     file: path.join(FACIAL, 'FacialGate.tsx'),
-    exports: ['FacialGateProps', 'default', 'resetFacialStartup'],
+    exports: ['FacialGateProps', 'default'],
   },
   {
     file: path.join(FACIAL, 'navigation', 'FacialNavigator.tsx'),
@@ -497,5 +497,25 @@ describe('module boundaries: the doors and dynamic imports', () => {
         reachesFacialThroughADoor(file, './src/facial/FacialGate', false),
       ).toBe(true);
     }
+  });
+});
+
+describe('module boundaries: the web opens outside the app', () => {
+  it("nothing imports a WebView: the server's cookies would win over the bearer token", () => {
+    const files = [
+      ...sourceFiles(SRC),
+      path.join(root, 'App.tsx'),
+      path.join(root, 'index.js'),
+    ];
+    const offenders = files.filter(file =>
+      specifiersOf(file).some(specifier => /webview/i.test(specifier)),
+    );
+    expect(offenders.map(file => path.relative(root, file))).toEqual([]);
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(root, 'package.json'), 'utf8'),
+    );
+    expect(
+      Object.keys(pkg.dependencies).filter(name => /webview/i.test(name)),
+    ).toEqual([]);
   });
 });

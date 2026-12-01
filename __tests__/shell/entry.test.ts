@@ -1,0 +1,414 @@
+/**
+ * @jest-environment node
+ */
+import { UserRole } from '~/types/user';
+import type { User } from '~/types/user';
+import { canOpen, LandingKind } from '../../src/onsite/auth/access';
+import { SessionStatus } from '../../src/onsite/auth/auth-service';
+import type { AuthState } from '../../src/onsite/auth/auth-service';
+import type { CachedProfile } from '../../src/onsite/auth/profile-cache';
+import { OnsiteScreen } from '../../src/onsite/navigation/screens';
+import { NATIVE_SCREENS } from '../../src/onsite/navigation/native-screens';
+import {
+  EntryAction,
+  decideEntry,
+  entryActions,
+  firstRoute,
+  routeAfterSessionChange,
+} from '../../src/shell/entry';
+import { ShellRoute } from '../../src/shell/types';
+
+const APP_VERSION = '1.4.0';
+
+function userWith(role: UserRole | string): User {
+  return {
+    id: 'u1',
+    email: 'ana@example.com',
+    name: 'Ana',
+    role: role as UserRole,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+function profileFor(
+  role: UserRole | string,
+  reportScreen: boolean,
+  minVersion: string | null,
+): CachedProfile {
+  return {
+    user: userWith(role),
+    client: { reportScreen, minVersion },
+    savedAt: '2026-12-01T12:00:00.000Z',
+  };
+}
+
+const ROLES: string[] = [...Object.values(UserRole), 'inventado', ''];
+const FACE_PROFILES: Array<number | null> = [null, 0, 1, 3];
+const MIN_VERSIONS: Array<string | null> = [
+  null,
+  '',
+  'basura',
+  '1.4.0',
+  '9.0.0',
+];
+
+/** Every session the provider can hand over, for every role, pilot flag and minimum version. */
+function everySession(): AuthState[] {
+  const states: AuthState[] = [
+    { status: SessionStatus.SIGNED_OUT, profile: null },
+    { status: SessionStatus.RESTORING, profile: null },
+    { status: SessionStatus.EXPIRED, profile: null },
+  ];
+  for (const role of ROLES) {
+    for (const reportScreen of [true, false]) {
+      for (const minVersion of MIN_VERSIONS) {
+        const profile = profileFor(role, reportScreen, minVersion);
+        states.push({ status: SessionStatus.SIGNED_IN, profile });
+        states.push({ status: SessionStatus.EXPIRED, profile });
+      }
+    }
+  }
+  return states;
+}
+
+function everyDecision() {
+  return everySession().flatMap(auth =>
+    FACE_PROFILES.flatMap(faceProfiles =>
+      [true, false].map(hasProject => ({
+        auth,
+        faceProfiles,
+        hasProject,
+        decision: decideEntry({
+          auth,
+          faceProfiles,
+          hasProject,
+          appVersion: APP_VERSION,
+        }),
+      })),
+    ),
+  );
+}
+
+describe('firstRoute', () => {
+  it('a phone with face profiles and no session opens on attendance, as 1.3.3 did', () => {
+    expect(
+      firstRoute({
+        session: SessionStatus.SIGNED_OUT,
+        hasFacialProfiles: true,
+      }),
+    ).toBe(ShellRoute.ASISTENCIA);
+  });
+
+  it('an empty phone opens on Inicio, where MARCAR ASISTENCIA comes first', () => {
+    expect(
+      firstRoute({
+        session: SessionStatus.SIGNED_OUT,
+        hasFacialProfiles: false,
+      }),
+    ).toBe(ShellRoute.INICIO);
+  });
+
+  it.each([
+    SessionStatus.SIGNED_IN,
+    SessionStatus.EXPIRED,
+    SessionStatus.RESTORING,
+  ])('%s, with or without face profiles, opens on Klima', session => {
+    for (const hasFacialProfiles of [true, false]) {
+      expect(firstRoute({ session, hasFacialProfiles })).toBe(ShellRoute.KLIMA);
+    }
+  });
+
+  it('a bridge that cannot read counts as no profiles', () => {
+    const decision = decideEntry({
+      auth: { status: SessionStatus.SIGNED_OUT, profile: null },
+      faceProfiles: null,
+      hasProject: false,
+      appVersion: APP_VERSION,
+    });
+    expect(decision.route).toBe(ShellRoute.INICIO);
+    expect(decision).toEqual(
+      decideEntry({
+        auth: { status: SessionStatus.SIGNED_OUT, profile: null },
+        faceProfiles: 0,
+        hasProject: false,
+        appVersion: APP_VERSION,
+      }),
+    );
+  });
+});
+
+describe('decideEntry over the whole state grid', () => {
+  const grid = everyDecision();
+
+  it('covers a grid worth the name', () => {
+    expect(grid.length).toBeGreaterThan(1000);
+  });
+
+  it('the route depends only on the session and on whether there are face profiles', () => {
+    for (const { auth, faceProfiles, decision } of grid) {
+      expect(decision.route).toBe(
+        firstRoute({
+          session: auth.status,
+          hasFacialProfiles: (faceProfiles ?? 0) > 0,
+        }),
+      );
+    }
+  });
+
+  it('RESTORING is neither signed out nor a role: Klima skeleton, whatever the phone has', () => {
+    const restoring = grid.filter(
+      ({ auth }) => auth.status === SessionStatus.RESTORING,
+    );
+    expect(restoring.length).toBeGreaterThan(0);
+    for (const { decision } of restoring) {
+      expect(decision.route).toBe(ShellRoute.KLIMA);
+      expect(decision.klima).toEqual({ kind: LandingKind.RESTORING });
+      expect(decision.outdated).toBe(false);
+      expect(entryActions(decision)).toEqual([
+        EntryAction.MARK_ATTENDANCE,
+        EntryAction.SIGN_IN,
+      ]);
+    }
+  });
+
+  it('EXPIRED with a null profile offers Entrar and Marcar asistencia, never an empty role menu', () => {
+    const expired = grid.filter(
+      ({ auth }) =>
+        auth.status === SessionStatus.EXPIRED && auth.profile === null,
+    );
+    expect(expired.length).toBeGreaterThan(0);
+    for (const { decision } of expired) {
+      expect(decision.klima).toEqual({
+        kind: LandingKind.EXPIRED,
+        email: null,
+      });
+      expect(entryActions(decision)).toEqual([
+        EntryAction.MARK_ATTENDANCE,
+        EntryAction.SIGN_IN,
+      ]);
+    }
+  });
+
+  it('EXPIRED with a profile keeps who it was, and still names no role screen', () => {
+    const expired = grid.filter(
+      ({ auth }) =>
+        auth.status === SessionStatus.EXPIRED && auth.profile !== null,
+    );
+    for (const { decision } of expired) {
+      expect(decision.klima).toEqual({
+        kind: LandingKind.EXPIRED,
+        email: 'ana@example.com',
+      });
+    }
+  });
+
+  it('only SIGNED_IN lands on a role screen, one that exists natively and that its role opens', () => {
+    for (const { auth, decision } of grid) {
+      const onScreen = decision.klima?.kind === LandingKind.SCREEN;
+      expect(onScreen).toBe(
+        auth.status === SessionStatus.SIGNED_IN && canOpenSomething(auth),
+      );
+      if (decision.klima?.kind === LandingKind.SCREEN) {
+        expect(NATIVE_SCREENS.has(decision.klima.screen)).toBe(true);
+      }
+    }
+  });
+
+  it('a role with no native home gets «No tienes acceso.» with sign-out and attendance, never a menu', () => {
+    const noHome = grid.filter(
+      ({ auth }) =>
+        auth.status === SessionStatus.SIGNED_IN &&
+        [UserRole.OM_TECHNICIAN, 'inventado', ''].includes(
+          auth.profile.user.role,
+        ),
+    );
+    expect(noHome.length).toBeGreaterThan(0);
+    for (const { decision } of noHome) {
+      expect(decision.klima).toEqual({ kind: LandingKind.NO_ACCESS });
+      expect(entryActions(decision)).toEqual([
+        EntryAction.MARK_ATTENDANCE,
+        EntryAction.SIGN_OUT,
+      ]);
+    }
+  });
+
+  it('a resident lands on «Usa la web» while the report is not native: pilot on or off, project or not', () => {
+    const residents = grid.filter(
+      ({ auth }) =>
+        auth.status === SessionStatus.SIGNED_IN &&
+        auth.profile.user.role === UserRole.RESIDENT,
+    );
+    expect(residents.length).toBeGreaterThan(0);
+    for (const { decision } of residents) {
+      expect(decision.klima).toEqual({
+        kind: LandingKind.SCREEN,
+        screen: OnsiteScreen.USA_LA_WEB,
+      });
+    }
+  });
+
+  it('the office lands on the menu, whose rows open the web', () => {
+    for (const role of [
+      UserRole.ADMIN,
+      UserRole.COORDINATOR,
+      UserRole.QUALITY,
+      UserRole.REGIONAL_LEADER,
+    ]) {
+      const decision = decideEntry({
+        auth: {
+          status: SessionStatus.SIGNED_IN,
+          profile: profileFor(role, true, null),
+        },
+        faceProfiles: 0,
+        hasProject: false,
+        appVersion: APP_VERSION,
+      });
+      expect(decision.klima).toEqual({
+        kind: LandingKind.SCREEN,
+        screen: OnsiteScreen.MENU,
+      });
+    }
+  });
+
+  it('being outdated never changes where the app opens, and only a known profile can say so', () => {
+    for (const entry of grid) {
+      const { auth, decision } = entry;
+      if (auth.profile === null) {
+        expect(decision.outdated).toBe(false);
+        continue;
+      }
+      const same = decideEntry({
+        auth: {
+          ...auth,
+          profile: {
+            ...auth.profile,
+            client: { ...auth.profile.client, minVersion: null },
+          },
+        } as AuthState,
+        faceProfiles: entry.faceProfiles,
+        hasProject: entry.hasProject,
+        appVersion: APP_VERSION,
+      });
+      expect({ ...decision, outdated: false }).toEqual(same);
+      expect(decision.outdated).toBe(
+        auth.profile.client.minVersion === '9.0.0',
+      );
+    }
+  });
+
+  it('from every state attendance and a way to sign in or out are one tap away', () => {
+    for (const { decision } of grid) {
+      const actions = entryActions(decision);
+      expect(actions).toContain(EntryAction.MARK_ATTENDANCE);
+      expect(
+        actions.includes(EntryAction.SIGN_IN) ||
+          actions.includes(EntryAction.SIGN_OUT),
+      ).toBe(true);
+    }
+  });
+
+  it('signed out: attendance and sign-in are offered, never sign-out', () => {
+    for (const { auth, decision } of grid) {
+      if (auth.status !== SessionStatus.SIGNED_OUT) continue;
+      expect(decision.klima).toBeNull();
+      expect(entryActions(decision)).toEqual([
+        EntryAction.MARK_ATTENDANCE,
+        EntryAction.SIGN_IN,
+      ]);
+    }
+  });
+});
+
+function canOpenSomething(auth: AuthState): boolean {
+  if (auth.status !== SessionStatus.SIGNED_IN) return false;
+  return (
+    canOpen(auth.profile.user, OnsiteScreen.USA_LA_WEB) ||
+    canOpen(auth.profile.user, OnsiteScreen.MENU)
+  );
+}
+
+describe('routeAfterSessionChange', () => {
+  const change = (
+    from: SessionStatus,
+    to: SessionStatus,
+    current: ShellRoute,
+    hasFacialProfiles = false,
+  ) => routeAfterSessionChange({ from, to, current, hasFacialProfiles });
+
+  it('signing in on Entrar or Inicio opens Klima', () => {
+    for (const current of [ShellRoute.ENTRAR, ShellRoute.INICIO]) {
+      expect(
+        change(SessionStatus.SIGNED_OUT, SessionStatus.SIGNED_IN, current),
+      ).toBe(ShellRoute.KLIMA);
+      expect(
+        change(SessionStatus.EXPIRED, SessionStatus.SIGNED_IN, current),
+      ).toBe(ShellRoute.KLIMA);
+    }
+  });
+
+  it('a restore that finishes never pulls someone out of attendance', () => {
+    expect(
+      change(
+        SessionStatus.RESTORING,
+        SessionStatus.SIGNED_IN,
+        ShellRoute.ASISTENCIA,
+      ),
+    ).toBeNull();
+    expect(
+      change(
+        SessionStatus.RESTORING,
+        SessionStatus.EXPIRED,
+        ShellRoute.ASISTENCIA,
+      ),
+    ).toBeNull();
+  });
+
+  it('signing out on Klima leaves it, to attendance when the phone has profiles and to Inicio otherwise', () => {
+    expect(
+      change(
+        SessionStatus.SIGNED_IN,
+        SessionStatus.SIGNED_OUT,
+        ShellRoute.KLIMA,
+      ),
+    ).toBe(ShellRoute.INICIO);
+    expect(
+      change(
+        SessionStatus.SIGNED_IN,
+        SessionStatus.SIGNED_OUT,
+        ShellRoute.KLIMA,
+        true,
+      ),
+    ).toBe(ShellRoute.ASISTENCIA);
+  });
+
+  it('a restore that ends signed out leaves Klima too', () => {
+    expect(
+      change(
+        SessionStatus.RESTORING,
+        SessionStatus.SIGNED_OUT,
+        ShellRoute.KLIMA,
+      ),
+    ).toBe(ShellRoute.INICIO);
+  });
+
+  it('nothing else moves anyone', () => {
+    expect(
+      change(
+        SessionStatus.SIGNED_IN,
+        SessionStatus.SIGNED_IN,
+        ShellRoute.KLIMA,
+      ),
+    ).toBeNull();
+    expect(
+      change(
+        SessionStatus.SIGNED_IN,
+        SessionStatus.SIGNED_OUT,
+        ShellRoute.ASISTENCIA,
+      ),
+    ).toBeNull();
+    expect(
+      change(SessionStatus.SIGNED_IN, SessionStatus.EXPIRED, ShellRoute.KLIMA),
+    ).toBeNull();
+  });
+});

@@ -57,6 +57,8 @@ class LocationService {
   // foreground so the latest fix is cached and check-in is instant. Stamped with
   // the monotonic clock so its freshness can't be spoofed by changing the wall clock.
   private watchId: number | null = null;
+  /** Bumped by every stopWatch(): a startWatch() that began before it must not start. */
+  private watchEpoch = 0;
   private cachedFix: CachedFix | null = null;
   // iOS has no non-prompting permission check in this dependency. Keep the
   // foreground watch off until the check-in flow has received authorization.
@@ -122,6 +124,7 @@ class LocationService {
    */
   async startWatch(): Promise<void> {
     if (this.watchId !== null) return;
+    const epoch = this.watchEpoch;
     if (Platform.OS === 'android') {
       const granted = await PermissionsAndroid.check(
         PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
@@ -129,6 +132,10 @@ class LocationService {
       if (!granted) return;
     }
     if (Platform.OS === 'ios' && !this.iosLocationPermissionGranted) return;
+    // The permission check is asynchronous: a stopWatch() that ran meanwhile (the gate
+    // unmounted, the app went to the background) must not be undone by a late start,
+    // and a second start that got here first already holds the watch.
+    if (epoch !== this.watchEpoch || this.watchId !== null) return;
     this.watchId = Geolocation.watchPosition(
       async position => {
         const fix: RawFix = {
@@ -156,6 +163,7 @@ class LocationService {
 
   /** Stop the background watch (e.g. on app background). Keeps the last cache. */
   stopWatch(): void {
+    this.watchEpoch += 1;
     if (this.watchId !== null) {
       Geolocation.clearWatch(this.watchId);
       this.watchId = null;

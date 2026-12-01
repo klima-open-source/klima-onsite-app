@@ -1,6 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Feather from 'react-native-vector-icons/Feather';
 import {
   BigActionButton,
@@ -34,7 +41,6 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: JORNADA_COLORS.fondo,
     paddingHorizontal: SCREEN_GUTTER,
-    paddingVertical: JORNADA_SPACE.lg,
   },
   center: {
     flex: 1,
@@ -51,8 +57,18 @@ function GateScreen(props: {
   leaveLabel?: string;
   children: React.ReactNode;
 }): React.JSX.Element {
+  // The way out sits at the top edge: below the status bar and the notch. Without a provider (tests) there is no inset.
+  const insets = useContext(SafeAreaInsetsContext);
   return (
-    <View style={styles.screen}>
+    <View
+      style={[
+        styles.screen,
+        {
+          paddingTop: JORNADA_SPACE.lg + (insets?.top ?? 0),
+          paddingBottom: JORNADA_SPACE.lg + (insets?.bottom ?? 0),
+        },
+      ]}
+    >
       {props.onLeave && props.leaveLabel ? (
         <BigActionButton
           label={props.leaveLabel}
@@ -120,11 +136,6 @@ function prepare(): Promise<void> {
   })();
   starting = current;
   return current;
-}
-
-/** Forgets a finished start: only for tests, which share this module's state. */
-export function resetFacialStartup(): void {
-  starting = null;
 }
 
 /** The attendance module starts here: database, models and the warm GPS watch — only once someone opens it. */

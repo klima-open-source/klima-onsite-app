@@ -13,6 +13,22 @@ export const PHONE = {
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
+const mounted: TestRenderer.ReactTestRenderer[] = [];
+
+// Whatever a test mounted is unmounted after it: timers of a screen (the restoring room's wait)
+// must not outlive the suite.
+afterEach(() => {
+  act(() => {
+    mounted.splice(0).forEach(renderer => {
+      try {
+        renderer.unmount();
+      } catch {
+        // Already unmounted by the test itself.
+      }
+    });
+  });
+});
+
 export function render(
   node: React.ReactElement,
 ): TestRenderer.ReactTestRenderer {
@@ -22,6 +38,7 @@ export function render(
       <SafeAreaProvider initialMetrics={PHONE}>{node}</SafeAreaProvider>,
     );
   });
+  mounted.push(renderer);
   return renderer;
 }
 

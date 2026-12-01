@@ -1,0 +1,760 @@
+/**
+ * @jest-environment node
+ */
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import React from 'react';
+import { AppState, BackHandler, DeviceEventEmitter } from 'react-native';
+import { act } from 'react-test-renderer';
+import { UserRole } from '~/types/user';
+import type { User } from '~/types/user';
+import { SessionStatus } from '../../src/onsite/auth/auth-service';
+import type { AuthState } from '../../src/onsite/auth/auth-service';
+import { OnsiteScreen } from '../../src/onsite/navigation/screens';
+import { webUrlFor } from '../../src/onsite/web-fallback';
+import {
+  buttonLabels,
+  flush,
+  hasButton,
+  press,
+  render,
+  textsOf,
+} from '../../test-support/screen';
+
+jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
+
+// --- the session, as a store the test can move -------------------------------
+let mockAuth: AuthState = { status: SessionStatus.SIGNED_OUT, profile: null };
+const mockListeners = new Set<() => void>();
+const mockSignIn = jest.fn();
+const mockSignOut = jest.fn();
+const mockRetryRestore = jest.fn();
+function setAuth(next: AuthState) {
+  mockAuth = next;
+  act(() => {
+    mockListeners.forEach(listener => listener());
+  });
+}
+jest.mock('../../src/onsite/auth/SessionProvider', () => {
+  const { useEffect: useEffectMock, useReducer } = jest.requireActual('react');
+  return {
+    useSession: () => {
+      const [, force] = useReducer((n: number) => n + 1, 0);
+      useEffectMock(() => {
+        mockListeners.add(force);
+        return () => {
+          mockListeners.delete(force);
+        };
+      }, []);
+      return {
+        state: mockAuth,
+        signIn: mockSignIn,
+        signOut: mockSignOut,
+        retryRestore: mockRetryRestore,
+      };
+    },
+  };
+});
+
+// --- attendance: the module is a stub with a real nested stack ---------------
+const mockGate = {
+  mounts: 0,
+  unmounts: 0,
+  props: {} as Record<string, unknown>,
+};
+let mockFacialNav: { navigate(name: string): void } | null = null;
+jest.mock('../../src/facial/FacialGate', () => {
+  const ReactMock = jest.requireActual('react');
+  const { Text } = jest.requireActual('react-native');
+  return {
+    __esModule: true,
+    default: function MockGate(props: { children: React.ReactNode }) {
+      ReactMock.useEffect(() => {
+        mockGate.mounts += 1;
+        return () => {
+          mockGate.unmounts += 1;
+        };
+      }, []);
+      mockGate.props = props as unknown as Record<string, unknown>;
+      return ReactMock.createElement(
+        ReactMock.Fragment,
+        null,
+        ReactMock.createElement(Text, null, 'GATE'),
+        props.children,
+      );
+    },
+  };
+});
+jest.mock('../../src/facial/navigation/FacialNavigator', () => {
+  const ReactMock = jest.requireActual('react');
+  const { Text } = jest.requireActual('react-native');
+  const { createNativeStackNavigator: create } = jest.requireActual(
+    '@react-navigation/native-stack',
+  );
+  const Stack = create();
+  const screen = (name: string) => {
+    const Screen = ({
+      navigation,
+    }: {
+      navigation: { navigate(n: string): void };
+    }) => {
+      mockFacialNav = navigation;
+      return ReactMock.createElement(Text, null, `attendance:${name}`);
+    };
+    return Screen;
+  };
+  return {
+    __esModule: true,
+    default: () =>
+      ReactMock.createElement(
+        Stack.Navigator,
+        { initialRouteName: 'Login', screenOptions: { headerShown: false } },
+        ReactMock.createElement(Stack.Screen, {
+          name: 'Login',
+          component: screen('Login'),
+        }),
+        ReactMock.createElement(Stack.Screen, {
+          name: 'Dashboard',
+          component: screen('Dashboard'),
+        }),
+        ReactMock.createElement(Stack.Screen, {
+          name: 'ReconocimientoFacial',
+          component: screen('ReconocimientoFacial'),
+        }),
+      ),
+  };
+});
+const mockSnapshot = jest.fn();
+jest.mock('../../src/facial/bridge', () => ({
+  createAttendanceBridge: () => ({ snapshot: mockSnapshot }),
+}));
+jest.mock('../../src/shell/DiagnosticsScreen', () => {
+  const { Text } = jest.requireActual('react-native');
+  const ReactMock = jest.requireActual('react');
+  return {
+    DiagnosticsScreen: () => ReactMock.createElement(Text, null, 'DIAGNOSTICO'),
+  };
+});
+
+import RootNavigator from '../../src/shell/RootNavigator';
+
+// ------------------------------------------------------------------------------
+const backHandlers: Array<() => boolean | null | undefined> = [];
+let appStateHandler: (state: string) => void = () => undefined;
+
+/** The Android back button: the last listener that answers `true` took it; otherwise the app would close. */
+function pressBack(): boolean {
+  let handled = false;
+  act(() => {
+    for (const handler of [...backHandlers].reverse()) {
+      if (handler()) {
+        handled = true;
+        return;
+      }
+    }
+  });
+  return handled;
+}
+
+function userWith(role: UserRole | string, email = 'ana@example.com'): User {
+  return {
+    id: 'u1',
+    email,
+    name: 'Ana',
+    role: role as UserRole,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+function signedIn(
+  role: UserRole | string,
+  minVersion: string | null = null,
+): AuthState {
+  return {
+    status: SessionStatus.SIGNED_IN,
+    profile: {
+      user: userWith(role),
+      client: { reportScreen: false, minVersion },
+      savedAt: '2026-12-01T12:00:00.000Z',
+    },
+  };
+}
+
+const SIGNED_OUT: AuthState = {
+  status: SessionStatus.SIGNED_OUT,
+  profile: null,
+};
+const RESTORING: AuthState = { status: SessionStatus.RESTORING, profile: null };
+const EXPIRED_NO_PROFILE: AuthState = {
+  status: SessionStatus.EXPIRED,
+  profile: null,
+};
+
+function snapshotWith(profiles: number, owner: string | null = null) {
+  return {
+    profiles: Array.from({ length: profiles }, (_, i) => ({
+      personaId: i + 1,
+      name: i === 0 && owner ? owner : `Persona ${i + 1}`,
+    })),
+    currentPersonaId: owner ? 1 : null,
+    waiting: 0,
+  };
+}
+
+async function open(
+  auth: AuthState,
+  snapshot: ReturnType<typeof snapshotWith> | null = null,
+) {
+  mockAuth = auth;
+  mockSnapshot.mockResolvedValue(snapshot);
+  const renderer = render(<RootNavigator />);
+  await flush();
+  return renderer;
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  jest.useRealTimers();
+  mockGate.mounts = 0;
+  mockGate.unmounts = 0;
+  mockFacialNav = null;
+  mockListeners.clear();
+  backHandlers.length = 0;
+  mockSignIn.mockResolvedValue(undefined);
+  mockSignOut.mockResolvedValue(undefined);
+  mockRetryRestore.mockResolvedValue(undefined);
+  mockAuth = SIGNED_OUT;
+  jest
+    .spyOn(BackHandler, 'addEventListener')
+    .mockImplementation((_event, handler) => {
+      backHandlers.push(handler);
+      return {
+        remove: () => {
+          backHandlers.splice(backHandlers.indexOf(handler), 1);
+        },
+      };
+    });
+  jest
+    .spyOn(AppState, 'addEventListener')
+    .mockImplementation((_type, handler) => {
+      appStateHandler = handler as (state: string) => void;
+      return { remove: jest.fn() };
+    });
+  return AsyncStorage.clear();
+});
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+/** Presses of the same button slot inside the double-tap guard need the clock to move. */
+function skipGuard() {
+  jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_000);
+}
+
+describe('RootNavigator: the first screen of every state', () => {
+  it('without a session the app opens on Inicio, with MARCAR ASISTENCIA first', async () => {
+    const renderer = await open(SIGNED_OUT);
+
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Klima Onsite',
+        'Asistencia y reportes de obra, con o sin señal.',
+        'de Solé',
+      ]),
+    );
+    expect(buttonLabels(renderer).slice(0, 2)).toEqual([
+      expect.stringMatching(/^MARCAR ASISTENCIA/),
+      expect.stringMatching(/^ENTRAR CON MI CUENTA/),
+    ]);
+  });
+
+  it('the attendance module does not start until it is opened', async () => {
+    await open(SIGNED_OUT);
+    expect(mockGate.mounts).toBe(0);
+  });
+
+  it('MARCAR ASISTENCIA opens the attendance module at its Login', async () => {
+    const renderer = await open(SIGNED_OUT);
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+
+    expect(mockGate.mounts).toBe(1);
+    expect(textsOf(renderer)).toContain('attendance:Login');
+  });
+
+  it('a phone with face profiles and no session opens straight into attendance, with the strip', async () => {
+    const renderer = await open(SIGNED_OUT, snapshotWith(2, 'Juan'));
+
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    expect(
+      hasButton(renderer, '¿Residente u oficina? Entra con tu cuenta'),
+    ).toBe(true);
+    expect(mockGate.mounts).toBe(1);
+  });
+
+  it('an unreadable bridge opens Inicio and the app still renders', async () => {
+    mockAuth = SIGNED_OUT;
+    mockSnapshot.mockRejectedValue(new Error('disco'));
+    const renderer = render(<RootNavigator />);
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+    await flush();
+    expect(hasButton(renderer, 'ENTRAR CON MI CUENTA')).toBe(true);
+    expect(mockGate.mounts).toBe(0);
+  });
+
+  it('a slow bridge never delays the first frame: Inicio is drawn at once', () => {
+    mockAuth = SIGNED_OUT;
+    mockSnapshot.mockReturnValue(new Promise(() => undefined));
+    const renderer = render(<RootNavigator />);
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+    expect(hasButton(renderer, 'ENTRAR CON MI CUENTA')).toBe(true);
+  });
+
+  it('profiles that arrive after the person already left Inicio move nobody', async () => {
+    let answer: (value: ReturnType<typeof snapshotWith>) => void = () =>
+      undefined;
+    mockSnapshot.mockReturnValue(
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+    );
+    mockAuth = SIGNED_OUT;
+    const renderer = render(<RootNavigator />);
+    press(renderer, 'ENTRAR CON MI CUENTA');
+    await flush();
+    expect(textsOf(renderer)).toContain('Correo');
+
+    answer(snapshotWith(1, 'Juan'));
+    await flush();
+    expect(textsOf(renderer)).toContain('Correo');
+    expect(mockGate.mounts).toBe(0);
+  });
+
+  it.each([
+    ['a live session', signedIn(UserRole.RESIDENT)],
+    [
+      'an expired one',
+      {
+        status: SessionStatus.EXPIRED,
+        profile: signedIn(UserRole.RESIDENT).profile,
+      } as AuthState,
+    ],
+    ['an expired one without profile', EXPIRED_NO_PROFILE],
+    ['a restoring one', RESTORING],
+  ])(
+    'with %s, even with face profiles, it opens on Klima',
+    async (_name, auth) => {
+      const renderer = await open(auth, snapshotWith(2, 'Juan'));
+      expect(textsOf(renderer)).toContain('Klima Onsite');
+      expect(mockGate.mounts).toBe(0);
+      expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+    },
+  );
+
+  it('a resident lands on «Por ahora, reporta en la web»', async () => {
+    const renderer = await open(signedIn(UserRole.RESIDENT));
+    expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
+  });
+
+  it('an outdated app opens on its home with the update band', async () => {
+    const renderer = await open(signedIn(UserRole.RESIDENT, '99.0.0'));
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Por ahora, reporta en la web',
+        'Hay una versión nueva de Klima Onsite.',
+      ]),
+    );
+  });
+
+  it('the admin lands on the menu with the board and the rest in the browser', async () => {
+    const renderer = await open(signedIn(UserRole.ADMIN));
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining(['Tablero', 'Enviar avisos', 'Cerrar sesión']),
+    );
+    expect(textsOf(renderer)).toContain('Abrir en el navegador');
+  });
+
+  it('a role with no native home says «No tienes acceso.»', async () => {
+    const renderer = await open(signedIn(UserRole.OM_TECHNICIAN));
+    expect(textsOf(renderer)).toContain('No tienes acceso.');
+  });
+
+  it('development: a long press on the logo opens the diagnostics', async () => {
+    const renderer = await open(SIGNED_OUT);
+    const logo = renderer.root.find(
+      node =>
+        node.props.accessibilityRole === 'image' &&
+        typeof node.props.onLongPress === 'function',
+    );
+    expect(logo).toBeDefined();
+    act(() => logo?.props.onLongPress());
+    await flush();
+    expect(textsOf(renderer)).toContain('DIAGNOSTICO');
+  });
+});
+
+describe('RootNavigator: from every state attendance and signing in or out are visible', () => {
+  const states: Array<{
+    name: string;
+    auth: AuthState;
+    snapshot: ReturnType<typeof snapshotWith> | null;
+    attendance: string;
+    account: string;
+    afterTap?: string;
+  }> = [
+    {
+      name: 'empty phone, signed out',
+      auth: SIGNED_OUT,
+      snapshot: null,
+      attendance: 'MARCAR ASISTENCIA',
+      account: 'ENTRAR CON MI CUENTA',
+    },
+    {
+      name: 'face profiles, signed out',
+      auth: SIGNED_OUT,
+      snapshot: snapshotWith(1, 'Juan'),
+      attendance: 'attendance:Login',
+      account: '¿Residente u oficina? Entra con tu cuenta',
+    },
+    {
+      name: 'restoring',
+      auth: RESTORING,
+      snapshot: null,
+      attendance: 'MARCAR ASISTENCIA',
+      account: '¿Tarda mucho?',
+      afterTap: 'Entrar con otra cuenta',
+    },
+    {
+      name: 'expired, no profile',
+      auth: EXPIRED_NO_PROFILE,
+      snapshot: null,
+      attendance: 'MARCAR ASISTENCIA',
+      account: 'ENTRAR',
+    },
+    {
+      name: 'expired, with profile',
+      auth: {
+        status: SessionStatus.EXPIRED,
+        profile: signedIn(UserRole.RESIDENT).profile,
+      } as AuthState,
+      snapshot: null,
+      attendance: 'MARCAR ASISTENCIA',
+      account: 'ENTRAR',
+    },
+    {
+      name: 'resident',
+      auth: signedIn(UserRole.RESIDENT),
+      snapshot: null,
+      attendance: 'MARCAR ASISTENCIA',
+      account: 'Menú',
+      afterTap: 'Cerrar sesión',
+    },
+    {
+      name: 'resident, outdated',
+      auth: signedIn(UserRole.RESIDENT, '99.0.0'),
+      snapshot: null,
+      attendance: 'MARCAR ASISTENCIA',
+      account: 'Menú',
+      afterTap: 'Cerrar sesión',
+    },
+    {
+      name: 'admin, attendance unreadable',
+      auth: signedIn(UserRole.ADMIN),
+      snapshot: null,
+      attendance: 'MARCAR ASISTENCIA',
+      account: 'Cerrar sesión',
+    },
+    {
+      name: 'admin, attendance readable',
+      auth: signedIn(UserRole.ADMIN),
+      snapshot: snapshotWith(1, 'Juan'),
+      attendance: 'Mi asistencia',
+      account: 'Cerrar sesión',
+    },
+    {
+      name: 'O&M technician',
+      auth: signedIn(UserRole.OM_TECHNICIAN),
+      snapshot: null,
+      attendance: 'MARCAR ASISTENCIA',
+      account: 'Cerrar sesión',
+    },
+    {
+      name: 'unknown role',
+      auth: signedIn('inventado'),
+      snapshot: null,
+      attendance: 'MARCAR ASISTENCIA',
+      account: 'Cerrar sesión',
+    },
+  ];
+
+  it.each(states)(
+    '$name',
+    async ({ auth, snapshot, attendance, account, afterTap }) => {
+      const renderer = await open(auth, snapshot);
+      const visible = () => [...buttonLabels(renderer), ...textsOf(renderer)];
+      expect(visible().some(text => text.startsWith(attendance))).toBe(true);
+      expect(visible().some(text => text.startsWith(account))).toBe(true);
+      if (afterTap) {
+        press(renderer, account);
+        await flush();
+        expect(visible().some(text => text.startsWith(afterTap))).toBe(true);
+      }
+    },
+  );
+});
+
+describe('RootNavigator: the strip and the way in and out of attendance', () => {
+  it('the strip opens Entrar, and Android back from Entrar returns to attendance', async () => {
+    const renderer = await open(SIGNED_OUT, snapshotWith(1, 'Juan'));
+    press(renderer, '¿Residente u oficina?');
+    await flush();
+    expect(textsOf(renderer)).toContain('Correo');
+
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+  });
+
+  it('the strip is not drawn over the camera, and comes back with the Dashboard rules', async () => {
+    const renderer = await open(SIGNED_OUT, snapshotWith(1, 'Juan'));
+    expect(hasButton(renderer, '¿Residente u oficina?')).toBe(true);
+
+    act(() => mockFacialNav?.navigate('ReconocimientoFacial'));
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:ReconocimientoFacial');
+    expect(hasButton(renderer, '¿Residente u oficina?')).toBe(false);
+
+    act(() => mockFacialNav?.navigate('Dashboard'));
+    await flush();
+    // Signed out: the Dashboard shows no strip (the person is marking).
+    expect(hasButton(renderer, '¿Residente u oficina?')).toBe(false);
+  });
+
+  it('with a session the strip offers the way back, which returns to Klima without touching the attendance stack', async () => {
+    const renderer = await open(signedIn(UserRole.RESIDENT));
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(hasButton(renderer, 'Volver a Hoy')).toBe(true);
+
+    const emitted = jest.spyOn(DeviceEventEmitter, 'emit');
+    press(renderer, 'Volver a Hoy');
+    await flush();
+
+    expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
+    expect(mockGate.unmounts).toBe(1); // leaving attendance unmounts it: its GPS watch stops
+    expect(emitted).not.toHaveBeenCalled(); // no authLogout / authSuccess reset of its stack
+  });
+
+  it('the office gets «Volver al tablero»', async () => {
+    const renderer = await open(
+      signedIn(UserRole.ADMIN),
+      snapshotWith(1, 'Juan'),
+    );
+    press(renderer, 'Mi asistencia');
+    await flush();
+    expect(hasButton(renderer, 'Volver al tablero')).toBe(true);
+  });
+
+  it('with a session the gate also offers the way out, and a resident is told the reports are safe', async () => {
+    const renderer = await open(signedIn(UserRole.RESIDENT));
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(mockGate.props).toMatchObject({ leaveLabel: 'Volver a Hoy' });
+    expect(typeof mockGate.props.onLeave).toBe('function');
+  });
+
+  it('without a session the gate offers no way out of its own', async () => {
+    const renderer = await open(SIGNED_OUT);
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(mockGate.props.onLeave).toBeUndefined();
+  });
+
+  it('leaving and re-entering attendance mounts the gate again, once each', async () => {
+    const renderer = await open(signedIn(UserRole.RESIDENT));
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    press(renderer, 'Volver a Hoy');
+    await flush();
+    skipGuard();
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(mockGate.mounts).toBe(2);
+    expect(mockGate.unmounts).toBe(1);
+  });
+});
+
+describe('RootNavigator: Android back', () => {
+  it('from Inicio it leaves the app', async () => {
+    await open(SIGNED_OUT);
+    expect(pressBack()).toBe(false);
+  });
+
+  it('from attendance opened over Inicio it returns to Inicio', async () => {
+    const renderer = await open(SIGNED_OUT);
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(hasButton(renderer, 'ENTRAR CON MI CUENTA')).toBe(true);
+    expect(mockGate.unmounts).toBe(1);
+  });
+
+  it('from attendance that opened first it leaves the app, as 1.3.3 did', async () => {
+    await open(SIGNED_OUT, snapshotWith(1, 'Juan'));
+    expect(pressBack()).toBe(false);
+  });
+
+  it('inside attendance it goes back through attendance first', async () => {
+    const renderer = await open(SIGNED_OUT, snapshotWith(1, 'Juan'));
+    act(() => mockFacialNav?.navigate('ReconocimientoFacial'));
+    await flush();
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    expect(mockGate.unmounts).toBe(0);
+  });
+
+  it('from Entrar opened over Inicio it returns to Inicio', async () => {
+    const renderer = await open(SIGNED_OUT);
+    press(renderer, 'ENTRAR CON MI CUENTA');
+    await flush();
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+  });
+
+  it('from Klima it leaves the app', async () => {
+    await open(signedIn(UserRole.RESIDENT));
+    expect(pressBack()).toBe(false);
+  });
+
+  it('after a sign-in Entrar is gone from the history: back leaves the app', async () => {
+    const renderer = await open(SIGNED_OUT);
+    press(renderer, 'ENTRAR CON MI CUENTA');
+    await flush();
+    setAuth(signedIn(UserRole.RESIDENT));
+    await flush();
+    expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
+    expect(pressBack()).toBe(false);
+  });
+});
+
+describe('RootNavigator: the session changes after the first frame', () => {
+  it('signing in on Entrar opens Klima', async () => {
+    const renderer = await open(SIGNED_OUT);
+    press(renderer, 'ENTRAR CON MI CUENTA');
+    await flush();
+    setAuth(signedIn(UserRole.ADMIN));
+    await flush();
+    expect(textsOf(renderer)).toContain('Tablero');
+  });
+
+  it('a restore that finishes changes the room without moving the person out of attendance', async () => {
+    const renderer = await open(RESTORING);
+    expect(textsOf(renderer)).toContain('Abriendo tu sesión…');
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+
+    setAuth(signedIn(UserRole.RESIDENT));
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    expect(hasButton(renderer, 'Volver a Hoy')).toBe(true);
+  });
+
+  it('a restore that finishes on Klima shows the home', async () => {
+    const renderer = await open(RESTORING);
+    setAuth(signedIn(UserRole.RESIDENT));
+    await flush();
+    expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
+  });
+
+  it('signing out leaves Klima for Inicio, or for attendance when the phone has face profiles', async () => {
+    const empty = await open(signedIn(UserRole.OM_TECHNICIAN));
+    press(empty, 'Cerrar sesión');
+    await flush();
+    setAuth(SIGNED_OUT);
+    await flush();
+    expect(hasButton(empty, 'ENTRAR CON MI CUENTA')).toBe(true);
+    expect(mockSignOut).toHaveBeenCalledTimes(1);
+    act(() => empty.unmount());
+
+    mockListeners.clear();
+    const withFaces = await open(
+      signedIn(UserRole.OM_TECHNICIAN),
+      snapshotWith(1, 'Juan'),
+    );
+    skipGuard();
+    press(withFaces, 'Cerrar sesión');
+    await flush();
+    setAuth(SIGNED_OUT);
+    await flush();
+    expect(textsOf(withFaces)).toContain('attendance:Login');
+  });
+
+  it('while signing out the screen shows progress and offers no sign-in', async () => {
+    let finish: () => void = () => undefined;
+    mockSignOut.mockReturnValue(
+      new Promise<void>(resolve => {
+        finish = resolve;
+      }),
+    );
+    const renderer = await open(signedIn(UserRole.OM_TECHNICIAN));
+    press(renderer, 'Cerrar sesión');
+    await flush();
+    expect(textsOf(renderer)).toContain('Cerrando sesión…');
+    expect(hasButton(renderer, 'ENTRAR')).toBe(false);
+    finish();
+    await flush();
+  });
+
+  it('an expired session offers Entrar with the email that ended', async () => {
+    const expired: AuthState = {
+      status: SessionStatus.EXPIRED,
+      profile: signedIn(UserRole.RESIDENT).profile,
+    } as AuthState;
+    const renderer = await open(expired);
+    press(renderer, 'ENTRAR');
+    await flush();
+    const inputs = renderer.root.findAll(
+      node =>
+        node.props.accessibilityLabel === 'Correo' &&
+        node.props.value !== undefined,
+    );
+    expect(inputs[0].props.value).toBe('ana@example.com');
+  });
+
+  it('while RESTORING it tries again on foreground and every few seconds, and stops when it is over', async () => {
+    jest.useFakeTimers();
+    const renderer = await open(RESTORING);
+    appStateHandler('active');
+    expect(mockRetryRestore).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      jest.advanceTimersByTime(10_500);
+    });
+    expect(mockRetryRestore).toHaveBeenCalledTimes(2);
+
+    setAuth(signedIn(UserRole.RESIDENT));
+    mockRetryRestore.mockClear();
+    act(() => {
+      jest.advanceTimersByTime(30_000);
+    });
+    expect(mockRetryRestore).not.toHaveBeenCalled();
+    act(() => renderer.unmount());
+  });
+});
+
+describe('RootNavigator: Usa la web', () => {
+  it('opens the system browser at the web page', async () => {
+    const openURL = jest
+      .spyOn(jest.requireActual('react-native').Linking, 'openURL')
+      .mockResolvedValue(true);
+    const renderer = await open(signedIn(UserRole.RESIDENT));
+    press(renderer, 'ABRIR EN EL NAVEGADOR');
+    await flush();
+    expect(openURL).toHaveBeenCalledWith(webUrlFor(OnsiteScreen.USA_LA_WEB));
+  });
+});

@@ -1,19 +1,17 @@
 import React from 'react';
-import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import FacialGate from './src/facial/FacialGate';
-import FacialNavigator from './src/facial/navigation/FacialNavigator';
+import { SessionProvider } from './src/onsite/auth/SessionProvider';
+import RootNavigator from './src/shell/RootNavigator';
 
-// Until the root navigator arrives (T1.8) the attendance module is the whole
-// app, behind its own startup gate.
+// The app is Klima Onsite: the session first (bounded, 3 s at most), then the
+// root navigator, which decides the first screen. Attendance is mounted lazily
+// inside it, behind its own startup gate.
 export default function App() {
   return (
     <SafeAreaProvider>
-      <NavigationContainer>
-        <FacialGate>
-          <FacialNavigator />
-        </FacialGate>
-      </NavigationContainer>
+      <SessionProvider>
+        <RootNavigator />
+      </SessionProvider>
     </SafeAreaProvider>
   );
 }
