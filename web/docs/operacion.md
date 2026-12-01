@@ -775,9 +775,7 @@ o después de esta.
 
 5. **Desplegar** como siempre.
 
-6. **Al desplegar, anota el instante** (`select now();`, en UTC): lo necesita la reversión de abajo, que solo debe tocar las granjas que creó este despliegue.
-
-**Volver atrás.**
+6. **Volver atrás.**
    - **El agrupamiento, al instante y solo con datos:**
      `update public.projects set site_group = gen_random_uuid();` deja cada obra sola otra vez (como
      antes de la migración). Se puede volver a juntar en `/asignaciones`.
@@ -814,7 +812,7 @@ granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los 
 **Volver atrás.** Si se revierte el código después de la primera copia, el tablero viejo, «Asignaciones»
 y los avisos muestran las granjas sin filtrar. Si hay que quitarlas (solo con autorización del dueño,
 nunca como rutina), desactívalas, sin borrar nada; son las que ya operan, no están en obra y no tienen
-reportes, personas, correcciones de punto ni visitas (TOyM.3 añade `om_visits`: agrégala a la lista):
+reportes, personas, correcciones de punto ni visitas:
 
 ```sql
 update public.projects p set active = false
@@ -822,8 +820,8 @@ where p.in_operation and not p.under_construction
   and p.created_at >= '<instante del despliegue>'
   and not exists (select 1 from public.reports r where r.project_id = p.id)
   and not exists (select 1 from public.project_assignments a where a.project_id = p.id)
-  and not exists (select 1 from public.om_farm_points f where f.project_id = p.id);
-  -- y, con TOyM.3: and not exists (select 1 from public.om_visits v where v.project_id = p.id)
+  and not exists (select 1 from public.om_farm_points f where f.project_id = p.id)
+  and not exists (select 1 from public.om_visits v where v.project_id = p.id);
 ```
 
 ## El día del lanzamiento: qué decirle a la gente
