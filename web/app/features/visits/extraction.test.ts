@@ -3,6 +3,7 @@ import {
   EquipmentMove,
   extractionJson,
   FindingKind,
+  MAX_EXTRACTION_BYTES,
   parseVisitExtraction,
   VISIT_EXTRACTION_SYSTEM_PROMPT,
   visitExtractionPrompt,
@@ -141,14 +142,26 @@ describe('parseVisitExtraction', () => {
     expect(claimed).toEqual([])
   })
 
-  it('what is not said as done is pending, and a finding of an unknown kind is "otro"', () => {
+  it('what is not said as done is pending', () => {
     const { extraction } = extractionOf({
       trabajos: [{ descripcion: 'Ajustó los bornes' }, { descripcion: 'Probó', estado: 'terminado' }],
-      novedades: [{ tipo: 'hurto', descripcion: 'Falta una tapa' }],
     })
 
     expect(extraction.work.map((row) => row.state)).toEqual([WorkState.PENDING, WorkState.PENDING])
-    expect(extraction.findings).toEqual([{ kind: FindingKind.OTHER, description: 'Falta una tapa', equipment: null }])
+  })
+
+  it('a finding of a kind nobody knows is dropped, not turned into "otro", and its point is not marked', () => {
+    const { extraction, claimed } = extractionOf({
+      novedades: [
+        { tipo: 'hurto', descripcion: 'Falta una tapa' },
+        { tipo: 'otro', descripcion: 'Cerca flojo' },
+        { descripcion: 'Sin tipo' },
+      ],
+      cubiertos: ['novedades', 'motivo'],
+    })
+
+    expect(extraction.findings).toEqual([{ kind: FindingKind.OTHER, description: 'Cerca flojo', equipment: null }])
+    expect(claimed).toEqual([VisitPoint.MOTIVE])
   })
 
   it('keeps each list within the design\'s limits and each text within 200 characters', () => {
@@ -169,6 +182,55 @@ describe('parseVisitExtraction', () => {
     expect(extraction.people).toHaveLength(20)
     expect(extraction.motive?.text).toHaveLength(300)
     expect(extraction.notes).toHaveLength(1000)
+  })
+
+  it('an extraction too big for the database is cut by priority before it is saved, the same way every time', () => {
+    const long = (label: string) => `${label} ${'x'.repeat(190)}`
+    const rows = (count: number, row: (index: number) => Record<string, unknown>) =>
+      Array.from({ length: count }, (_, index) => row(index))
+    const fields = {
+      motivo: { tipo: 'correctivo', texto: 'm'.repeat(300) },
+      trabajos: rows(30, (i) => ({ descripcion: long(`trabajo ${i}`), estado: 'hecho' })),
+      novedades: rows(30, (i) => ({ tipo: 'robo', descripcion: long(`novedad ${i}`), equipo: long('equipo') })),
+      equipos: rows(40, (i) => ({
+        movimiento: 'retirado', descripcion: long(`equipo ${i}`), cantidad: 2, serial: long('serial'), destino: long('destino'),
+      })),
+      personas: rows(20, (i) => ({ nombre: long(`persona ${i}`), empresa: long('empresa'), rol: long('rol') })),
+      notas: 'n'.repeat(1000),
+      cubiertos: ['motivo', 'trabajo', 'novedades', 'equipos', 'personas'],
+    }
+    const bytesOf = (extraction: Parameters<typeof extractionJson>[0]) =>
+      new TextEncoder().encode(JSON.stringify(extractionJson(extraction))).length
+
+    const first = extractionOf(fields)
+    const second = extractionOf(fields)
+
+    expect(bytesOf(first.extraction)).toBeLessThanOrEqual(MAX_EXTRACTION_BYTES)
+    expect(second).toEqual(first)
+    // The least important goes first: the notes, who else was there, the work; what was found and moved stays as long as it fits.
+    expect(first.extraction.notes).toBeNull()
+    expect(first.extraction.people).toEqual([])
+    expect(first.extraction.work).toEqual([])
+    expect(first.extraction.motive).not.toBeNull()
+    expect(first.extraction.equipment.length + first.extraction.findings.length).toBeGreaterThan(20)
+    // What was cut was not fully said: those points are not marked, whatever Claude claimed; the kept rows are the first ones.
+    expect(first.claimed).not.toContain(VisitPoint.PEOPLE)
+    expect(first.claimed).not.toContain(VisitPoint.WORK)
+    expect(first.extraction.findings[0]?.description).toContain('novedad 0')
+    expect(first.extraction.equipment[0]?.description).toContain('equipo 0')
+  })
+
+  it('an extraction that fits is not touched', () => {
+    const { extraction, claimed } = extractionOf({
+      trabajos: [{ descripcion: 'Limpió', estado: 'hecho' }],
+      personas: [{ nombre: 'Ana' }],
+      notas: 'Nada más',
+      cubiertos: ['trabajo', 'personas'],
+    })
+
+    expect(extraction.notes).toBe('Nada más')
+    expect(extraction.people).toHaveLength(1)
+    expect(claimed).toEqual([VisitPoint.WORK, VisitPoint.PEOPLE])
   })
 
   it('a motive with neither a kind nor words is no motive', () => {

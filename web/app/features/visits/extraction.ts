@@ -79,6 +79,13 @@ export interface VisitExtractionInput {
 /** The database's limits and the design's (§7): rows beyond them are dropped. */
 const MAX_ITEMS = { work: 30, findings: 30, equipment: 40, people: 20 } as const
 const MAX_CHARS = { text: 200, motive: 300, notes: 1000 } as const
+/**
+ * What the stored extraction may weigh, as JSON text. The database refuses one over 32 KB; the lists
+ * above can add up to more than that, so what does not fit is cut here, by priority, rather than
+ * becoming a refusal the technician could never fix. Under the limit with room for jsonb's own
+ * overhead.
+ */
+export const MAX_EXTRACTION_BYTES = 24_000
 /** Larger than any real count; a bigger number is a misheard one and is left empty. */
 const MAX_QUANTITY = 100_000
 
@@ -185,7 +192,8 @@ const WorkRow = z
 
 const FindingRow = z
   .object({
-    tipo: z.enum(FindingKind).catch(FindingKind.OTHER),
+    // A kind nobody knows is no row (never «otro»): a finding of the wrong kind could hide a theft.
+    tipo: z.enum(FindingKind),
     descripcion: z.string(),
     equipo: replyOptionalText,
   })
@@ -291,6 +299,47 @@ function incompletePoints(answer: z.output<typeof ReplySchema>): VisitPoint[] {
   ]
 }
 
+function jsonBytes(extraction: VisitExtraction): number {
+  return new TextEncoder().encode(JSON.stringify(extractionJson(extraction))).length
+}
+
+/**
+ * Brings an extraction within `MAX_EXTRACTION_BYTES`, the same way every time. Drops, in this order,
+ * until it fits: the notes, who else was there, the work; then the last row of whichever of the
+ * findings and the equipment is longer (the equipment on a tie), since what was found and moved is
+ * what the alerts read. A point that lost rows was not fully said, so it is not marked.
+ */
+function clampExtraction(
+  extraction: VisitExtraction,
+  claimed: VisitPoint[],
+): { extraction: VisitExtraction; claimed: VisitPoint[] } {
+  if (jsonBytes(extraction) <= MAX_EXTRACTION_BYTES) return { extraction, claimed }
+
+  const current = { ...extraction }
+  const cut = new Set<VisitPoint>()
+  const fits = () => jsonBytes(current) <= MAX_EXTRACTION_BYTES
+
+  current.notes = null
+  if (!fits()) {
+    current.people = []
+    cut.add(VisitPoint.PEOPLE)
+  }
+  if (!fits()) {
+    current.work = []
+    cut.add(VisitPoint.WORK)
+  }
+  while (!fits()) {
+    if (current.equipment.length >= current.findings.length) {
+      current.equipment = current.equipment.slice(0, -1)
+      cut.add(VisitPoint.EQUIPMENT)
+    } else {
+      current.findings = current.findings.slice(0, -1)
+      cut.add(VisitPoint.FINDINGS)
+    }
+  }
+  return { extraction: current, claimed: claimed.filter((point) => !cut.has(point)) }
+}
+
 /**
  * Reads Claude's answer. Anything that is not the agreed JSON yields null — and the visit keeps
  * whatever an earlier review saved. `sin_reporte` is heard as nothing: noise, or what Whisper
@@ -315,8 +364,8 @@ export function parseVisitExtraction(
     ...(answer.motivo != null && motive === null ? [VisitPoint.MOTIVE] : []),
   ]
 
-  return {
-    extraction: {
+  return clampExtraction(
+    {
       motive,
       work: listOf(WorkRow, answer.trabajos, MAX_ITEMS.work),
       findings: listOf(FindingRow, answer.novedades, MAX_ITEMS.findings),
@@ -324,8 +373,8 @@ export function parseVisitExtraction(
       people: listOf(PersonRow, answer.personas, MAX_ITEMS.people),
       notes: optionalClip(answer.notas, MAX_CHARS.notes),
     },
-    claimed: VISIT_POINTS.filter((point) => answer.cubiertos.includes(point) && !incomplete.includes(point)),
-  }
+    VISIT_POINTS.filter((point) => answer.cubiertos.includes(point) && !incomplete.includes(point)),
+  )
 }
 
 /**

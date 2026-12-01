@@ -184,6 +184,20 @@ describe('stripPhotoMetadata', () => {
     expect(stripPhotoMetadata(dirty)).toEqual(progressive)
   })
 
+  it('a file of a great many segments is refused fast, never a crash: a real photo has a few dozen', () => {
+    const table = [0xff, 0xdb, 0x00, 0x02]
+    const many = (count: number) => {
+      const base = scanOnlyJpeg()
+      const tables = Uint8Array.from({ length: count * table.length }, (_, index) => table[index % table.length] as number)
+      return Uint8Array.from([...base.subarray(0, 2), ...tables, ...base.subarray(2)])
+    }
+
+    // 200 000 empty tables are 800 KB, under the size limit, and used to throw a RangeError.
+    expect(stripPhotoMetadata(many(200_000))).toBeNull()
+    expect(stripPhotoMetadata(many(4_097))).toBeNull()
+    expect(stripPhotoMetadata(many(100))).not.toBeNull()
+  })
+
   it('what is not a JPEG that can be read to its end is not stored', () => {
     const whole = scanOnlyJpeg()
     const cases: Array<[string, Uint8Array]> = [

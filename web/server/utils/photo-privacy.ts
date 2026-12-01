@@ -46,6 +46,13 @@ const JFIF_HEADER = [0x4a, 0x46, 0x49, 0x46, 0x00] // "JFIF\0"
 const ICC_HEADER = [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0x00] // "ICC_PROFILE\0"
 const ADOBE_HEADER = [0x41, 0x64, 0x6f, 0x62, 0x65] // "Adobe"
 
+/**
+ * A phone's photo has a few dozen segments. A file of thousands is not one: it is refused (null)
+ * instead of being walked, and the output is never spread into a call (a spread of a couple of
+ * hundred thousand segments throws a RangeError).
+ */
+const MAX_SEGMENTS = 4096
+
 const ORIENTATION_TAG = 0x0112
 const TIFF_SHORT = 3
 const IFD_ENTRY_BYTES = 12
@@ -132,6 +139,7 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array<ArrayBuffer> |
   let orientation: number | null = null
   let sawFrame = false
   let sawScan = false
+  let segments = 0
   let at = 2
 
   while (at < size) {
@@ -142,6 +150,8 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array<ArrayBuffer> |
     const code = bytes[marker] as number
     const start = marker - 1
     at = marker + 1
+    segments += 1
+    if (segments > MAX_SEGMENTS) return null
 
     if (code === END_OF_IMAGE) {
       if (!sawFrame || !sawScan) return null
@@ -149,7 +159,9 @@ export function stripPhotoMetadata(bytes: Uint8Array): Uint8Array<ArrayBuffer> |
       // The orientation goes after the JFIF header when there is one, which must come first.
       const afterJfif = kept[0]?.[1] === JFIF_APP ? 1 : 0
       const exif = orientation === null ? [] : [orientationSegment(orientation)]
-      out.push(...kept.slice(0, afterJfif), ...exif, ...kept.slice(afterJfif))
+      for (const part of kept.slice(0, afterJfif)) out.push(part)
+      for (const part of exif) out.push(part)
+      for (const part of kept.slice(afterJfif)) out.push(part)
       out.push(Uint8Array.from([MARKER_PREFIX, END_OF_IMAGE]))
       const result = new Uint8Array(out.reduce((total, part) => total + part.length, 0))
       let written = 0

@@ -10,6 +10,21 @@
  * failed, the answer is «unavailable», and the visit is read again before it is posted
  * (`ensureVisitReviewed`). Nothing of what was said — audio, transcript, typed text or Claude's
  * answer — is ever logged: the log says only which stage failed.
+ *
+ * WHO WRITES WHAT. The author is proven first, with the technician's own token
+ * (`findVisitForReview`: the visit is his; `canWriteVisit`: and under 15 days old). Everything the
+ * SERVER derives from it — transcripts, the review, a failed review — is written with the reminders
+ * robot's session, signed in once for the request (and only when something is to be derived) and
+ * signed out at its end: the database refuses those rows to the technician's own token, so he cannot
+ * plant a transcript or a clean review. When the robot cannot sign in nothing is derived: the report
+ * was saved already, the failure is logged, and the answer is «unavailable».
+ *
+ * A review is asked for again only when something reached the server after the last good one (by the
+ * server's clock: `hasNewSince`); otherwise that one is the answer and Claude is not paid again.
+ *
+ * ALERTS (TOyM.7): `goodReview` is for DISPLAY and POSTING. An alert about theft or material must NOT
+ * read only the last good review: a later voice note can retract what an earlier one said, so it
+ * reads ANY review of the visit that did not fail (`reportedTheft` / `removedItems` over all of them).
  */
 import type { H3Event } from 'h3'
 import type { VisitExtractionInput } from '~/features/visits/extraction'
@@ -25,10 +40,18 @@ import {
   VISIT_EXTRACTION_SYSTEM_PROMPT,
   visitExtractionPrompt,
 } from '~/features/visits/extraction'
-import { buildVisitReviewOutcome, unreviewedVisit } from '~/features/visits/review'
+import {
+  buildVisitReviewOutcome,
+  hasNewSince,
+  outcomeOfSavedReview,
+  unreviewedVisit,
+} from '~/features/visits/review'
+import { apiError } from '~~/server/utils/api-error'
 import { modelAccess, replyText } from '~~/server/utils/claude'
+import { botSession, endBotSession } from '~~/server/utils/reminder-bot'
 import { createDownloader, ensureTranscripts } from '~~/server/utils/report-media'
 import {
+  canWriteVisit,
   downloadVisitMedia,
   findVisitForReview,
   recordVisitReviewFailure,
@@ -106,28 +129,72 @@ function hasNothingToRead(visit: VisitForReview): boolean {
 }
 
 /**
+ * The robot's session for this request, signed in the first time something needs it and signed out
+ * when the work ends. `null` when it cannot sign in: logged here, and the caller derives nothing.
+ */
+interface Robot {
+  token: () => Promise<string | null>
+}
+
+async function withRobot<T>(event: H3Event, work: (robot: Robot) => Promise<T>): Promise<T> {
+  let pending: Promise<string | null> | undefined
+  const robot: Robot = {
+    token: () =>
+      (pending ??= botSession(event).catch((err: unknown) => {
+        logger.error('visit-review', err)
+        return null
+      })),
+  }
+  try {
+    return await work(robot)
+  } finally {
+    const token = pending ? await pending : null
+    if (token) await endBotSession(event, token)
+  }
+}
+
+/** The words of a refusal for a visit that is not his or has passed its 15 days. */
+function refuseUnwritable(): never {
+  throw apiError('FORBIDDEN', 'Solo quien abrió la visita puede revisarla, y hasta 15 días después.')
+}
+
+/**
  * Reads everything the visit holds, saves what Claude made of it, and says which points it
- * covers. The author only (the database says so); a visit older than 15 days is not written to.
+ * covers. The author only (the database says so with his token); a visit older than 15 days is
+ * refused before anything is read or paid for.
  */
 export async function reviewVisit(event: H3Event, visitId: string): Promise<VisitReviewOutcome> {
+  const visit = await findVisitForReview(event, visitId)
+  if (!(await canWriteVisit(event, visitId))) refuseUnwritable()
+  return withRobot(event, (robot) => reviewReadVisit(event, visit, robot))
+}
+
+async function reviewReadVisit(event: H3Event, visit: VisitForReview, robot: Robot): Promise<VisitReviewOutcome> {
   const startedAt = performance.now()
   const elapsedMs = () => performance.now() - startedAt
+  const visitId = visit.visit.id
 
-  const visit = await findVisitForReview(event, visitId)
   // Not a failure: there is nothing to try again.
   if (hasNothingToRead(visit)) return unreviewedVisit(ReviewStatus.UNAVAILABLE)
+  // Nothing new since the last good review: that is the answer, and nothing is paid for again.
+  if (visit.goodReview && !hasNewSince(visit, visit.goodReview.createdAt) && !hasUnheardNote(visit)) {
+    return outcomeOfSavedReview(visit.goodReview)
+  }
+  // Without the robot nothing derived can be kept, so nothing is derived (and nothing is paid for).
+  const token = await robot.token()
+  if (token === null) return unreviewedVisit(ReviewStatus.UNAVAILABLE)
 
   const download = createDownloader({ download: (path) => downloadVisitMedia(event, path) })
   const notes = visit.media.filter((media) => media.kind === MediaKind.AUDIO)
   const transcripts = await ensureTranscripts(event, notes, download, {
-    saveTranscript: (mediaId, text) => saveVisitTranscript(event, mediaId, text),
+    saveTranscript: (mediaId, text) => saveVisitTranscript(event, token, mediaId, text),
   })
   const typedText = visit.text?.body ?? null
-
   const outcome = (reply: VisitReply | null) => buildVisitReviewOutcome({ reply, transcripts, typedText })
+
   // Nothing was reviewed, so nothing is marked: the failure is what is recorded.
   const failed = async () => {
-    await recordVisitReviewFailure(event, visitId, elapsedMs())
+    await recordVisitReviewFailure(event, token, visitId, elapsedMs())
     return unreviewedVisit(ReviewStatus.UNAVAILABLE)
   }
 
@@ -161,30 +228,37 @@ export async function reviewVisit(event: H3Event, visitId: string): Promise<Visi
   // Noise, or what Whisper invented over it: answered as nothing heard, and nothing is recorded.
   if (reply === 'sin_reporte') return outcome(reply)
 
-  await saveVisitReview(event, visitId, reply.extraction, outcome(reply).covered, elapsedMs())
+  await saveVisitReview(event, token, visitId, reply.extraction, outcome(reply).covered, elapsedMs())
   return outcome(reply)
+}
+
+/** A voice note never transcribed: something in the visit has not been read yet. */
+function hasUnheardNote(visit: VisitForReview): boolean {
+  return visit.media.some((media) => media.kind === MediaKind.AUDIO && media.transcript === null)
 }
 
 /**
  * Something in it has not been read: never reviewed, last review failed, a voice note never
- * transcribed, or a text written after the last review.
+ * transcribed, or something that reached the server after the last review (by the server's clock:
+ * the phone's own time of a text typed offline says nothing about when the server learned of it).
  */
 function needsReading(visit: VisitForReview): boolean {
   if (visit.review === null || visit.review.failed) return true
-  if (visit.media.some((media) => media.kind === MediaKind.AUDIO && media.transcript === null)) return true
-  return visit.text !== null && new Date(visit.text.writtenAt) > new Date(visit.review.createdAt)
+  if (hasUnheardNote(visit)) return true
+  return hasNewSince(visit, visit.review.createdAt)
 }
 
 /**
  * Before a visit is posted: reads it again if it still needs it, once. Never throws: a review that
  * cannot be done leaves the visit as it is, and the visit is posted anyway (with the transcripts
- * it has, or «solo audio»).
+ * it has, or «solo audio»). A visit past its 15 days is left as it is, quietly.
  */
 export async function ensureVisitReviewed(event: H3Event, visitId: string): Promise<void> {
   try {
     const visit = await findVisitForReview(event, visitId)
     if (hasNothingToRead(visit) || !needsReading(visit)) return
-    await reviewVisit(event, visitId)
+    if (!(await canWriteVisit(event, visitId))) return
+    await withRobot(event, (robot) => reviewReadVisit(event, visit, robot))
   } catch (err) {
     logger.error('visit-review', err)
   }

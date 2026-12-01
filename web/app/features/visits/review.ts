@@ -8,6 +8,7 @@
  * builds it, the phone shows it.
  */
 import type { VisitExtraction } from '~/features/visits/extraction'
+import type { VisitForReview, VisitReviewRecord } from '~/features/visits/types'
 import { isInaudible, ReviewStatus } from '~/features/reports/review'
 import { VISIT_POINTS, VisitPoint } from '~/features/visits/points'
 
@@ -70,4 +71,28 @@ export function buildVisitReviewOutcome(args: {
     ...visitCoverageOf(reply.claimed, reply.extraction),
     inaudible: false,
   }
+}
+
+/** The answer for a review that was already saved: the points it covered, and the rest missing. */
+export function outcomeOfSavedReview(review: Pick<VisitReviewRecord, 'covered'>): VisitReviewOutcome {
+  return {
+    status: ReviewStatus.REVIEWED,
+    covered: VISIT_POINTS.filter((point) => review.covered.includes(point)),
+    missing: VISIT_POINTS.filter((point) => !review.covered.includes(point)),
+    inaudible: false,
+  }
+}
+
+/**
+ * Whether something reached the server after `since` (a review's time): a file, a transcript or a
+ * text. By the server's own clock all of them (`receivedAt`, `savedAt`), never the phone's: a text
+ * typed offline before a review, and sent after it, is new.
+ */
+export function hasNewSince(visit: VisitForReview, since: string): boolean {
+  const limit = new Date(since).getTime()
+  const later = (time: string | null) => time !== null && new Date(time).getTime() > limit
+  return (
+    later(visit.text?.receivedAt ?? null) ||
+    visit.media.some((item) => later(item.receivedAt) || later(item.transcriptSavedAt))
+  )
 }

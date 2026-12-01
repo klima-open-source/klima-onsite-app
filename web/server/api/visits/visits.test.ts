@@ -3,6 +3,7 @@ import type { Permission } from '~/config/permissions'
 import type { User } from '~/types/user'
 import type * as Supabase from '~~/server/utils/supabase'
 import type * as VisitReview from '~~/server/utils/visit-review'
+import { createHash } from 'node:crypto'
 import { isError } from 'h3'
 import { FetchError } from 'ofetch'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -663,6 +664,8 @@ function upload(fileOf: Part, fields: Record<string, string> = {}): Part[] {
   return [field('id', MEDIA_ID), field('kind', fileOf.type?.startsWith('audio') ? 'audio' : 'foto'), ...Object.entries(fields).map(([name, value]) => field(name, value)), fileOf]
 }
 
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
+
 const VOICE = file(new Uint8Array([1, 2, 3, 4]), 'audio/webm;codecs=opus')
 const PHOTO = file(PHOTO_WITH_GPS, 'image/jpeg')
 
@@ -697,6 +700,9 @@ describe('POST /api/visits/[id]/media', () => {
         kind: 'audio',
         storagePath: `${VISIT}/${MEDIA_ID}.webm`,
         mime: 'audio/webm',
+        // What the server measured of the bytes it stored: the phone never sends these.
+        contentSha256: sha256(new Uint8Array([1, 2, 3, 4])),
+        byteSize: 4,
         durationS: 42,
         capturedAt: '2026-12-02T14:50:00.000Z',
         clientCapturedAt: '2026-12-02T14:40:00Z',
@@ -724,11 +730,17 @@ describe('POST /api/visits/[id]/media', () => {
     expect(stored.length).toBeLessThan(PHOTO_WITH_GPS.length)
     expect(JSON.stringify(record?.request?.body)).not.toMatch(/latitude|longitude|gps/i)
     expect(record?.request?.body).toMatchObject({ p_media: { kind: 'foto', mime: 'image/jpeg', durationS: null, capturedAt: null } })
+    // The hash and the size are those of what was stored (after the strip), not of what the phone sent.
+    expect(record?.request?.body).toMatchObject({ p_media: { contentSha256: sha256(stored), byteSize: stored.length } })
+    expect(sha256(stored)).not.toBe(sha256(PHOTO_WITH_GPS))
   })
 
   it('a position sent with the photo, in any field, is never read, stored or logged', async () => {
     allWell()
     parts = upload(PHOTO, {
+      // Neither does the phone get to say what the hash or the size are.
+      contentSha256: 'f'.repeat(64),
+      byteSize: '1',
       location: JSON.stringify({ latitude: 9.51234, longitude: -74.49876, accuracyM: 12.5 }),
       latitude: '9.51234',
       longitude: '-74.49876',
@@ -739,10 +751,11 @@ describe('POST /api/visits/[id]/media', () => {
 
     const record = calls()[1]?.request?.body as { p_media: object }
     expect(Object.keys(record.p_media).sort()).toEqual([
-      'capturedAt', 'clientCapturedAt', 'durationS', 'id', 'kind', 'mime', 'storagePath', 'visitId',
+      'byteSize', 'capturedAt', 'clientCapturedAt', 'contentSha256', 'durationS', 'id', 'kind', 'mime', 'storagePath', 'visitId',
     ])
     expect(JSON.stringify(calls().map((call) => call.path))).not.toMatch(POSITION_TRACE)
     expect(JSON.stringify(record)).not.toMatch(POSITION_TRACE)
+    expect(JSON.stringify(record)).not.toContain('f'.repeat(64))
     expect(logger.error).not.toHaveBeenCalled()
     for (const spy of Object.values(logs)) expect(spy).not.toHaveBeenCalled()
   })
@@ -754,6 +767,11 @@ describe('POST /api/visits/[id]/media', () => {
     expect(await statusOf(media(event))).toBe(400)
     expect(await messageOf(media(event))).toBe('Ese archivo no es válido.')
     expect(supabase.supabaseRequest).not.toHaveBeenCalled()
+    // The refusal is logged: which file and how big, never what is in it.
+    expect(logger.error).toHaveBeenCalledTimes(2)
+    const logged = String((vi.mocked(logger.error).mock.calls[0]?.[1] as Error).message)
+    expect(logged).toBe(`Unreadable photo (media ${MEDIA_ID}, 9 bytes, stage strip)`)
+    expect(vi.mocked(logger.error).mock.calls[0]?.[0]).toBe('visits')
   })
 
   it('media refuses a type a report would refuse', async () => {
@@ -804,8 +822,10 @@ describe('POST /api/visits/[id]/media', () => {
     expect(calls()[1]?.request?.body).toMatchObject({ p_media: { durationS: null, capturedAt: null, clientCapturedAt: null } })
   })
 
-  it('the same file sent again is one more call that answers the same: Storage finding it in place is success', async () => {
-    supabase.supabaseRequest.mockImplementation(async (_event, api, _path, request) => {
+  /** Storage as it answers when the file is already in place (409) and is asked to read it back. */
+  function storageHolds(stored: Uint8Array<ArrayBuffer>) {
+    supabase.supabaseRequest.mockImplementation(async (_event, api, path, request) => {
+      if (api === SupabaseApi.STORAGE && String(path).startsWith('/object/authenticated/')) return new Blob([stored])
       if (api === SupabaseApi.STORAGE) {
         const err = Object.assign(new FetchError('exists'), { response: { status: 409 } })
         if (request?.tolerate?.(err)) return null
@@ -813,11 +833,31 @@ describe('POST /api/visits/[id]/media', () => {
       }
       return null
     })
+  }
+
+  it('the same file sent again is one more call that answers the same: Storage finding it in place is success', async () => {
+    storageHolds(new Uint8Array([1, 2, 3, 4]))
     parts = upload(VOICE)
 
     expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
     expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
     expect(calls().filter((call) => call.path === '/rpc/record_visit_media')).toHaveLength(2)
+  })
+
+  it('a file already in place is recorded as it is in Storage, never as what this retry carried', async () => {
+    const inStorage = new Uint8Array([9, 9, 9, 9, 9, 9])
+    storageHolds(inStorage)
+    parts = upload(VOICE)
+
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+
+    const record = calls().find((call) => call.path === '/rpc/record_visit_media')
+    expect(record?.request?.body).toMatchObject({ p_media: { contentSha256: sha256(inStorage), byteSize: 6 } })
+    expect(calls().map((call) => call.path)).toEqual([
+      `/object/visit-media/${VISIT}/${MEDIA_ID}.webm`,
+      `/object/authenticated/visit-media/${VISIT}/${MEDIA_ID}.webm`,
+      '/rpc/record_visit_media',
+    ])
   })
 
   it('a failure after the file went in leaves a retry that finds the file and writes the row', async () => {
@@ -826,6 +866,7 @@ describe('POST /api/visits/[id]/media', () => {
       if (path === '/rpc/record_visit_media' && attempt++ === 0) {
         throw Object.assign(new FetchError('down'), { response: { status: 503 } })
       }
+      if (String(path).startsWith('/object/authenticated/')) return new Blob([new Uint8Array([1, 2, 3, 4])])
       if (String(path).startsWith('/object/') && attempt > 0) {
         const err = Object.assign(new FetchError('exists'), { data: { statusCode: '409' } })
         if (request?.tolerate?.(err)) return null
@@ -841,6 +882,7 @@ describe('POST /api/visits/[id]/media', () => {
       `/object/visit-media/${VISIT}/${MEDIA_ID}.webm`,
       '/rpc/record_visit_media',
       `/object/visit-media/${VISIT}/${MEDIA_ID}.webm`,
+      `/object/authenticated/visit-media/${VISIT}/${MEDIA_ID}.webm`,
       '/rpc/record_visit_media',
     ])
   })
@@ -861,6 +903,30 @@ describe('POST /api/visits/[id]/media', () => {
     // Nothing is recorded for a file that is not in storage.
     expect(calls().every((call) => call.path !== '/rpc/record_visit_media')).toBe(true)
     expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('only the row-level-security refusal is final: a 403 about the token or the gateway is retryable, and logged', async () => {
+    const faults: Array<Record<string, unknown>> = [
+      { response: { status: 403 }, data: { statusCode: '403', error: 'Unauthorized', message: 'exp claim timestamp check failed' } },
+      { response: { status: 400 }, data: { statusCode: '403', error: 'Unauthorized', message: 'Invalid Compact JWS' } },
+      { response: { status: 403 } },
+    ]
+    for (const fault of faults) {
+      supabase.supabaseRequest.mockReset()
+      vi.mocked(logger.error).mockClear()
+      supabase.supabaseRequest.mockImplementation(async (_event, _api, _path, request) => {
+        const err = Object.assign(new FetchError('forbidden'), fault)
+        if (request?.tolerate?.(err)) return null
+        throw err
+      })
+      parts = upload(VOICE)
+
+      const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+      expect(await statusOf(media(event))).toBe(500)
+      expect(await messageOf(media(event))).toBe('No pudimos guardar en este momento. Se reintentará.')
+      expect(calls().every((call) => call.path !== '/rpc/record_visit_media')).toBe(true)
+      expect(logger.error).toHaveBeenCalledWith('visits', expect.any(FetchError))
+    }
   })
 
   it('is for technicians: nobody else passes the guard', async () => {

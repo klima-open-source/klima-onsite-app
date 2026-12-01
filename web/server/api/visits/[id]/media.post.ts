@@ -1,3 +1,4 @@
+import { logger } from '~/core/logger'
 import { correctedCapturedAt } from '~/features/reports/moments'
 import { MAX_MEDIA_BYTES, baseMime, mediaExtension, PHOTO_MIME } from '~/features/reports/media'
 import { MediaKind } from '~/features/reports/types'
@@ -23,7 +24,9 @@ enum Field {
  * Where the phone is does not travel: no field of this request is read for it, and a photo is
  * rewritten here, before anything is stored, without its EXIF (GPS included) or any other
  * metadata (`photo-privacy.ts`). A photo that cannot be read as a JPEG is not stored, and the
- * answer is that one file's alone: the report goes on.
+ * answer is that one file's alone, and it is logged by id and size: the report goes on. What is
+ * stored is exactly what is measured: its SHA-256 and size are computed over those bytes (the
+ * photo after the rewrite), and the phone never sends them.
  */
 export default defineEventHandler(async (event) => {
   event.context.requirePermission('visits:create')
@@ -57,7 +60,11 @@ export default defineEventHandler(async (event) => {
   let bytes = new Uint8Array(file.data)
   if (isPhoto) {
     const clean = stripPhotoMetadata(bytes)
-    if (clean === null) throw apiError('BAD_REQUEST', 'Ese archivo no es válido.')
+    if (clean === null) {
+      // Which file and how big, never what is in it: a refusal that nobody could see is one nobody can explain.
+      logger.error('visits', new Error(`Unreadable photo (media ${upload.id}, ${bytes.length} bytes, stage strip)`))
+      throw apiError('BAD_REQUEST', 'Ese archivo no es válido.')
+    }
     bytes = clean
   }
 
@@ -69,7 +76,7 @@ export default defineEventHandler(async (event) => {
     kind: upload.kind,
     mime,
     extension,
-    data: new Blob([bytes], { type: mime }),
+    bytes,
     durationS: isPhoto ? null : (upload.durationS ?? null),
     capturedAt,
     clientCapturedAt: capturedAt === upload.capturedAt ? null : (upload.capturedAt ?? null),

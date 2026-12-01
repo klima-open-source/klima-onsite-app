@@ -64,10 +64,17 @@ export interface VisitMediaItem {
   kind: MediaKind
   storagePath: string
   mime: string
+  /** What the server measured of the exact bytes it stored (a photo: after its metadata was stripped). */
+  contentSha256: string
+  byteSize: number
   durationS: number | null
   capturedAt: string
+  /** When the server received it, by its own clock: what is compared with the server's other times. */
+  receivedAt: string
   /** Empty when nothing in it is speech; null when it was never transcribed. */
   transcript: string | null
+  /** When the transcript was saved; null with none. */
+  transcriptSavedAt: string | null
   /** The Discord message that carries it; null while it has not gone out. */
   postedMessageId: string | null
 }
@@ -91,8 +98,11 @@ export interface VisitForReview {
   /** The last review, failed or not; and the last that did not fail. */
   review: VisitReviewRecord | null
   goodReview: VisitReviewRecord | null
-  /** What was typed, last; null when nothing was or it was cleared. */
-  text: { id: string; body: string; writtenAt: string } | null
+  /**
+   * What was typed, last; null when nothing was or it was cleared. `writtenAt` is the phone's
+   * (corrected) time; `receivedAt` the server's, which is the one to compare with a review's.
+   */
+  text: { id: string; body: string; writtenAt: string; receivedAt: string } | null
   media: VisitMediaItem[]
   postedMessageId: string | null
 }

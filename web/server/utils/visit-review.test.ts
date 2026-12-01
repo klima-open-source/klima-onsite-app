@@ -2,6 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk'
 import type { H3Event } from 'h3'
 import type * as Claude from '~~/server/utils/claude'
 import type * as Repository from '~~/server/utils/visits-repository'
+import type * as Robot from '~~/server/utils/reminder-bot'
 import type * as Transcription from '~~/server/utils/transcription'
 import type { VisitForReview, VisitMediaItem } from '~/features/visits/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,8 +22,15 @@ const repository = vi.hoisted(() => ({
   recordVisitReviewFailure: vi.fn<typeof Repository.recordVisitReviewFailure>(),
   downloadVisitMedia: vi.fn<typeof Repository.downloadVisitMedia>(),
   saveVisitTranscript: vi.fn<typeof Repository.saveVisitTranscript>(),
+  canWriteVisit: vi.fn<typeof Repository.canWriteVisit>(),
 }))
 vi.mock('~~/server/utils/visits-repository', () => repository)
+
+const robot = vi.hoisted(() => ({
+  botSession: vi.fn<typeof Robot.botSession>(),
+  endBotSession: vi.fn<typeof Robot.endBotSession>(),
+}))
+vi.mock('~~/server/utils/reminder-bot', () => robot)
 
 const { transcribe } = vi.hoisted(() => ({ transcribe: vi.fn<typeof Transcription.transcribe>() }))
 vi.mock('~~/server/utils/transcription', () => ({ transcribe }))
@@ -48,6 +56,8 @@ const PHOTO = '6f708192-a3b4-4c56-9d7f-809102132435'
 const TEXT_ID = '708192a3-b4c5-4d67-8e80-910213243546'
 
 const event = { context: {} } as H3Event
+/** The robot's session: never the technician's. */
+const ROBOT = 'token-del-robot'
 
 function media(id: string, kind: MediaKind, transcript: string | null = null): VisitMediaItem {
   return {
@@ -55,9 +65,13 @@ function media(id: string, kind: MediaKind, transcript: string | null = null): V
     kind,
     storagePath: `${VISIT_ID}/${id}.${kind === MediaKind.AUDIO ? 'webm' : 'jpg'}`,
     mime: kind === MediaKind.AUDIO ? 'audio/webm' : 'image/jpeg',
+    contentSha256: 'a'.repeat(64),
+    byteSize: 1234,
     durationS: kind === MediaKind.AUDIO ? 30 : null,
     capturedAt: '2026-12-02T14:40:00.000Z',
+    receivedAt: '2026-12-02T14:41:00.000Z',
     transcript,
+    transcriptSavedAt: transcript === null ? null : '2026-12-02T14:42:00.000Z',
     postedMessageId: null,
   }
 }
@@ -88,10 +102,25 @@ function claudeAnswers(...replies: Record<string, unknown>[]): void {
   }
 }
 
+/** A review the database kept, at 15:00 unless said otherwise. */
+function saved(failed: boolean, covered: VisitPoint[] = [], createdAt = '2026-12-02T15:00:00.000Z') {
+  return {
+    id: TEXT_ID,
+    createdAt,
+    failed,
+    extraction: failed ? null : {},
+    covered,
+    removedItems: 0,
+    reportedTheft: false,
+  }
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
   held = visit()
   repository.findVisitForReview.mockImplementation(async () => held)
+  repository.canWriteVisit.mockResolvedValue(true)
+  robot.botSession.mockResolvedValue(ROBOT)
   repository.downloadVisitMedia.mockImplementation(async (_event, path) => new Blob([path]))
   modelAccess.mockResolvedValue({ client: { messages: { create } } as unknown as Anthropic, model: 'claude-test' })
 })
@@ -118,6 +147,7 @@ describe('reviewVisit', () => {
     })
     expect(repository.saveVisitReview).toHaveBeenCalledWith(
       event,
+      ROBOT,
       VISIT_ID,
       expect.objectContaining({ equipment: [expect.objectContaining({ move: 'retirado', quantity: 2 })] }),
       [VisitPoint.MOTIVE, VisitPoint.WORK, VisitPoint.FINDINGS, VisitPoint.EQUIPMENT],
@@ -140,7 +170,7 @@ describe('reviewVisit', () => {
 
     expect(transcribe).toHaveBeenCalledTimes(1)
     expect(repository.saveVisitTranscript).toHaveBeenCalledTimes(1)
-    expect(repository.saveVisitTranscript).toHaveBeenCalledWith(event, NOTE_1, 'Cambié un fusible en el string cuatro.')
+    expect(repository.saveVisitTranscript).toHaveBeenCalledWith(event, ROBOT, NOTE_1, 'Cambié un fusible en el string cuatro.')
     // The one already heard is read as it was kept, and goes to Claude with the other.
     const prompt = String(((create.mock.calls[0]?.[0].messages[0]) as { content: string }).content)
     expect(prompt).toContain('Ya estaba transcrita.')
@@ -154,7 +184,7 @@ describe('reviewVisit', () => {
     const outcome = await reviewVisit(event, VISIT_ID)
 
     expect(outcome).toEqual({ status: ReviewStatus.UNAVAILABLE, covered: [], missing: [], inaudible: false })
-    expect(repository.recordVisitReviewFailure).toHaveBeenCalledWith(event, VISIT_ID, expect.any(Number))
+    expect(repository.recordVisitReviewFailure).toHaveBeenCalledWith(event, ROBOT, VISIT_ID, expect.any(Number))
     expect(repository.saveVisitTranscript).not.toHaveBeenCalled()
     expect(modelAccess).not.toHaveBeenCalled()
     expect(repository.saveVisitReview).not.toHaveBeenCalled()
@@ -222,7 +252,9 @@ describe('reviewVisit', () => {
   })
 
   it('typed text alone is reviewed, and nothing at all is not', async () => {
-    held = visit({ text: { id: TEXT_ID, body: 'Estaba solo. No saqué nada.', writtenAt: '2026-12-02T15:00:00.000Z' } })
+    held = visit({
+      text: { id: TEXT_ID, body: 'Estaba solo. No saqué nada.', writtenAt: '2026-12-02T15:00:00.000Z', receivedAt: '2026-12-02T15:00:01.000Z' },
+    })
     claudeAnswers({ cubiertos: ['personas', 'equipos'] })
 
     const outcome = await reviewVisit(event, VISIT_ID)
@@ -236,6 +268,115 @@ describe('reviewVisit', () => {
     expect(repository.recordVisitReviewFailure).not.toHaveBeenCalled()
   })
 
+  it('signs the robot in once per request, writes every derived row with it, and signs it out', async () => {
+    held = visit({ media: [note(NOTE_1), note(NOTE_2)] })
+    transcribe.mockResolvedValue('Cambié un fusible en el string cuatro.')
+    claudeAnswers({ trabajos: [{ descripcion: 'Cambió un fusible', estado: 'hecho' }], cubiertos: ['trabajo'] })
+
+    await reviewVisit(event, VISIT_ID)
+
+    expect(robot.botSession).toHaveBeenCalledTimes(1)
+    expect(repository.saveVisitTranscript).toHaveBeenCalledTimes(2)
+    for (const call of [...repository.saveVisitTranscript.mock.calls, ...repository.saveVisitReview.mock.calls]) {
+      expect(call[1]).toBe(ROBOT)
+    }
+    expect(robot.endBotSession).toHaveBeenCalledWith(event, ROBOT)
+    // The author is proven with the technician's own token (no robot token is ever passed to those).
+    expect(repository.findVisitForReview).toHaveBeenCalledWith(event, VISIT_ID)
+    expect(repository.canWriteVisit).toHaveBeenCalledWith(event, VISIT_ID)
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain(ROBOT)
+  })
+
+  it('a robot that cannot sign in blocks nothing: the answer is unavailable, nothing is derived, and it is logged', async () => {
+    held = visit({ media: [note(NOTE_1)] })
+    robot.botSession.mockRejectedValue(new Error('sin sesión'))
+
+    const outcome = await reviewVisit(event, VISIT_ID)
+
+    expect(outcome).toEqual({ status: ReviewStatus.UNAVAILABLE, covered: [], missing: [], inaudible: false })
+    expect(logger.error).toHaveBeenCalledWith('visit-review', expect.any(Error))
+    // Nothing was paid for, and nothing was written.
+    expect(transcribe).not.toHaveBeenCalled()
+    expect(modelAccess).not.toHaveBeenCalled()
+    expect(repository.saveVisitTranscript).not.toHaveBeenCalled()
+    expect(repository.saveVisitReview).not.toHaveBeenCalled()
+    expect(repository.recordVisitReviewFailure).not.toHaveBeenCalled()
+    expect(robot.endBotSession).not.toHaveBeenCalled()
+  })
+
+  it('a visit with nothing to read, or one that needs no robot, never signs it in', async () => {
+    held = visit()
+    await reviewVisit(event, VISIT_ID)
+    expect(robot.botSession).not.toHaveBeenCalled()
+  })
+
+  it('a visit past its 15 days, or not his, is refused before anything is read or paid for', async () => {
+    held = visit({ media: [note(NOTE_1)] })
+    repository.canWriteVisit.mockResolvedValue(false)
+
+    await expect(reviewVisit(event, VISIT_ID)).rejects.toMatchObject({ statusCode: 403 })
+
+    expect(transcribe).not.toHaveBeenCalled()
+    expect(modelAccess).not.toHaveBeenCalled()
+    expect(robot.botSession).not.toHaveBeenCalled()
+    expect(repository.recordVisitReviewFailure).not.toHaveBeenCalled()
+  })
+
+  it('answers the review it already has, without calling Claude, when nothing is new since it', async () => {
+    held = visit({
+      media: [note(NOTE_1, 'Cambié un fusible en el string cuatro.')],
+      review: saved(false),
+      goodReview: saved(false, [VisitPoint.WORK, VisitPoint.MOTIVE]),
+    })
+
+    const outcome = await reviewVisit(event, VISIT_ID)
+
+    expect(outcome).toEqual({
+      status: ReviewStatus.REVIEWED,
+      covered: [VisitPoint.MOTIVE, VisitPoint.WORK],
+      missing: [VisitPoint.FINDINGS, VisitPoint.EQUIPMENT, VisitPoint.PEOPLE],
+      inaudible: false,
+    })
+    expect(modelAccess).not.toHaveBeenCalled()
+    expect(transcribe).not.toHaveBeenCalled()
+    expect(robot.botSession).not.toHaveBeenCalled()
+    expect(repository.saveVisitReview).not.toHaveBeenCalled()
+  })
+
+  it('reads again when something reached the server after the last good review: a file, a transcript or a text', async () => {
+    const goodReview = saved(false, [VisitPoint.WORK])
+    const cases: VisitForReview[] = [
+      visit({ media: [{ ...note(NOTE_1, 'Cambié un fusible en el string cuatro.'), receivedAt: '2026-12-02T15:01:00.000Z' }], goodReview }),
+      visit({ media: [{ ...note(NOTE_1, 'Cambié un fusible en el string cuatro.'), transcriptSavedAt: '2026-12-02T15:01:00.000Z' }], goodReview }),
+      visit({
+        media: [note(NOTE_1, 'Cambié un fusible en el string cuatro.')],
+        text: { id: TEXT_ID, body: 'Y retiré un módulo.', writtenAt: '2026-12-02T14:00:00.000Z', receivedAt: '2026-12-02T15:01:00.000Z' },
+        goodReview,
+      }),
+    ]
+    for (const item of cases) {
+      held = item
+      create.mockClear()
+      claudeAnswers({ trabajos: [{ descripcion: 'Cambió un fusible', estado: 'hecho' }], cubiertos: ['trabajo'] })
+
+      await reviewVisit(event, VISIT_ID)
+
+      expect(create).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('a failed review after a good one does not make the good one stale: only what is new does', async () => {
+    held = visit({
+      media: [note(NOTE_1, 'Cambié un fusible en el string cuatro.')],
+      review: saved(true, [], '2026-12-02T15:05:00.000Z'),
+      goodReview: saved(false, [VisitPoint.WORK]),
+    })
+
+    await reviewVisit(event, VISIT_ID)
+
+    expect(modelAccess).not.toHaveBeenCalled()
+  })
+
   it('does not review a visit that is not his: the database says so', async () => {
     repository.findVisitForReview.mockRejectedValue(Object.assign(new Error('forbidden'), { statusCode: 403 }))
 
@@ -245,15 +386,7 @@ describe('reviewVisit', () => {
 })
 
 describe('ensureVisitReviewed', () => {
-  const review = (failed: boolean) => ({
-    id: TEXT_ID,
-    createdAt: '2026-12-02T15:00:00.000Z',
-    failed,
-    extraction: failed ? null : {},
-    covered: [],
-    removedItems: 0,
-    reportedTheft: false,
-  })
+  const review = (failed: boolean) => saved(failed)
 
   it('reads again what has not been read: never reviewed, last review failed, a note not transcribed, a text after the review', async () => {
     const cases: VisitForReview[] = [
@@ -263,7 +396,7 @@ describe('ensureVisitReviewed', () => {
       visit({
         media: [note(NOTE_1, 'Cambié un fusible en el string cuatro.')],
         review: review(false),
-        text: { id: TEXT_ID, body: 'Y retiré un módulo.', writtenAt: '2026-12-02T15:30:00.000Z' },
+        text: { id: TEXT_ID, body: 'Y retiré un módulo.', writtenAt: '2026-12-02T15:30:00.000Z', receivedAt: '2026-12-02T15:30:01.000Z' },
       }),
     ]
     for (const item of cases) {
@@ -277,6 +410,44 @@ describe('ensureVisitReviewed', () => {
       // It tried: whether it got anywhere is not what is asked here.
       expect(repository.recordVisitReviewFailure).toHaveBeenCalledTimes(1)
     }
+  })
+
+  it('a text typed offline before the review but received after it is read: the server\'s time decides, not the phone\'s', async () => {
+    held = visit({
+      media: [note(NOTE_1, 'Cambié un fusible en el string cuatro.')],
+      review: review(false),
+      goodReview: review(false),
+      // The phone wrote it at 14:00, an hour before the review at 15:00, and it arrived at 16:00.
+      text: { id: TEXT_ID, body: 'Retiré un módulo.', writtenAt: '2026-12-02T14:00:00.000Z', receivedAt: '2026-12-02T16:00:00.000Z' },
+    })
+    modelAccess.mockResolvedValueOnce(null)
+
+    await ensureVisitReviewed(event, VISIT_ID)
+
+    expect(repository.recordVisitReviewFailure).toHaveBeenCalledTimes(1)
+  })
+
+  it('a text received before the review, even if the phone wrote it after, is not read again', async () => {
+    held = visit({
+      media: [note(NOTE_1, 'Cambié un fusible en el string cuatro.')],
+      review: review(false),
+      goodReview: review(false),
+      text: { id: TEXT_ID, body: 'Retiré un módulo.', writtenAt: '2026-12-02T17:00:00.000Z', receivedAt: '2026-12-02T14:30:00.000Z' },
+    })
+
+    await ensureVisitReviewed(event, VISIT_ID)
+
+    expect(modelAccess).not.toHaveBeenCalled()
+  })
+
+  it('a visit past its 15 days is left as it is, quietly', async () => {
+    held = visit({ media: [note(NOTE_1, 'Cambié un fusible en el string cuatro.')] })
+    repository.canWriteVisit.mockResolvedValue(false)
+
+    await expect(ensureVisitReviewed(event, VISIT_ID)).resolves.toBeUndefined()
+
+    expect(modelAccess).not.toHaveBeenCalled()
+    expect(logger.error).not.toHaveBeenCalled()
   })
 
   it('leaves alone what is read, what has nothing to read, and never throws', async () => {

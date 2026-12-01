@@ -3,7 +3,9 @@ import { ReviewStatus } from '~/features/reports/review'
 import type { VisitExtraction } from '~/features/visits/extraction'
 import { EquipmentMove, FindingKind, VisitMotive, WorkState } from '~/features/visits/extraction'
 import { VISIT_POINTS, VisitPoint } from '~/features/visits/points'
-import { buildVisitReviewOutcome, visitCoverageOf } from '~/features/visits/review'
+import type { VisitForReview } from '~/features/visits/types'
+import { MediaKind } from '~/features/reports/types'
+import { buildVisitReviewOutcome, hasNewSince, outcomeOfSavedReview, visitCoverageOf } from '~/features/visits/review'
 
 const EMPTY: VisitExtraction = { motive: null, work: [], findings: [], equipment: [], people: [], notes: null }
 
@@ -64,5 +66,46 @@ describe('buildVisitReviewOutcome', () => {
 
   it('with nothing recorded yet, nothing is inaudible', () => {
     expect(buildVisitReviewOutcome({ reply: null, transcripts: [], typedText: null }).inaudible).toBe(false)
+  })
+})
+
+describe('outcomeOfSavedReview', () => {
+  it('answers the points the saved review covered, in the list\'s order, and the rest as missing', () => {
+    expect(outcomeOfSavedReview({ covered: [VisitPoint.PEOPLE, VisitPoint.MOTIVE] })).toEqual({
+      status: ReviewStatus.REVIEWED,
+      covered: [VisitPoint.MOTIVE, VisitPoint.PEOPLE],
+      missing: [VisitPoint.WORK, VisitPoint.FINDINGS, VisitPoint.EQUIPMENT],
+      inaudible: false,
+    })
+  })
+})
+
+describe('hasNewSince', () => {
+  const REVIEWED_AT = '2026-12-02T15:00:00.000Z'
+  const base = {
+    media: [
+      {
+        id: 'm', kind: MediaKind.AUDIO, storagePath: 'p', mime: 'audio/webm', contentSha256: 'a'.repeat(64), byteSize: 10,
+        durationS: 5, capturedAt: '2026-12-02T14:00:00.000Z', receivedAt: '2026-12-02T14:01:00.000Z',
+        transcript: 'hola', transcriptSavedAt: '2026-12-02T14:02:00.000Z', postedMessageId: null,
+      },
+    ],
+    text: { id: 't', body: 'x', writtenAt: '2026-12-02T14:30:00.000Z', receivedAt: '2026-12-02T14:31:00.000Z' },
+  } as unknown as VisitForReview
+
+  it('is false when everything arrived before the review, true for a file, a transcript or a text after it', () => {
+    expect(hasNewSince(base, REVIEWED_AT)).toBe(false)
+    expect(hasNewSince({ ...base, media: [{ ...base.media[0]!, receivedAt: '2026-12-02T15:00:01.000Z' }] }, REVIEWED_AT)).toBe(true)
+    expect(hasNewSince({ ...base, media: [{ ...base.media[0]!, transcriptSavedAt: '2026-12-02T15:05:00.000Z' }] }, REVIEWED_AT)).toBe(true)
+    expect(hasNewSince({ ...base, text: { ...base.text!, receivedAt: '2026-12-02T15:10:00.000Z' } }, REVIEWED_AT)).toBe(true)
+  })
+
+  it('compares the server\'s times: a text the phone wrote before the review, and sent after it, is new', () => {
+    const offline = { ...base.text!, writtenAt: '2026-12-02T14:00:00.000Z', receivedAt: '2026-12-02T16:00:00.000Z' }
+    expect(hasNewSince({ ...base, text: offline }, REVIEWED_AT)).toBe(true)
+  })
+
+  it('nothing at all is not new', () => {
+    expect(hasNewSince({ ...base, media: [], text: null }, REVIEWED_AT)).toBe(false)
   })
 })

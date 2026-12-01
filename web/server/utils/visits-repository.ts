@@ -3,9 +3,13 @@
  * a technician's phone keeps. The only file that knows their functions.
  *
  * Every call carries the technician's own session: the database takes who he is
- * from it, decides whether he may, and stamps the times. Nothing here names a
- * person, and nothing here receives or sends where a person is: a reading is a
- * fact about a farm (`place`), and the fields below are the only ones that travel.
+ * from it, decides whether he may, and stamps the times. The only exceptions are
+ * the rows the SERVER derives (a transcript, a review, a failed review): those are
+ * written with the reminders robot's session (`token`), because the database refuses
+ * them to the technician's own token — otherwise he could plant a transcript or a
+ * clean review. The server proves the author with his own token first. Nothing here
+ * names a person, and nothing here receives or sends where a person is: a reading is
+ * a fact about a farm (`place`), and the fields below are the only ones that travel.
  * Nothing here logs what it sends.
  */
 import type { H3Event } from 'h3'
@@ -13,6 +17,7 @@ import type { ErrorCode } from '~/core/errors'
 import type { VisitExtraction } from '~/features/visits/extraction'
 import type { VisitFix, VisitOpenRequest } from '~/features/visits/schemas'
 import type { FarmCatalog, VisitFixesOutcome, VisitForReview } from '~/features/visits/types'
+import { createHash } from 'node:crypto'
 import { FetchError } from 'ofetch'
 import { z } from 'zod'
 import { logger } from '~/core/logger'
@@ -35,6 +40,7 @@ enum Rpc {
   RECORD_VISIT_MEDIA = '/rpc/record_visit_media',
   SAVE_VISIT_TRANSCRIPT = '/rpc/save_visit_transcript',
   SAVE_VISIT_TEXT = '/rpc/save_visit_text',
+  CAN_WRITE_VISIT = '/rpc/can_write_visit',
   VISIT_FOR_PUBLISH = '/rpc/visit_for_publish',
   APPLY_VISIT_REVIEW = '/rpc/apply_visit_review',
   RECORD_VISIT_REVIEW_FAILURE = '/rpc/record_visit_review_failure',
@@ -63,11 +69,13 @@ enum DbMessage {
   FIXES_TOO_MANY = 'Se esperaban hasta 50 lecturas.',
   MEDIA_FORBIDDEN = 'No puedes agregar archivos a esa visita.',
   MEDIA_INVALID = 'Los datos del archivo no son válidos.',
-  TRANSCRIPT_FORBIDDEN = 'No puedes agregar una transcripción a ese archivo.',
+  TRANSCRIPT_FORBIDDEN = 'Solo el servidor puede agregar una transcripción.',
+  TRANSCRIPT_NO_FILE = 'Ese archivo no existe.',
   TRANSCRIPT_NOT_AUDIO = 'Solo un audio tiene transcripción.',
   TEXT_FORBIDDEN = 'No puedes agregar texto a esa visita.',
   TEXT_INVALID = 'El texto no es válido.',
   REVIEW_FORBIDDEN = 'No puedes agregar una revisión a esa visita.',
+  REVIEW_SERVER_ONLY = 'Solo el servidor puede agregar una revisión.',
   REVIEW_INVALID = 'Los datos de la revisión no son válidos.',
   VISIT_NOT_READABLE = 'No puedes ver esa visita.',
 }
@@ -120,6 +128,7 @@ const MEDIA_REFUSALS: Record<string, [ErrorCode, string]> = {
 
 const TRANSCRIPT_REFUSALS: Record<string, [ErrorCode, string]> = {
   [DbMessage.TRANSCRIPT_FORBIDDEN]: ['FORBIDDEN', 'Solo quien abrió la visita puede revisarla.'],
+  [DbMessage.TRANSCRIPT_NO_FILE]: ['BAD_REQUEST', 'Datos inválidos.'],
   [DbMessage.TRANSCRIPT_NOT_AUDIO]: ['BAD_REQUEST', 'Datos inválidos.'],
 }
 
@@ -132,6 +141,7 @@ const TEXT_REFUSALS: Record<string, [ErrorCode, string]> = {
 }
 
 const REVIEW_REFUSALS: Record<string, [ErrorCode, string]> = {
+  [DbMessage.REVIEW_SERVER_ONLY]: ['FORBIDDEN', 'Solo quien abrió la visita puede revisarla.'],
   [DbMessage.REVIEW_FORBIDDEN]: [
     'FORBIDDEN',
     'Solo quien abrió la visita puede revisarla, y hasta 15 días después.',
@@ -145,8 +155,10 @@ const REVIEW_REFUSALS: Record<string, [ErrorCode, string]> = {
  * foresaw may be this server and the database disagreeing, so it is retryable (and the
  * phone keeps the visit queued); a 403 stays a refusal. Both are logged.
  */
+const RETRY_WORDS: [ErrorCode, string] = ['SERVER_ERROR', 'No pudimos guardar en este momento. Se reintentará.']
+
 const UNKNOWN_REFUSALS: Record<Refusal, [ErrorCode, string]> = {
-  [Refusal.INVALID]: ['SERVER_ERROR', 'No pudimos guardar en este momento. Se reintentará.'],
+  [Refusal.INVALID]: RETRY_WORDS,
   [Refusal.FORBIDDEN]: ['FORBIDDEN', 'No puedes hacer eso con esta visita.'],
 }
 
@@ -168,6 +180,7 @@ async function change(
   rpc: Rpc,
   body: Record<string, unknown>,
   refusals: Record<string, [ErrorCode, string]>,
+  accessToken?: string,
 ): Promise<unknown> {
   let refused: [ErrorCode, string] | undefined
   let unforeseen: unknown
@@ -175,6 +188,7 @@ async function change(
   const answer = await supabaseRequest(event, SupabaseApi.REST, rpc, {
     method: 'POST',
     body,
+    accessToken,
     tolerate: (err) => {
       const status = err instanceof FetchError ? err.response?.status : undefined
       if (!(err instanceof FetchError) || (status !== Refusal.INVALID && status !== Refusal.FORBIDDEN)) {
@@ -332,7 +346,8 @@ export interface VisitMediaFile {
   kind: MediaKind
   mime: string
   extension: string
-  data: Blob
+  /** The exact bytes to store: a photo already without what it says about where it was. */
+  bytes: Uint8Array<ArrayBuffer>
   durationS: number | null
   /** The corrected time it was taken; null when the phone did not say, and the database says now. */
   capturedAt: string | null
@@ -340,12 +355,8 @@ export interface VisitMediaFile {
   clientCapturedAt: string | null
 }
 
-/**
- * Storage answering that the bucket's policy does not let this person write there: the visit is
- * not his, or is older than 15 days. Depending on the Storage version a real 403 or a 400 whose
- * body says 403.
- */
-function isStorageDenied(err: unknown): boolean {
+/** The refusal of a Storage 403: a real 403, or a 400 whose body says 403. */
+function isStorageForbidden(err: unknown): err is FetchError {
   if (!(err instanceof FetchError)) return false
   if (err.response?.status === 403) return true
   const data: unknown = err.data
@@ -355,29 +366,64 @@ function isStorageDenied(err: unknown): boolean {
 }
 
 /**
+ * Storage answering that the bucket's row-level security does not let this person write there: the
+ * visit is not his, or is older than 15 days. ONLY that refusal is final. A 403 that says something
+ * else (an expired or rejected token, a gateway) is not a verdict on the visit: it is retryable.
+ */
+function isStorageDenied(err: unknown): boolean {
+  if (!isStorageForbidden(err)) return false
+  const data: unknown = err.data
+  const message = typeof data === 'object' && data !== null ? (data as { message?: unknown }).message : undefined
+  return typeof message === 'string' && /row-level security/i.test(message)
+}
+
+/** What the server measured of what it stores: the hash and the size the record keeps. */
+function measured(bytes: Uint8Array): { contentSha256: string; byteSize: number } {
+  return { contentSha256: createHash('sha256').update(bytes).digest('hex'), byteSize: bytes.length }
+}
+
+/**
  * Stores a photo or voice note and links it to its visit. Safe to repeat, whatever stopped it
  * before: the file goes first and the row after, so a retry after the file went in and the row
  * did not finds the file in place (never overwritten) and writes the row, which the database
  * writes once. The path is the visit's own folder and the file's own id, so no other visit's
- * folder is ever written, and nothing here has a place for where the phone was.
+ * folder is ever written, and nothing here has a place for where the phone was. The row keeps the
+ * SHA-256 and the size of the exact bytes Storage holds: the ones sent, or — when a file of that
+ * id was already there — the ones read back from it.
  */
 export async function saveVisitMedia(event: H3Event, visitId: string, file: VisitMediaFile): Promise<void> {
   const storagePath = `${visitId}/${file.id}.${file.extension}`.toLowerCase()
 
+  let duplicate = false
   let denied = false
+  let authFault: unknown
   await supabaseRequest(event, SupabaseApi.STORAGE, `/object/${VISIT_MEDIA_BUCKET}/${storagePath}`, {
     method: 'POST',
-    body: file.data,
+    body: new Blob([file.bytes], { type: file.mime }),
     headers: { 'Content-Type': file.mime },
     tolerate: (err) => {
       // The retry of an upload that did finish finds the file in place: success, not a conflict.
-      if (isStorageDuplicate(err)) return true
-      denied = isStorageDenied(err)
-      return denied
+      if (isStorageDuplicate(err)) {
+        duplicate = true
+        return true
+      }
+      if (isStorageDenied(err)) {
+        denied = true
+        return true
+      }
+      if (isStorageForbidden(err)) authFault = err
+      return authFault !== undefined
     },
   })
   if (denied) throw apiError(...MEDIA_FORBIDDEN_WORDS)
+  if (authFault !== undefined) {
+    logger.error('visits', authFault)
+    throw apiError(...RETRY_WORDS)
+  }
 
+  const stored = duplicate
+    ? new Uint8Array(await (await downloadVisitMedia(event, storagePath)).arrayBuffer())
+    : file.bytes
   await change(
     event,
     Rpc.RECORD_VISIT_MEDIA,
@@ -388,6 +434,7 @@ export async function saveVisitMedia(event: H3Event, visitId: string, file: Visi
         kind: file.kind,
         storagePath,
         mime: file.mime,
+        ...measured(stored),
         durationS: file.durationS,
         capturedAt: file.capturedAt,
         clientCapturedAt: file.clientCapturedAt,
@@ -409,13 +456,22 @@ export async function downloadVisitMedia(event: H3Event, storagePath: string): P
   return file
 }
 
-/** Keeps what a voice note says, so it is transcribed (and paid for) once. */
-export async function saveVisitTranscript(event: H3Event, mediaId: string, transcript: string): Promise<void> {
+/**
+ * Keeps what a voice note says, so it is transcribed (and paid for) once. Written with the robot's
+ * `token`: the technician's own is refused, because a transcript is what the SERVER heard.
+ */
+export async function saveVisitTranscript(
+  event: H3Event,
+  token: string,
+  mediaId: string,
+  transcript: string,
+): Promise<void> {
   await change(
     event,
     Rpc.SAVE_VISIT_TRANSCRIPT,
     { p_media_id: mediaId, p_transcript: transcript.slice(0, 10_000) },
     TRANSCRIPT_REFUSALS,
+    token,
   )
 }
 
@@ -437,6 +493,12 @@ export async function saveVisitText(
     },
     TEXT_REFUSALS,
   )
+}
+
+/** Whether the technician may still write to the visit: his own, and under 15 days old. His token. */
+export async function canWriteVisit(event: H3Event, visitId: string): Promise<boolean> {
+  const answer = await change(event, Rpc.CAN_WRITE_VISIT, { p_visit_id: visitId }, REVIEW_REFUSALS)
+  return z.boolean().parse(answer)
 }
 
 const ReviewRecordSchema = z.object({
@@ -465,31 +527,36 @@ const VisitForReviewSchema = z.object({
   }),
   review: ReviewRecordSchema.nullable(),
   goodReview: ReviewRecordSchema.nullable(),
-  text: z.object({ id: z.guid(), body: z.string(), writtenAt: z.string() }).nullable(),
+  text: z.object({ id: z.guid(), body: z.string(), writtenAt: z.string(), receivedAt: z.string() }).nullable(),
   media: z.array(
     z.object({
       id: z.guid(),
       kind: z.enum(MediaKind),
       storagePath: z.string(),
       mime: z.string(),
+      contentSha256: z.string().regex(/^[0-9a-f]{64}$/),
+      byteSize: z.number().int(),
       durationS: z.number().nullable(),
       capturedAt: z.string(),
+      receivedAt: z.string(),
       transcript: z.string().nullable(),
+      transcriptSavedAt: z.string().nullable(),
       postedMessageId: z.string().nullable(),
     }),
   ),
   postedMessageId: z.string().nullable(),
 })
 
-/** The visit, its files with what they say, its text and its last reviews, for its author. */
+/** The visit, its files with what they say, its text and its last reviews, for its author (his token proves it). */
 export async function findVisitForReview(event: H3Event, visitId: string): Promise<VisitForReview> {
   const answer = await change(event, Rpc.VISIT_FOR_PUBLISH, { p_visit_id: visitId }, REVIEW_REFUSALS)
   return VisitForReviewSchema.parse(answer)
 }
 
-/** Adds a review of what Claude made of the report; earlier ones stay. */
+/** Adds a review of what Claude made of the report; earlier ones stay. Written with the robot's `token`. */
 export async function saveVisitReview(
   event: H3Event,
+  token: string,
   visitId: string,
   extraction: VisitExtraction,
   covered: VisitPoint[],
@@ -505,15 +572,25 @@ export async function saveVisitReview(
       p_review_ms: Math.round(reviewMs),
     },
     REVIEW_REFUSALS,
+    token,
   )
 }
 
-/** A review that could not finish: counted and timed, and what was saved before is kept. */
-export async function recordVisitReviewFailure(event: H3Event, visitId: string, reviewMs: number): Promise<void> {
+/**
+ * A review that could not finish: counted and timed, and what was saved before is kept. Written with the
+ * robot's `token`; the database adds nothing when the visit's last review is a failure of the last 10 minutes.
+ */
+export async function recordVisitReviewFailure(
+  event: H3Event,
+  token: string,
+  visitId: string,
+  reviewMs: number,
+): Promise<void> {
   await change(
     event,
     Rpc.RECORD_VISIT_REVIEW_FAILURE,
     { p_visit_id: visitId, p_review_ms: Math.round(reviewMs) },
     REVIEW_REFUSALS,
+    token,
   )
 }
