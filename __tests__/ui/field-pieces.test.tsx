@@ -6,6 +6,7 @@ import { Modal } from 'react-native';
 import { act } from 'react-test-renderer';
 import { MenuRow, MenuRowRole } from '../../src/ui/MenuRow';
 import { Sheet } from '../../src/ui/Sheet';
+import { JORNADA_COLORS } from '../../src/ui/tokens';
 import { BandTone, StatusBand } from '../../src/ui/StatusBand';
 import {
   buttonLabels,
@@ -168,15 +169,46 @@ describe('Sheet', () => {
     act(() => renderer.root.findByType(Modal).props.onRequestClose());
     expect(onClose).toHaveBeenCalledTimes(1);
 
+    // The tap outside is the backdrop: it closes, but it is not a second «Cerrar» for a screen reader.
+    const [backdrop] = renderer.root.findAll(
+      node =>
+        typeof node.props.onPress === 'function' &&
+        node.props.accessibilityLabel === undefined,
+    );
+    expect(backdrop.props.accessible).toBe(false);
+    expect(backdrop.props.importantForAccessibility).toBe('no');
+    act(() => backdrop.props.onPress());
+    expect(onClose).toHaveBeenCalledTimes(2);
+
     const buttons = renderer.root.findAll(
       node =>
         node.props.accessibilityRole === 'button' &&
         node.props.accessibilityLabel === 'Cerrar' &&
         typeof node.props.onPress === 'function',
     );
-    expect(buttons.length).toBe(2); // the backdrop and the button
-    buttons.forEach(button => act(() => button.props.onPress()));
+    expect(buttons.length).toBe(1);
+    act(() => buttons[0].props.onPress());
     expect(onClose).toHaveBeenCalledTimes(3);
+  });
+
+  it('draws its backdrop with the veil token', () => {
+    const renderer = render(
+      <Sheet open onClose={jest.fn()} title="Menú">
+        <>{'contenido'}</>
+      </Sheet>,
+    );
+    const veil = renderer.root.find(
+      node =>
+        typeof node.type === 'string' &&
+        node.type === 'View' &&
+        [node.props.style]
+          .flat(Infinity)
+          .some(
+            (entry: { backgroundColor?: string } | undefined) =>
+              entry?.backgroundColor === JORNADA_COLORS.velo,
+          ),
+    );
+    expect(veil).toBeDefined();
   });
 
   it('names its close control as asked', () => {

@@ -20,7 +20,8 @@ const styles = StyleSheet.create({ list: { alignSelf: 'stretch' } });
 /**
  * The rows of the menu, as a list: the bottom sheet (☰) shows it over the
  * role's home, and a role whose home is the menu itself shows it as the screen.
- * Signing out can take up to ~16 s: its row says so and refuses a second press.
+ * Signing out can take up to ~16 s: its row says so, and every row refuses
+ * the press until it ends (the session is about to go).
  */
 export function MenuScreen(props: {
   items: readonly MenuItem[];
@@ -51,7 +52,7 @@ export function MenuScreen(props: {
                 : undefined
             }
             role={MenuRowRole.BUTTON}
-            disabled={isSignOut && props.signingOut}
+            disabled={props.signingOut}
             onPress={() => props.onSelect(item)}
           />
         );

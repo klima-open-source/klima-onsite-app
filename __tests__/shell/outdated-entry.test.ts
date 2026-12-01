@@ -5,7 +5,7 @@ import { UserRole } from '~/types/user';
 import { SessionStatus } from '../../src/onsite/auth/auth-service';
 import { homeScreen } from '../../src/onsite/auth/access';
 import { OnsiteScreen } from '../../src/onsite/navigation/screens';
-import { EntryAction, decideEntry, entryActions } from '../../src/shell/entry';
+import { decideEntry } from '../../src/shell/entry';
 
 describe('an outdated app', () => {
   it('being outdated never changes where the app opens', () => {
@@ -60,6 +60,6 @@ describe('an outdated app', () => {
       appVersion: '1.3.3',
     });
     expect(decision.outdated).toBe(true);
-    expect(entryActions(decision)).toContain(EntryAction.MARK_ATTENDANCE);
+    expect(decision.klima).not.toBeNull();
   });
 });

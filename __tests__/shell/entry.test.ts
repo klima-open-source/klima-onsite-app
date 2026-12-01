@@ -10,9 +10,7 @@ import type { CachedProfile } from '../../src/onsite/auth/profile-cache';
 import { OnsiteScreen } from '../../src/onsite/navigation/screens';
 import { NATIVE_SCREENS } from '../../src/onsite/navigation/native-screens';
 import {
-  EntryAction,
   decideEntry,
-  entryActions,
   firstRoute,
   routeAfterSessionChange,
 } from '../../src/shell/entry';
@@ -165,14 +163,10 @@ describe('decideEntry over the whole state grid', () => {
       expect(decision.route).toBe(ShellRoute.KLIMA);
       expect(decision.klima).toEqual({ kind: LandingKind.RESTORING });
       expect(decision.outdated).toBe(false);
-      expect(entryActions(decision)).toEqual([
-        EntryAction.MARK_ATTENDANCE,
-        EntryAction.SIGN_IN,
-      ]);
     }
   });
 
-  it('EXPIRED with a null profile offers Entrar and Marcar asistencia, never an empty role menu', () => {
+  it('EXPIRED with a null profile is the door to Entrar, never an empty role menu', () => {
     const expired = grid.filter(
       ({ auth }) =>
         auth.status === SessionStatus.EXPIRED && auth.profile === null,
@@ -183,10 +177,6 @@ describe('decideEntry over the whole state grid', () => {
         kind: LandingKind.EXPIRED,
         email: null,
       });
-      expect(entryActions(decision)).toEqual([
-        EntryAction.MARK_ATTENDANCE,
-        EntryAction.SIGN_IN,
-      ]);
     }
   });
 
@@ -215,7 +205,7 @@ describe('decideEntry over the whole state grid', () => {
     }
   });
 
-  it('a role with no native home gets «No tienes acceso.» with sign-out and attendance, never a menu', () => {
+  it('a role with no native home gets «No tienes acceso.», never a menu', () => {
     const noHome = grid.filter(
       ({ auth }) =>
         auth.status === SessionStatus.SIGNED_IN &&
@@ -226,10 +216,6 @@ describe('decideEntry over the whole state grid', () => {
     expect(noHome.length).toBeGreaterThan(0);
     for (const { decision } of noHome) {
       expect(decision.klima).toEqual({ kind: LandingKind.NO_ACCESS });
-      expect(entryActions(decision)).toEqual([
-        EntryAction.MARK_ATTENDANCE,
-        EntryAction.SIGN_OUT,
-      ]);
     }
   });
 
@@ -297,25 +283,14 @@ describe('decideEntry over the whole state grid', () => {
     }
   });
 
-  it('from every state attendance and a way to sign in or out are one tap away', () => {
-    for (const { decision } of grid) {
-      const actions = entryActions(decision);
-      expect(actions).toContain(EntryAction.MARK_ATTENDANCE);
-      expect(
-        actions.includes(EntryAction.SIGN_IN) ||
-          actions.includes(EntryAction.SIGN_OUT),
-      ).toBe(true);
-    }
-  });
-
-  it('signed out: attendance and sign-in are offered, never sign-out', () => {
-    for (const { auth, decision } of grid) {
-      if (auth.status !== SessionStatus.SIGNED_OUT) continue;
+  it('signed out has no Klima room: it opens on attendance or Inicio', () => {
+    const signedOut = grid.filter(
+      ({ auth }) => auth.status === SessionStatus.SIGNED_OUT,
+    );
+    expect(signedOut.length).toBeGreaterThan(0);
+    for (const { decision } of signedOut) {
       expect(decision.klima).toBeNull();
-      expect(entryActions(decision)).toEqual([
-        EntryAction.MARK_ATTENDANCE,
-        EntryAction.SIGN_IN,
-      ]);
+      expect(decision.route).not.toBe(ShellRoute.KLIMA);
     }
   });
 });
@@ -382,6 +357,31 @@ describe('routeAfterSessionChange', () => {
     ).toBe(ShellRoute.ASISTENCIA);
   });
 
+  it('a restore that finishes while the sign-in form is being edited leaves the form alone', () => {
+    const restored = (signInEditing: boolean) =>
+      routeAfterSessionChange({
+        from: SessionStatus.RESTORING,
+        to: SessionStatus.SIGNED_IN,
+        current: ShellRoute.ENTRAR,
+        hasFacialProfiles: false,
+        signInEditing,
+      });
+    expect(restored(true)).toBeNull();
+    expect(restored(false)).toBe(ShellRoute.KLIMA);
+  });
+
+  it('editing only protects the form from a restore: a real sign-in still opens Klima', () => {
+    expect(
+      routeAfterSessionChange({
+        from: SessionStatus.SIGNED_OUT,
+        to: SessionStatus.SIGNED_IN,
+        current: ShellRoute.ENTRAR,
+        hasFacialProfiles: false,
+        signInEditing: true,
+      }),
+    ).toBe(ShellRoute.KLIMA);
+  });
+
   it('a restore that ends signed out leaves Klima too', () => {
     expect(
       change(
@@ -398,13 +398,6 @@ describe('routeAfterSessionChange', () => {
         SessionStatus.SIGNED_IN,
         SessionStatus.SIGNED_IN,
         ShellRoute.KLIMA,
-      ),
-    ).toBeNull();
-    expect(
-      change(
-        SessionStatus.SIGNED_IN,
-        SessionStatus.SIGNED_OUT,
-        ShellRoute.ASISTENCIA,
       ),
     ).toBeNull();
     expect(

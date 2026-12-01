@@ -1,9 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { AppState, View, StyleSheet } from 'react-native';
 import {
   DefaultTheme,
   NavigationContainer,
   createNavigationContainerRef,
+  useFocusEffect,
   useNavigationState,
 } from '@react-navigation/native';
 import type { NavigationState } from '@react-navigation/native';
@@ -32,11 +40,7 @@ import { shellStripFor, ShellStripKind } from './strip';
 import { STRIP_TEXTS } from './texts';
 import { AttendanceOrigin, ShellRoute } from './types';
 import type { ShellStackParams } from './types';
-import {
-  AttendanceContext,
-  useAttendance,
-  useAttendanceSnapshot,
-} from './use-attendance-snapshot';
+import { useAttendance } from './use-attendance-snapshot';
 
 const Stack = createNativeStackNavigator<ShellStackParams>();
 const navigationRef = createNavigationContainerRef<ShellStackParams>();
@@ -46,7 +50,19 @@ const THEME = {
   colors: { ...DefaultTheme.colors, background: JORNADA_COLORS.fondo },
 };
 
-const styles = StyleSheet.create({ fill: { flex: 1 } });
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  /** What a phone with no session shows for the moment the attendance read takes: no screen to draw before it. */
+  neutral: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
+});
+
+/** The restoring session is tried again this many times on its own (every `RESTORE_AUTO_RETRY_MS * 2`); after that only a foreground or the person do. */
+export const RESTORE_AUTO_RETRY_MAX_TRIES = 6;
+
+/** Whether the sign-in form is in the middle of being used; the root reads it before moving anyone on a restore. */
+const SignInEditingContext = createContext<{ current: boolean }>({
+  current: false,
+});
 
 /** `FacialNavigator`'s `initialRouteName`. */
 const FACIAL_INITIAL_ROUTE: keyof RootStackParams = 'Login';
@@ -159,9 +175,18 @@ function AsistenciaRoute({
 }
 
 function EntrarRoute({ navigation, route }: ShellProps<ShellRoute.ENTRAR>) {
+  const editing = useContext(SignInEditingContext);
+  const setEditing = useCallback(
+    (value: boolean) => {
+      editing.current = value;
+    },
+    [editing],
+  );
   return (
     <SignInScreen
       initialEmail={route.params?.email}
+      onEditingChange={setEditing}
+      onSignedIn={() => resetTo(ShellRoute.KLIMA)}
       onBack={() =>
         navigation.canGoBack()
           ? navigation.goBack()
@@ -180,7 +205,16 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
     hasProject: HAS_PROJECT_UNKNOWN,
     appVersion: NATIVE_APP_VERSION,
   });
-  // Signing out leaves this route on the next commit; until then there is nothing to show.
+  // Signed out: there is no Klima to show. Whenever this route is in front — also when the
+  // person comes back to it from attendance, after the sign-out finished meanwhile — it
+  // sends them to where a signed-out phone opens, so back never lands on a blank screen.
+  const gone = decision.klima === null;
+  const goneTo = decision.route;
+  useFocusEffect(
+    useCallback(() => {
+      if (gone) resetTo(goneTo);
+    }, [gone, goneTo]),
+  );
   if (!decision.klima) return null;
   const snapshot = attendance.snapshot;
   const owner = snapshot?.profiles.find(
@@ -217,14 +251,31 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
 
 /**
  * The app: one NavigationContainer, the four doors (Inicio, Asistencia,
- * Entrar, Klima) and what changes between them as the session does. Nothing
- * here waits: the first frame is drawn with what is known, and the session and
- * the attendance profiles only move the person afterwards, and only from
- * places where that is safe.
+ * Entrar, Klima) and what changes between them as the session does.
+ *
+ * A phone with no session waits for the attendance read (a neutral screen, at
+ * most `ATTENDANCE_BRIDGE_TIMEOUT_MS`) so that one with face profiles opens
+ * straight on attendance and Inicio is never drawn for it. Every other state
+ * draws at once with what is known: the session and the profiles only move
+ * the person afterwards, and only from places where that is safe.
  */
 export default function RootNavigator(): React.JSX.Element {
+  const { state } = useSession();
+  const attendance = useAttendance();
+  const [entered, setEntered] = useState(false);
+  const ready =
+    entered || state.status !== SessionStatus.SIGNED_OUT || attendance.settled;
+  useEffect(() => {
+    if (ready) setEntered(true);
+  }, [ready]);
+  // Once the app is up it never goes back to waiting (a sign-out must not unmount the stack).
+  if (!ready) return <View style={styles.neutral} />;
+  return <Shell />;
+}
+
+function Shell(): React.JSX.Element {
   const { state, retryRestore } = useSession();
-  const attendance = useAttendanceSnapshot();
+  const attendance = useAttendance();
   const faceProfiles = attendance.snapshot
     ? attendance.snapshot.profiles.length
     : null;
@@ -237,24 +288,27 @@ export default function RootNavigator(): React.JSX.Element {
         appVersion: NATIVE_APP_VERSION,
       }).route,
   );
+  const signInEditing = useRef(false);
+  /** Any touch on the app, before it reaches a screen: from then on nothing moves the person by itself. */
+  const touched = useRef(false);
 
-  // The profiles arrive after the first frame: a signed-out phone that has some
-  // goes to attendance, as 1.3.3 did — but only from the untouched Inicio.
-  const profilesHandled = useRef(false);
+  // The first read was unknown (it timed out), so the app opened on Inicio; a later one
+  // found face profiles. Only an untouched Inicio, with nothing opened over it, goes to
+  // attendance — never after the person did anything.
   useEffect(() => {
-    if (!attendance.settled || profilesHandled.current) return;
-    profilesHandled.current = true;
     if (
-      faceProfiles !== null &&
-      faceProfiles > 0 &&
-      state.status === SessionStatus.SIGNED_OUT &&
-      navigationRef.isReady() &&
-      navigationRef.getRootState().routes.length === 1 &&
-      navigationRef.getRootState().routes[0].name === ShellRoute.INICIO
+      state.status !== SessionStatus.SIGNED_OUT ||
+      !faceProfiles ||
+      touched.current ||
+      !navigationRef.isReady()
     ) {
+      return;
+    }
+    const root = navigationRef.getRootState();
+    if (root.routes.length === 1 && root.routes[0].name === ShellRoute.INICIO) {
       resetTo(ShellRoute.ASISTENCIA);
     }
-  }, [attendance.settled, faceProfiles, state.status]);
+  }, [state.status, faceProfiles]);
 
   const previous = useRef(state.status);
   useEffect(() => {
@@ -267,18 +321,27 @@ export default function RootNavigator(): React.JSX.Element {
       to: state.status,
       current: root.routes[root.index].name as ShellRoute,
       hasFacialProfiles: (faceProfiles ?? 0) > 0,
+      signInEditing: signInEditing.current,
     });
     if (target) resetTo(target);
   }, [state.status, faceProfiles]);
 
-  // Restoring: try again on foreground and every few seconds (the signal may be back).
+  // Restoring: try again on foreground, and every few seconds a bounded number of times
+  // (the signal may be back — but a profile that keeps coming back malformed must not
+  // keep rotating tokens for ever).
   useEffect(() => {
     const sub = AppState.addEventListener('change', next => {
       if (next === 'active') retryRestore().catch(() => undefined);
     });
+    let tries = 0;
     const timer =
       state.status === SessionStatus.RESTORING
         ? setInterval(() => {
+            tries += 1;
+            if (tries > RESTORE_AUTO_RETRY_MAX_TRIES) {
+              clearInterval(timer);
+              return;
+            }
             retryRestore().catch(() => undefined);
           }, RESTORE_AUTO_RETRY_MS * 2)
         : undefined;
@@ -289,28 +352,37 @@ export default function RootNavigator(): React.JSX.Element {
   }, [state.status, retryRestore]);
 
   return (
-    <AttendanceContext.Provider value={attendance}>
-      <NavigationContainer ref={navigationRef} theme={THEME}>
-        <Stack.Navigator
-          initialRouteName={initialRoute}
-          screenOptions={{ headerShown: false }}
-        >
-          <Stack.Screen name={ShellRoute.INICIO} component={InicioRoute} />
-          <Stack.Screen
-            name={ShellRoute.ASISTENCIA}
-            component={AsistenciaRoute}
-            initialParams={{ origin: AttendanceOrigin.ENTRY }}
-          />
-          <Stack.Screen name={ShellRoute.ENTRAR} component={EntrarRoute} />
-          <Stack.Screen name={ShellRoute.KLIMA} component={KlimaRoute} />
-          {__DEV__ ? (
+    <SignInEditingContext.Provider value={signInEditing}>
+      <View
+        style={styles.fill}
+        onStartShouldSetResponderCapture={() => {
+          touched.current = true;
+          return false; // only watching: the touch goes on to whoever it was for
+        }}
+      >
+        <NavigationContainer ref={navigationRef} theme={THEME}>
+          <Stack.Navigator
+            initialRouteName={initialRoute}
+            screenOptions={{ headerShown: false }}
+          >
+            <Stack.Screen name={ShellRoute.INICIO} component={InicioRoute} />
             <Stack.Screen
-              name={ShellRoute.DIAGNOSTICO}
-              component={DiagnosticsScreen}
+              name={ShellRoute.ASISTENCIA}
+              component={AsistenciaRoute}
+              initialParams={{ origin: AttendanceOrigin.ENTRY }}
             />
-          ) : null}
-        </Stack.Navigator>
-      </NavigationContainer>
-    </AttendanceContext.Provider>
+            <Stack.Screen name={ShellRoute.ENTRAR} component={EntrarRoute} />
+            <Stack.Screen name={ShellRoute.KLIMA} component={KlimaRoute} />
+            {__DEV__ ? (
+              <Stack.Screen name={ShellRoute.DIAGNOSTICO}>
+                {({ navigation }) => (
+                  <DiagnosticsScreen onBack={() => navigation.goBack()} />
+                )}
+              </Stack.Screen>
+            ) : null}
+          </Stack.Navigator>
+        </NavigationContainer>
+      </View>
+    </SignInEditingContext.Provider>
   );
 }

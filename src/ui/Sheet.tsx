@@ -18,7 +18,7 @@ const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
     justifyContent: 'flex-end',
-    backgroundColor: 'rgba(11, 18, 32, 0.5)',
+    backgroundColor: JORNADA_COLORS.velo,
   },
   card: {
     backgroundColor: JORNADA_COLORS.fondo,
@@ -64,8 +64,8 @@ export function Sheet(props: {
     >
       <View style={styles.backdrop}>
         <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={closeLabel}
+          accessible={false}
+          importantForAccessibility="no"
           style={StyleSheet.absoluteFill}
           onPress={props.onClose}
         />

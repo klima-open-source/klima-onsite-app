@@ -28,12 +28,32 @@ describe('isOutdated', () => {
     expect(isOutdated('2.0.0', '1.9.9')).toBe(false);
   });
 
-  it.each([null, '', '  ', 'abc', '1.4', '1.4.0-beta', 'v1.4.0', '1.x.0'])(
-    'a missing or malformed minimum (%p) never marks outdated',
-    minimum => {
-      expect(isOutdated('1.0.0', minimum)).toBe(false);
-    },
-  );
+  it.each([
+    null,
+    '',
+    '  ',
+    'abc',
+    '1.4.0-beta',
+    'v1.4.0',
+    '1.x.0',
+    '1.2.3.4',
+    '.',
+  ])('a missing or malformed minimum (%p) never marks outdated', minimum => {
+    expect(isOutdated('1.0.0', minimum)).toBe(false);
+  });
+
+  it('a minimum with fewer parts is padded with zeros: 2 is 2.0.0 and 1.4 is 1.4.0', () => {
+    expect(isOutdated('1.9.9', '2')).toBe(true);
+    expect(isOutdated('2.0.0', '2')).toBe(false);
+    expect(isOutdated('1.3.9', '1.4')).toBe(true);
+    expect(isOutdated('1.4.0', '1.4')).toBe(false);
+    expect(isOutdated('1.4.1', '1.4')).toBe(false);
+  });
+
+  it('an app version with fewer parts is padded too', () => {
+    expect(isOutdated('1.4', '1.4.1')).toBe(true);
+    expect(isOutdated('2', '1.9.9')).toBe(false);
+  });
 
   it('a malformed app version never marks outdated', () => {
     expect(isOutdated('dev', '1.4.0')).toBe(false);

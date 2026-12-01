@@ -1,23 +1,48 @@
 import { AppError, normalizeError } from '~/core/errors';
 import { LoginSchema } from '~/features/auth/schemas';
+import { COPIED_TEXTS } from '../home/texts';
 
-/** The first problem with the form, in LoginSchema's own words; null when it can be sent. */
-export function signInProblem(form: {
+const HTTP_SERVICE_UNAVAILABLE = 503;
+
+export interface SignInProblems {
+  email?: string;
+  password?: string;
+}
+
+/** Each field's problem, in LoginSchema's own words; empty when the form can be sent. */
+export function signInProblems(form: {
   email: string;
   password: string;
-}): string | null {
+}): SignInProblems {
   const result = LoginSchema.safeParse({
     email: form.email.trim(),
     password: form.password,
   });
-  return result.success ? null : result.error.issues[0].message;
+  if (result.success) return {};
+  const problems: SignInProblems = {};
+  for (const issue of result.error.issues) {
+    const field = issue.path[0];
+    if ((field === 'email' || field === 'password') && !problems[field]) {
+      problems[field] = issue.message;
+    }
+  }
+  return problems;
 }
 
 /**
- * What the screen says after a failed attempt: the server's message (wrong
- * credentials, 401) or the network one — what was typed stays. Always safe to
- * show: `AppError.message` is, and anything else is normalized first.
+ * What the screen says after a failed attempt, always the deck's own words:
+ * «Correo o contraseña incorrectos.» for a 401, «Sin conexión…» for no signal
+ * or an unavailable server (503). Anything else shows its `AppError` message,
+ * which is always safe to show.
  */
 export function signInFailureLine(err: unknown): string {
-  return (err instanceof AppError ? err : normalizeError(err)).message;
+  const error = err instanceof AppError ? err : normalizeError(err);
+  if (error.code === 'UNAUTHORIZED') return COPIED_TEXTS.badCredentials;
+  if (
+    error.code === 'NETWORK' ||
+    error.context?.httpStatus === HTTP_SERVICE_UNAVAILABLE
+  ) {
+    return COPIED_TEXTS.network;
+  }
+  return error.message;
 }

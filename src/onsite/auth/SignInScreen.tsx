@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BackButton } from '../../ui/BackButton';
 import {
   BigActionButton,
   ButtonSize,
@@ -28,7 +29,8 @@ import {
 } from '../../ui/tokens';
 import { SIGN_IN_TEXTS } from '../home/texts';
 import { useSession } from './SessionProvider';
-import { signInFailureLine, signInProblem } from './sign-in';
+import { signInFailureLine, signInProblems } from './sign-in';
+import type { SignInProblems } from './sign-in';
 
 const FIELD_HEIGHT = 56;
 
@@ -52,9 +54,12 @@ const styles = StyleSheet.create({
   },
   passwordRow: { flexDirection: 'row', alignItems: 'stretch' },
   passwordField: { flex: 1 },
+  // Sized by its text (plus padding), never by a fixed width: «Ocultar» at the largest font scale must fit.
   toggle: {
     minHeight: FIELD_HEIGHT,
     minWidth: FIELD_HEIGHT + JORNADA_SPACE.xl,
+    paddingHorizontal: JORNADA_SPACE.md,
+    flexShrink: 0,
     marginLeft: JORNADA_SPACE.sm,
     alignItems: 'center',
     justifyContent: 'center',
@@ -62,10 +67,25 @@ const styles = StyleSheet.create({
     borderColor: JORNADA_COLORS.tinta,
     borderRadius: JORNADA_RADIUS.control,
   },
+  problem: { marginTop: JORNADA_SPACE.xs },
   error: { marginTop: JORNADA_SPACE.md },
   submit: { marginTop: JORNADA_SPACE.lg },
   forgot: { marginTop: JORNADA_SPACE.lg },
 });
+
+function FieldProblem(props: { text: string }): React.JSX.Element {
+  return (
+    <View style={styles.problem}>
+      <JText
+        role={TextRole.BODY}
+        tone={TextTone.DANGER}
+        accessibilityLiveRegion="polite"
+      >
+        {props.text}
+      </JText>
+    </View>
+  );
+}
 
 /**
  * Email and password to the native endpoint, through the session service.
@@ -77,13 +97,19 @@ const styles = StyleSheet.create({
 export function SignInScreen(props: {
   initialEmail?: string;
   onBack: () => void;
+  /** After a sign-in that worked, so the shell routes explicitly instead of inferring it from the session. */
+  onSignedIn?: () => void;
+  /** True while a field has the focus or something was typed: the shell must not move the person then. */
+  onEditingChange?: (editing: boolean) => void;
 }): React.JSX.Element {
   const { signIn } = useSession();
   const insets = useSafeAreaInsets();
   const [email, setEmail] = useState(props.initialEmail ?? '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [problems, setProblems] = useState<SignInProblems>({});
   const [error, setError] = useState<string | null>(null);
+  const [focused, setFocused] = useState(false);
   const [busy, setBusy] = useState(false);
   const passwordInput = useRef<TextInput>(null);
   const attempting = useRef(false);
@@ -96,12 +122,33 @@ export function SignInScreen(props: {
     };
   }, []);
 
+  const { onEditingChange } = props;
+  const touched = email !== (props.initialEmail ?? '') || password.length > 0;
+  const editing = focused || touched;
+  useEffect(() => {
+    onEditingChange?.(editing);
+    // Leaving the screen is not editing it any more.
+    return () => onEditingChange?.(false);
+  }, [editing, onEditingChange]);
+
+  const editEmail = (value: string) => {
+    setEmail(value);
+    setProblems(current => ({ ...current, email: undefined }));
+    setError(null);
+  };
+  const editPassword = (value: string) => {
+    setPassword(value);
+    setProblems(current => ({ ...current, password: undefined }));
+    setError(null);
+  };
+
   const submit = async () => {
     // One attempt at a time: the IME's «go» and the button must not both send.
     if (attempting.current) return;
-    const problem = signInProblem({ email, password });
-    if (problem) {
-      setError(problem);
+    const found = signInProblems({ email, password });
+    setProblems(found);
+    if (found.email || found.password) {
+      setError(null);
       return;
     }
     attempting.current = true;
@@ -109,7 +156,10 @@ export function SignInScreen(props: {
     setBusy(true);
     try {
       await signIn(email.trim(), password);
-      if (mounted.current) setPassword('');
+      if (mounted.current) {
+        setPassword('');
+        props.onSignedIn?.();
+      }
     } catch (err) {
       if (mounted.current) setError(signInFailureLine(err));
     } finally {
@@ -131,13 +181,7 @@ export function SignInScreen(props: {
         ]}
       >
         <View style={styles.bar}>
-          <BigActionButton
-            label={SIGN_IN_TEXTS.back}
-            icon="chevron-left"
-            variant={ButtonVariant.QUIET}
-            size={ButtonSize.L}
-            onPress={props.onBack}
-          />
+          <BackButton label={SIGN_IN_TEXTS.back} onPress={props.onBack} />
         </View>
         <JText role={TextRole.TITLE_XL} accessibilityRole="header">
           {SIGN_IN_TEXTS.title}
@@ -149,7 +193,9 @@ export function SignInScreen(props: {
         <TextInput
           style={styles.field}
           value={email}
-          onChangeText={setEmail}
+          onChangeText={editEmail}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           accessibilityLabel={SIGN_IN_TEXTS.email}
           keyboardType="email-address"
           autoCapitalize="none"
@@ -158,11 +204,12 @@ export function SignInScreen(props: {
           textContentType="emailAddress"
           importantForAutofill="yes"
           returnKeyType="next"
-          blurOnSubmit={false}
+          submitBehavior="submit"
           onSubmitEditing={() => passwordInput.current?.focus()}
           editable={!busy}
           maxFontSizeMultiplier={MAX_FONT_SCALE}
         />
+        {problems.email ? <FieldProblem text={problems.email} /> : null}
 
         <View style={styles.label}>
           <JText role={TextRole.LABEL}>{SIGN_IN_TEXTS.password}</JText>
@@ -172,7 +219,9 @@ export function SignInScreen(props: {
             ref={passwordInput}
             style={[styles.field, styles.passwordField]}
             value={password}
-            onChangeText={setPassword}
+            onChangeText={editPassword}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
             accessibilityLabel={SIGN_IN_TEXTS.password}
             secureTextEntry={!showPassword}
             autoCapitalize="none"
@@ -190,7 +239,6 @@ export function SignInScreen(props: {
             accessibilityLabel={
               showPassword ? SIGN_IN_TEXTS.hide : SIGN_IN_TEXTS.show
             }
-            accessibilityState={{ expanded: showPassword }}
             onPress={() => setShowPassword(shown => !shown)}
             style={styles.toggle}
           >
@@ -199,6 +247,7 @@ export function SignInScreen(props: {
             </JText>
           </Pressable>
         </View>
+        {problems.password ? <FieldProblem text={problems.password} /> : null}
 
         {error ? (
           <View style={styles.error}>

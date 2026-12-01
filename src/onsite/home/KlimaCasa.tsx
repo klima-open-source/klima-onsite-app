@@ -34,7 +34,12 @@ import { NATIVE_SCREENS } from '../navigation/native-screens';
 import { OnsiteScreen } from '../navigation/screens';
 import type { KlimaStart } from '../navigation/types';
 import { openWebFor } from '../web-fallback';
-import { COPIED_TEXTS, SESSION_TEXTS, UPDATE_TEXTS } from './texts';
+import {
+  COPIED_TEXTS,
+  SESSION_TEXTS,
+  UPDATE_TEXTS,
+  USE_WEB_TEXTS,
+} from './texts';
 import { UpdateSheet } from './UpdateSheet';
 import { UseWebScreen } from './UseWebScreen';
 import { useUpdateSheet } from './use-update-sheet';
@@ -121,6 +126,7 @@ function useSignOut(signOut: () => Promise<void>) {
 function MarkAttendanceButton(props: {
   onPress: () => void;
   variant?: ButtonVariant;
+  disabled?: boolean;
 }): React.JSX.Element {
   return (
     <BigActionButton
@@ -128,6 +134,7 @@ function MarkAttendanceButton(props: {
       icon="log-in"
       variant={props.variant ?? ButtonVariant.OUTLINE}
       size={ButtonSize.XL}
+      disabled={props.disabled}
       onPress={props.onPress}
     />
   );
@@ -216,6 +223,7 @@ function NoAccessRoom(props: {
       </JText>
       <View style={styles.gap} />
       <MarkAttendanceButton
+        disabled={props.signOut.signingOut}
         onPress={() => props.actions.openAttendance(MenuEntry.MY_ATTENDANCE)}
       />
       <View style={styles.gap} />
@@ -244,6 +252,7 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const signOut = useSignOut(actions.signOut);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [webFailed, setWebFailed] = useState(false);
   const sheet = useUpdateSheet(outdated && start.kind === LandingKind.SCREEN);
 
   const goUpdate = () => {
@@ -252,6 +261,7 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
   };
 
   const select = (item: MenuItem) => {
+    if (signOut.signingOut) return;
     switch (item.destination) {
       case MenuDestination.ATTENDANCE:
         setMenuOpen(false);
@@ -263,7 +273,10 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
         }
         break;
       case MenuDestination.WEB:
-        if (item.screen) openWebFor(item.screen);
+        if (item.screen) {
+          setWebFailed(false);
+          openWebFor(item.screen).then(opened => setWebFailed(!opened));
+        }
         break;
       case MenuDestination.ACTION:
         signOut.run();
@@ -281,18 +294,31 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
     item => item.destination === MenuDestination.ATTENDANCE,
   );
   const menuList = (
-    <MenuScreen
-      items={items}
-      signingOut={signOut.signingOut}
-      onSelect={select}
-    />
+    <>
+      <MenuScreen
+        items={items}
+        signingOut={signOut.signingOut}
+        onSelect={select}
+      />
+      {webFailed ? (
+        <View style={styles.line}>
+          <JText
+            role={TextRole.BODY}
+            tone={TextTone.DANGER}
+            accessibilityLiveRegion="polite"
+          >
+            {USE_WEB_TEXTS.openFailed}
+          </JText>
+        </View>
+      ) : null}
+    </>
   );
 
   let band: React.JSX.Element | null = null;
   if (start.kind === LandingKind.EXPIRED) {
     band = (
       <StatusBand
-        text={SESSION_TEXTS.expiredBand}
+        text={COPIED_TEXTS.sessionEnded}
         tone={BandTone.WARNING}
         actions={[]}
       />
@@ -331,6 +357,7 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
               // The bridge did not answer: the menu lists no attendance, and attendance is still one tap away.
               <View style={styles.line}>
                 <MarkAttendanceButton
+                  disabled={signOut.signingOut}
                   onPress={() =>
                     actions.openAttendance(MenuEntry.MY_ATTENDANCE)
                   }
@@ -340,6 +367,7 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
           </ScrollView>
         ) : (
           <UseWebScreen
+            attendanceDisabled={signOut.signingOut}
             onMarkAttendance={() =>
               actions.openAttendance(MenuEntry.MY_ATTENDANCE)
             }

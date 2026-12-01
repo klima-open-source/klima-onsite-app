@@ -71,36 +71,6 @@ export function decideEntry(state: {
   };
 }
 
-/** What a person can always do from where the app opened. */
-export enum EntryAction {
-  MARK_ATTENDANCE = 'mark_attendance',
-  SIGN_IN = 'sign_in',
-  SIGN_OUT = 'sign_out',
-}
-
-/**
- * The paths that are visible from the first screen, at most one tap away
- * (the strip, the menu, the «¿Tarda mucho?» request): every state has
- * attendance and a way to sign in or out. A test walks every state.
- */
-export function entryActions(decision: EntryDecision): EntryAction[] {
-  if (decision.route === ShellRoute.INICIO) {
-    return [EntryAction.MARK_ATTENDANCE, EntryAction.SIGN_IN];
-  }
-  if (decision.route === ShellRoute.ASISTENCIA) {
-    // Attendance itself, and the strip that offers the account.
-    return [EntryAction.MARK_ATTENDANCE, EntryAction.SIGN_IN];
-  }
-  const klima = decision.klima;
-  switch (klima?.kind) {
-    case LandingKind.RESTORING:
-    case LandingKind.EXPIRED:
-      return [EntryAction.MARK_ATTENDANCE, EntryAction.SIGN_IN];
-    default:
-      return [EntryAction.MARK_ATTENDANCE, EntryAction.SIGN_OUT];
-  }
-}
-
 /**
  * Where a change of session sends the person, when it must. The state can
  * change after the first render (RESTORING → SIGNED_IN/EXPIRED), so nothing
@@ -112,9 +82,20 @@ export function routeAfterSessionChange(change: {
   to: SessionStatus;
   current: ShellRoute;
   hasFacialProfiles: boolean;
+  /** The sign-in form has the focus or something typed in it. */
+  signInEditing?: boolean;
 }): ShellRoute | null {
   const { from, to, current } = change;
   if (from === to) return null;
+  // A restore that finishes while someone types a different account's email must not
+  // take the form from under their fingers: signing in routes by itself (`onSignedIn`).
+  if (
+    from === SessionStatus.RESTORING &&
+    current === ShellRoute.ENTRAR &&
+    change.signInEditing
+  ) {
+    return null;
+  }
   // Signing in on «Entrar» (or on Inicio) opens Klima.
   if (
     to === SessionStatus.SIGNED_IN &&

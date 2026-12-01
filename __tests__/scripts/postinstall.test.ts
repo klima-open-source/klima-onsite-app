@@ -92,4 +92,19 @@ describe('postinstall: onnxruntime build.gradle patch', () => {
     expect(bracesBalanced('x { {')).toBe(false);
     expect(bracesBalanced('} {')).toBe(false);
   });
+
+  it('a quoted URL with // is text, not the start of a comment', () => {
+    const repositories = [
+      'repositories {',
+      '  maven { url "https://repo.example.com/maven" }',
+      "  maven { url 'https://other.example.com' }",
+      '}',
+    ].join('\n');
+    expect(bracesBalanced(repositories)).toBe(true);
+    expect(bracesBalanced('x {\n  maven { url "https://a.b/c"\n}')).toBe(false);
+  });
+
+  it('an apostrophe inside a comment does not open a string', () => {
+    expect(bracesBalanced("x { // it's Bob's {\n}")).toBe(true);
+  });
 });

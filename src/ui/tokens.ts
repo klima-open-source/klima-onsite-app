@@ -17,6 +17,7 @@ export const JORNADA_COLORS = {
   peligro: '#A11212',
   peligroFondo: '#FDE2E2',
   foco: '#1D3E8A',
+  velo: 'rgba(11, 18, 32, 0.5)',
   camaraFondo: '#000000',
   camaraTinta: '#FFFFFF',
   camaraAcento: '#8CC3E1',

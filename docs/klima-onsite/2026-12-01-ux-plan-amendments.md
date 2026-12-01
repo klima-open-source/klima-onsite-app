@@ -444,7 +444,7 @@ export const ENTRY_TEXTS = {
   attendanceSubtitle: 'Con tu cara, sin cuenta',
   accountTitle: 'ENTRAR CON MI CUENTA',
   accountSubtitle: 'Residentes y oficina',
-  maker: 'de Solé',
+  maker: 'Una app de Solé',
 } as const
 export const STRIP_TEXTS = {
   signIn: '¿Residente u oficina? Entra con tu cuenta',
@@ -612,6 +612,10 @@ export function createAttendanceSender(deps: {
 
 ## T2.10 — Pantalla del reporte → «Hoy» (enmienda)
 
+> **Nota que se arrastra (T1.8, ronda 1):** `hasProject` es desconocido en la Fase 1 (el cascarón lo pasa en
+> `false`): un líder regional o un administrador que sí tiene proyecto aterriza en el menú. T2 debe traer el
+> proyecto del perfil y pasarlo a `homeScreen` y a `decideEntry`.
+
 **Archivos**
 
 - `src/onsite/report/ReportScreen.tsx` pasa a `src/onsite/home/HoyScreen.tsx`; las piezas siguen en
@@ -731,6 +735,9 @@ export interface RecordButtonProps {
   sesión de campo de **B25**.
 
 ## T2.16 — Un día en «Hoy»: entrada y salida con los reportes (nueva)
+
+> **Pendiente trasladado (T1.8, ronda 1):** «Cambiar» en «Mi asistencia» (quién marca en este teléfono) se difiere
+> a esta tarea; hoy el menú solo muestra «Perfil: {nombre}».
 
 **Archivos**
 
@@ -1186,4 +1193,15 @@ Queda escrita para que nadie la improvise. Cada parte exige lo que dice.
   día y los botones a un brazo de distancia.
 - **B27 Guantes:** con guantes de obra, MARCAR, AUDIO, FOTO, ENVIAR, ☰ y «Entendido» responden al primer toque y
   un doble toque no duplica nada.
-
+- **B28 Perfiles y sin sesión (T1.8, ronda de correcciones 1):** teléfono con perfiles de cara y sin sesión,
+  arranque en frío ×5: abre directo en la asistencia, sin ver Inicio ni una pantalla en blanco.
+- **B29 Cerrar sesión sin señal (T1.8):** «Cerrar sesión» sin señal; mientras dura, MARCAR ASISTENCIA y el menú
+  no responden; al terminar y volver atrás se llega a la primera pantalla sin sesión, nunca a un blanco.
+- **B30 Entrar con teclado en Android 35/36 (T1.9):** de borde a borde, el teclado no tapa el botón ENTRAR ni
+  los mensajes bajo cada campo; «‹ Volver» arriba a la izquierda.
+- **B31 Versión mínima (T1.8):** con `min_version` mayor que la app, franja y hoja de actualización una vez al
+  día; con `1.4` o `2` (sin tres partes) también.
+- **B32 Modo oscuro y primer cuadro (T1.8):** el cuadro de arranque y la pantalla neutra son blancos; nada
+  parpadea en negro al abrir en modo oscuro.
+- **B33 Tamaño de letra 1,4 (T1.8/T1.9):** cambiarlo con la app abierta no la reinicia ni borra lo escrito;
+  «Mostrar»/«Ocultar» no toca su borde; Inicio en horizontal muestra las dos puertas.

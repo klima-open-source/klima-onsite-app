@@ -24,6 +24,7 @@ import { webUrlFor } from '../../../src/onsite/web-fallback';
 import { bogotaDay } from '../../../src/onsite/version';
 import {
   buttonLabels,
+  findButton,
   flush,
   hasButton,
   press,
@@ -259,7 +260,14 @@ describe('KlimaCasa: menu', () => {
       ]),
     );
     later();
-    press(renderer, 'Cerrar');
+    // Exactly «Cerrar»: «Cerrar sesión» starts the same way.
+    const close = renderer.root.find(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        node.props.accessibilityLabel === 'Cerrar' &&
+        typeof node.props.onPress === 'function',
+    );
+    act(() => close.props.onPress());
     expect(textsOf(renderer)).not.toContain('Ranking de la semana');
   });
 
@@ -375,6 +383,54 @@ describe('KlimaCasa: signing out', () => {
     expect(hasButton(renderer, 'Cerrar sesión')).toBe(true);
   });
 
+  it('while it runs MARCAR ASISTENCIA and every row of the menu refuse the press', async () => {
+    const run = pending();
+    const { props, actions: given } = casa({
+      attendance: { profiles: 1, ownerName: 'Juan Pérez' },
+    });
+    given.signOut.mockReturnValue(run.promise);
+    const renderer = render(<KlimaCasa {...props} />);
+    press(renderer, 'Menú');
+    press(renderer, 'Cerrar sesión');
+    await flush();
+
+    later();
+    expect(
+      findButton(renderer, 'MARCAR ASISTENCIA').props.accessibilityState,
+    ).toMatchObject({ disabled: true });
+    for (const row of ['Mi asistencia', 'Asistencia de otra persona']) {
+      expect(findButton(renderer, row).props.accessibilityState).toMatchObject({
+        disabled: true,
+      });
+    }
+    press(renderer, 'MARCAR ASISTENCIA');
+    press(renderer, 'Mi asistencia');
+    expect(given.openAttendance).not.toHaveBeenCalled();
+
+    run.finish();
+    await flush();
+    expect(
+      findButton(renderer, 'MARCAR ASISTENCIA').props.accessibilityState,
+    ).toMatchObject({ disabled: false });
+  });
+
+  it('the attendance door of «sin acceso» is refused too while it runs', async () => {
+    const run = pending();
+    const { props, actions: given } = casa({
+      start: { kind: LandingKind.NO_ACCESS },
+      user: userWith(UserRole.OM_TECHNICIAN),
+    });
+    given.signOut.mockReturnValue(run.promise);
+    const renderer = render(<KlimaCasa {...props} />);
+    press(renderer, 'Cerrar sesión');
+    await flush();
+    later();
+    press(renderer, 'MARCAR ASISTENCIA');
+    expect(given.openAttendance).not.toHaveBeenCalled();
+    run.finish();
+    await flush();
+  });
+
   it('from the menu the sign-out row shows the same progress', async () => {
     const run = pending();
     const { props, actions: given } = casa({});
@@ -386,6 +442,30 @@ describe('KlimaCasa: signing out', () => {
     expect(textsOf(renderer)).toContain('Cerrando sesión…');
     run.finish();
     await flush();
+  });
+});
+
+describe('KlimaCasa: a web row that cannot open', () => {
+  it('says so with the same line as «Usa la web», and takes it back on the next try', async () => {
+    const { props } = casa({
+      start: { kind: LandingKind.SCREEN, screen: OnsiteScreen.MENU },
+      user: userWith(UserRole.ADMIN),
+      attendance: null,
+    });
+    const renderer = render(<KlimaCasa {...props} />);
+    openURL.mockRejectedValueOnce(new Error('sin navegador'));
+    press(renderer, 'Tablero');
+    await flush();
+    expect(textsOf(renderer)).toContain(
+      'No pudimos abrir el navegador. Intenta de nuevo.',
+    );
+
+    later();
+    press(renderer, 'Tablero');
+    await flush();
+    expect(textsOf(renderer)).not.toContain(
+      'No pudimos abrir el navegador. Intenta de nuevo.',
+    );
   });
 });
 

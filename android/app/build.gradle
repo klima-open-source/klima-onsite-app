@@ -149,11 +149,13 @@ dependencies {
     }
 }
 
+// Only the release tasks a person runs (`:app:assembleRelease`, `bundleRelease`, `packageRelease`, `installRelease`; the
+// task name has no project path) need the key: `test`, `check` and the lint tasks must run without it.
 // A release build without the release key stops here, before anything is compiled, with a message that
 // says what to do. It is never signed with the debug key and never left unsigned by accident.
 gradle.taskGraph.whenReady { graph ->
     def releaseBuild = graph.allTasks.any {
-        it.project == project && it.name ==~ /^(assemble|bundle|package)\w*Release\w*$/
+        it.project == project && it.name ==~ /^(assemble|bundle|package|install)Release$/
     }
     if (releaseBuild && !hasReleaseKeystore) {
         throw new GradleException(

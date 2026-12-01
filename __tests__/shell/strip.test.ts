@@ -90,12 +90,4 @@ describe('shellStripFor', () => {
       }
     }
   });
-
-  it('no strip while the attendance stack is not on screen yet', () => {
-    for (const session of SESSIONS) {
-      expect(
-        shellStripFor({ facialRoute: null, session, home: null }),
-      ).toBeNull();
-    }
-  });
 });

@@ -1,14 +1,25 @@
 import React, { useMemo } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { runHermesChecks } from '../platform/hermes-checks';
+import { BackButton } from '../ui/BackButton';
 
 /** Development builds only: what the shared Klima domain needs from this phone's engine. */
-export function DiagnosticsScreen(): React.JSX.Element | null {
+export function DiagnosticsScreen(props: {
+  onBack: () => void;
+}): React.JSX.Element | null {
+  const insets = useSafeAreaInsets();
   const results = useMemo(() => (__DEV__ ? runHermesChecks() : null), []);
   if (!results) return null;
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
+    <ScrollView
+      contentContainerStyle={[
+        styles.container,
+        { paddingTop: styles.container.padding + insets.top },
+      ]}
+    >
+      <BackButton label="Volver" onPress={props.onBack} />
       <Text style={styles.title}>Diagnóstico</Text>
       {Object.entries(results).map(([check, passed]) => (
         <View key={check} style={styles.row}>

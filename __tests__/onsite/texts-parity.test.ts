@@ -22,6 +22,10 @@ const COPIED: ReadonlyArray<{ text: string; file: string }> = [
   { text: COPIED_TEXTS.network, file: 'web/app/core/errors.ts' },
   { text: COPIED_TEXTS.appName, file: 'web/app/config/app.ts' },
   {
+    text: COPIED_TEXTS.sessionEnded,
+    file: 'web/app/features/reports/components/ReportScreen.vue',
+  },
+  {
     text: MENU_TEXTS.notices,
     file: 'web/app/features/reports/components/FieldMenu.vue',
   },

@@ -6,11 +6,14 @@ export const NATIVE_APP_VERSION: string = version;
 /** What the usage events carry as `app_version` (spec §3.3). */
 export const USAGE_APP_VERSION = `native-${NATIVE_APP_VERSION}`;
 
-const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
+/** `2`, `1.4` and `1.4.0` are all versions: the missing parts are zeros. */
+const SEMVER = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/;
 
 function parts(text: string): [number, number, number] | null {
   const match = SEMVER.exec(text.trim());
-  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+  return match
+    ? [Number(match[1]), Number(match[2] ?? 0), Number(match[3] ?? 0)]
+    : null;
 }
 
 /**

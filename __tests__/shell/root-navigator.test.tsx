@@ -4,6 +4,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React from 'react';
 import { AppState, BackHandler, DeviceEventEmitter } from 'react-native';
+import type TestRenderer from 'react-test-renderer';
 import { act } from 'react-test-renderer';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
@@ -125,8 +126,21 @@ jest.mock('../../src/facial/navigation/FacialNavigator', () => {
 });
 const mockSnapshot = jest.fn();
 jest.mock('../../src/facial/bridge', () => ({
+  ATTENDANCE_BRIDGE_TIMEOUT_MS: 1_500,
   createAttendanceBridge: () => ({ snapshot: mockSnapshot }),
 }));
+// How many times Inicio was drawn: for a phone with face profiles it must be never.
+const mockInicio = { renders: 0 };
+jest.mock('../../src/shell/EntryScreen', () => {
+  const ReactMock = jest.requireActual('react');
+  const actual = jest.requireActual('../../src/shell/EntryScreen');
+  return {
+    EntryScreen: (props: Record<string, unknown>) => {
+      mockInicio.renders += 1;
+      return ReactMock.createElement(actual.EntryScreen, props);
+    },
+  };
+});
 jest.mock('../../src/shell/DiagnosticsScreen', () => {
   const { Text } = jest.requireActual('react-native');
   const ReactMock = jest.requireActual('react');
@@ -135,11 +149,32 @@ jest.mock('../../src/shell/DiagnosticsScreen', () => {
   };
 });
 
-import RootNavigator from '../../src/shell/RootNavigator';
+import RootNavigator, {
+  RESTORE_AUTO_RETRY_MAX_TRIES,
+} from '../../src/shell/RootNavigator';
+import {
+  ATTENDANCE_RETRY_MS,
+  AttendanceProvider,
+} from '../../src/shell/use-attendance-snapshot';
+
+/** The app as App.tsx composes it: attendance read above, the session (mocked) and the navigator. */
+function app() {
+  return (
+    <AttendanceProvider>
+      <RootNavigator />
+    </AttendanceProvider>
+  );
+}
 
 // ------------------------------------------------------------------------------
 const backHandlers: Array<() => boolean | null | undefined> = [];
-let appStateHandler: (state: string) => void = () => undefined;
+const appStateHandlers: Array<(state: string) => void> = [];
+/** Every AppState listener (the attendance read's and the root's) hears the change. */
+function appStateHandler(state: string) {
+  act(() => {
+    appStateHandlers.forEach(handler => handler(state));
+  });
+}
 
 /** The Android back button: the last listener that answers `true` took it; otherwise the app would close. */
 function pressBack(): boolean {
@@ -207,7 +242,7 @@ async function open(
 ) {
   mockAuth = auth;
   mockSnapshot.mockResolvedValue(snapshot);
-  const renderer = render(<RootNavigator />);
+  const renderer = render(app());
   await flush();
   return renderer;
 }
@@ -217,9 +252,11 @@ beforeEach(() => {
   jest.useRealTimers();
   mockGate.mounts = 0;
   mockGate.unmounts = 0;
+  mockInicio.renders = 0;
   mockFacialNav = null;
   mockListeners.clear();
   backHandlers.length = 0;
+  appStateHandlers.length = 0;
   mockSignIn.mockResolvedValue(undefined);
   mockSignOut.mockResolvedValue(undefined);
   mockRetryRestore.mockResolvedValue(undefined);
@@ -237,7 +274,7 @@ beforeEach(() => {
   jest
     .spyOn(AppState, 'addEventListener')
     .mockImplementation((_type, handler) => {
-      appStateHandler = handler as (state: string) => void;
+      appStateHandlers.push(handler as (state: string) => void);
       return { remove: jest.fn() };
     });
   return AsyncStorage.clear();
@@ -260,7 +297,7 @@ describe('RootNavigator: the first screen of every state', () => {
       expect.arrayContaining([
         'Klima Onsite',
         'Asistencia y reportes de obra, con o sin señal.',
-        'de Solé',
+        'Una app de Solé',
       ]),
     );
     expect(buttonLabels(renderer).slice(0, 2)).toEqual([
@@ -296,22 +333,20 @@ describe('RootNavigator: the first screen of every state', () => {
   it('an unreadable bridge opens Inicio and the app still renders', async () => {
     mockAuth = SIGNED_OUT;
     mockSnapshot.mockRejectedValue(new Error('disco'));
-    const renderer = render(<RootNavigator />);
-    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+    const renderer = render(app());
     await flush();
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
     expect(hasButton(renderer, 'ENTRAR CON MI CUENTA')).toBe(true);
     expect(mockGate.mounts).toBe(0);
   });
 
-  it('a slow bridge never delays the first frame: Inicio is drawn at once', () => {
-    mockAuth = SIGNED_OUT;
-    mockSnapshot.mockReturnValue(new Promise(() => undefined));
-    const renderer = render(<RootNavigator />);
-    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
-    expect(hasButton(renderer, 'ENTRAR CON MI CUENTA')).toBe(true);
+  it('a phone with face profiles and no session: the first screen drawn is attendance, Inicio never', async () => {
+    const renderer = await open(SIGNED_OUT, snapshotWith(2, 'Juan'));
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    expect(mockInicio.renders).toBe(0);
   });
 
-  it('profiles that arrive after the person already left Inicio move nobody', async () => {
+  it('a slow bridge: a neutral screen first, then the right one', async () => {
     let answer: (value: ReturnType<typeof snapshotWith>) => void = () =>
       undefined;
     mockSnapshot.mockReturnValue(
@@ -320,15 +355,123 @@ describe('RootNavigator: the first screen of every state', () => {
       }),
     );
     mockAuth = SIGNED_OUT;
-    const renderer = render(<RootNavigator />);
-    press(renderer, 'ENTRAR CON MI CUENTA');
+    const renderer = render(app());
     await flush();
-    expect(textsOf(renderer)).toContain('Correo');
+    expect(textsOf(renderer)).toEqual([]);
+    expect(buttonLabels(renderer)).toEqual([]);
+    expect(mockInicio.renders).toBe(0);
 
     answer(snapshotWith(1, 'Juan'));
     await flush();
-    expect(textsOf(renderer)).toContain('Correo');
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    expect(mockInicio.renders).toBe(0);
+  });
+
+  it('a slow bridge that says «no profiles» ends on Inicio', async () => {
+    let answer: (value: ReturnType<typeof snapshotWith>) => void = () =>
+      undefined;
+    mockSnapshot.mockReturnValue(
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+    );
+    mockAuth = SIGNED_OUT;
+    const renderer = render(app());
+    await flush();
+    expect(buttonLabels(renderer)).toEqual([]);
+    answer(snapshotWith(0));
+    await flush();
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+  });
+
+  it('a bridge that never answers holds the first screen only for its bounded time', async () => {
+    jest.useFakeTimers();
+    mockSnapshot.mockReturnValue(new Promise(() => undefined));
+    mockAuth = SIGNED_OUT;
+    const renderer = render(app());
+    await flush();
+    expect(buttonLabels(renderer)).toEqual([]);
+
+    act(() => {
+      jest.advanceTimersByTime(1_600);
+    });
+    await flush();
+    expect(buttonLabels(renderer)).toEqual([]); // still inside the net (1.5 s + 250 ms)
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+    await flush();
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
     expect(mockGate.mounts).toBe(0);
+  });
+
+  it('a session never waits for the bridge: Klima is drawn at once', () => {
+    mockAuth = signedIn(UserRole.RESIDENT);
+    mockSnapshot.mockReturnValue(new Promise(() => undefined));
+    const renderer = render(app());
+    expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
+  });
+
+  describe('when the first read was unknown and a later one finds face profiles', () => {
+    async function unknownThenProfiles() {
+      jest.useFakeTimers();
+      mockSnapshot
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue(snapshotWith(1, 'Juan'));
+      mockAuth = SIGNED_OUT;
+      const renderer = render(app());
+      await flush();
+      expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true); // Inicio, for now
+      return renderer;
+    }
+
+    it('an untouched Inicio goes to attendance on the retry', async () => {
+      const renderer = await unknownThenProfiles();
+      act(() => {
+        jest.advanceTimersByTime(ATTENDANCE_RETRY_MS + 10);
+      });
+      await flush();
+      expect(textsOf(renderer)).toContain('attendance:Login');
+      expect(mockGate.mounts).toBe(1);
+    });
+
+    it('so does a return to the foreground', async () => {
+      const renderer = await unknownThenProfiles();
+      appStateHandler('active');
+      await flush();
+      expect(textsOf(renderer)).toContain('attendance:Login');
+    });
+
+    it('a touch before the answer keeps the person where they are', async () => {
+      const renderer = await unknownThenProfiles();
+      const watcher = renderer.root.find(
+        node =>
+          typeof node.props.onStartShouldSetResponderCapture === 'function',
+      );
+      let claimed: unknown;
+      act(() => {
+        claimed = watcher.props.onStartShouldSetResponderCapture();
+      });
+      expect(claimed).toBe(false); // it only watches
+      act(() => {
+        jest.advanceTimersByTime(ATTENDANCE_RETRY_MS + 10);
+      });
+      await flush();
+      expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+      expect(mockGate.mounts).toBe(0);
+    });
+
+    it('having opened something keeps the person where they are', async () => {
+      const renderer = await unknownThenProfiles();
+      press(renderer, 'ENTRAR CON MI CUENTA');
+      await flush();
+      act(() => {
+        jest.advanceTimersByTime(ATTENDANCE_RETRY_MS + 10);
+      });
+      await flush();
+      expect(textsOf(renderer)).toContain('Correo');
+      expect(mockGate.mounts).toBe(0);
+    });
   });
 
   it.each([
@@ -746,6 +889,153 @@ describe('RootNavigator: the session changes after the first frame', () => {
     act(() => renderer.unmount());
   });
 });
+
+describe('RootNavigator: the session ends while attendance is open over Klima', () => {
+  it('back from attendance lands on the signed-out first screen, never on a blank one', async () => {
+    const renderer = await open(signedIn(UserRole.RESIDENT));
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+
+    setAuth(SIGNED_OUT); // the sign-out that started offline finished meanwhile
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login'); // nobody is pulled out of attendance
+
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+    expect(hasButton(renderer, 'ENTRAR CON MI CUENTA')).toBe(true);
+  });
+
+  it('with face profiles on the phone it lands on attendance again, once', async () => {
+    const renderer = await open(
+      signedIn(UserRole.RESIDENT),
+      snapshotWith(1, 'Juan'),
+    );
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    const mountsBefore = mockGate.mounts;
+    setAuth(SIGNED_OUT);
+    await flush();
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    expect(mockGate.mounts).toBe(mountsBefore + 1);
+  });
+
+  it('when the sign-out finishes on Klima itself the stack is reset once, not twice', async () => {
+    const renderer = await open(
+      signedIn(UserRole.OM_TECHNICIAN),
+      snapshotWith(1, 'Juan'),
+    );
+    setAuth(SIGNED_OUT);
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    expect(mockGate.mounts).toBe(1);
+  });
+});
+
+describe('RootNavigator: a restore that finishes while the sign-in form is in use', () => {
+  async function openFormFromRestoring() {
+    const renderer = await open(RESTORING);
+    press(renderer, '¿Tarda mucho?');
+    skipGuard();
+    press(renderer, 'Entrar con otra cuenta');
+    await flush();
+    expect(textsOf(renderer)).toContain('Correo');
+    return renderer;
+  }
+  const emailInput = (renderer: Awaited<ReturnType<typeof open>>) =>
+    renderer.root.findAll(
+      node =>
+        node.props.accessibilityLabel === 'Correo' &&
+        typeof node.props.onChangeText === 'function',
+    )[0];
+
+  it('does not take the form from someone who is typing', async () => {
+    const renderer = await openFormFromRestoring();
+    act(() => emailInput(renderer).props.onChangeText('otra@example.com'));
+    setAuth(signedIn(UserRole.RESIDENT));
+    await flush();
+    expect(textsOf(renderer)).toContain('Correo');
+    expect(emailInput(renderer).props.value).toBe('otra@example.com');
+  });
+
+  it('a sign-in that then works opens Klima by itself, explicitly', async () => {
+    const renderer = await openFormFromRestoring();
+    act(() => emailInput(renderer).props.onChangeText('otra@example.com'));
+    setAuth(signedIn(UserRole.RESIDENT));
+    await flush();
+    const password = renderer.root.findAll(
+      node =>
+        node.props.accessibilityLabel === 'Contraseña' &&
+        typeof node.props.onChangeText === 'function',
+    )[0];
+    act(() => password.props.onChangeText('secreto'));
+    skipGuard();
+    press(renderer, 'ENTRAR');
+    await flush();
+    expect(mockSignIn).toHaveBeenCalledWith('otra@example.com', 'secreto');
+    expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
+  });
+
+  it('an untouched form is left for Klima as before', async () => {
+    const renderer = await openFormFromRestoring();
+    setAuth(signedIn(UserRole.RESIDENT));
+    await flush();
+    expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
+  });
+});
+
+describe('RootNavigator: the restore is retried a bounded number of times', () => {
+  it('stops its own interval after the cap, however long the profile keeps failing', async () => {
+    jest.useFakeTimers();
+    const renderer = await open(RESTORING);
+    mockRetryRestore.mockClear();
+    act(() => {
+      jest.advanceTimersByTime(10_000 * (RESTORE_AUTO_RETRY_MAX_TRIES + 20));
+    });
+    expect(mockRetryRestore).toHaveBeenCalledTimes(
+      RESTORE_AUTO_RETRY_MAX_TRIES,
+    );
+    // The foreground still asks: that is the person, not the clock.
+    appStateHandler('active');
+    expect(mockRetryRestore).toHaveBeenCalledTimes(
+      RESTORE_AUTO_RETRY_MAX_TRIES + 1,
+    );
+    act(() => renderer.unmount());
+  });
+});
+
+describe('RootNavigator: the strip under the gate on a short screen', () => {
+  it('is a sibling below the gate, which takes the rest: it cannot cover REINTENTAR or VOLVER', async () => {
+    const renderer = await open(SIGNED_OUT, snapshotWith(1, 'Juan'));
+    // The column that holds the gate wrapper and the strip: the first child takes what is left.
+    const columns = renderer.root.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        node.type === 'View' &&
+        flatStyle(node.props.style).flex === 1 &&
+        node.children.length === 2,
+    );
+    const column = columns[columns.length - 1];
+    const [gate, strip] = column.children as TestRenderer.ReactTestInstance[];
+    expect(flatStyle(gate.props.style).flex).toBe(1);
+    expect(
+      strip.findAll(
+        node =>
+          node.props.accessibilityRole === 'button' &&
+          String(node.props.accessibilityLabel).startsWith(
+            '¿Residente u oficina?',
+          ),
+      ).length,
+    ).toBeGreaterThan(0);
+  });
+});
+
+function flatStyle(style: unknown): Record<string, unknown> {
+  return Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
+}
 
 describe('RootNavigator: Usa la web', () => {
   it('opens the system browser at the web page', async () => {

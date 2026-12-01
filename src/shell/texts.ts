@@ -6,7 +6,7 @@ export const ENTRY_TEXTS = {
   attendanceSubtitle: 'Con tu cara, sin cuenta',
   accountTitle: 'ENTRAR CON MI CUENTA',
   accountSubtitle: 'Residentes y oficina',
-  maker: 'de Solé',
+  maker: 'Una app de Solé',
 } as const;
 
 export const STRIP_TEXTS = {

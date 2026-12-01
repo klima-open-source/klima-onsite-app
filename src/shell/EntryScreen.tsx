@@ -1,7 +1,10 @@
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import Feather from 'react-native-vector-icons/Feather';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  useSafeAreaFrame,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import {
   BigActionButton,
   ButtonSize,
@@ -18,19 +21,25 @@ import {
 import { ENTRY_TEXTS } from './texts';
 
 const LOGO_SIZE = 96;
+const LOGO_SIZE_LANDSCAPE = 48;
 
 const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: JORNADA_COLORS.fondo,
+  screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
+  // `flexGrow`, not `flex`: on a short screen the content is taller than the viewport and scrolls.
+  content: {
+    flexGrow: 1,
     paddingHorizontal: SCREEN_GUTTER,
     justifyContent: 'space-between',
   },
   brand: { alignItems: 'center', marginTop: JORNADA_SPACE.xxl },
+  brandCompact: { alignItems: 'center', marginTop: JORNADA_SPACE.sm },
   title: { marginTop: JORNADA_SPACE.lg },
   tagline: { marginTop: JORNADA_SPACE.sm, alignItems: 'center' },
   doors: { alignSelf: 'stretch' },
+  doorsSideBySide: { flexDirection: 'row' },
+  door: { flex: 1 },
   gap: { height: JORNADA_SPACE.lg },
+  gapSide: { width: JORNADA_SPACE.lg },
   maker: { alignItems: 'center', paddingVertical: JORNADA_SPACE.lg },
 });
 
@@ -45,20 +54,29 @@ export function EntryScreen(props: {
   onLogoLongPress?: () => void;
 }): React.JSX.Element {
   const insets = useSafeAreaInsets();
+  const frame = useSafeAreaFrame();
+  // Landscape: the doors side by side and a smaller logo, so both are in view without scrolling.
+  const landscape = frame.width > frame.height;
   return (
-    <View
-      style={[
-        styles.screen,
+    <ScrollView
+      style={styles.screen}
+      persistentScrollbar
+      contentContainerStyle={[
+        styles.content,
         { paddingTop: insets.top, paddingBottom: insets.bottom },
       ]}
     >
-      <View style={styles.brand}>
+      <View style={landscape ? styles.brandCompact : styles.brand}>
         <Pressable
           accessibilityRole="image"
           accessibilityLabel={ENTRY_TEXTS.title}
           onLongPress={props.onLogoLongPress}
         >
-          <Feather name="sun" size={LOGO_SIZE} color={JORNADA_COLORS.marca} />
+          <Feather
+            name="sun"
+            size={landscape ? LOGO_SIZE_LANDSCAPE : LOGO_SIZE}
+            color={JORNADA_COLORS.marca}
+          />
         </Pressable>
         <View style={styles.title}>
           <JText role={TextRole.TITLE_XL} accessibilityRole="header">
@@ -71,30 +89,34 @@ export function EntryScreen(props: {
           </JText>
         </View>
       </View>
-      <View style={styles.doors}>
-        <BigActionButton
-          label={ENTRY_TEXTS.attendanceTitle}
-          sublabel={ENTRY_TEXTS.attendanceSubtitle}
-          icon="log-in"
-          variant={ButtonVariant.FILLED}
-          size={ButtonSize.DOOR}
-          onPress={props.onAttendance}
-        />
-        <View style={styles.gap} />
-        <BigActionButton
-          label={ENTRY_TEXTS.accountTitle}
-          sublabel={ENTRY_TEXTS.accountSubtitle}
-          icon="mail"
-          variant={ButtonVariant.OUTLINE}
-          size={ButtonSize.DOOR}
-          onPress={props.onAccount}
-        />
+      <View style={[styles.doors, landscape ? styles.doorsSideBySide : null]}>
+        <View style={landscape ? styles.door : null}>
+          <BigActionButton
+            label={ENTRY_TEXTS.attendanceTitle}
+            sublabel={ENTRY_TEXTS.attendanceSubtitle}
+            icon="log-in"
+            variant={ButtonVariant.FILLED}
+            size={ButtonSize.DOOR}
+            onPress={props.onAttendance}
+          />
+        </View>
+        <View style={landscape ? styles.gapSide : styles.gap} />
+        <View style={landscape ? styles.door : null}>
+          <BigActionButton
+            label={ENTRY_TEXTS.accountTitle}
+            sublabel={ENTRY_TEXTS.accountSubtitle}
+            icon="mail"
+            variant={ButtonVariant.OUTLINE}
+            size={ButtonSize.DOOR}
+            onPress={props.onAccount}
+          />
+        </View>
       </View>
       <View style={styles.maker}>
         <JText role={TextRole.BODY} tone={TextTone.SOFT}>
           {ENTRY_TEXTS.maker}
         </JText>
       </View>
-    </View>
+    </ScrollView>
   );
 }

@@ -19,10 +19,12 @@ const BUILDSCRIPT_BLOCK = /buildscript\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\n?/s;
 
 /** True when every `{` has its `}` and none closes before it opens; comments and quoted text are ignored. */
 function bracesBalanced(source) {
-  const code = source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/[^\n]*/g, '')
-    .replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, '');
+  // One pass, left to right: whichever of comment or string starts first wins, so a
+  // `//` inside a quoted URL is text and an apostrophe inside a comment is a comment.
+  const code = source.replace(
+    /\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g,
+    ''
+  );
   let depth = 0;
   for (const char of code) {
     if (char === '{') depth += 1;

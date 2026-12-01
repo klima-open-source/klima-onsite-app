@@ -5,27 +5,34 @@ import { AppError } from '~/core/errors';
 import { FetchError } from 'ofetch';
 import {
   signInFailureLine,
-  signInProblem,
+  signInProblems,
 } from '../../../src/onsite/auth/sign-in';
 import { COPIED_TEXTS } from '../../../src/onsite/home/texts';
 
-describe('signInProblem', () => {
-  it("shows the schema's own messages", () => {
-    expect(signInProblem({ email: 'no-es-correo', password: 'x' })).toBe(
-      'Escribe un correo válido.',
-    );
-    expect(signInProblem({ email: '', password: 'x' })).toBe(
-      'Escribe un correo válido.',
-    );
-    expect(signInProblem({ email: 'ana@example.com', password: '' })).toBe(
-      'Escribe tu contraseña.',
-    );
+describe('signInProblems', () => {
+  it("names each field's problem in the schema's own words", () => {
+    expect(signInProblems({ email: 'no-es-correo', password: 'x' })).toEqual({
+      email: 'Escribe un correo válido.',
+    });
+    expect(signInProblems({ email: '', password: 'x' })).toEqual({
+      email: 'Escribe un correo válido.',
+    });
+    expect(signInProblems({ email: 'ana@example.com', password: '' })).toEqual({
+      password: 'Escribe tu contraseña.',
+    });
+  });
+
+  it('an empty form has both problems at once', () => {
+    expect(signInProblems({ email: '', password: '' })).toEqual({
+      email: 'Escribe un correo válido.',
+      password: 'Escribe tu contraseña.',
+    });
   });
 
   it('a well formed form has no problem, and a typed space around the email is not one', () => {
     expect(
-      signInProblem({ email: ' ana@example.com ', password: 'secreto' }),
-    ).toBeNull();
+      signInProblems({ email: ' ana@example.com ', password: 'secreto' }),
+    ).toEqual({});
   });
 });
 
@@ -50,6 +57,19 @@ describe('signInFailureLine', () => {
   it('a fetch that never reached the server is the network message too', () => {
     const err = new FetchError('Network request failed');
     expect(signInFailureLine(err)).toBe(COPIED_TEXTS.network);
+  });
+
+  it('a 401 from the server shows the deck text, whatever string the server sent', () => {
+    expect(
+      signInFailureLine(new AppError('UNAUTHORIZED', 'Invalid grant: user 7')),
+    ).toBe(COPIED_TEXTS.badCredentials);
+  });
+
+  it('a 503 shows the network text, not a raw string', () => {
+    const unavailable = new AppError('SERVER_ERROR', 'upstream connect error', {
+      context: { method: 'POST', url: '/x', httpStatus: 503 },
+    });
+    expect(signInFailureLine(unavailable)).toBe(COPIED_TEXTS.network);
   });
 
   it('anything else is readable and never a raw error', () => {

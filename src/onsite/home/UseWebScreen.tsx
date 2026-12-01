@@ -33,6 +33,8 @@ const styles = StyleSheet.create({
  */
 export function UseWebScreen(props: {
   onMarkAttendance: () => void;
+  /** While signing out the way into attendance is shut: the session is about to end. */
+  attendanceDisabled?: boolean;
 }): React.JSX.Element {
   const [failed, setFailed] = useState(false);
   return (
@@ -68,6 +70,7 @@ export function UseWebScreen(props: {
         icon="log-in"
         variant={ButtonVariant.OUTLINE}
         size={ButtonSize.XL}
+        disabled={props.attendanceDisabled}
         onPress={props.onMarkAttendance}
       />
     </View>

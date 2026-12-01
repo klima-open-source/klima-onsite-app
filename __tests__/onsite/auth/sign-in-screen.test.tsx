@@ -89,13 +89,14 @@ describe('SignInScreen', () => {
     expect(fields(renderer).email.props.value).toBe('ana@example.com');
   });
 
-  it("shows the schema's own messages and sends nothing", async () => {
+  it("shows each field's own message under it and sends nothing", async () => {
     const renderer = render(<SignInScreen onBack={jest.fn()} />);
     type(fields(renderer).email, 'no-es-correo');
     type(fields(renderer).password, 'x');
     press(renderer, 'ENTRAR');
     await flush();
     expect(textsOf(renderer)).toContain('Escribe un correo válido.');
+    expect(textsOf(renderer)).not.toContain('Escribe tu contraseña.');
 
     type(fields(renderer).email, 'ana@example.com');
     type(fields(renderer).password, '');
@@ -103,8 +104,60 @@ describe('SignInScreen', () => {
     press(renderer, 'ENTRAR');
     await flush();
     expect(textsOf(renderer)).toContain('Escribe tu contraseña.');
+    expect(textsOf(renderer)).not.toContain('Escribe un correo válido.');
     expect(mockSignIn).not.toHaveBeenCalled();
     jest.restoreAllMocks();
+  });
+
+  it('an empty submit says both things, each right below its field', async () => {
+    const renderer = render(<SignInScreen onBack={jest.fn()} />);
+    press(renderer, 'ENTRAR');
+    await flush();
+
+    const order = textsOf(renderer);
+    const at = (text: string) => order.indexOf(text);
+    expect(at('Correo')).toBeLessThan(at('Escribe un correo válido.'));
+    expect(at('Escribe un correo válido.')).toBeLessThan(at('Contraseña'));
+    expect(at('Contraseña')).toBeLessThan(at('Escribe tu contraseña.'));
+    expect(mockSignIn).not.toHaveBeenCalled();
+  });
+
+  it('a message goes away as soon as its field is edited', async () => {
+    const renderer = render(<SignInScreen onBack={jest.fn()} />);
+    press(renderer, 'ENTRAR');
+    await flush();
+
+    type(fields(renderer).email, 'a');
+    expect(textsOf(renderer)).not.toContain('Escribe un correo válido.');
+    expect(textsOf(renderer)).toContain('Escribe tu contraseña.');
+    type(fields(renderer).password, 'x');
+    expect(textsOf(renderer)).not.toContain('Escribe tu contraseña.');
+  });
+
+  it('the failure of an attempt goes away when either field is edited', async () => {
+    mockSignIn.mockRejectedValue(
+      new AppError('UNAUTHORIZED', 'Correo o contraseña incorrectos.'),
+    );
+    const renderer = render(<SignInScreen onBack={jest.fn()} />);
+    type(fields(renderer).email, 'ana@example.com');
+    type(fields(renderer).password, 'equivocada');
+    press(renderer, 'ENTRAR');
+    await flush();
+    expect(textsOf(renderer)).toContain('Correo o contraseña incorrectos.');
+
+    type(fields(renderer).password, 'equivocad');
+    expect(textsOf(renderer)).not.toContain('Correo o contraseña incorrectos.');
+  });
+
+  it('a 401 with any server wording still reads as the deck says', async () => {
+    mockSignIn.mockRejectedValue(new AppError('UNAUTHORIZED', 'invalid_grant'));
+    const renderer = render(<SignInScreen onBack={jest.fn()} />);
+    type(fields(renderer).email, 'ana@example.com');
+    type(fields(renderer).password, 'x');
+    press(renderer, 'ENTRAR');
+    await flush();
+    expect(textsOf(renderer)).toContain('Correo o contraseña incorrectos.');
+    expect(textsOf(renderer)).not.toContain('invalid_grant');
   });
 
   it('a wrong password shows «Correo o contraseña incorrectos.» and keeps what was typed', async () => {
@@ -185,11 +238,99 @@ describe('SignInScreen', () => {
     expect(fields(renderer).password.props.secureTextEntry).toBe(true);
   });
 
-  it('the way back is a button', () => {
+  it('Mostrar is not an «expanded» control, and its text has room at the largest font scale', () => {
+    const renderer = render(<SignInScreen onBack={jest.fn()} />);
+    const toggle = findButton(renderer, 'Mostrar');
+    expect(toggle.props.accessibilityState ?? {}).not.toHaveProperty(
+      'expanded',
+    );
+    const style = Object.assign(
+      {},
+      ...[toggle.props.style].flat(Infinity).filter(Boolean),
+    );
+    // Content-sized with padding: it grows with the text instead of clipping it.
+    expect(style.paddingHorizontal).toBeGreaterThanOrEqual(12);
+    expect(style.width).toBeUndefined();
+    expect(style.flexShrink).toBe(0);
+  });
+
+  it('the first field keeps the keyboard flow with the current submit behaviour', () => {
+    const renderer = render(<SignInScreen onBack={jest.fn()} />);
+    expect(fields(renderer).email.props.submitBehavior).toBe('submit');
+    expect(fields(renderer).email.props.blurOnSubmit).toBeUndefined();
+  });
+
+  it('the way back is a button, at the top left and at least 56 dp', () => {
     const onBack = jest.fn();
     const renderer = render(<SignInScreen onBack={onBack} />);
+    const back = findButton(renderer, 'Volver');
+    const style = Object.assign(
+      {},
+      ...[back.props.style].flat(Infinity).filter(Boolean),
+    );
+    expect(style.alignSelf).toBe('flex-start');
+    expect(style.minHeight).toBeGreaterThanOrEqual(56);
+    expect(style.minWidth).toBeGreaterThanOrEqual(56);
     press(renderer, 'Volver');
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells who asked that the person signed in, only after it worked', async () => {
+    const onSignedIn = jest.fn();
+    mockSignIn.mockRejectedValueOnce(new AppError('NETWORK'));
+    const renderer = render(
+      <SignInScreen onBack={jest.fn()} onSignedIn={onSignedIn} />,
+    );
+    type(fields(renderer).email, 'ana@example.com');
+    type(fields(renderer).password, 'secreto');
+    press(renderer, 'ENTRAR');
+    await flush();
+    expect(onSignedIn).not.toHaveBeenCalled();
+
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_000);
+    press(renderer, 'ENTRAR');
+    await flush();
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+    jest.restoreAllMocks();
+  });
+
+  it('reports whether the person is in the middle of the form: focused or with something typed', () => {
+    const onEditingChange = jest.fn();
+    const renderer = render(
+      <SignInScreen onBack={jest.fn()} onEditingChange={onEditingChange} />,
+    );
+    expect(onEditingChange).toHaveBeenLastCalledWith(false);
+
+    act(() => fields(renderer).email.props.onFocus());
+    expect(onEditingChange).toHaveBeenLastCalledWith(true);
+    act(() => fields(renderer).email.props.onBlur());
+    expect(onEditingChange).toHaveBeenLastCalledWith(false);
+
+    type(fields(renderer).password, 'x');
+    expect(onEditingChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it('leaving the screen is not editing it any more', () => {
+    const onEditingChange = jest.fn();
+    const renderer = render(
+      <SignInScreen onBack={jest.fn()} onEditingChange={onEditingChange} />,
+    );
+    type(fields(renderer).email, 'a');
+    expect(onEditingChange).toHaveBeenLastCalledWith(true);
+    act(() => renderer.unmount());
+    expect(onEditingChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('an email that came prefilled is not, by itself, something typed', () => {
+    const onEditingChange = jest.fn();
+    render(
+      <SignInScreen
+        initialEmail="ana@example.com"
+        onBack={jest.fn()}
+        onEditingChange={onEditingChange}
+      />,
+    );
+    expect(onEditingChange).toHaveBeenLastCalledWith(false);
   });
 
   it('a result that arrives after the screen closed changes nothing', async () => {

@@ -16,6 +16,7 @@ export const COPIED_TEXTS = {
   appName: 'Klima Onsite',
   badCredentials: 'Correo o contraseña incorrectos.',
   network: 'Sin conexión. Revisa la señal e intenta de nuevo.',
+  sessionEnded: 'Tu sesión se cerró. Entra otra vez para enviar.',
 } as const;
 
 export const USE_WEB_TEXTS = {
@@ -39,7 +40,6 @@ export const SESSION_TEXTS = {
   signOut: 'Cerrar sesión',
   signingOut: 'Cerrando sesión…',
   markAttendance: 'Marcar asistencia',
-  expiredBand: 'Tu sesión se cerró. Entra otra vez para enviar.',
   expiredTitle: 'Entra otra vez',
   signInAction: 'Entrar',
   restoringTitle: 'Abriendo tu sesión…',
