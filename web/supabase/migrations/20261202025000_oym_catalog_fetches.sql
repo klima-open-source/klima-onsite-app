@@ -38,7 +38,7 @@ create trigger om_catalog_fetches_no_truncate before truncate on public.om_catal
   for each statement execute function public.om_forbid_change();
 
 -- The catalog and the record of its download, in one statement: what is logged is what is
--- served, never a hash the caller names. A technician only (anyone else: 42501). The hash
+-- served, never a hash the caller names, and once per catalog per ten minutes. A technician only (anyone else: 42501). The hash
 -- is of the catalog as JSON in code order, with the float format pinned, so the same
 -- catalog hashes the same; the phone keeps it as its version (the server's ETag).
 -- Nothing about terms or readings is asked: the points of the farms are not personal data.
@@ -62,8 +62,17 @@ begin
   from public.visitable_farms() f;
   v_hash := encode(sha256(convert_to(v_farms::text, 'UTF8')), 'hex');
 
-  insert into public.om_catalog_fetches (technician_id, fetched_at, catalog_hash, farm_count)
-  values (auth.uid(), clock_timestamp(), v_hash, jsonb_array_length(v_farms));
+  -- The same catalog to the same technician within OM_CATALOG_LOG_MINUTES (10) is one download
+  -- (a phone that asks again and again is not a hundred rows); a different catalog, or the
+  -- same one later, is another.
+  if not exists (
+    select 1 from public.om_catalog_fetches c
+    where c.technician_id = auth.uid() and c.catalog_hash = v_hash
+      and c.fetched_at > clock_timestamp() - interval '10 minutes'
+  ) then
+    insert into public.om_catalog_fetches (technician_id, fetched_at, catalog_hash, farm_count)
+    values (auth.uid(), clock_timestamp(), v_hash, jsonb_array_length(v_farms));
+  end if;
 
   return query select v_hash, v_farms;
 end;

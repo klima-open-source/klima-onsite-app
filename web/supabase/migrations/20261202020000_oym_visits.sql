@@ -53,8 +53,9 @@ create type public.om_close_reason as enum ('tecnico', 'siguiente_visita', 'auto
 create type public.om_fix_kind as enum ('apertura', 'durante', 'cierre');
 create type public.om_fix_status as enum ('ok', 'sin_permiso', 'gps_apagado', 'sin_lectura');
 -- What the phone says about where it is: inside the radius (plus the reading's own
--- accuracy) of the visit's farm; `cerca`, within 250 m beyond that, a doubtful band
--- that never raises an alarm by itself; inside another farm's radius; beyond all of
+-- accuracy) of the visit's farm; `cerca`, within 250 m beyond that of the visit's farm
+-- or of another (then it names it), a doubtful band that never raises an alarm by
+-- itself; inside another farm's radius; beyond all of
 -- it; no usable position; or the visit's farm has no point to judge by. Adding a label
 -- is safe; renaming or removing one breaks the chain (a test pins the labels).
 create type public.om_place_status as enum
@@ -119,7 +120,7 @@ create table public.om_visit_fixes (
   boot_count integer,
   auto_time boolean,
   check (status = 'ok' or place = 'sin_ubicacion'),
-  check (other_project_id is null or place = 'otra_granja'),
+  check (other_project_id is null or place in ('otra_granja', 'cerca')),
   check (radius_m is null or place not in ('sin_ubicacion', 'granja_sin_punto'))
 );
 
@@ -409,7 +410,7 @@ grant execute on function public.can_write_visit(uuid) to authenticated;
 --
 -- Who is opening comes from the session. A technician who has accepted the terms
 -- (at the time of the visit, or now: a phone whose clock is behind is not refused
--- for it) opens a visit on any active farm; nothing about where he is, whether he
+-- for it) opens a visit on any farm (one deactivated since his phone cached the catalog too); nothing about where he is, whether he
 -- gave a permission or whether the farm has a point is asked. The id is the phone's:
 -- the same visit again saves nothing, and an id that is somebody else's gets the
 -- same answer as any other refusal, so it neither reveals nor changes that row; the
@@ -500,7 +501,9 @@ begin
     raise exception 'Esa visita es demasiado antigua.' using errcode = '22023';
   end if;
 
-  select p.region, p.is_test into v_farm from public.projects p where p.id = v_project and p.active;
+  -- A farm deactivated after the phone cached its catalog still takes the visit (a visit is
+  -- never lost): only an id that is no farm, or one of the other kind (test or real), is refused.
+  select p.region, p.is_test into v_farm from public.projects p where p.id = v_project;
   if not found or v_farm.is_test is distinct from public.is_demo_account() then
     raise exception 'Esa granja no existe o no se puede visitar.' using errcode = '22023';
   end if;
@@ -690,18 +693,25 @@ begin
       v_other := null;
       if v_status <> 'ok' then
         v_place := 'sin_ubicacion';
-      elsif v_place = 'otra_granja' then
+      elsif v_place in ('otra_granja', 'cerca') then
         if coalesce(v_fix ->> 'otherProjectId', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
           v_other := (v_fix ->> 'otherProjectId')::uuid;
         end if;
         if v_other = v_project then
-          v_place := 'en_granja';
+          -- Another farm that is the visit's own is the visit's own.
           v_other := null;
+          if v_place = 'otra_granja' then
+            v_place := 'en_granja';
+          end if;
         elsif v_other is null or not exists (
           select 1 from public.projects o where o.id = v_other and o.active and o.is_test = v_test
         ) then
+          -- "Another farm" without a farm we know is still kept, and counted; "near" names one
+          -- only if it can, and counts only when an id was sent that is not one we know.
+          if v_place = 'otra_granja' or nullif(v_fix ->> 'otherProjectId', '') is not null then
+            v_unknown_ids := v_unknown_ids || (v_fix ->> 'id')::uuid;
+          end if;
           v_other := null;
-          v_unknown_ids := v_unknown_ids || (v_fix ->> 'id')::uuid;
         end if;
       end if;
 

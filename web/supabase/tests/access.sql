@@ -6578,6 +6578,19 @@ begin
     'and one 16 days old does not';
 end $$;
 
+-- A farm deactivated after the phone cached its catalog still takes the visit; one that is no farm does not.
+update public.projects set active = false where id = '10000000-0000-0000-0000-000000010502';
+select test.sign_in_as('otto');
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-00000001051a', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:40Z'));
+reset role;
+do $$
+begin
+  assert exists (select 1 from public.om_visits where id = '60000000-0000-0000-0000-00000001051a'),
+    'a visit to a farm deactivated since is stored';
+end $$;
+update public.projects set active = true where id = '10000000-0000-0000-0000-000000010502';
+
 -- A test farm is for demo accounts only, and a demo account sees no real one.
 select test.refuses('olivo', $$select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010507', '10000000-0000-0000-0000-000000010503', '2031-06-10T15:05:00Z'))$$, '22023');
@@ -6676,10 +6689,16 @@ begin
       'capturedAt', '2031-06-10T11:20:00Z', 'place', 'en_granja', 'radiusM', 300),
     test.fix('80000000-0000-0000-0000-00000001060a', 'durante', '2031-06-10T11:30:00Z', 'lejos', '{"radiusM":50}'),
     test.fix('80000000-0000-0000-0000-00000001060b', 'durante', '2031-06-10T11:40:00Z', 'en_granja', '{"radiusM":5000}'),
-    -- Another farm's id on a reading that is not "another farm" is not kept.
+    -- Near the visit's own farm, or near a farm we do not know: still near, without a farm.
+    test.fix('80000000-0000-0000-0000-000000010610', 'durante', '2031-06-10T11:45:00Z', 'cerca',
+      '{"radiusM":300,"otherProjectId":"10000000-0000-0000-0000-000000010601"}'),
+    test.fix('80000000-0000-0000-0000-000000010611', 'durante', '2031-06-10T11:46:00Z', 'cerca',
+      '{"radiusM":300,"otherProjectId":"10000000-0000-0000-0000-000000010606"}'),
+    test.fix('80000000-0000-0000-0000-000000010612', 'durante', '2031-06-10T11:47:00Z', 'cerca', '{"radiusM":300}'),
+    -- Another farm's id on a reading that is not "another farm" or "near" is not kept.
     test.fix('80000000-0000-0000-0000-00000001060c', 'durante', '2031-06-10T11:50:00Z', 'fuera',
       '{"otherProjectId":"10000000-0000-0000-0000-000000010602"}')));
-  assert (v_result.stored, v_result.dropped, v_result.unknown_farms) = (13, 0, 3), 'thirteen stored, none dropped, three unknown farms';
+  assert (v_result.stored, v_result.dropped, v_result.unknown_farms) = (16, 0, 4), 'sixteen stored, none dropped, four unknown farms (the near one naming a farm we do not know counts, the others do not)';
   -- A reading that is not stored (its id already is) counts for nothing, and a farm unknown twice counts once each.
   select * into v_result from public.record_visit_fixes('60000000-0000-0000-0000-000000010601', jsonb_build_array(
     test.fix('80000000-0000-0000-0000-000000010606', 'durante', '2031-06-10T10:50:00Z', 'otra_granja',
@@ -6699,7 +6718,9 @@ begin
   assert (select (place, radius_m) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010603')
     = ('fuera'::public.om_place_status, 300), 'inside none, and the radius of the visit''s farm as the phone had it is kept';
   assert (select (place, radius_m, other_project_id is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060e')
-    = ('cerca'::public.om_place_status, 300, true), 'the doubtful band keeps the radius and names no other farm';
+    = ('cerca'::public.om_place_status, 300, false), 'the doubtful band keeps the radius and may name the farm it is near';
+  assert (select other_project_id from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060e')
+    = '10000000-0000-0000-0000-000000010602', 'near another farm names it';
   assert (select place from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010604') = 'granja_sin_punto', 'a farm with no point';
   assert (select (place, other_project_id is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010605')
     = ('en_granja'::public.om_place_status, true), 'the visit''s own farm named as another is the visit''s own';
@@ -6714,7 +6735,11 @@ begin
   assert (select radius_m is null from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060b'),
     'a radius of 5000 is empty';
   assert (select other_project_id is null from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060c'),
-    'an id on a reading that is not "another farm" is dropped';
+    'an id on a reading that is not "another farm" or "near" is dropped';
+  assert (select count(*) from public.om_visit_fixes where id in (
+            '80000000-0000-0000-0000-000000010610', '80000000-0000-0000-0000-000000010611', '80000000-0000-0000-0000-000000010612')
+          and place = 'cerca' and other_project_id is null and radius_m = 300) = 3,
+    'near with the visit''s own farm, an unknown one or none is near, without a farm';
 
   -- No coordinate of a person is kept: not in the row, not in anything of the record.
   assert (select array_agg(k order by k) from public.om_visit_fixes f, jsonb_object_keys(to_jsonb(f)) k
@@ -7513,7 +7538,7 @@ begin
   assert v_first.catalog_hash = v_second.catalog_hash, 'the same catalog hashes the same';
   assert exists (select 1 from jsonb_array_elements(v_first.farms) f where f ->> 'code' = 'Q741' and f ->> 'latitude' = '9.5'),
     'the farms come with their points';
-  assert (select count(*) from public.om_catalog_fetches) = 2, 'each download is a row, his own';
+  assert (select count(*) from public.om_catalog_fetches) = 1, 'the same catalog twice within ten minutes is one row, his own';
   assert (select bool_and(farm_count = jsonb_array_length(v_first.farms) and catalog_hash = v_first.catalog_hash)
           from public.om_catalog_fetches), 'the row says what was served';
 end $$;
@@ -7527,7 +7552,16 @@ begin
     is distinct from (select catalog_hash from public.om_catalog_fetches order by fetched_at, id limit 1),
     'a farm added changes the hash';
   assert (select count(distinct catalog_hash) from public.om_catalog_fetches) = 2, 'and the log tells the two catalogs apart';
+  perform public.fetch_visitable_farms();
+  assert (select count(*) from public.om_catalog_fetches) = 2, 'asking again for the catalog he has adds nothing';
 end $$;
+reset role;
+-- Eleven minutes later the same catalog is a new download. (Aged as the owner, behind the trigger.)
+alter table public.om_catalog_fetches disable trigger om_catalog_fetches_immutable;
+update public.om_catalog_fetches set fetched_at = fetched_at - interval '11 minutes';
+alter table public.om_catalog_fetches enable trigger om_catalog_fetches_immutable;
+select test.sign_in_as('olivo');
+select public.fetch_visitable_farms();
 reset role;
 select test.sign_in_as('otto');
 select public.fetch_visitable_farms();
@@ -7543,6 +7577,8 @@ begin
   assert test.count_as('carla', 'select count(*) from public.om_catalog_fetches') = 0, 'a coordinator without the flag reads none';
   assert test.count_as('dario', 'select count(*) from public.om_catalog_fetches') = 0, 'an admin without the flag reads none';
   assert test.count_as('ana', 'select count(*) from public.om_catalog_fetches') = 0, 'a resident reads none';
+  assert test.count_as('lina', 'select count(*) from public.om_catalog_fetches') = 0, 'a regional leader reads none';
+  assert test.count_as('eva', 'select count(*) from public.om_catalog_fetches') = 0, 'a guest reads none';
   assert test.count_as('robot', 'select count(*) from public.om_catalog_fetches') = 0, 'the robot reads none';
 end $$;
 select test.refuses('anon', 'select count(*) from public.om_catalog_fetches');
