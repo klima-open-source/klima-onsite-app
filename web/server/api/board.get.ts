@@ -1,7 +1,8 @@
 import type { BoardRow } from '~/features/reports/types'
 import { z } from 'zod'
 import { dropIdleOperatingFarms, toBoardRows } from '~/features/reports/board'
-import { listOperatingFarmIds, loadDayBoard } from '~~/server/utils/reports-repository'
+import { operatingFarmCodesOrNone } from '~~/server/utils/operating-farms'
+import { loadDayBoard } from '~~/server/utils/reports-repository'
 import { CalendarDateSchema, parseOrRefuse } from '~~/server/utils/request'
 
 const QuerySchema = z.object({
@@ -16,7 +17,7 @@ export default defineEventHandler(async (event): Promise<BoardRow[]> => {
 
   const [rows, operating] = await Promise.all([
     loadDayBoard(event, date),
-    listOperatingFarmIds(event),
+    operatingFarmCodesOrNone(event),
   ])
 
   return dropIdleOperatingFarms(toBoardRows(rows), operating)

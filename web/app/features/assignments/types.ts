@@ -63,6 +63,8 @@ export interface ManagedProject extends SiteProjectOption {
   assignees: string[]
   /** Offered for choosing, and its people reminded: Solarverso says so, or an admin keeps it. */
   underConstruction: boolean
+  /** Solarverso says it already operates: a farm, which O&M visits and residents never report on. */
+  inOperation: boolean
   /** An admin keeps it in works whatever Solarverso says («Sigue en obra»). */
   keepsSiteWork: boolean
 }

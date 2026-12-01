@@ -50,7 +50,7 @@ create table public.om_farm_points (
   latitude double precision not null check (latitude between -90 and 90),
   longitude double precision not null check (longitude between -180 and 180),
   radius_m integer not null check (radius_m between 100 and 2000),
-  reason text not null check (char_length(trim(reason)) between 3 and 300),
+  reason text not null check (char_length(btrim(reason, E' \t\n\r')) between 3 and 300),
   set_by uuid not null references auth.users (id),
   set_by_name text not null check (char_length(set_by_name) between 1 and 120),
   set_at timestamptz not null default now(),
@@ -89,6 +89,15 @@ end $$;
 -- active, out of construction, with its site and snapshot; its Discord thread
 -- only when an admin calls (the robot's copy is trusted less, like the copy's).
 -- Nothing is ever removed or deactivated.
+--
+-- A farm that comes in is stamped with the time of the read that just ran (the
+-- newest `solarverso_synced_at` there is), not with this transaction's clock:
+-- the schedule keeps only the rows of the newest stamp, and a later stamp on
+-- the new farms alone would hide every other project from it.
+--
+-- A thread is only ever a string of digits, and a bad one never aborts the run:
+-- it is ignored. A matched farm with no thread gets the one Solarverso gives it
+-- when an admin calls, provided no other project already uses it.
 create function public.apply_operating_farms(p_farms jsonb)
 returns table (updated integer, added integer)
 language plpgsql
@@ -109,7 +118,7 @@ declare
   v_rows integer;
   v_updated integer := 0;
   v_added integer := 0;
-  v_now timestamptz := now();
+  v_now timestamptz := coalesce((select max(p.solarverso_synced_at) from public.projects p), now());
   v_admin boolean := public.is_admin();
 begin
   if not (v_admin or public.is_reminder_bot()) then
@@ -170,8 +179,17 @@ begin
 
     if v_project is not null then
       update public.projects p
-      set in_operation = v_operating
-      where p.id = v_project and p.in_operation is distinct from v_operating;
+      set in_operation = v_operating,
+          discord_thread_id = case
+            when v_admin and p.discord_thread_id is null and v_thread ~ '^[0-9]+$'
+              and not exists (select 1 from public.projects o where o.discord_thread_id = v_thread)
+            then v_thread else p.discord_thread_id
+          end
+      where p.id = v_project
+        and (
+          p.in_operation is distinct from v_operating
+          or (v_admin and p.discord_thread_id is null and v_thread ~ '^[0-9]+$')
+        );
       v_updated := v_updated + 1;
       v_project := null;
     elsif v_operating then
@@ -180,7 +198,7 @@ begin
         under_construction, in_operation, solarverso_snapshot, solarverso_synced_at
       )
       values (
-        v_code, v_name, v_id, case when v_admin then v_thread end,
+        v_code, v_name, v_id, case when v_admin and v_thread ~ '^[0-9]+$' then v_thread end,
         case when v_site then v_latitude end,
         case when v_site then v_longitude end,
         false, true, v_item -> 'snapshot', v_now

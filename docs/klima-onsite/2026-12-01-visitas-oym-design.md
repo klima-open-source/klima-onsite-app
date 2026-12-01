@@ -675,8 +675,8 @@ fase `OPERATING_PHASE`) vive junto a `isSiteWork` en `web/app/features/schedule/
 - El **tablero web** (que la oficina usa hasta la F5) mostraría las granjas nuevas sin gente: `board.get.ts`
   descarta las filas de granjas `in_operation and not under_construction` sin gente y sin reportes del día
   (TOyM.2).
-- Un aviso a «Todos» sale también en el hilo de una granja en operación que tenga hilo (costo aceptado,
-  decisión 4).
+- Un aviso a «Todos» **no** sale en el hilo de una granja en operación: «Todos» no crea `notice_projects`, y
+  `/api/notices/audience` deja fuera las granjas en operación sin residentes.
 
 ### 8.3 Términos
 
@@ -1436,7 +1436,7 @@ Cada una: decisión · por qué · costo si está equivocada.
    cuadrilla.
 4. **Las granjas en operación entran a `projects` por una función nueva, sin tocar `apply_solarverso_sync`.**
    · Las visitas necesitan hilo, punto y zona, que ya viven ahí; tocar la copia arriesgaba «Sigue en obra». ·
-   Un aviso a «Todos» sale también en sus hilos; el tablero web las filtra.
+   Un aviso a «Todos» no llega a sus hilos (no crea `notice_projects`); el tablero web y la lista de destinos de avisos las filtran.
 5. **Ubicación solo al abrir, al cerrar, cada 10 min con la app en pantalla y en las geocercas de granjas.**
    · Proporcional: responde «¿estuvo en la granja?» sin un recorrido. · No se sabe dónde estuvo entre granjas
    ni con la app de fondo durante una visita.

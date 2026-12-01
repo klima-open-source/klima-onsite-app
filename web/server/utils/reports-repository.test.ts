@@ -2,14 +2,19 @@ import type { H3Event } from 'h3'
 import type * as Supabase from '~~/server/utils/supabase'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { OvertimeSchema } from '~/features/reports/schemas'
+import { logger } from '~/core/logger'
 import { MediaKind, ReportMoment } from '~/features/reports/types'
+import { compareSchedule } from '~/features/schedule/compare'
 import {
   findPublishableReport,
   lenientList,
   listAssignedProjects,
+  listOperatingFarmCodes,
+  listOperatingFarmIds,
   loadDayBoard,
   loadFieldStatus,
   loadProjectDay,
+  loadSolarversoSnapshots,
   rowsOfLastRead,
 } from '~~/server/utils/reports-repository'
 
@@ -27,6 +32,7 @@ const event = { context: {} } as H3Event
 
 beforeEach(() => {
   supabaseRequest.mockReset()
+  vi.spyOn(logger, 'error').mockClear().mockImplementation(() => '')
 })
 
 const VALID = { company: 'Solé', who: 'oficiales', people: 4, hours: 2, reason: null }
@@ -213,5 +219,94 @@ describe('reading terrains', () => {
     ])
     const [field] = await loadFieldStatus(event, '2026-11-30')
     expect(field).toMatchObject({ siteCodes: ['0054', '0055'], keepsSiteWork: true })
+  })
+})
+
+describe('farms that operate', () => {
+  it('asks for the projects in operation that are not under construction, by id and by code', async () => {
+    supabaseRequest.mockResolvedValue([{ id: 'p71', code: '0071' }])
+
+    expect(await listOperatingFarmIds(event)).toEqual(new Set(['p71']))
+    expect(await listOperatingFarmCodes(event)).toEqual(new Set(['0071']))
+    const [, , , options] = supabaseRequest.mock.calls[0]!
+    expect(options?.query).toMatchObject({
+      in_operation: 'eq.true',
+      under_construction: 'eq.false',
+    })
+  })
+
+  it('says so when a read reaches its cap, and not before', async () => {
+    supabaseRequest.mockResolvedValue(
+      Array.from({ length: 499 }, (_, i) => ({ id: `p${i}`, code: `${i}` })),
+    )
+    await listOperatingFarmIds(event)
+    expect(logger.error).not.toHaveBeenCalled()
+
+    supabaseRequest.mockResolvedValue(
+      Array.from({ length: 500 }, (_, i) => ({ id: `p${i}`, code: `${i}` })),
+    )
+    await listOperatingFarmIds(event)
+    expect(logger.error).toHaveBeenCalledWith('capacity', expect.any(Error))
+  })
+
+  it('reads the works before the farms, so a cap never cuts the works', async () => {
+    supabaseRequest.mockResolvedValue([])
+    await loadFieldStatus(event, '2026-11-30')
+    expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({ order: 'in_operation,code' })
+
+    supabaseRequest.mockClear()
+    supabaseRequest.mockResolvedValue([])
+    await loadSolarversoSnapshots(event)
+    expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({
+      order: 'solarverso_synced_at.desc,in_operation',
+    })
+  })
+})
+
+describe('the schedule after a copy that brought a farm', () => {
+  const STAMP = '2026-12-02T09:00:00+00:00'
+  const snapshot = (id: number, code: string, state: string) => ({
+    id,
+    name: `Obra ${code}`,
+    code,
+    discordThreadId: null,
+    site: null,
+    state,
+    phase: null,
+    progress: null,
+    fpoSchedule: null,
+    fpoContract: null,
+    contractDelayDays: null,
+    nextMilestone: null,
+    supplies: [],
+    pendingProcedures: [],
+  })
+
+  it('keeps every project linked when the new farm carries the stamp of the read', async () => {
+    supabaseRequest.mockResolvedValue([
+      { solarverso_id: 1, solarverso_snapshot: snapshot(1, '0054', 'Construcción'), solarverso_synced_at: STAMP },
+      { solarverso_id: 2, solarverso_snapshot: snapshot(2, '0071', 'Operación y Mantenimiento'), solarverso_synced_at: STAMP },
+      { solarverso_id: 3, solarverso_snapshot: snapshot(3, '0055', 'Construcción'), solarverso_synced_at: STAMP },
+    ])
+
+    const { projects, syncedAt } = await loadSolarversoSnapshots(event)
+    expect(syncedAt).toBe(STAMP)
+    expect([...projects.keys()]).toEqual([1, 2, 3])
+
+    const field = (code: string, solarversoId: number, residents: number) => ({
+      projectId: `p-${code}`,
+      code,
+      name: `Obra ${code}`,
+      solarversoId,
+      residents,
+      lastReportDate: '2026-12-01',
+      openBlockers: 0,
+      siteCodes: [code],
+      keepsSiteWork: false,
+    })
+    const rows = compareSchedule([field('0054', 1, 1), field('0055', 3, 0)], projects, '2026-12-02')
+    // The staffed construction project is linked; the unstaffed one still appears, unlinked.
+    expect(rows.find((r) => r.code === '0054')?.alerts.map((a) => a.kind)).not.toContain('sin_enlace')
+    expect(rows.find((r) => r.code === '0055')?.alerts.map((a) => a.kind)).toContain('sin_residente')
   })
 })

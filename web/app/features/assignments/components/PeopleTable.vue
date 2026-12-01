@@ -2,7 +2,7 @@
 import type { AssignablePerson, ManagedProject, ProjectOption } from '~/features/assignments/types'
 import { APP_LOCALE } from '~/config/app'
 import { ROLE_LABELS } from '~/config/permissions'
-import { coversLine } from '~/features/assignments/site'
+import { assignableProjects, coversLine } from '~/features/assignments/site'
 import { UserRole } from '~/types/user'
 
 /**
@@ -44,9 +44,8 @@ function draftOf(person: AssignablePerson): string {
 /** The projects on offer, plus the person's own when the list does not have it (it ended, or is on a later page). */
 function optionsFor(person: AssignablePerson): Array<ProjectOption | ManagedProject> {
   const own = person.project
-  return own && !props.projects.some(({ id }) => id === own.id)
-    ? [own, ...props.projects]
-    : props.projects
+  const offered = assignableProjects(props.projects)
+  return own && !offered.some(({ id }) => id === own.id) ? [own, ...offered] : offered
 }
 
 /** «Cubre también 0055 y 0056…» for the project picked, when it is on a terrain. */

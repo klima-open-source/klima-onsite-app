@@ -73,7 +73,7 @@ describe('syncSolarverso', () => {
   it('sends what the parser kept and nothing personal', async () => {
     const result = await syncSolarverso(event, 'robot-token')
 
-    expect(result).toEqual({ updated: 2, added: 0 })
+    expect(result).toEqual({ updated: 2, added: 0, farms: { updated: 2, added: 1 } })
     const [, items, token] = repository.applySolarversoSync.mock.calls[0]!
     expect(token).toBe('robot-token')
     expect(items).toHaveLength(2)
@@ -112,7 +112,7 @@ describe('syncSolarverso', () => {
   it('operating farms go in a second call with the same session', async () => {
     const result = await syncSolarverso(event, 'robot-token')
 
-    expect(result).toEqual({ updated: 2, added: 0 })
+    expect(result).toEqual({ updated: 2, added: 0, farms: { updated: 2, added: 1 } })
     expect(repository.applyOperatingFarms).toHaveBeenCalledTimes(1)
     const [, farms, token] = repository.applyOperatingFarms.mock.calls[0]!
     expect(token).toBe('robot-token')
@@ -138,7 +138,7 @@ describe('syncSolarverso', () => {
     const failure = new Error('timeout')
     repository.applyOperatingFarms.mockRejectedValue(failure)
 
-    await expect(syncSolarverso(event, 'robot-token')).resolves.toEqual({ updated: 2, added: 0 })
+    await expect(syncSolarverso(event, 'robot-token')).resolves.toEqual({ updated: 2, added: 0, farms: null })
     expect(logger.error).toHaveBeenCalledWith('solarverso', failure)
   })
 

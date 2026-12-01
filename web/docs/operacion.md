@@ -782,6 +782,45 @@ o después de esta.
    - **El código:** el despliegue anterior funciona con esta migración (comprobado con el código de
      hoy), así que basta volver a él; la migración se queda.
 
+## Desplegar las granjas en operación (visitas de O&M, `20261202010000_oym_farms`)
+
+Las granjas que Solarverso ya tiene en operación entran a `projects` en la primera copia después del
+despliegue (`in_operation = true`, `under_construction = false`; con el robot, sin hilo de Discord:
+cuando un admin las trae de nuevo con `Sincronizar`, reciben el hilo si no tienen y nadie más lo usa).
+Los residentes no las ven: no se ofrecen en «¿Cuál es tu obra?», no reciben recordatorios y no salen
+en el tablero ni en los avisos si no tienen gente.
+
+**Antes de desplegar este código** (solo lectura):
+
+1. Cuenta las granjas de Solarverso en estado «Operación y Mantenimiento» o fase «Operación» que
+   todavía no están en `projects` (N), y las que hay hoy: `select count(*) from public.projects;`
+   (77 en producción hoy). Varias lecturas topan en 500 filas (estado de campo, copias de
+   Solarverso, tablero, destinos de avisos, granjas en operación). **Si 77 + N se acerca a 450, no
+   despliegues:** sube primero esos topes. Si algún tope se alcanza, el servidor lo dice en el
+   registro con el ámbito `capacity`.
+
+**Orden:** migración primero, código después (el código nuevo lee `projects.in_operation`).
+Esta migración y la de TOyM.3 (visitas) van **juntas** a producción: no se corrige ningún punto
+(`set_farm_point`) antes de que exista TOyM.3, porque TOyM.3 es quien engancha `om_farm_points` a la
+cadena del registro, y debe encadenar las filas que ya existan.
+
+**Después de la primera copia:** entra como admin a `/asignaciones` → Obras y ponle **región** a cada
+granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los técnicos.
+
+**Volver atrás.** Si se revierte el código después de la primera copia, el tablero viejo, «Asignaciones»
+y los avisos muestran las granjas sin filtrar. Si hay que quitarlas (solo con autorización del dueño,
+nunca como rutina), desactívalas, sin borrar nada; son las que ya operan, no están en obra y no tienen
+reportes, personas, correcciones de punto ni visitas (TOyM.3 añade `om_visits`: agrégala a la lista):
+
+```sql
+update public.projects p set active = false
+where p.in_operation and not p.under_construction
+  and not exists (select 1 from public.reports r where r.project_id = p.id)
+  and not exists (select 1 from public.project_assignments a where a.project_id = p.id)
+  and not exists (select 1 from public.om_farm_points f where f.project_id = p.id);
+  -- y, con TOyM.3: and not exists (select 1 from public.om_visits v where v.project_id = p.id)
+```
+
 ## El día del lanzamiento: qué decirle a la gente
 
 Dos mensajes listos para reenviar, antes de las 6:00 a. m.

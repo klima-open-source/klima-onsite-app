@@ -227,7 +227,7 @@ describe('filterByRegion', () => {
 })
 
 describe('dropIdleOperatingFarms', () => {
-  const operating = new Set(['p-0071', 'p-0072', 'p-0073'])
+  const operating = new Set(['0071', '0072', '0073'])
 
   it('an operating farm with nobody and no report today is left out', () => {
     const rows = [row('0054'), row('0071', { assignees: [] })]
@@ -250,5 +250,11 @@ describe('dropIdleOperatingFarms', () => {
   it('a project with nobody that is not operating stays: the board shows it as always', () => {
     const rows = [row('0054', { assignees: [] })]
     expect(dropIdleOperatingFarms(rows, operating)).toEqual(rows)
+  })
+
+  it('a terrain goes only when every project of it is such a farm', () => {
+    const mixed = row('0054', { assignees: [], siteCodes: ['0054', '0071'] })
+    const farms = row('0071', { assignees: [], siteCodes: ['0071', '0072'] })
+    expect(dropIdleOperatingFarms([mixed, farms], operating).map((r) => r.code)).toEqual(['0054'])
   })
 })

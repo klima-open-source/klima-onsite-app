@@ -30,6 +30,7 @@ describe('listManagedProjects', () => {
         site_codes: ['0054', '0055', '0056'],
         site_thread_codes: ['0054', '0055'],
         under_construction: false,
+        in_operation: true,
         keeps_site_work: false,
         project_assignments: [{ user_name: 'Ana Residente' }],
       },
@@ -47,10 +48,20 @@ describe('listManagedProjects', () => {
           siteThreadCodes: ['0054', '0055'],
           assignees: ['Ana Residente'],
           underConstruction: false,
+          inOperation: true,
           keepsSiteWork: false,
         },
       ],
     })
+  })
+
+  it('puts the works before the farms that already operate', async () => {
+    supabaseRequest.mockResolvedValue([])
+
+    await listManagedProjects(event, 1)
+
+    const [, , , options] = supabaseRequest.mock.calls[0]!
+    expect(options?.query).toMatchObject({ order: 'in_operation,region.nullsfirst,code' })
   })
 })
 

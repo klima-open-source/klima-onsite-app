@@ -46,6 +46,7 @@ import {
   SiteStatus,
   VarianceReason,
 } from '~/features/reports/types'
+import { logIfCapped } from '~~/server/utils/capacity'
 import { apiError } from '~~/server/utils/api-error'
 import { isStorageDuplicate, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
 
@@ -765,9 +766,10 @@ export async function loadDayBoard(event: H3Event, date: string): Promise<BoardM
     body: { p_date: date },
   })
 
-  return z
-    .array(BoardMomentRowSchema)
-    .parse(rows)
+  const parsed = z.array(BoardMomentRowSchema).parse(rows)
+  logIfCapped(parsed, MAX_BOARD_ROWS, 'The board')
+
+  return parsed
     .map((row) => ({
       projectId: row.project_id,
       code: row.code,
@@ -814,14 +816,16 @@ export async function loadFieldStatus(event: H3Event, date: string): Promise<Fie
       'reports.report_date': `lte.${date}`,
       'reports.order': 'report_date.desc',
       'reports.limit': 1,
-      order: 'code',
+      // Works first: a cap that cuts, cuts farms that already operate, never works.
+      order: 'in_operation,code',
       limit: MAX_PROJECTS,
     },
   })
 
-  return z
-    .array(FieldStatusRowSchema)
-    .parse(rows)
+  const parsed = z.array(FieldStatusRowSchema).parse(rows)
+  logIfCapped(parsed, MAX_PROJECTS, 'The field status of the projects')
+
+  return parsed
     .map((row) => ({
       projectId: row.id,
       code: row.code,
@@ -932,18 +936,31 @@ export async function applyOperatingFarms(
   return { updated: result.updated, added: result.added }
 }
 
-/** The projects that operate and are not under construction: farms, not works. */
-export async function listOperatingFarmIds(event: H3Event): Promise<ReadonlySet<string>> {
+const OperatingFarmRowSchema = z.object({ id: z.string(), code: z.string() })
+
+async function loadOperatingFarmRows(event: H3Event) {
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
     query: {
-      select: 'id',
+      select: 'id,code',
       in_operation: 'eq.true',
       under_construction: 'eq.false',
       limit: MAX_PROJECTS,
     },
   })
 
-  return new Set(z.array(z.object({ id: z.string() })).parse(rows).map((row) => row.id))
+  const parsed = z.array(OperatingFarmRowSchema).parse(rows)
+  logIfCapped(parsed, MAX_PROJECTS, 'The farms in operation')
+  return parsed
+}
+
+/** The projects that operate and are not under construction: farms, not works. */
+export async function listOperatingFarmIds(event: H3Event): Promise<ReadonlySet<string>> {
+  return new Set((await loadOperatingFarmRows(event)).map((row) => row.id))
+}
+
+/** The same farms, by code: a terrain on the board is named by codes. */
+export async function listOperatingFarmCodes(event: H3Event): Promise<ReadonlySet<string>> {
+  return new Set((await loadOperatingFarmRows(event)).map((row) => row.code))
 }
 
 const NullableText = z.string().nullable()
@@ -1012,12 +1029,15 @@ export async function loadSolarversoSnapshots(
       select: 'solarverso_id,solarverso_snapshot,solarverso_synced_at',
       solarverso_id: 'not.is.null',
       solarverso_snapshot: 'not.is.null',
-      order: 'solarverso_synced_at.desc',
+      // Works before farms inside one read: a cap that cuts never cuts works.
+      order: 'solarverso_synced_at.desc,in_operation',
       limit: MAX_PROJECTS,
     },
   })
 
-  const lastRead = rowsOfLastRead(z.array(SnapshotRowSchema).parse(rows))
+  const parsedRows = z.array(SnapshotRowSchema).parse(rows)
+  logIfCapped(parsedRows, MAX_PROJECTS, 'The Solarverso snapshots')
+  const lastRead = rowsOfLastRead(parsedRows)
   const projects = new Map<number, SolarversoProject>()
   for (const row of lastRead) {
     const snapshot = SnapshotSchema.safeParse(row.solarverso_snapshot)

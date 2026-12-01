@@ -124,6 +124,13 @@ export interface OperatingFarmItem {
   snapshot: SolarversoProject
 }
 
+/** What a copy of Solarverso did: the projects, and the farms that operate (null when that second call failed). */
+export interface SolarversoSyncResult {
+  updated: number
+  added: number
+  farms: { updated: number; added: number } | null
+}
+
 export interface ScheduleOverview {
   /** When the app last copied Solarverso (ISO), or null when it never has. */
   syncedAt: string | null

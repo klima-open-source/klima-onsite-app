@@ -182,6 +182,7 @@ describe('GET /api/assignments/projects', () => {
           region: null,
           assignees: ['Ana Residente'],
           underConstruction: true,
+          inOperation: false,
           keepsSiteWork: false,
         },
       ],

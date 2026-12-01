@@ -9,6 +9,7 @@ import type {
   OperatingFarmItem,
   SolarversoProject,
   SolarversoSyncItem,
+  SolarversoSyncResult,
 } from '~/features/schedule/types'
 import { logger } from '~/core/logger'
 import { isOperating, isSiteWork } from '~/features/schedule/compare'
@@ -52,7 +53,7 @@ function toOperatingFarm(project: SolarversoProject): OperatingFarmItem {
 export async function syncSolarverso(
   event: H3Event,
   token?: string,
-): Promise<{ updated: number; added: number }> {
+): Promise<SolarversoSyncResult> {
   let projects: Map<number, SolarversoProject>
   try {
     projects = await listSolarversoProjects(event)
@@ -68,11 +69,12 @@ export async function syncSolarverso(
   const all = [...projects.values()]
   const result = await applySolarversoSync(event, all.map(toSyncItem), token)
 
+  let farms: SolarversoSyncResult['farms'] = null
   try {
-    await applyOperatingFarms(event, all.map(toOperatingFarm), token)
+    farms = await applyOperatingFarms(event, all.map(toOperatingFarm), token)
   } catch (err) {
     logger.error('solarverso', err)
   }
 
-  return result
+  return { ...result, farms }
 }

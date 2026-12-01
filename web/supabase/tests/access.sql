@@ -5852,6 +5852,11 @@ begin
     'the control: Rolo, on a project under construction, is reminded';
 end $$;
 
+-- The read that just ran left its stamp on the projects it reached.
+update public.projects set solarverso_snapshot = '{"id":9703}', solarverso_synced_at = '2031-01-01 04:00:00+00' where code = 'F701';
+insert into public.projects (id, code, name, solarverso_id) values
+  ('10000000-0000-0000-0000-000000010801', 'F801', 'Granja sin hilo', 9801);
+
 -- The robot brings one farm that operates and one that does not, and matches a third.
 select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
 do $$
@@ -5877,6 +5882,8 @@ begin
           from public.projects where code = 'F702')
     = (true, false, true, true, 9.1::double precision, -74.1::double precision, '9702'::text, true),
     'the robot adds it active, out of construction, in operation, with site and snapshot and no thread';
+  assert (select solarverso_synced_at from public.projects where code = 'F702') = '2031-01-01 04:00:00+00',
+    'a farm that comes in carries the stamp of the read that just ran, so the schedule keeps every project';
   assert not exists (select 1 from public.projects where code = 'F799'), 'a farm that does not operate is not added';
   assert (select (in_operation, under_construction, name, discord_thread_id, site_latitude, active)
           from public.projects where code = 'F701')
@@ -5895,12 +5902,16 @@ begin
   select * into v_updated, v_added from public.apply_operating_farms('[
     {"solarversoId":9704,"code":"F703","name":"Granja con hilo","discordThreadId":"1020300000000000003",
      "site":null,"inOperation":true,"snapshot":{"id":9704}},
-    {"solarversoId":9702,"code":"F702","name":"Granja nueva","discordThreadId":null,
+    {"solarversoId":9702,"code":"F702","name":"Granja nueva","discordThreadId":"1020200000000000009",
      "site":null,"inOperation":false,"snapshot":{"id":9702}},
     {"solarversoId":9705,"code":"F701","name":"Mismo código","discordThreadId":null,
-     "site":null,"inOperation":true,"snapshot":{"id":9705}}
+     "site":null,"inOperation":true,"snapshot":{"id":9705}},
+    {"solarversoId":9801,"code":"F801","name":"Granja sin hilo","discordThreadId":"1020300000000000003",
+     "site":null,"inOperation":true,"snapshot":{"id":9801}},
+    {"solarversoId":9806,"code":"F806","name":"Hilo malo","discordThreadId":"no es un hilo",
+     "site":null,"inOperation":true,"snapshot":{"id":9806}}
   ]');
-  assert (v_updated, v_added) = (1, 1), 'F703 added, F702 matched, the one with F701''s code skipped';
+  assert (v_updated, v_added) = (2, 2), 'F703 and F806 added, F702 and F801 matched, the one with F701''s code skipped';
 end $$;
 reset role;
 do $$
@@ -5909,6 +5920,12 @@ begin
     'an admin''s copy brings the thread';
   assert (select (in_operation, active) from public.projects where code = 'F702') = (false, true),
     'a farm that stops operating is flagged, and never deactivated';
+  assert (select discord_thread_id from public.projects where code = 'F702') = '1020200000000000009',
+    'a farm the robot added without a thread gets it when an admin brings it again';
+  assert (select discord_thread_id is null from public.projects where code = 'F801'),
+    'a thread another project already uses is not taken';
+  assert exists (select 1 from public.projects where code = 'F806' and discord_thread_id is null and in_operation),
+    'a thread that is not digits is ignored: the farm comes in without it and the run goes on';
   assert (select count(*) from public.projects where code = 'F701') = 1, 'the duplicate code was skipped';
   assert not exists (select 1 from public.projects where solarverso_id = 9705), 'and not linked';
 end $$;
@@ -5958,6 +5975,9 @@ reset role;
 select test.sign_in('00000000-0000-0000-0000-000000000012', 'calidad');
 select test.expect_error($$select * from public.apply_operating_farms('[]')$$, '42501');
 reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000011', 'lider_regional');
+select test.expect_error($$select * from public.apply_operating_farms('[]')$$, '42501');
+reset role;
 set local role anon;
 select test.expect_error($$select * from public.apply_operating_farms('[]')$$, '42501');
 reset role;
@@ -5998,6 +6018,8 @@ select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000
 select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000-000000010301', 9.5, -74.5, 300, '')$$, '23514');
 select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000-000000010301', 9.5, -74.5, 300, '  ab ')$$, '23514');
 select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000-000000010301', 9.5, -74.5, 300, null)$$, '23514');
+select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000-000000010301', 9.5, -74.5, 300, E' \t\n\r ')$$, '23514');
+select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000-000000010301', 9.5, -74.5, 300, E'\t a\n\r')$$, '23514');
 select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000-000000010301', 0, 0, 300, 'motivo válido')$$, '23514');
 select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000-000000010301', 91, 0, 300, 'motivo válido')$$, '23514');
 select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000-000000010301', 9.5, -181, 300, 'motivo válido')$$, '23514');
@@ -6064,6 +6086,19 @@ end $$;
 reset role;
 select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
 select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000-000000010301', 9.5, -74.5, 300, 'motivo válido')$$, '42501');
+select test.expect_error($$select * from public.managed_farm_points(10, 0)$$, '42501');
+select test.expect_error($$select public.set_om_regions('00000000-0000-0000-0000-000000001001', array['santander']::public.region[])$$, '42501');
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000011', 'lider_regional');
+select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000-000000010301', 9.5, -74.5, 300, 'motivo válido')$$, '42501');
+select test.expect_error($$select * from public.managed_farm_points(10, 0)$$, '42501');
+select test.expect_error($$select public.set_om_regions('00000000-0000-0000-0000-000000001001', array['santander']::public.region[])$$, '42501');
+do $$
+begin
+  assert (select count(*) from public.om_farm_points) = 0, 'a regional leader reads no correction';
+  assert (select count(*) from public.om_regions) = 0, 'and no technician''s zones';
+  assert (select count(*) from public.visitable_farms()) = 0, 'and no visitable farm';
+end $$;
 reset role;
 set local role anon;
 select test.expect_error($$select public.set_farm_point('10000000-0000-0000-0000-000000010301', 9.5, -74.5, 300, 'motivo válido')$$, '42501');
@@ -6114,6 +6149,7 @@ insert into public.projects (id, code, name, region, active, is_test, site_latit
 select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
 select public.set_farm_point('10000000-0000-0000-0000-000000010401', 9.6, -74.6, 800, 'El punto de Solarverso estaba en la vía');
 select public.set_om_regions('00000000-0000-0000-0000-000000001001', array['sabana_costa']::public.region[]);
+select public.set_om_regions('00000000-0000-0000-0000-000000001002', array['cesar_guajira']::public.region[]);
 do $$
 begin
   assert (select array_agg(region::text) from public.om_regions where user_id = '00000000-0000-0000-0000-000000001001')
@@ -6139,7 +6175,8 @@ begin
     = (7.1::double precision, 300), 'Solarverso''s point with the default radius';
   assert (select count(*) from public.visitable_farms()) <= 500, 'at most 500';
   assert (select count(*) from public.projects) = 0, 'and a technician reads no project';
-  assert (select count(*) from public.om_regions) = 1, 'only his own zones';
+  assert (select count(*) from public.om_regions) = 1
+    and (select region::text from public.om_regions) = 'sabana_costa', 'only his own zones, not Otto''s';
   assert (select count(*) from public.om_farm_points) = 0, 'and no correction';
   assert (select count(*) from public.choosable_projects()) = 0, 'and chooses nothing';
 end $$;

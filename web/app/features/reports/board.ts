@@ -90,9 +90,18 @@ export function filterByRegion(rows: readonly BoardRow[], region: Region | null)
 }
 
 /**
+ * A farm that already operates and has nobody and nothing to say: the screens
+ * that list works leave it out. Whoever lists projects asks here.
+ */
+export function isIdleOperatingFarm(operates: boolean, people: number, reports: number): boolean {
+  return operates && people === 0 && reports === 0
+}
+
+/**
  * The board keeps a farm that already operates only if someone is assigned to
- * its terrain or reported today: the farms Solarverso brings in are not works,
- * and a board full of rows nobody owes anything to is noise.
+ * its terrain or reported today: the farms Solarverso brings in are not works.
+ * A terrain goes only when every project of it is such a farm (`operating` has
+ * the codes of those that operate): one that is in works keeps its row.
  */
 export function dropIdleOperatingFarms(
   rows: readonly BoardRow[],
@@ -100,8 +109,10 @@ export function dropIdleOperatingFarms(
 ): BoardRow[] {
   return rows.filter(
     (row) =>
-      !operating.has(row.projectId) ||
-      row.assignees.length > 0 ||
-      Object.values(row.moments).some((moment) => moment !== null),
+      !isIdleOperatingFarm(
+        row.siteCodes.length > 0 && row.siteCodes.every((code) => operating.has(code)),
+        row.assignees.length,
+        Object.values(row.moments).filter((moment) => moment !== null).length,
+      ),
   )
 }
