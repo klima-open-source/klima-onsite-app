@@ -7,6 +7,8 @@
  * only marks attendance never creates it.
  */
 import { open } from '@op-engineering/op-sqlite';
+import { AppError } from '~/core/errors';
+import { logger } from '~/core/logger';
 import { sqlDbOver } from './sql';
 import type { SqlDb } from './sql';
 
@@ -18,8 +20,9 @@ const ONSITE_DB_NAME = 'onsite.db';
  * so a report shown as saved survives the phone dying right after. The busy
  * wait lets a second runtime wait out a short write instead of failing.
  */
+const PRAGMA_JOURNAL_WAL = 'PRAGMA journal_mode = WAL';
+const JOURNAL_MODE_WAL = 'wal';
 const CONNECTION_PRAGMAS: readonly string[] = [
-  'PRAGMA journal_mode = WAL',
   'PRAGMA synchronous = FULL',
   'PRAGMA busy_timeout = 5000',
 ];
@@ -39,6 +42,13 @@ interface Migration {
  * A shipped migration is never edited; a change is a new one at the end.
  * `onsite-db.test.ts` checks all of it.
  */
+//
+// What a shipped migration freezes, and so what a later one must work around:
+// - the `stage` CHECK of `outbox_entries` cannot be altered in place. A new
+//   stage needs a new table, `INSERT … SELECT` from the old one, and the code
+//   switched to it — all of it add-only: the old table is never dropped.
+// - a derived column added later (copied out of `entry_json` to query by) must
+//   be recomputable from `entry_json`, which stays the source of truth.
 const MIGRATIONS: readonly Migration[] = [
   {
     // Spec §5.3. The entry is kept whole as JSON (the shared logic works on
@@ -109,6 +119,17 @@ export function openOnsiteDb(): SqlDb {
     const db = sqlDbOver(
       (sql, params) => handle.executeSync(sql, [...params]).rows,
     );
+    // Without WAL a commit still survives, but a second runtime blocks the first more often.
+    const journal = db.execute(PRAGMA_JOURNAL_WAL).rows[0]?.journal_mode;
+    if (String(journal).toLowerCase() !== JOURNAL_MODE_WAL) {
+      logger.error(
+        'outbox',
+        new AppError(
+          'UNKNOWN',
+          `onsite.db no quedó en WAL: ${String(journal)}.`,
+        ),
+      );
+    }
     CONNECTION_PRAGMAS.forEach(pragma => db.execute(pragma));
     migrateOnsiteDb(db);
     opened = db;

@@ -232,6 +232,15 @@ describe('migrateOnsiteDb', () => {
       "INSERT OR REPLACE INTO outbox_entries VALUES ('x')",
       "REPLACE INTO onsite_kv VALUES ('a', 'b')",
       'VACUUM',
+      "CREATE TRIGGER no_borrar BEFORE DELETE ON outbox_entries BEGIN SELECT RAISE(ABORT, 'no'); END",
+      "CREATE TRIGGER t AFTER INSERT ON outbox_entries BEGIN UPDATE outbox_entries SET stage = 'enviado'; END",
+      'CREATE TABLE outbox_copy AS SELECT * FROM outbox_entries',
+      'CREATE TEMP TABLE x AS SELECT 1',
+      "DELETE FROM outbox_entries WHERE stage = 'enviado'",
+      'DELETE FROM outbox_files',
+      'UPDATE outbox_files SET size_bytes = 1',
+      "UPDATE OR REPLACE onsite_kv SET value = 'x'",
+      "INSERT INTO outbox_entries VALUES (1) ON CONFLICT DO UPDATE SET stage = 'x'",
     ]) {
       expect([bad, isDestructive(bad)]).toEqual([bad, true]);
     }
@@ -270,7 +279,8 @@ describe('migrateOnsiteDb', () => {
       return statements.length;
     })();
 
-    for (let failAt = 1; failAt < statementCount; failAt += 1) {
+    // The last statement is the version bump: failing exactly there is covered too.
+    for (let failAt = 1; failAt <= statementCount; failAt += 1) {
       const db = freshDb();
       let sent = 0;
       const dying: SqlDb = {
@@ -309,15 +319,24 @@ describe('migrateOnsiteDb', () => {
 function isDestructive(sql: string): boolean {
   return [
     /\bdrop\b/i,
-    /\bdelete\s+from\b/i,
+    /\bdelete\b/i,
     /\btruncate\b/i,
     /\balter\s+table\b[^;]*\b(drop|rename)\b/i,
-    /\bupdate\b[^;]*\bset\b/i,
+    /\breplace\b/i,
+    /\bupdate\b/i,
+    /\bcreate\s+(temp(orary)?\s+)?trigger\b/i,
+    /\braise\s*\(/i,
+    /\bcreate\s+(temp(orary)?\s+)?table\b[^;]*\bas\s+select\b/i,
     /\binsert\s+or\s+replace\b/i,
     /^\s*replace\s+into\b/i,
     /\bvacuum\b/i,
   ].some(pattern => pattern.test(sql));
 }
+
+const mockLogError = jest.fn();
+jest.mock('~/core/logger', () => ({
+  logger: { error: (...args: unknown[]) => mockLogError(...args) },
+}));
 
 // ─── Opening the file on the phone ──────────────────────────────────────────
 
@@ -369,6 +388,32 @@ describe('openOnsiteDb', () => {
     expect(versionOf(db)).toBe(latestVersion());
     expect(db.execute('PRAGMA journal_mode').rows[0]?.journal_mode).toBe('wal');
     expect(db.execute('PRAGMA synchronous').rows[0]?.synchronous).toBe(2);
+  });
+
+  it('keeps going, and logs it, when the file cannot be put in WAL', () => {
+    const module = loadDbModule();
+    mockLogError.mockClear();
+    mockOpen.mockImplementationOnce((options: { name: string }) => {
+      const handle = nodeOpSqliteHandle(path.join(dir, options.name));
+      mockOpened.push(handle);
+      const real = handle.executeSync;
+      handle.executeSync = (sql, params) =>
+        sql.startsWith('PRAGMA journal_mode')
+          ? { rows: [{ journal_mode: 'delete' }] }
+          : real(sql, params);
+      return handle;
+    });
+
+    const db = module.openOnsiteDb();
+
+    expect(versionOf(db)).toBe(latestVersion());
+    expect(mockLogError).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not log when the file is in WAL', () => {
+    mockLogError.mockClear();
+    loadDbModule().openOnsiteDb();
+    expect(mockLogError).not.toHaveBeenCalled();
   });
 
   it('one connection per runtime: opening again gives the same one', () => {
