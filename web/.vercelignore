@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.output
+.nuxt
+node_modules
+.env.local
+
+# Datos de personal: nunca al repo ni al despliegue
+BASE DE DATOS.xlsx
+*.xlsx
+
+# Carpetas locales de herramientas y de agentes: informes, copias del repo y datos de personal
+.superpowers/
+.claude/

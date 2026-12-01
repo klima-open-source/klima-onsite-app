@@ -1,0 +1,157 @@
+import { UserRole } from '~/types/user'
+
+/**
+ * What can be done, as `resource:action` — the convention OAuth scopes, GitHub
+ * tokens and most RBAC systems use, and for the same reason: it names a
+ * capability instead of a place in the UI. A permission like `invoices:delete`
+ * still means the same thing after the page that used it is renamed, moved or
+ * removed.
+ *
+ * Add one when something in the app needs it, not before. Every entry here has
+ * a caller; a permission nobody asks for protects nothing.
+ *
+ * - `projects:read` — open the app and list the projects one is assigned to.
+ * - `projects:manage` — bring the project list in line with Solarverso.
+ * - `reports:create` — write site reports, from the field screens.
+ * - `board:read` — see which projects reported today and how the week is going.
+ * - `ranking:read` — see the weekly table (who sent the week's reports, and the
+ *   full days in a row) and one's own streak under today's reports. Everyone
+ *   holds it: a table only motivates if the people in it can see it.
+ * - `notices:send` — send notices to the residents in the field and see who read them.
+ * - `notices:read` — receive notices and confirm them with «Entendido».
+ * - `usage:write` — record how one uses the app. Everyone holds it: the app is
+ *   improved from what people actually do in it, never from what they say.
+ * - `usage:read` — see how the residents use the app, on «Uso».
+ * - `assignments:manage` — decide who works on which project, each project's
+ *   region and which regions a regional leader follows, on «Asignaciones».
+ */
+export type Permission =
+  | 'projects:read'
+  | 'projects:manage'
+  | 'reports:create'
+  | 'board:read'
+  | 'ranking:read'
+  | 'notices:send'
+  | 'notices:read'
+  | 'usage:write'
+  | 'usage:read'
+  | 'assignments:manage'
+
+export const ROLE_LABELS: Record<UserRole, string> = {
+  [UserRole.ADMIN]: 'Ingeniero de proyectos',
+  [UserRole.COORDINATOR]: 'Coordinador',
+  [UserRole.QUALITY]: 'Ingeniero de calidad',
+  [UserRole.REGIONAL_LEADER]: 'Líder regional',
+  [UserRole.RESIDENT]: 'Residente',
+}
+
+/**
+ * Whoever follows every project from the office without writing reports. Two
+ * roles, one grant list: quality reads exactly what a coordinator reads.
+ */
+const OFFICE_READER_PERMISSIONS = [
+  'projects:read',
+  'board:read',
+  'ranking:read',
+  'notices:send',
+  'notices:read',
+  'usage:write',
+  'usage:read',
+] as const satisfies readonly Permission[]
+
+/**
+ * What each role may do. This is the whole authorization model, and the one
+ * thing both halves of the app share: a permission means the same for a page
+ * and for an endpoint, so defining it twice would be two definitions to keep
+ * in sync.
+ *
+ * Read it as a grant list, and grant explicitly: a role holds exactly what is
+ * written here. Deny by default then falls out of the data instead of being a
+ * check someone can forget — a role the backend invents tomorrow arrives with
+ * an empty grant list and can do nothing until you decide otherwise.
+ *
+ * These grants decide which screens and endpoints open. Which *rows* a person
+ * reaches is a second, independent check, made by the database: a resident only
+ * ever gets the projects they are assigned to (see the RLS policies in
+ * `supabase/migrations/`).
+ */
+export const ROLE_PERMISSIONS = {
+  [UserRole.ADMIN]: [
+    'projects:read',
+    'projects:manage',
+    'reports:create',
+    'board:read',
+    'ranking:read',
+    'notices:send',
+    'notices:read',
+    'usage:write',
+    'usage:read',
+    'assignments:manage',
+  ],
+  [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,
+  [UserRole.QUALITY]: OFFICE_READER_PERMISSIONS,
+  // Reads the board of her regions (which rows is the database's call) and
+  // reports on her own project when an admin gave her one.
+  [UserRole.REGIONAL_LEADER]: [
+    'projects:read',
+    'reports:create',
+    'board:read',
+    'ranking:read',
+    'notices:send',
+    'notices:read',
+    'usage:write',
+  ],
+  [UserRole.RESIDENT]: [
+    'projects:read',
+    'reports:create',
+    'ranking:read',
+    'notices:read',
+    'usage:write',
+  ],
+} as const satisfies Record<UserRole, readonly Permission[]>
+
+/**
+ * Reachable without a session. Matched by prefix, so '/login' also covers
+ * '/login/callback'. Everything else requires one — that part stays central,
+ * because a route that forgets to authenticate must not be a route that opens.
+ *
+ * `/api/auth` and `/auth/google` are here for the same reason `/login` is: they
+ * are how a visitor *gets* a session, so requiring one would close the door
+ * from the inside.
+ *
+ * `/cron` is the scheduled jobs: no user is behind them, so no session can be.
+ * Each one checks the scheduler's secret itself (`server/routes/cron/`).
+ */
+export const AUTH_PUBLIC_ROUTE_PREFIXES = [
+  '/login',
+  '/logout',
+  '/authorize',
+  '/auth/google',
+  '/api/auth',
+  '/cron',
+] as const
+
+/**
+ * Which permission each **page** needs. Pages are a tree the user navigates, so
+ * they are declared as a tree and enforced once, in the global route middleware,
+ * before any page renders: every page needs an entry and one that is missing is
+ * denied, so a new page fails loudly on the first click instead of shipping open.
+ *
+ * This is the page axis and only the page axis. Endpoints under `/api/` are
+ * deliberately absent — not because a table could not hold them (the value
+ * could be keyed by method), but because page access and API access are things
+ * you want to move independently: showing someone a screen and letting them
+ * call the endpoint behind it are separate decisions. Endpoints ask for their
+ * own permission, per method, in the handler.
+ */
+export const AUTH_ROUTE_PERMISSIONS = {
+  '/': 'projects:read',
+  '/tablero': 'board:read',
+  '/ranking': 'ranking:read',
+  '/cronograma': 'board:read',
+  '/avisos': 'notices:send',
+  // The office's notices, on the field screen's menu.
+  '/oficina': 'notices:read',
+  '/uso': 'usage:read',
+  '/asignaciones': 'assignments:manage',
+} as const satisfies Record<string, Permission>

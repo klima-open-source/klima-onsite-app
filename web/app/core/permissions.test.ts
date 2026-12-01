@@ -1,0 +1,153 @@
+import type { Permission } from '~/config/permissions'
+import { describe, expect, it } from 'vitest'
+import { NAVIGATION_ITEMS } from '~/config/navigation'
+import { AUTH_ROUTE_PERMISSIONS, ROLE_PERMISSIONS } from '~/config/permissions'
+import { UserRole } from '~/types/user'
+import { hasPermission, permissionForRoute } from './permissions'
+
+// This is the access control of the app: the role × permission matrix is
+// asserted in full, and the unknown role and the undeclared page are the cases
+// that must fail shut. Enforcement itself is server/utils/guard.test.ts and
+// server/middleware/auth.test.ts.
+
+describe('hasPermission', () => {
+  const matrix: Array<[UserRole, Permission, boolean]> = [
+    [UserRole.ADMIN, 'projects:read', true],
+    [UserRole.ADMIN, 'reports:create', true],
+    [UserRole.ADMIN, 'board:read', true],
+    [UserRole.COORDINATOR, 'projects:read', true],
+    // Coordinators follow the work; the record of what happened on site is
+    // written only by the people who were there.
+    [UserRole.COORDINATOR, 'reports:create', false],
+    [UserRole.COORDINATOR, 'board:read', true],
+    [UserRole.RESIDENT, 'projects:read', true],
+    [UserRole.RESIDENT, 'reports:create', true],
+    [UserRole.RESIDENT, 'board:read', false],
+    // The ranking is public by design: everyone in it can see it.
+    [UserRole.ADMIN, 'ranking:read', true],
+    [UserRole.COORDINATOR, 'ranking:read', true],
+    [UserRole.RESIDENT, 'ranking:read', true],
+    // Only an admin adds projects; the database refuses anyone else as well.
+    [UserRole.ADMIN, 'projects:manage', true],
+    [UserRole.COORDINATOR, 'projects:manage', false],
+    [UserRole.RESIDENT, 'projects:manage', false],
+    // The office sends notices; the field receives them and confirms.
+    [UserRole.ADMIN, 'notices:send', true],
+    [UserRole.COORDINATOR, 'notices:send', true],
+    [UserRole.RESIDENT, 'notices:send', false],
+    [UserRole.ADMIN, 'notices:read', true],
+    [UserRole.COORDINATOR, 'notices:read', true],
+    [UserRole.RESIDENT, 'notices:read', true],
+    // Everyone's use of the app is recorded; only the office reads it.
+    [UserRole.ADMIN, 'usage:write', true],
+    [UserRole.COORDINATOR, 'usage:write', true],
+    [UserRole.RESIDENT, 'usage:write', true],
+    [UserRole.ADMIN, 'usage:read', true],
+    [UserRole.COORDINATOR, 'usage:read', true],
+    [UserRole.RESIDENT, 'usage:read', false],
+    // A regional leader follows her region and may carry a project of her own.
+    [UserRole.REGIONAL_LEADER, 'projects:read', true],
+    [UserRole.REGIONAL_LEADER, 'reports:create', true],
+    [UserRole.REGIONAL_LEADER, 'board:read', true],
+    [UserRole.REGIONAL_LEADER, 'notices:send', true],
+    [UserRole.REGIONAL_LEADER, 'projects:manage', false],
+    [UserRole.REGIONAL_LEADER, 'usage:read', false],
+    // Quality reads what a coordinator reads, and writes no reports.
+    [UserRole.QUALITY, 'board:read', true],
+    [UserRole.QUALITY, 'notices:send', true],
+    [UserRole.QUALITY, 'usage:read', true],
+    [UserRole.QUALITY, 'reports:create', false],
+    [UserRole.QUALITY, 'projects:manage', false],
+    // Who works where is decided by an admin and by nobody else.
+    [UserRole.ADMIN, 'assignments:manage', true],
+    [UserRole.COORDINATOR, 'assignments:manage', false],
+    [UserRole.QUALITY, 'assignments:manage', false],
+    [UserRole.REGIONAL_LEADER, 'assignments:manage', false],
+    [UserRole.RESIDENT, 'assignments:manage', false],
+  ]
+
+  it.each(matrix)('%s %s the permission %s', (role, permission, expected) => {
+    expect(hasPermission(ROLE_PERMISSIONS, role, permission)).toBe(expected)
+  })
+
+  it('grants nothing to a role the frontend has never heard of', () => {
+    // A role added to the backend arrives with no grants, so a restrictive new
+    // role cannot widen access here by falling back to a known one.
+    expect(hasPermission(ROLE_PERMISSIONS, 'viewer', 'projects:read')).toBe(false)
+    expect(hasPermission(ROLE_PERMISSIONS, 'viewer', 'assignments:manage')).toBe(false)
+  })
+
+  it('gives quality exactly what a coordinator holds', () => {
+    expect([...ROLE_PERMISSIONS[UserRole.QUALITY]]).toEqual([
+      ...ROLE_PERMISSIONS[UserRole.COORDINATOR],
+    ])
+  })
+
+  it('grants nothing without a role', () => {
+    expect(hasPermission(ROLE_PERMISSIONS, null, 'projects:read')).toBe(false)
+    expect(hasPermission(ROLE_PERMISSIONS, undefined, 'projects:read')).toBe(false)
+  })
+})
+
+describe("permissionForRoute (the app's own table)", () => {
+  it('resolves each declared page to its permission', () => {
+    expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/')).toBe('projects:read')
+    expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/tablero')).toBe('board:read')
+    expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/ranking')).toBe('ranking:read')
+    expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/cronograma')).toBe('board:read')
+    expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/avisos')).toBe('notices:send')
+    expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/oficina')).toBe('notices:read')
+    expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/uso')).toBe('usage:read')
+    expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/asignaciones')).toBe('assignments:manage')
+  })
+
+  it('returns null for a page that is not declared', () => {
+    // Null is the deny case: callers must not read it as "unrestricted".
+    expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/reports')).toBeNull()
+  })
+
+  it('does not let the root entry act as a prefix for every path', () => {
+    // As a plain string prefix, '/' would swallow every path and undo the
+    // deny-by-default — every role holds 'projects:read'.
+    expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/admin')).toBeNull()
+    expect(permissionForRoute(AUTH_ROUTE_PERMISSIONS, '/anything/nested')).toBeNull()
+  })
+})
+
+describe('permissionForRoute (prefix resolution)', () => {
+  // Fixture tables: these pin the matching rules themselves, independent of
+  // whatever pages this particular app happens to declare.
+  const routes = { '/admin': 'users:read', '/admin/danger': 'users:delete' } as const
+
+  it('applies a declared page to everything nested under it', () => {
+    expect(permissionForRoute(routes, '/admin/settings')).toBe('users:read')
+  })
+
+  it('resolves with the longest matching prefix, not the first one', () => {
+    expect(permissionForRoute(routes, '/admin/danger')).toBe('users:delete')
+    expect(permissionForRoute(routes, '/admin/danger/nested')).toBe('users:delete')
+    expect(permissionForRoute(routes, '/admin/other')).toBe('users:read')
+  })
+
+  it('does not match a sibling that merely shares a prefix string', () => {
+    expect(permissionForRoute(routes, '/admin-panel')).toBeNull()
+  })
+})
+
+describe('the sidebar never offers a link the guard would refuse', () => {
+  // Nav visibility and route access are declared separately on purpose — you
+  // may want a screen reachable but unlisted. The reverse is always a bug: a
+  // menu entry that 403s on click. This is the only direction worth pinning.
+  it.each(Object.values(UserRole))('holds for %s', (role) => {
+    for (const item of NAVIGATION_ITEMS) {
+      if (!hasPermission(ROLE_PERMISSIONS, role, item.requiredPermission)) continue
+
+      const required = permissionForRoute(AUTH_ROUTE_PERMISSIONS, item.to)
+      expect(required, `${item.to} is in the menu but not in AUTH_ROUTE_PERMISSIONS`).not.toBeNull()
+      expect(
+        hasPermission(ROLE_PERMISSIONS, role, required!),
+        `${role} sees "${item.title}" but would be refused at ${item.to}`,
+      ).toBe(true)
+    }
+  })
+})

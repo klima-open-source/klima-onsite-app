@@ -1,0 +1,77 @@
+/**
+ * The office's board: one row per project with its three moments of the day.
+ * Pure: the database adds the day up (`project_day_board`), the server hands
+ * the rows over, and the page orders and filters them with these.
+ */
+import type { Region } from '~/features/assignments/types'
+import type { BoardMomentRow, BoardRow, MomentCell } from '~/features/reports/types'
+import { APP_TIME_ZONE } from '~/config/app'
+import { startedMoments } from '~/features/reports/moments'
+import { ReportMoment } from '~/features/reports/types'
+import { todayIn } from '~/utils/date'
+
+function noMoments(): Record<ReportMoment, MomentCell | null> {
+  return {
+    [ReportMoment.MORNING]: null,
+    [ReportMoment.MIDDAY]: null,
+    [ReportMoment.AFTERNOON]: null,
+  }
+}
+
+/** The database's rows, one per project and moment, as one row per project, in the order given. */
+export function toBoardRows(rows: readonly BoardMomentRow[]): BoardRow[] {
+  const byProject = new Map<string, BoardRow>()
+
+  for (const row of rows) {
+    let project = byProject.get(row.projectId)
+    if (!project) {
+      project = {
+        projectId: row.projectId,
+        code: row.code,
+        name: row.name,
+        region: row.region,
+        assignees: row.assignees,
+        moments: noMoments(),
+        openBlockers: row.openBlockers,
+      }
+      byProject.set(row.projectId, project)
+    }
+    if (row.moment && row.lastAt && row.lastBy && row.lastSiteStatus) {
+      project.moments[row.moment] = {
+        reports: row.reports,
+        lastAt: row.lastAt,
+        lastBy: row.lastBy,
+        siteStatus: row.lastSiteStatus,
+      }
+    }
+  }
+
+  return [...byProject.values()]
+}
+
+/**
+ * The moments of `date` that have begun by `now` and that the project has no
+ * report for. A project nobody works on is never missing anything.
+ */
+export function missingMoments(row: BoardRow, date: string, now: Date): ReportMoment[] {
+  if (row.assignees.length === 0) return []
+  return startedMoments(date, now).filter((moment) => row.moments[moment] === null)
+}
+
+/**
+ * Projects missing a moment that has begun first, then by code. `date` is the
+ * board's day; today's, unless another is given.
+ */
+export function sortBoard(
+  rows: readonly BoardRow[],
+  now: Date,
+  date = todayIn(APP_TIME_ZONE, now),
+): BoardRow[] {
+  const missing = (row: BoardRow) => (missingMoments(row, date, now).length > 0 ? 0 : 1)
+  return [...rows].sort((a, b) => missing(a) - missing(b) || a.code.localeCompare(b.code))
+}
+
+/** The projects of one region; every project when none is chosen. */
+export function filterByRegion(rows: readonly BoardRow[], region: Region | null): BoardRow[] {
+  return region === null ? [...rows] : rows.filter((row) => row.region === region)
+}

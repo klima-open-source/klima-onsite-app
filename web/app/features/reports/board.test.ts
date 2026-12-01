@@ -1,0 +1,168 @@
+import type { BoardMomentRow, BoardRow } from '~/features/reports/types'
+import { describe, expect, it } from 'vitest'
+import { Region } from '~/features/assignments/types'
+import { filterByRegion, missingMoments, sortBoard, toBoardRows } from '~/features/reports/board'
+import { ReportMoment, SiteStatus } from '~/features/reports/types'
+
+const { MORNING, MIDDAY, AFTERNOON } = ReportMoment
+
+/** Monday the 30th at 12:30 p. m. in Bogotá (UTC-5): the morning and midday have begun. */
+const NOON = new Date('2026-11-30T17:30:00.000Z')
+
+function dbRow(overrides: Partial<BoardMomentRow>): BoardMomentRow {
+  return {
+    projectId: 'p-0054',
+    code: '0054',
+    name: 'Magangué Occidente',
+    region: Region.SABANA_COSTA,
+    assignees: ['Alvaro Pérez'],
+    moment: null,
+    reports: 0,
+    lastAt: null,
+    lastBy: null,
+    lastSiteStatus: null,
+    openBlockers: [],
+    ...overrides,
+  }
+}
+
+function row(code: string, overrides: Partial<BoardRow> = {}): BoardRow {
+  return {
+    projectId: `p-${code}`,
+    code,
+    name: `Obra ${code}`,
+    region: Region.SABANA_COSTA,
+    assignees: ['Alvaro Pérez'],
+    moments: { [MORNING]: null, [MIDDAY]: null, [AFTERNOON]: null },
+    openBlockers: [],
+    ...overrides,
+  }
+}
+
+const SENT = {
+  reports: 1,
+  lastAt: '2026-11-30T12:00:00.000Z',
+  lastBy: 'Alvaro Pérez',
+  siteStatus: SiteStatus.ON_SITE,
+}
+
+describe('toBoardRows', () => {
+  it("puts a project's moments on one row, and a project without reports on one too", () => {
+    const rows = toBoardRows([
+      dbRow({
+        moment: MORNING,
+        reports: 2,
+        lastAt: '2026-11-30T14:30:00+00:00',
+        lastBy: 'Alvaro Pérez',
+        lastSiteStatus: SiteStatus.UNKNOWN,
+        openBlockers: ['Falta cable de 35 mm'],
+      }),
+      dbRow({
+        moment: AFTERNOON,
+        reports: 1,
+        lastAt: '2026-11-30T21:00:00+00:00',
+        lastBy: 'Beto Díaz',
+        lastSiteStatus: SiteStatus.ON_SITE,
+        openBlockers: ['Falta cable de 35 mm'],
+      }),
+      dbRow({
+        projectId: 'p-0063',
+        code: '0063',
+        name: 'Girón Occidente',
+        region: null,
+        assignees: [],
+      }),
+    ])
+
+    expect(rows).toEqual([
+      {
+        projectId: 'p-0054',
+        code: '0054',
+        name: 'Magangué Occidente',
+        region: Region.SABANA_COSTA,
+        assignees: ['Alvaro Pérez'],
+        moments: {
+          [MORNING]: {
+            reports: 2,
+            lastAt: '2026-11-30T14:30:00+00:00',
+            lastBy: 'Alvaro Pérez',
+            siteStatus: SiteStatus.UNKNOWN,
+          },
+          [MIDDAY]: null,
+          [AFTERNOON]: {
+            reports: 1,
+            lastAt: '2026-11-30T21:00:00+00:00',
+            lastBy: 'Beto Díaz',
+            siteStatus: SiteStatus.ON_SITE,
+          },
+        },
+        openBlockers: ['Falta cable de 35 mm'],
+      },
+      {
+        projectId: 'p-0063',
+        code: '0063',
+        name: 'Girón Occidente',
+        region: null,
+        assignees: [],
+        moments: { [MORNING]: null, [MIDDAY]: null, [AFTERNOON]: null },
+        openBlockers: [],
+      },
+    ])
+  })
+})
+
+describe('sortBoard', () => {
+  it('projects missing a moment that already started come first', () => {
+    const complete = row('0010', {
+      moments: { [MORNING]: SENT, [MIDDAY]: SENT, [AFTERNOON]: null },
+    })
+    const noMidday = row('0090', {
+      moments: { [MORNING]: SENT, [MIDDAY]: null, [AFTERNOON]: null },
+    })
+    const nothing = row('0050')
+
+    expect(sortBoard([complete, noMidday, nothing], NOON).map((item) => item.code)).toEqual([
+      '0050',
+      '0090',
+      '0010',
+    ])
+    // At 9:00 a. m. midday has not begun: only the one without a morning report is missing.
+    expect(
+      sortBoard([complete, noMidday, nothing], new Date('2026-11-30T14:00:00.000Z')).map(
+        (item) => item.code,
+      ),
+    ).toEqual(['0050', '0010', '0090'])
+  })
+
+  it('a project with nobody assigned is never missing', () => {
+    const empty = row('0001', { assignees: [] })
+    const staffed = row('0099')
+
+    expect(missingMoments(empty, '2026-11-30', NOON)).toEqual([])
+    expect(missingMoments(staffed, '2026-11-30', NOON)).toEqual([MORNING, MIDDAY])
+    expect(sortBoard([empty, staffed], NOON).map((item) => item.code)).toEqual(['0099', '0001'])
+  })
+
+  it("reads a past day's board as a day that is over", () => {
+    const staffed = row('0099', { moments: { [MORNING]: SENT, [MIDDAY]: SENT, [AFTERNOON]: null } })
+
+    expect(missingMoments(staffed, '2026-11-27', NOON)).toEqual([AFTERNOON])
+    expect(missingMoments(staffed, '2026-12-01', NOON)).toEqual([])
+  })
+})
+
+describe('filterByRegion', () => {
+  const rows = [
+    row('0054'),
+    row('0063', { region: Region.SANTANDER }),
+    row('0100', { region: null }),
+  ]
+
+  it('returns every project when no region is chosen', () => {
+    expect(filterByRegion(rows, null)).toEqual(rows)
+  })
+
+  it("keeps a region's projects", () => {
+    expect(filterByRegion(rows, Region.SANTANDER).map((item) => item.code)).toEqual(['0063'])
+  })
+})

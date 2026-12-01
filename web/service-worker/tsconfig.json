@@ -1,0 +1,19 @@
+{
+  // The service worker runs in a worker, not a page: it gets the worker types
+  // and is checked on its own (`bun run typecheck`), because the worker and DOM
+  // type libraries cannot share one program.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "WebWorker"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": [],
+    "paths": {
+      "~/*": ["../app/*"]
+    }
+  },
+  "include": ["sw.ts"]
+}

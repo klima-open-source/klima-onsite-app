@@ -1,0 +1,4469 @@
+-- Who can do what, checked against the real policies.
+--
+-- Each block signs in as one person and asserts what they can and cannot reach.
+-- A failed assertion aborts the run. The cases that matter most are the
+-- refusals: a resident of another project, a role nobody granted anything to,
+-- and a visitor with no session.
+--
+-- They pass in both states production goes through: with every migration
+-- (`./scripts/test-db.sh`), and without the clean-up that removes what the
+-- redesign replaced (`STOP_BEFORE=20261130130000 ./scripts/test-db.sh`) —
+-- production from the release until that clean-up is applied, days later.
+-- Block 69 checks what is particular to each.
+
+\set ON_ERROR_STOP on
+
+select to_regclass('public.project_members') is null as legacy_dropped \gset
+\if :legacy_dropped
+\echo 'With the clean-up (20261130130000_drop_legacy) applied.'
+\else
+\echo 'Without the clean-up (20261130130000_drop_legacy): kind and project_members still there.'
+\endif
+
+create schema test;
+
+-- Reports are checked against the clock; pin it so these checks pass on any date.
+set klima.test_now = '2026-11-28 12:00:00+00';
+
+-- Signs in for the rest of the current transaction, the way PostgREST does:
+-- switch to the API role and expose the JWT claims.
+create function test.sign_in(p_user uuid, p_role text) returns void language plpgsql as $$
+begin
+  perform set_config(
+    'request.jwt.claims',
+    (select json_build_object(
+       'sub', p_user,
+       'email', u.email,
+       'app_metadata', json_build_object('role', p_role, 'name', u.raw_app_meta_data ->> 'name')
+     )::text
+     from auth.users u where u.id = p_user),
+    true
+  );
+  perform set_config('role', 'authenticated', true);
+end;
+$$;
+
+-- The server names a report's moment from when it was captured, never from its
+-- `kind`; so the default capture time follows the kind: 07:00, 12:00 or 17:00
+-- in Bogotá on the 27th.
+create function test.report(p_id uuid, p_project uuid, p_kind text, p_extra jsonb default '{}')
+returns jsonb language sql as $$
+  select jsonb_build_object(
+    'id', p_id, 'projectId', p_project, 'kind', p_kind,
+    'reportDate', '2026-11-27',
+    'capturedAt', case p_kind
+      when 'inicio' then '2026-11-27T12:00:00Z'
+      when 'mediodia' then '2026-11-27T17:00:00Z'
+      else '2026-11-27T22:00:00Z'
+    end,
+    'weather', 'soleado', 'safetyTopic', 'Uso de EPP', 'onTrack', null,
+    'varianceReason', null, 'notes', null, 'tomorrowPlan', '[]'::jsonb,
+    'location', jsonb_build_object('latitude', 9.24, 'longitude', -74.75, 'accuracyM', 12),
+    'crew', '[{"company":"Solé","role":"Ayudantes","count":2}]'::jsonb,
+    'activities', '[]'::jsonb, 'newBlockers', '[]'::jsonb, 'closedBlockerIds', '[]'::jsonb
+  ) || p_extra
+$$;
+
+grant usage on schema test to authenticated, anon;
+grant execute on all functions in schema test to authenticated, anon;
+
+-- ana: resident on Magangué.  beto: resident on Girón.
+-- carla: coordinator.  dario: admin.  eva: a role the app never defined.
+insert into auth.users (id) values
+  ('00000000-0000-0000-0000-00000000000a'), ('00000000-0000-0000-0000-00000000000b'),
+  ('00000000-0000-0000-0000-00000000000c'), ('00000000-0000-0000-0000-00000000000d'),
+  ('00000000-0000-0000-0000-00000000000e');
+update auth.users set raw_app_meta_data = '{"name":"Ana Residente"}', email = 'ana@x.test'
+  where id = '00000000-0000-0000-0000-00000000000a';
+
+insert into public.projects (id, code, name, discord_thread_id) values
+  ('10000000-0000-0000-0000-000000000001', '0054', 'Magangué Occidente', '1384510618622758952'),
+  ('10000000-0000-0000-0000-000000000002', '0063', 'Girón Occidente', null);
+
+-- lina: regional leader of Sabana y Costa, where Magangué is; Girón has no region.
+-- gina: quality engineer.
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000000011', 'lina@x.test', '{"role":"lider_regional","name":"Lina Líder"}'),
+  ('00000000-0000-0000-0000-000000000012', 'gina@x.test', '{"role":"calidad","name":"Gina Calidad"}');
+update auth.users set raw_app_meta_data = raw_app_meta_data || '{"role":"admin","name":"Darío Admin"}'
+  where id = '00000000-0000-0000-0000-00000000000d';
+update public.projects set region = 'sabana_costa' where id = '10000000-0000-0000-0000-000000000001';
+insert into public.region_leaders (user_id, region, assigned_by) values
+  ('00000000-0000-0000-0000-000000000011', 'sabana_costa', '00000000-0000-0000-0000-00000000000d');
+
+-- One project per person. Rows without `assigned_by` are how the migrated ones look.
+insert into public.project_assignments (user_id, user_name, project_id) values
+  ('00000000-0000-0000-0000-00000000000a', 'Ana Residente', '10000000-0000-0000-0000-000000000001'),
+  ('00000000-0000-0000-0000-00000000000b', 'beto', '10000000-0000-0000-0000-000000000002');
+
+\echo '0. carried-over memberships: only real projects count, and only for roles that report'
+-- Seeded by legacy-memberships.sql before the assignments migration ran.
+do $$
+begin
+  assert (select array_agg(project_id::text) from public.project_assignments
+          where user_id = '00000000-0000-0000-0000-000000000021' and ended_at is null)
+    = array['10000000-0000-0000-0000-0000000000a1'], 'one real + one test project: keeps the real one';
+  assert (select count(*) from public.project_assignments
+          where user_id = '00000000-0000-0000-0000-000000000021') = 2, 'and the test one is kept as ended';
+  assert (select count(*) from public.project_assignments
+          where user_id = '00000000-0000-0000-0000-000000000022') = 1
+     and not exists (select 1 from public.project_assignments
+          where user_id = '00000000-0000-0000-0000-000000000022' and ended_at is null),
+    'only a test project: ended, none in force';
+  assert exists (select 1 from public.project_assignments
+          where user_id = '00000000-0000-0000-0000-000000000023')
+     and not exists (select 1 from public.project_assignments
+          where user_id = '00000000-0000-0000-0000-000000000023' and ended_at is null),
+    'a coordinator gets no project in force';
+  assert not exists (select 1 from public.project_assignments
+          where user_id = '00000000-0000-0000-0000-000000000024' and ended_at is null),
+    'two real projects: none in force';
+  -- How choose_my_project tells a project she had: carried over by nobody.
+  assert not exists (select 1 from public.project_assignments
+          where user_id in ('00000000-0000-0000-0000-000000000021', '00000000-0000-0000-0000-000000000022',
+                            '00000000-0000-0000-0000-000000000023', '00000000-0000-0000-0000-000000000024')
+            and (assigned_by is not null or ended_by is not null)),
+    'every carried-over row has no assigned_by and no ended_by';
+end $$;
+-- Out of the way, so the checks below see only their own data.
+delete from public.project_assignments where user_id in (
+  '00000000-0000-0000-0000-000000000021', '00000000-0000-0000-0000-000000000022',
+  '00000000-0000-0000-0000-000000000023', '00000000-0000-0000-0000-000000000024');
+delete from public.projects where code in ('L001', 'L002', 'L003');
+delete from auth.users where id in (
+  '00000000-0000-0000-0000-000000000021', '00000000-0000-0000-0000-000000000022',
+  '00000000-0000-0000-0000-000000000023', '00000000-0000-0000-0000-000000000024');
+
+\echo '1. a resident saves a morning report on their own project'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(
+  test.report(
+    '20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 'inicio',
+    jsonb_build_object(
+      'activities', '[
+        {"description":"Hincado mg 2","company":"Solé","status":"planeada","planned":true,"progressPct":null,"varianceReason":null},
+        {"description":"Fundida de postes","company":"Construyendo","status":"planeada","planned":true,"progressPct":null,"varianceReason":null}
+      ]'::jsonb,
+      'newBlockers', '[
+        {"id":"30000000-0000-0000-0000-000000000001","description":"No ha llegado el tracker","category":"materiales","owner":"Compras","dueDate":"2026-11-30"}
+      ]'::jsonb,
+      'tomorrowPlan', '["Fundir cajas","Replantear mesas"]'::jsonb
+    )
+  )
+);
+do $$
+begin
+  assert (select count(*) from public.reports) = 1, 'report saved';
+  assert (select author_id from public.reports) = '00000000-0000-0000-0000-00000000000a',
+    'author comes from the session, not from the payload';
+  assert (select count(*) from public.report_activities) = 2, 'activities saved';
+  assert (select array_agg(description order by position) from public.report_activities)
+    = array['Hincado mg 2', 'Fundida de postes'], 'activities keep their order';
+  assert (select tomorrow_plan from public.reports) = array['Fundir cajas', 'Replantear mesas'],
+    'plan for tomorrow keeps its order';
+  assert (select latitude from public.reports) = 9.24, 'location saved';
+  assert (select count(*) from public.blockers where status = 'abierto') = 1, 'blocker opened';
+end $$;
+commit;
+
+\echo '2. sending the same report again saves nothing twice'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(
+  test.report(
+    '20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 'inicio',
+    '{"activities":[{"description":"Otra","company":"","status":"planeada","planned":true,"progressPct":null,"varianceReason":null}]}'
+  )
+);
+do $$
+begin
+  assert (select count(*) from public.reports) = 1, 'still one report';
+  assert (select count(*) from public.report_activities) = 2, 'activities not duplicated or replaced';
+end $$;
+commit;
+
+\echo '3. a resident of another project sees none of it'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  assert (select count(*) from public.reports) = 0, 'no reports';
+  assert (select count(*) from public.report_activities) = 0, 'no activities';
+  assert (select count(*) from public.blockers) = 0, 'no blockers';
+  assert (select count(*) from public.projects) = 1, 'only their own project';
+  assert (select array_agg(user_id) from public.project_assignments)
+    = array['00000000-0000-0000-0000-00000000000b'::uuid], 'only their own assignment';
+  assert (select array_agg(distinct code) from public.project_day_board('2026-11-27')) = array['0063'],
+    'board shows only their project';
+end $$;
+commit;
+
+\echo '4. ...and cannot write a report into it'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  perform public.submit_report(
+    test.report('20000000-0000-0000-0000-0000000000bb', '10000000-0000-0000-0000-000000000001', 'inicio')
+  );
+  raise exception 'a non-member saved a report';
+exception when insufficient_privilege then
+  null;
+end $$;
+rollback;
+
+\echo '5. ...nor attach files to, or publish, a report that is not theirs'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  insert into public.report_media (id, report_id, kind, storage_path, mime)
+  values (gen_random_uuid(), '20000000-0000-0000-0000-000000000001', 'foto', 'x/y/z.jpg', 'image/jpeg');
+  raise exception 'a stranger attached a file';
+exception when insufficient_privilege then
+  null;
+end $$;
+select public.mark_report_published('20000000-0000-0000-0000-000000000001', '999');
+commit;
+do $$
+begin
+  assert (select discord_message_id from public.reports) is null, 'a stranger cannot mark it published';
+end $$;
+
+\echo '6. a visitor with no session reaches nothing'
+begin;
+set local role anon;
+do $$
+begin
+  assert (select count(*) from public.reports) = 0, 'no reports';
+  assert (select count(*) from public.projects) = 0, 'no projects';
+  assert (select count(*) from public.blockers) = 0, 'no blockers';
+end $$;
+do $$
+begin
+  perform public.mark_report_published('20000000-0000-0000-0000-000000000001', '999');
+  raise exception 'anon called mark_report_published';
+exception when insufficient_privilege then
+  null;
+end $$;
+rollback;
+
+\echo '7. a role the app never defined gets nothing, even signed in'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000e', 'superuser');
+do $$
+begin
+  assert (select count(*) from public.reports) = 0, 'no reports';
+  assert (select count(*) from public.projects) = 0, 'no projects';
+end $$;
+commit;
+
+\echo '8. a saved report cannot be edited or deleted, even by its author'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+declare
+  attempt text;
+begin
+  foreach attempt in array array[
+    'update public.reports set notes = ''cambiado''',
+    'delete from public.reports',
+    'update public.report_activities set description = ''cambiada''',
+    'delete from public.report_activities'
+  ]
+  loop
+    begin
+      execute attempt;
+      raise exception 'the author ran: %', attempt;
+    exception when insufficient_privilege then null;
+    end;
+  end loop;
+end $$;
+do $$
+begin
+  assert (select notes from public.reports) is null, 'report unchanged';
+  assert (select count(*) from public.reports) = 1, 'report not deleted';
+  assert (select count(*) from public.report_activities) = 2, 'activities not deleted';
+end $$;
+commit;
+
+\echo '9. the author records the Discord post once, and it cannot be overwritten'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.mark_report_published('20000000-0000-0000-0000-000000000001', '111');
+select public.mark_report_published('20000000-0000-0000-0000-000000000001', '222');
+do $$
+begin
+  assert (select discord_message_id from public.reports) = '111', 'first message id kept';
+  assert (select published_at from public.reports) is not null, 'publication time recorded';
+end $$;
+commit;
+
+\echo '9b. the same holds for a photo: only the author records its post, once'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+insert into public.report_media (id, report_id, kind, storage_path, mime)
+values ('40000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001', 'foto',
+        '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000001/m1.jpg', 'image/jpeg');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+select public.mark_media_published('40000000-0000-0000-0000-000000000001', '999');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert (select discord_message_id from public.report_media) is null, 'a stranger cannot mark a photo';
+end $$;
+select public.mark_media_published('40000000-0000-0000-0000-000000000001', '333');
+select public.mark_media_published('40000000-0000-0000-0000-000000000001', '444');
+do $$
+begin
+  update public.report_media set storage_path = 'x';
+  raise exception 'a stored file was repointed';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  assert (select discord_message_id from public.report_media) = '333', 'first photo message id kept';
+  assert (select storage_path from public.report_media) like '1000%', 'a stored file cannot be repointed';
+end $$;
+commit;
+
+\echo '10. a later report of the day closes the blocker it names'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(
+  test.report(
+    '20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', 'cierre',
+    jsonb_build_object(
+      'activities', '[
+        {"description":"Hincado mg 2","company":"Solé","status":"parcial","planned":true,"progressPct":70,"varianceReason":"maquinaria"},
+        {"description":"Fundida de postes","company":"Construyendo","status":"hecha","planned":true,"progressPct":null,"varianceReason":null},
+        {"description":"Reparación de cerca","company":"Solé","status":"hecha","planned":false,"progressPct":null,"varianceReason":null}
+      ]'::jsonb,
+      'closedBlockerIds', '["30000000-0000-0000-0000-000000000001"]'::jsonb
+    )
+  )
+);
+do $$
+begin
+  assert (select status from public.blockers) = 'cerrado', 'blocker closed';
+  assert (select closed_report_id from public.blockers) = '20000000-0000-0000-0000-000000000002',
+    'closing report recorded on the blocker';
+end $$;
+commit;
+
+\echo '11. a resident cannot close a blocker on a project that is not theirs'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(
+  test.report(
+    '20000000-0000-0000-0000-000000000003', '10000000-0000-0000-0000-000000000001', 'inicio',
+    '{"newBlockers":[{"id":"30000000-0000-0000-0000-000000000002","description":"Pago pendiente","category":"pagos","owner":null,"dueDate":null}]}'
+  )
+);
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+select public.submit_report(
+  test.report(
+    '20000000-0000-0000-0000-000000000004', '10000000-0000-0000-0000-000000000002', 'cierre',
+    '{"closedBlockerIds":["30000000-0000-0000-0000-000000000002"]}'
+  )
+);
+do $$
+begin
+  update public.blockers set status = 'cerrado', closed_at = now();
+  raise exception 'a resident closed a blocker directly';
+exception when insufficient_privilege then null;
+end $$;
+commit;
+do $$
+begin
+  assert (select status from public.blockers where id = '30000000-0000-0000-0000-000000000002') = 'abierto',
+    'blocker of another project left open';
+end $$;
+
+\echo '12. a coordinator sees every project on the board but cannot manage projects'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+declare
+  row record;
+begin
+  assert (select count(*) from public.reports) = 4, 'sees all reports';
+  assert (select array_agg(distinct code order by code) from public.project_day_board('2026-11-27'))
+    = array['0054', '0063'], 'board lists both projects';
+
+  select * into strict row from public.project_day_board('2026-11-27') where code = '0054' and moment = 'manana';
+  assert (row.reports, row.last_by) = (2, 'Ana Residente'::text), 'morning reports shown';
+  assert not exists (select 1 from public.project_day_board('2026-11-27') where code = '0054' and moment = 'mediodia'),
+    'missing midday report shown as missing';
+  assert (select last_by from public.project_day_board('2026-11-27') where code = '0054' and moment = 'tarde')
+    = 'Ana Residente', 'afternoon report shown';
+  assert row.open_blockers = array['Pago pendiente'], 'open blockers listed, the closed one not';
+  assert row.assignees = array['Ana Residente'], 'who works there';
+end $$;
+do $$
+begin
+  insert into public.projects (code, name) values ('9999', 'No autorizado');
+  raise exception 'a coordinator created a project';
+exception when insufficient_privilege then
+  null;
+end $$;
+commit;
+
+\echo '12b. a regional leader sees who works in her region, and in no other'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000011', 'lider_regional');
+do $$
+begin
+  assert (select array_agg(project_id) from public.project_assignments where ended_at is null)
+    = array['10000000-0000-0000-0000-000000000001'::uuid], 'who works in her region, and nobody else';
+  assert (select distinct assignees from public.project_day_board('2026-11-27') where code = '0054')
+    = array['Ana Residente'], 'her board names them';
+  assert (select array_agg(distinct code) from public.project_day_board('2026-11-27')) = array['0054'],
+    'and lists her region only';
+end $$;
+commit;
+
+\echo '13. an admin can add a project and assign a resident'
+-- hugo: a resident who has no project yet, here only for this check.
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000000013', 'hugo@x.test', '{"role":"residente","name":"Hugo Nuevo"}');
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+insert into public.projects (id, code, name)
+values ('10000000-0000-0000-0000-000000000003', '0074', 'Galapa Oriente');
+select public.assign_project('00000000-0000-0000-0000-000000000013', '10000000-0000-0000-0000-000000000003');
+do $$
+declare
+  row public.project_assignments;
+begin
+  select * into strict row from public.project_assignments
+    where user_id = '00000000-0000-0000-0000-000000000013';
+  assert row.project_id = '10000000-0000-0000-0000-000000000003' and row.ended_at is null, 'assigned';
+  assert row.assigned_by = '00000000-0000-0000-0000-00000000000d', 'who assigned is the session';
+  assert row.user_name = 'Hugo Nuevo', 'the name is the one an admin set on the account';
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000013', 'residente');
+do $$
+begin
+  assert (select array_agg(code) from public.projects) = array['0074'], 'the resident now sees that project only';
+end $$;
+commit;
+-- Accounts are suspended, never deleted: who worked where outlives the account.
+do $$
+begin
+  delete from auth.users where id = '00000000-0000-0000-0000-000000000013';
+  raise exception 'an account was deleted, and its history of projects with it';
+exception when foreign_key_violation then null;
+end $$;
+-- So Hugo is suspended instead: an admin ends his project and the role goes.
+-- The checks below count residents.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-000000000013', null);
+commit;
+update auth.users set raw_app_meta_data = raw_app_meta_data - 'role'
+  where id = '00000000-0000-0000-0000-000000000013';
+do $$
+begin
+  assert (select count(*) from public.project_assignments
+          where user_id = '00000000-0000-0000-0000-000000000013' and ended_at is not null) = 1,
+    'his history is kept, ended';
+end $$;
+
+\echo '14. files can only be stored under a project the resident belongs to'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+insert into storage.objects (bucket_id, name)
+values ('report-media', '10000000-0000-0000-0000-000000000001/r/m.jpg');
+do $$
+begin
+  insert into storage.objects (bucket_id, name)
+  values ('report-media', '10000000-0000-0000-0000-000000000002/r/m.jpg');
+  raise exception 'a file was stored under another project';
+exception when insufficient_privilege then
+  null;
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  assert (select count(*) from storage.objects) = 0, 'files of another project are not visible';
+end $$;
+commit;
+
+-- Who they are from here on: the role each signs in with, and the names the
+-- database falls back to when an admin set none (the part of the email before the @).
+reset role;
+update auth.users set raw_app_meta_data = raw_app_meta_data || '{"role":"residente"}', raw_user_meta_data = '{"name":"Ana Residente"}', email = 'ana@x.test'
+  where id = '00000000-0000-0000-0000-00000000000a';
+update auth.users set raw_app_meta_data = '{"role":"residente"}', email = 'beto@x.test'
+  where id = '00000000-0000-0000-0000-00000000000b';
+update auth.users set raw_app_meta_data = '{"role":"coordinador"}', email = 'carla@x.test'
+  where id = '00000000-0000-0000-0000-00000000000c';
+
+\echo '17. an activity keeps the schedule item it was reported against'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(
+  test.report(
+    '20000000-0000-0000-0000-000000000005', '10000000-0000-0000-0000-000000000001', 'cierre',
+    '{"activities":[{"description":"Cerramiento perimetral","company":"Construyendo","status":"hecha","planned":true,"progressPct":null,"varianceReason":null,"edt":"7.1.3"},{"description":"Orden y aseo","company":"","status":"hecha","planned":false,"progressPct":null,"varianceReason":null}]}'
+  )
+);
+do $$
+begin
+  assert (select array_agg(coalesce(edt, '-') order by position) from public.report_activities
+          where report_id = '20000000-0000-0000-0000-000000000005') = array['7.1.3', '-'],
+    'schedule item kept, and optional';
+end $$;
+commit;
+do $$
+begin
+  insert into public.report_activities (report_id, position, description, status, planned, edt)
+  values ('20000000-0000-0000-0000-000000000005', 99, 'x', 'hecha', false, '7.1.3; drop');
+  raise exception 'a malformed schedule item was accepted';
+exception when check_violation then
+  null;
+end $$;
+
+\echo '18. the database, not the request, decides who wrote a report and which day it belongs to'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000000018', '10000000-0000-0000-0000-000000000001', 'mediodia',
+  '{"onTrack":true,"authorName":"Otra Persona"}'));
+do $$
+begin
+  assert (select author_name from public.reports where id = '20000000-0000-0000-0000-000000000018') = 'Ana Residente',
+    'author name comes from the session, never from the payload';
+end $$;
+-- The day is the server's: a date that does not match is not an error, it is ignored.
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000000020', '10000000-0000-0000-0000-000000000001', 'mediodia',
+  '{"onTrack":true,"capturedAt":"2026-11-28T12:00:00Z","reportDate":"2026-11-20"}'));
+do $$
+begin
+  assert (select report_date from public.reports where id = '20000000-0000-0000-0000-000000000020')
+    = '2026-11-28', 'the day comes from the capture time, not from the payload';
+end $$;
+-- Sixteen days back is more than the phone keeps unsent reports.
+do $$
+begin
+  perform public.submit_report(test.report(
+    '20000000-0000-0000-0000-000000000019', '10000000-0000-0000-0000-000000000001', 'mediodia',
+    '{"onTrack":true,"capturedAt":"2026-11-12T12:00:00Z"}'));
+  raise exception 'a report older than 15 days was accepted';
+exception when invalid_parameter_value then null;
+end $$;
+commit;
+
+\echo '19. nobody writes a blocker or an activity directly: only the report''s functions do'
+-- Blocker ...001 was closed by Ana's closing report; ...002 is open on Magangué.
+-- Report ...004 is Beto's, on Girón.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+declare
+  attempt text;
+begin
+  foreach attempt in array array[
+    -- Rewrite one.
+    $q$update public.blockers set description = 'cambiado'
+       where project_id = '10000000-0000-0000-0000-000000000001'$q$,
+    -- Reopen one that was closed.
+    $q$update public.blockers set status = 'abierto', closed_at = null, closed_by = null, closed_report_id = null
+       where id = '30000000-0000-0000-0000-000000000001'$q$,
+    -- Close one in someone else's name, against a report of another project.
+    $q$update public.blockers
+       set status = 'cerrado', closed_at = now(), closed_by = '00000000-0000-0000-0000-00000000000b',
+           closed_report_id = '20000000-0000-0000-0000-000000000004'
+       where id = '30000000-0000-0000-0000-000000000002'$q$,
+    -- Forge one: old, already closed, opened by someone else's report.
+    $q$insert into public.blockers (id, project_id, description, category, status, closed_at, opened_report_id, created_at)
+       values (gen_random_uuid(), '10000000-0000-0000-0000-000000000001', 'Viejo', 'otro', 'cerrado', now(),
+               '20000000-0000-0000-0000-000000000004', '2026-01-01')$q$,
+    $q$delete from public.blockers$q$,
+    $q$insert into public.report_activities (report_id, position, description, status, planned)
+       values ('20000000-0000-0000-0000-000000000018', 99, 'Agregada a mano', 'hecha', false)$q$
+  ]
+  loop
+    begin
+      execute attempt;
+      raise exception 'a resident wrote around the functions: %', attempt;
+    exception when insufficient_privilege then null;
+    end;
+  end loop;
+end $$;
+commit;
+-- Not a coordinator either: closing is something a report does.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  update public.blockers set status = 'cerrado', closed_at = now(), closed_by = auth.uid()
+  where id = '30000000-0000-0000-0000-000000000002';
+  raise exception 'a coordinator closed a blocker directly';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+do $$
+begin
+  assert (select (status, closed_by) from public.blockers where id = '30000000-0000-0000-0000-000000000001')
+    = ('cerrado'::public.blocker_status, '00000000-0000-0000-0000-00000000000a'::uuid), 'the closed one stays closed, by Ana';
+  assert (select (status, closed_by) from public.blockers where id = '30000000-0000-0000-0000-000000000002')
+    is not distinct from ('abierto'::public.blocker_status, null::uuid), 'the open one stays open';
+  assert not exists (select 1 from public.blockers where description = 'Viejo'), 'no forged blocker';
+  assert not exists (select 1 from public.report_activities where description = 'Agregada a mano'), 'no forged activity';
+end $$;
+
+\echo '19b. a file goes in with what the server sends, and nothing only the server writes'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+-- The way the server stores one: these columns and no others, and a retry changes nothing.
+insert into public.report_media (id, report_id, kind, storage_path, mime, latitude, longitude, accuracy_m)
+values ('40000000-0000-0000-0000-000000000019', '20000000-0000-0000-0000-000000000018', 'audio',
+        '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/s1.webm', 'audio/webm',
+        9.24, -74.75, 10)
+on conflict (id) do nothing;
+insert into public.report_media (id, report_id, kind, storage_path, mime, latitude, longitude, accuracy_m)
+values ('40000000-0000-0000-0000-000000000019', '20000000-0000-0000-0000-000000000018', 'audio',
+        '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/s1.webm', 'audio/webm',
+        9.24, -74.75, 10)
+on conflict (id) do nothing;
+do $$
+declare
+  attempt text;
+begin
+  foreach attempt in array array[
+    -- A transcript the review would read instead of the audio.
+    $q$insert into public.report_media (id, report_id, kind, storage_path, mime, transcript)
+       values (gen_random_uuid(), '20000000-0000-0000-0000-000000000018', 'audio',
+               '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/s2.webm', 'audio/webm',
+               'Todo bien, sin novedad')$q$,
+    -- "Already posted": it would never reach Discord.
+    $q$insert into public.report_media (id, report_id, kind, storage_path, mime, discord_message_id)
+       values (gen_random_uuid(), '20000000-0000-0000-0000-000000000018', 'foto',
+               '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/s3.jpg', 'image/jpeg', '1')$q$,
+    -- A time of its own: the arrival time is what says whether a review may still change the report.
+    $q$insert into public.report_media (id, report_id, kind, storage_path, mime, created_at)
+       values (gen_random_uuid(), '20000000-0000-0000-0000-000000000018', 'foto',
+               '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/s4.jpg', 'image/jpeg',
+               '2026-12-31')$q$,
+    $q$update public.report_media set transcript = 'otro' where id = '40000000-0000-0000-0000-000000000019'$q$,
+    $q$delete from public.report_media where id = '40000000-0000-0000-0000-000000000019'$q$
+  ]
+  loop
+    begin
+      execute attempt;
+      raise exception 'a resident wrote what only the server writes: %', attempt;
+    exception when insufficient_privilege then null;
+    end;
+  end loop;
+end $$;
+do $$
+begin
+  assert (select count(*) from public.report_media where report_id = '20000000-0000-0000-0000-000000000018') = 1,
+    'one file, saved once';
+  assert (select transcript is null and discord_message_id is null and latitude = 9.24
+          from public.report_media where id = '40000000-0000-0000-0000-000000000019'),
+    'with its place, and nothing only the server writes';
+end $$;
+commit;
+
+\echo '20. photos go in the report''s own folder, and only within 15 days of the report'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  insert into public.report_media (id, report_id, kind, storage_path, mime)
+  values (gen_random_uuid(), '20000000-0000-0000-0000-000000000018', 'foto', 'otro/lugar/x.jpg', 'image/jpeg');
+  raise exception 'a photo outside the report folder was accepted';
+exception when insufficient_privilege then null;
+end $$;
+insert into public.report_media (id, report_id, kind, storage_path, mime)
+values (gen_random_uuid(), '20000000-0000-0000-0000-000000000018', 'foto',
+        '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/ok.jpg', 'image/jpeg');
+commit;
+reset role;
+-- Against the pinned clock, not the real one, so this holds on any date.
+update public.reports set created_at = public.report_clock() - interval '2 days' where id = '20000000-0000-0000-0000-000000000018';
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+insert into public.report_media (id, report_id, kind, storage_path, mime)
+values (gen_random_uuid(), '20000000-0000-0000-0000-000000000018', 'foto',
+        '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/two-days.jpg', 'image/jpeg');
+commit;
+reset role;
+update public.reports set created_at = public.report_clock() - interval '14 days' where id = '20000000-0000-0000-0000-000000000018';
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+insert into public.report_media (id, report_id, kind, storage_path, mime)
+values (gen_random_uuid(), '20000000-0000-0000-0000-000000000018', 'foto',
+        '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/fourteen-days.jpg', 'image/jpeg');
+commit;
+reset role;
+update public.reports set created_at = public.report_clock() - interval '16 days' where id = '20000000-0000-0000-0000-000000000018';
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  insert into public.report_media (id, report_id, kind, storage_path, mime)
+  values (gen_random_uuid(), '20000000-0000-0000-0000-000000000018', 'foto',
+          '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/late.jpg', 'image/jpeg');
+  raise exception 'a photo was added to a report older than 15 days';
+exception when insufficient_privilege then null;
+end $$;
+commit;
+
+\echo '21. a voice note gets its transcript once, from its author only'
+reset role;
+update public.reports set created_at = now() where id = '20000000-0000-0000-0000-000000000018';
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+insert into public.report_media (id, report_id, kind, storage_path, mime)
+values ('40000000-0000-0000-0000-000000000021', '20000000-0000-0000-0000-000000000018', 'audio',
+        '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/voz.webm', 'audio/webm');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+select public.save_media_transcript('40000000-0000-0000-0000-000000000021', 'texto ajeno');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.save_media_transcript('40000000-0000-0000-0000-000000000021', 'llovió toda la mañana');
+select public.save_media_transcript('40000000-0000-0000-0000-000000000021', 'otra versión');
+do $$
+begin
+  assert (select transcript from public.report_media where id = '40000000-0000-0000-0000-000000000021')
+    = 'llovió toda la mañana', 'first transcript from the author kept; strangers and rewrites ignored';
+end $$;
+commit;
+
+\echo '22. an extraction replaces the report''s data, for its author only'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(
+  test.report('20000000-0000-0000-0000-000000000022', '10000000-0000-0000-0000-000000000001', 'cierre')
+);
+select public.apply_report_extraction(
+  '20000000-0000-0000-0000-000000000022',
+  '{
+    "activities": [
+      {"description":"Hincado mg 3","company":"Solé","status":"hecha","planned":true,"progressPct":null,"varianceReason":null,"edt":"7.1.3"},
+      {"description":"Cajas BT","company":"Construyendo","status":"parcial","planned":true,"progressPct":40,"varianceReason":"materiales","edt":null}
+    ],
+    "crew": [{"company":"Solé","role":"Oficiales","count":4}],
+    "newBlockers": [
+      {"id":"30000000-0000-0000-0000-000000000221","description":"Faltan cajas BT","category":"materiales","owner":"Compras","dueDate":"2026-11-30"}
+    ],
+    "closedBlockerIds": [],
+    "tomorrowPlan": ["Terminar cajas BT"],
+    "weather": "lluvia",
+    "safetyTopic": "Trabajo en alturas",
+    "notes": "Llovió en la tarde",
+    "achievements": ["Terminamos el hincado", "Llegaron los módulos"],
+    "absences": [
+      {"company":"Construyendo","who":"Ayudantes","count":3,"reason":"no llegaron"},
+      {"company":"Solé","who":"Oficial","count":1,"reason":null}
+    ],
+    "contractorIssues": [{"company":"Construyendo","description":"No trajo la retroexcavadora"}],
+    "overtime": [{"company":"Construyendo","who":"Oficiales","people":4,"hours":2,"reason":"Fundida de postes"}]
+  }',
+  5200
+);
+select public.apply_report_extraction(
+  '20000000-0000-0000-0000-000000000022',
+  '{
+    "activities": [
+      {"description":"Hincado mg 3","company":"Solé","status":"hecha","planned":true,"progressPct":null,"varianceReason":null,"edt":"7.1.3"}
+    ],
+    "crew": [{"company":"Solé","role":"Oficiales","count":4}],
+    "newBlockers": [
+      {"id":"30000000-0000-0000-0000-000000000222","description":"Retroexcavadora varada","category":"maquinaria","owner":null,"dueDate":null}
+    ],
+    "closedBlockerIds": [],
+    "tomorrowPlan": ["Terminar cajas BT", "Replantear mesas"],
+    "weather": "nublado",
+    "safetyTopic": "Trabajo en alturas",
+    "notes": null,
+    "achievements": ["Terminamos el hincado"],
+    "absences": [{"company":"Construyendo","who":"Ayudantes","count":3,"reason":"no llegaron"}],
+    "contractorIssues": [],
+    "overtime": []
+  }',
+  4100
+);
+do $$
+declare
+  r record;
+begin
+  select * into r from public.reports where id = '20000000-0000-0000-0000-000000000022';
+  assert (select count(*) from public.report_activities where report_id = r.id) = 1,
+    'activities replaced, not added';
+  assert (select edt from public.report_activities where report_id = r.id) = '7.1.3', 'schedule item kept';
+  assert jsonb_array_length(r.absences) = 1, 'absences replaced';
+  assert r.contractor_issues = '[]' and r.overtime = '[]', 'what the new extraction no longer says is cleared';
+  assert r.weather = 'nublado' and r.notes is null
+    and r.tomorrow_plan = array['Terminar cajas BT', 'Replantear mesas']
+    and r.achievements = array['Terminamos el hincado'], 'report fields replaced';
+  assert r.review_count = 2 and r.last_review_ms = 4100, 'every review counted, the last one timed';
+  assert r.extracted_at is not null and not r.extraction_failed, 'marked as extracted';
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  perform public.apply_report_extraction('20000000-0000-0000-0000-000000000022', '{}', 1);
+  raise exception 'a resident of another project rewrote the report';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform public.record_review_failure('20000000-0000-0000-0000-000000000022', 1);
+  raise exception 'a resident of another project marked the review as failed';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  perform public.apply_report_extraction('20000000-0000-0000-0000-000000000022', '{}', 1);
+  raise exception 'a coordinator rewrote a resident''s report';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+do $$
+begin
+  assert not has_function_privilege('anon', 'public.apply_report_extraction(uuid, jsonb, integer)', 'execute')
+    and not has_function_privilege('anon', 'public.record_review_failure(uuid, integer)', 'execute')
+    and not has_function_privilege('anon', 'public.save_resident_text(uuid, text)', 'execute'),
+    'a visitor cannot call them at all';
+end $$;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.record_review_failure('20000000-0000-0000-0000-000000000022', 9000);
+do $$
+declare
+  r record;
+begin
+  select * into r from public.reports where id = '20000000-0000-0000-0000-000000000022';
+  assert r.extraction_failed, 'failure recorded';
+  assert r.review_count = 3 and r.last_review_ms = 9000, 'a failed review still counts, and is timed';
+  assert (select count(*) from public.report_activities where report_id = r.id) = 1,
+    'the last good extraction is kept';
+end $$;
+commit;
+
+\echo '23. re-extraction replaces the blockers the report opened, never anyone else''s'
+-- Beto raises a blocker on his own project, and one of his is pinned on Ana's
+-- report. Nobody can pin one through the API any more (block 19), so that one
+-- goes in as the owner: the review must leave it alone all the same.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+select public.submit_report(
+  test.report(
+    '20000000-0000-0000-0000-000000000023', '10000000-0000-0000-0000-000000000002', 'inicio',
+    '{"newBlockers":[{"id":"30000000-0000-0000-0000-000000000231","description":"Falta el permiso de la alcaldía","category":"tramites","owner":null,"dueDate":null}]}'
+  )
+);
+commit;
+insert into public.blockers (id, project_id, description, category, opened_by, opened_report_id)
+values ('30000000-0000-0000-0000-000000000232', '10000000-0000-0000-0000-000000000002',
+        'Apunta a un reporte ajeno', 'otro', '00000000-0000-0000-0000-00000000000b',
+        '20000000-0000-0000-0000-000000000022');
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert not exists (select 1 from public.blockers where id = '30000000-0000-0000-0000-000000000221'),
+    'the blocker only the first extraction heard of is gone';
+  assert (select status from public.blockers where id = '30000000-0000-0000-0000-000000000222') = 'abierto',
+    'the blocker of the latest extraction is open';
+  assert (select status from public.blockers where id = '30000000-0000-0000-0000-000000000002') = 'abierto',
+    'a blocker opened by another report is untouched';
+end $$;
+select public.apply_report_extraction(
+  '20000000-0000-0000-0000-000000000022',
+  '{
+    "newBlockers": [
+      {"id":"30000000-0000-0000-0000-000000000222","description":"Retroexcavadora varada","category":"maquinaria","owner":null,"dueDate":null}
+    ],
+    "closedBlockerIds": ["30000000-0000-0000-0000-000000000231", "30000000-0000-0000-0000-000000000002"]
+  }',
+  3000
+);
+commit;
+do $$
+begin
+  assert (select status from public.blockers where id = '30000000-0000-0000-0000-000000000231') = 'abierto',
+    'a blocker of another project is never closed';
+  assert exists (select 1 from public.blockers where id = '30000000-0000-0000-0000-000000000232'),
+    'a blocker someone else pinned on the report is never deleted';
+  assert (select (status, closed_by, closed_report_id) from public.blockers
+          where id = '30000000-0000-0000-0000-000000000002')
+    = ('cerrado'::public.blocker_status, '00000000-0000-0000-0000-00000000000a'::uuid,
+       '20000000-0000-0000-0000-000000000022'::uuid),
+    'a blocker of the same project is closed by the report and its author';
+end $$;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.apply_report_extraction('20000000-0000-0000-0000-000000000022', '{}', 1000);
+commit;
+do $$
+begin
+  assert (select status from public.blockers where id = '30000000-0000-0000-0000-000000000002') = 'cerrado',
+    'a later extraction that no longer mentions the closing does not undo it';
+end $$;
+
+\echo '24. after two days an extraction changes only when something new arrived, and never after 15 days'
+reset role;
+-- Against the pinned clock, not the real one, so this holds on any date.
+update public.reports set created_at = public.report_clock() - interval '1 day'
+  where id = '20000000-0000-0000-0000-000000000022';
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.apply_report_extraction('20000000-0000-0000-0000-000000000022', '{"notes":"Dentro de los dos días"}', 1111);
+do $$
+begin
+  assert (select notes from public.reports where id = '20000000-0000-0000-0000-000000000022') = 'Dentro de los dos días',
+    'in its first two days a review rewrites it freely';
+end $$;
+commit;
+-- Three days after it reached the server, reviewed since, and nothing new: the
+-- phone asking again because an answer was lost, or someone calling by hand.
+reset role;
+update public.reports
+set created_at = public.report_clock() - interval '3 days',
+    extracted_at = least(now(), public.report_clock()) - interval '3 days'
+where id = '20000000-0000-0000-0000-000000000022';
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+-- What the phone sends with every review: the text it holds, here none. Never refused.
+select public.save_resident_text('20000000-0000-0000-0000-000000000022', null);
+select public.apply_report_extraction(
+  '20000000-0000-0000-0000-000000000022',
+  '{"notes":"Reescrito días después","overtime":[{"company":"Solé","who":"Todos","people":9,"hours":8,"reason":null}]}',
+  2222
+);
+select public.record_review_failure('20000000-0000-0000-0000-000000000022', 3333);
+do $$
+declare
+  r record;
+begin
+  select * into r from public.reports where id = '20000000-0000-0000-0000-000000000022';
+  assert r.notes = 'Dentro de los dos días' and r.overtime = '[]',
+    'what was saved stands: nothing new to read, nothing rewritten';
+  assert r.last_review_ms = 1111 and not r.extraction_failed, 'nor is a review recorded on it';
+end $$;
+commit;
+-- A voice note arrives late: something new to read.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+insert into public.report_media (id, report_id, kind, storage_path, mime)
+values ('40000000-0000-0000-0000-000000000024', '20000000-0000-0000-0000-000000000022', 'audio',
+        '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000022/tarde.webm', 'audio/webm');
+select public.apply_report_extraction('20000000-0000-0000-0000-000000000022', '{"notes":"Con el audio que llegó tarde"}', 4444);
+do $$
+begin
+  assert (select notes from public.reports where id = '20000000-0000-0000-0000-000000000022') = 'Con el audio que llegó tarde',
+    'a file that arrived after the last review opens it again';
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.apply_report_extraction('20000000-0000-0000-0000-000000000022', '{"notes":"Otra vez sin nada nuevo"}', 5555);
+do $$
+begin
+  assert (select notes from public.reports where id = '20000000-0000-0000-0000-000000000022') = 'Con el audio que llegó tarde',
+    'once that file is read, it closes again';
+end $$;
+-- Something typed since the last review is new too; the same text sent again is not.
+select public.save_resident_text('20000000-0000-0000-0000-000000000022', 'Se me olvidó: llegó el transformador');
+select public.apply_report_extraction('20000000-0000-0000-0000-000000000022', '{"notes":"Llegó el transformador"}', 6666);
+select public.save_resident_text('20000000-0000-0000-0000-000000000022', 'Se me olvidó: llegó el transformador');
+select public.apply_report_extraction('20000000-0000-0000-0000-000000000022', '{"notes":"Nada nuevo"}', 7777);
+do $$
+begin
+  assert (select (notes, resident_text) from public.reports where id = '20000000-0000-0000-0000-000000000022')
+    = ('Llegó el transformador'::text, 'Se me olvidó: llegó el transformador'::text),
+    'a change to what was typed opens it again, and only a change';
+end $$;
+commit;
+reset role;
+update public.reports set created_at = public.report_clock() - interval '16 days'
+  where id = '20000000-0000-0000-0000-000000000022';
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  perform public.apply_report_extraction('20000000-0000-0000-0000-000000000022', '{}', 1);
+  raise exception 'an old report was re-extracted';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform public.record_review_failure('20000000-0000-0000-0000-000000000022', 1);
+  raise exception 'an old report had a review recorded';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform public.save_resident_text('20000000-0000-0000-0000-000000000022', 'tarde');
+  raise exception 'an old report had its text changed';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+
+\echo '25. the typed text is saved by the author only'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.save_resident_text('20000000-0000-0000-0000-000000000018', '  hola  ');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  perform public.save_resident_text('20000000-0000-0000-0000-000000000018', 'texto ajeno');
+  raise exception 'a stranger wrote the report''s text';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert (select resident_text from public.reports where id = '20000000-0000-0000-0000-000000000018') = 'hola',
+    'text saved trimmed, and a stranger did not change it';
+end $$;
+select public.save_resident_text('20000000-0000-0000-0000-000000000018', '');
+do $$
+begin
+  assert (select resident_text from public.reports where id = '20000000-0000-0000-0000-000000000018') is null,
+    'an empty text is no text';
+end $$;
+commit;
+
+\echo '26. location pings take who and name from the session, and only supervisors see other people''s'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert public.record_location_pings('[
+    {"id":"50000000-0000-0000-0000-000000000001","capturedAt":"2026-11-28T11:00:00Z","latitude":9.24,"longitude":-74.75,"accuracyM":15,"userId":"00000000-0000-0000-0000-00000000000b","userName":"Otra Persona"},
+    {"id":"50000000-0000-0000-0000-000000000002","capturedAt":"2026-12-05T12:00:00Z","latitude":9.24,"longitude":-74.75,"accuracyM":15},
+    {"id":"50000000-0000-0000-0000-000000000003","capturedAt":"2026-11-01T12:00:00Z","latitude":9.24,"longitude":-74.75,"accuracyM":15}
+  ]') = 1, 'pings from the future or too old are skipped';
+  assert public.record_location_pings('[
+    {"id":"50000000-0000-0000-0000-000000000001","capturedAt":"2026-11-28T11:00:00Z","latitude":9.24,"longitude":-74.75,"accuracyM":15}
+  ]') = 0, 'a ping sent twice is saved once';
+  assert (select user_id from public.location_pings) = '00000000-0000-0000-0000-00000000000a',
+    'who comes from the session, never from the request';
+  assert (select user_name from public.location_pings) = 'Ana Residente',
+    'the name comes from the session, never from the request';
+end $$;
+do $$
+begin
+  perform public.record_location_pings(
+    (select jsonb_agg(jsonb_build_object(
+       'id', gen_random_uuid(), 'capturedAt', '2026-11-28T11:00:00Z',
+       'latitude', 9.24, 'longitude', -74.75, 'accuracyM', 15))
+     from generate_series(1, 51))
+  );
+  raise exception 'more than 50 pings were accepted in one call';
+exception when invalid_parameter_value then null;
+end $$;
+do $$
+begin
+  insert into public.location_pings (id, user_id, user_name, captured_at, latitude, longitude, accuracy_m)
+  values (gen_random_uuid(), '00000000-0000-0000-0000-00000000000b', 'Beto', '2026-11-28T11:00:00Z', 4.6, -74.1, 5);
+  raise exception 'a ping was written around the function';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  update public.location_pings set latitude = 4.6;
+  raise exception 'a saved ping was moved';
+exception when insufficient_privilege then null;
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  assert (select count(*) from public.location_pings) = 0, 'a resident does not see other people''s pings';
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  assert (select count(*) from public.location_pings) = 1, 'a coordinator sees them';
+end $$;
+commit;
+begin;
+set local role anon;
+do $$
+begin
+  assert (select count(*) from public.location_pings) = 0, 'a visitor sees none';
+end $$;
+do $$
+begin
+  perform public.record_location_pings('[]');
+  raise exception 'anon recorded a ping';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+
+\echo '27. a photo keeps its own location'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+insert into public.report_media (id, report_id, kind, storage_path, mime, latitude, longitude, accuracy_m)
+values ('40000000-0000-0000-0000-000000000027', '20000000-0000-0000-0000-000000000018', 'foto',
+        '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/geo.jpg', 'image/jpeg',
+        9.24, -74.75, 8);
+do $$
+begin
+  assert (select (latitude, longitude, accuracy_m) from public.report_media
+          where id = '40000000-0000-0000-0000-000000000027') = (9.24::double precision, -74.75::double precision, 8::real),
+    'location saved with the photo';
+end $$;
+do $$
+begin
+  insert into public.report_media (id, report_id, kind, storage_path, mime, latitude)
+  values (gen_random_uuid(), '20000000-0000-0000-0000-000000000018', 'foto',
+          '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/half.jpg', 'image/jpeg', 9.24);
+  raise exception 'a photo with half a location was accepted';
+exception when check_violation then null;
+end $$;
+commit;
+
+\echo '28. the reminders robot reads nothing directly: only its own functions answer it'
+-- Saturday 2026-11-28, the day of the pinned clock. Ana sends her morning
+-- report; Beto sends nothing. Fabio has no project; 9000 is a test project.
+-- The robot is an account like any other, with its own role. Whom it reminds,
+-- and how it claims them, is blocks 63 to 65.
+reset role;
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-00000000000f', 'fabio@x.test', '{"role":"residente","name":"Fabio Prueba"}'),
+  ('00000000-0000-0000-0000-000000000010', 'robot@x.test', '{"role":"robot_recordatorios"}');
+update auth.users set raw_app_meta_data = raw_app_meta_data || '{"name":"Beto Pérez Gómez"}'
+  where id = '00000000-0000-0000-0000-00000000000b';
+insert into public.projects (id, code, name, is_test) values
+  ('10000000-0000-0000-0000-000000000009', '9000', 'Proyecto de prueba', true);
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+insert into public.push_subscriptions (endpoint, p256dh, auth)
+values ('https://push.test/ana', 'llave-ana', 'auth-ana');
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000000028', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"reportDate":"2026-11-28","capturedAt":"2026-11-28T11:00:00Z"}'));
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+insert into public.push_subscriptions (endpoint, p256dh, auth) values
+  ('https://push.test/beto-celular', 'llave-beto-1', 'auth-beto-1'),
+  ('https://push.test/beto-tableta', 'llave-beto-2', 'auth-beto-2');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'residente');
+insert into public.push_subscriptions (endpoint, p256dh, auth)
+values ('https://push.test/fabio', 'llave-fabio', 'auth-fabio');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  assert (select count(*) from public.reports) = 0, 'the robot reads no reports';
+  assert (select count(*) from public.projects) = 0, 'nor projects';
+  assert (select count(*) from public.push_subscriptions) = 0, 'nor anyone''s subscription directly';
+end $$;
+commit;
+do $$
+begin
+  assert not has_function_privilege('anon', 'public.forget_push_subscription(text)', 'execute')
+    and not has_function_privilege('anon', 'public.delete_push_subscription(text)', 'execute'),
+    'a visitor cannot call them at all';
+end $$;
+
+\echo '30. a subscription belongs to its owner'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+-- Saved again, the way the app does when a request is retried.
+insert into public.push_subscriptions (endpoint, p256dh, auth)
+values ('https://push.test/ana', 'llave-ana', 'auth-ana')
+on conflict (endpoint) do nothing;
+do $$
+begin
+  assert (select array_agg(endpoint) from public.push_subscriptions) = array['https://push.test/ana'],
+    'Ana sees only her own subscription, saved once';
+end $$;
+delete from public.push_subscriptions where endpoint = 'https://push.test/beto-celular';
+select public.delete_push_subscription('https://push.test/beto-tableta');
+do $$
+begin
+  insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)
+  values ('00000000-0000-0000-0000-00000000000b', 'https://push.test/ajena', 'llave', 'auth');
+  raise exception 'a subscription was saved in someone else''s name';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  insert into public.push_subscriptions (endpoint, p256dh, auth) values ('http://push.test/x', 'llave', 'auth');
+  raise exception 'a subscription that is not https was accepted';
+exception when check_violation then null;
+end $$;
+do $$
+begin
+  perform public.forget_push_subscription('https://push.test/beto-celular');
+  raise exception 'a resident used the robot''s clean-up';
+exception when insufficient_privilege then null;
+end $$;
+update public.push_subscriptions set user_id = '00000000-0000-0000-0000-00000000000b';
+commit;
+do $$
+begin
+  assert (select count(*) from public.push_subscriptions where user_id = '00000000-0000-0000-0000-00000000000b') = 2,
+    'Beto''s subscriptions are untouched, and Ana''s cannot be handed to him';
+end $$;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.delete_push_subscription('https://push.test/ana');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+-- The push service said this one is gone.
+select public.forget_push_subscription('https://push.test/beto-tableta');
+commit;
+do $$
+begin
+  assert (select array_agg(endpoint order by endpoint) from public.push_subscriptions)
+    = array['https://push.test/beto-celular', 'https://push.test/fabio'],
+    'Ana deleted her own, and the robot forgot the one the push service gave up on';
+end $$;
+begin;
+set local role anon;
+do $$
+begin
+  assert (select count(*) from public.push_subscriptions) = 0, 'a visitor sees none';
+end $$;
+rollback;
+
+\echo '31. only the office sends notices, and recipients are fixed at send time'
+-- Ana works on Magangué and Beto on Girón; Fabio has no project. A notice
+-- reaches whoever has an assignment in force there (block 60 has the regional
+-- leaders and office reports).
+-- A fresh project nobody works on yet.
+reset role;
+insert into public.projects (id, code, name) values
+  ('10000000-0000-0000-0000-000000000031', '0031', 'Sin residentes');
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  perform public.post_notice(gen_random_uuid(), 'aviso', 'Hola a todos', null, null);
+  raise exception 'a resident sent a notice';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform public.notice_audience();
+  raise exception 'a resident read who a notice would reach';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  perform public.post_notice(gen_random_uuid(), 'aviso', 'Hola a todos', null, null);
+  raise exception 'a visitor sent a notice';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+declare
+  sent record;
+  notice record;
+begin
+  assert (select array_agg(project_id order by project_id) from public.notice_audience())
+    = array['10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002',
+            '10000000-0000-0000-0000-000000000003', '10000000-0000-0000-0000-000000000009',
+            '10000000-0000-0000-0000-000000000031']::uuid[],
+    'the coordinator sees every active project a notice could go to';
+  assert (select resident_ids from public.notice_audience()
+          where project_id = '10000000-0000-0000-0000-000000000001')
+    = array['00000000-0000-0000-0000-00000000000a']::uuid[], 'with the residents it would reach';
+  assert (select resident_ids from public.notice_audience()
+          where project_id = '10000000-0000-0000-0000-000000000031') = '{}', 'or none';
+  assert not (select in_all from public.notice_audience()
+              where project_id = '10000000-0000-0000-0000-000000000009'),
+    'a test project is not part of «Todos»';
+
+  select * into sent from public.post_notice(gen_random_uuid(), 'aviso',
+    '  Mañana no hay ingreso antes de las 7:00.  ', array['10000000-0000-0000-0000-000000000001'::uuid], null);
+  assert sent.recipients = 1, 'one resident on Magangué';
+  assert sent.author_name = 'carla', 'signed with the name the database knows, never the address';
+  perform set_config('test.notice_magangue', sent.notice_id::text, false);
+
+  select * into notice from public.notices where id = sent.notice_id;
+  assert notice.body = 'Mañana no hay ingreso antes de las 7:00.', 'the text is saved trimmed';
+  assert notice.created_by = '00000000-0000-0000-0000-00000000000c', 'the sender comes from the session';
+  assert not notice.all_projects, 'sent to chosen projects';
+  assert (select array_agg(project_id) from public.notice_projects where notice_id = sent.notice_id)
+    = array['10000000-0000-0000-0000-000000000001'::uuid], 'its project is kept';
+  assert (select array_agg(user_id) from public.notice_recipients where notice_id = sent.notice_id)
+    = array['00000000-0000-0000-0000-00000000000a'::uuid], 'only Ana, Magangué''s resident';
+end $$;
+do $$
+begin
+  perform public.post_notice(gen_random_uuid(), 'aviso', '   ', null, null);
+  raise exception 'an empty notice was sent';
+exception when check_violation then null;
+end $$;
+do $$
+begin
+  perform public.post_notice(gen_random_uuid(), 'aviso', repeat('x', 501), null, null);
+  raise exception 'a notice over 500 characters was sent';
+exception when check_violation then null;
+end $$;
+do $$
+begin
+  perform public.post_notice(gen_random_uuid(), 'aviso', 'Hola', '{}', null);
+  raise exception 'a notice to no project was sent';
+exception when invalid_parameter_value then null;
+end $$;
+do $$
+begin
+  perform public.post_notice(gen_random_uuid(), 'aviso', 'Hola', array['10000000-0000-0000-0000-000000000031'::uuid], null);
+  raise exception 'a notice nobody would receive was sent';
+exception when invalid_parameter_value then null;
+end $$;
+do $$
+begin
+  insert into public.notices (author_name, body, all_projects) values ('Carla', 'Directo', true);
+  raise exception 'a notice was written around post_notice';
+exception when insufficient_privilege then null;
+end $$;
+commit;
+-- Beto is moved to Magangué after the notice went out: he does not become a
+-- recipient. Undone, so the blocks below find him on Girón.
+reset role;
+begin;
+update public.project_assignments set ended_at = now()
+  where user_id = '00000000-0000-0000-0000-00000000000b' and ended_at is null;
+insert into public.project_assignments (user_id, user_name, project_id) values
+  ('00000000-0000-0000-0000-00000000000b', 'beto', '10000000-0000-0000-0000-000000000001');
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  assert (select resident_ids from public.notice_audience()
+          where project_id = '10000000-0000-0000-0000-000000000001')
+    = array['00000000-0000-0000-0000-00000000000a', '00000000-0000-0000-0000-00000000000b']::uuid[],
+    'a notice sent now would reach him there';
+  assert (select array_agg(user_id) from public.notice_recipients
+          where notice_id = current_setting('test.notice_magangue')::uuid)
+    = array['00000000-0000-0000-0000-00000000000a'::uuid], 'still only Ana';
+end $$;
+rollback;
+-- Whoever works only on a test project is left out of «Todos». Undone too.
+begin;
+insert into public.project_assignments (user_id, user_name, project_id) values
+  ('00000000-0000-0000-0000-00000000000f', 'Fabio Prueba', '10000000-0000-0000-0000-000000000009');
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+declare
+  sent record;
+begin
+  assert (select resident_ids from public.notice_audience()
+          where project_id = '10000000-0000-0000-0000-000000000009')
+    = array['00000000-0000-0000-0000-00000000000f']::uuid[], 'Fabio works on the test project';
+  select * into sent from public.post_notice(gen_random_uuid(), 'aviso', 'Prueba de «Todos».', null, null);
+  assert sent.recipients = 2
+     and not exists (select 1 from public.notice_recipients
+                     where notice_id = sent.notice_id and user_id = '00000000-0000-0000-0000-00000000000f'),
+    '«Todos» leaves him out';
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+declare
+  sent record;
+begin
+  select * into sent from public.post_notice(gen_random_uuid(), 'aviso', 'Reunión de seguridad el lunes.', null, null);
+  assert sent.recipients = 2, 'everyone: Ana and Beto';
+  perform set_config('test.notice_all', sent.notice_id::text, false);
+  assert (select array_agg(user_id order by user_id) from public.notice_recipients where notice_id = sent.notice_id)
+    = array['00000000-0000-0000-0000-00000000000a', '00000000-0000-0000-0000-00000000000b']::uuid[],
+    'Ana and Beto, each once';
+  assert (select all_projects from public.notices where id = sent.notice_id), 'marked as for everyone';
+  assert (select count(*) from public.notice_projects where notice_id = sent.notice_id) = 0,
+    'no project list for everyone';
+end $$;
+commit;
+
+\echo '32. a resident sees only notices addressed to them'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert (select count(*) from public.notices) = 2, 'Ana sees both notices sent to her';
+  assert (select count(*) from public.notice_recipients) = 2, 'and only her own receipts';
+  assert (select count(*) from public.notice_projects) = 1, 'and the project of the one that named it';
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  assert (select array_agg(id) from public.notices)
+    = array[current_setting('test.notice_all')::uuid], 'Beto does not see the notice sent to Ana';
+  assert (select count(*) from public.notice_recipients
+          where user_id <> '00000000-0000-0000-0000-00000000000b') = 0, 'nor who else got one';
+  assert (select count(*) from public.notice_projects) = 0, 'nor its project';
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000e', 'visitante');
+do $$
+begin
+  assert (select count(*) from public.notices) = 0, 'a role the app never defined sees none';
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  assert (select count(*) from public.notices) = 0, 'a visitor sees no notices';
+  assert (select count(*) from public.notice_recipients) = 0, 'nor receipts';
+  assert (select count(*) from public.notice_projects) = 0, 'nor projects';
+end $$;
+rollback;
+
+\echo '33. only the recipient acknowledges, once'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.acknowledge_notice(current_setting('test.notice_magangue')::uuid);
+do $$
+declare
+  read_at timestamptz := (select r.read_at from public.notice_recipients r
+                          where r.notice_id = current_setting('test.notice_magangue')::uuid);
+begin
+  assert read_at is not null, 'Ana''s «Entendido» is recorded';
+  perform set_config('test.read_at', read_at::text, false);
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+-- The phone sends it again: its first answer was lost on the way.
+select public.acknowledge_notice(current_setting('test.notice_magangue')::uuid);
+do $$
+begin
+  assert (select read_at from public.notice_recipients
+          where notice_id = current_setting('test.notice_magangue')::uuid)
+    = current_setting('test.read_at')::timestamptz, 'a second «Entendido» leaves the first time in place';
+end $$;
+do $$
+begin
+  update public.notice_recipients set read_at = null;
+  raise exception 'a receipt was rewritten around acknowledge_notice';
+exception when insufficient_privilege then null;
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  perform public.acknowledge_notice(current_setting('test.notice_magangue')::uuid);
+  raise exception 'Beto acknowledged a notice sent to Ana';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  perform public.acknowledge_notice(current_setting('test.notice_all')::uuid);
+  raise exception 'a visitor acknowledged a notice';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+do $$
+begin
+  assert (select count(*) from public.notice_recipients where read_at is not null) = 1,
+    'only Ana''s own receipt was marked';
+end $$;
+
+\echo '34. only the sender gets the push targets'
+-- Ana turns notifications back on.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+insert into public.push_subscriptions (endpoint, p256dh, auth)
+values ('https://push.test/ana-nuevo', 'llave-ana-2', 'auth-ana-2');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+begin
+  perform public.notice_push_targets(current_setting('test.notice_magangue')::uuid);
+  raise exception 'an admin who did not send the notice read its recipients'' subscriptions';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  perform public.notice_push_targets(current_setting('test.notice_magangue')::uuid);
+  raise exception 'a recipient read the push targets';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  assert (select array_agg(row(endpoint, p256dh, auth)::text)
+          from public.notice_push_targets(current_setting('test.notice_magangue')::uuid))
+    = array[row('https://push.test/ana-nuevo', 'llave-ana-2', 'auth-ana-2')::text],
+    'Carla gets Ana''s subscription for her notice';
+  assert (select array_agg(endpoint order by endpoint)
+          from public.notice_push_targets(current_setting('test.notice_all')::uuid))
+    = array['https://push.test/ana-nuevo', 'https://push.test/beto-celular'],
+    'and every recipient''s for the one to everyone, never Fabio''s';
+  assert (select count(*) from public.push_subscriptions) = 0,
+    'the subscriptions themselves stay closed to her';
+end $$;
+commit;
+do $$
+begin
+  assert not has_function_privilege('anon', 'public.post_notice(uuid, public.notice_kind, text, uuid[], text)', 'execute')
+    and not has_function_privilege('anon', 'public.acknowledge_notice(uuid)', 'execute')
+    and not has_function_privilege('anon', 'public.notice_push_targets(uuid)', 'execute')
+    and not has_function_privilege('anon', 'public.notice_status(integer)', 'execute')
+    and not has_function_privilege('anon', 'public.notice_unread(uuid)', 'execute')
+    and not has_function_privilege('anon', 'public.notice_audience()', 'execute'),
+    'a visitor cannot call them at all';
+end $$;
+
+\echo '35. whoever sent a notice may forget a recipient''s dead phone, and nobody else''s'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+begin
+  perform public.forget_push_subscription('https://push.test/ana-nuevo');
+  raise exception 'an admin who sent Ana nothing forgot her phone';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  perform public.forget_push_subscription('https://push.test/fabio');
+  raise exception 'Carla forgot the phone of someone she never sent a notice to';
+exception when insufficient_privilege then null;
+end $$;
+-- The push service said Ana's phone is gone.
+select public.forget_push_subscription('https://push.test/ana-nuevo');
+commit;
+do $$
+begin
+  assert (select array_agg(endpoint order by endpoint) from public.push_subscriptions)
+    = array['https://push.test/beto-celular', 'https://push.test/fabio'],
+    'only Ana''s gone phone was forgotten';
+end $$;
+
+\echo '36. only the office sees who read a notice (a regional leader, only hers: block 60)'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  perform public.notice_status(10);
+  raise exception 'a resident read the notices'' readings';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform public.notice_unread(current_setting('test.notice_all')::uuid);
+  raise exception 'a resident read who has not read a notice';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+declare
+  newest record;
+begin
+  assert (select count(*) from public.notice_status(10)) = 2, 'every notice, whoever sent it';
+  assert (select count(*) from public.notice_status(1)) = 1, 'no more than asked for';
+  select * into newest from public.notice_status(10) limit 1;
+  assert newest.id = current_setting('test.notice_all')::uuid, 'the newest first';
+  assert (newest.author_name, newest.body, newest.recipients, newest.read)
+    = ('carla'::text, 'Reunión de seguridad el lunes.'::text, 2, 0), 'nobody read it yet';
+  assert (select (recipients, read) from public.notice_status(10)
+          where id = current_setting('test.notice_magangue')::uuid) = (1, 1), 'Ana read hers';
+  assert (select array_agg(name) from public.notice_unread(current_setting('test.notice_all')::uuid))
+    = array['Ana Residente', 'Beto Pérez Gómez'], 'who is missing, by name';
+  assert (select count(*) from public.notice_unread(current_setting('test.notice_magangue')::uuid)) = 0,
+    'nobody is missing';
+end $$;
+commit;
+
+\echo '37. a resident records how she uses the app, only in her own name'
+-- One event as the phone sends it.
+create function test.usage_event(
+  p_id uuid, p_name text, p_props jsonb, p_at text, p_platform text, p_standalone boolean
+) returns jsonb language sql as $$
+  select jsonb_build_object(
+    'id', p_id, 'sessionId', '41000000-0000-0000-0000-000000000001', 'name', p_name,
+    'props', p_props, 'occurredAt', p_at, 'platform', p_platform, 'standalone', p_standalone,
+    'appVersion', 'abc1234'
+  )
+$$;
+grant execute on function test.usage_event(uuid, text, jsonb, text, text, boolean) to authenticated;
+-- Saturday 2026-11-28, the day of the pinned clock (7:00 a. m. in Colombia).
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert public.record_usage_events(jsonb_build_array(
+    test.usage_event('40000000-0000-0000-0000-000000000001', 'app_open', '{"online": true}',
+                     '2026-11-28T11:00:00Z', 'android', true),
+    test.usage_event('40000000-0000-0000-0000-000000000002', 'report_sent',
+                     '{"moment": "inicio", "projectId": "10000000-0000-0000-0000-000000000001", "audios": 2, "photos": 1, "typed": false, "reviewed": true, "missing": 2, "secondsFromFirstCapture": 120, "online": false}',
+                     '2026-11-28T11:10:00Z', 'android', true),
+    test.usage_event('40000000-0000-0000-0000-000000000003', 'report_sent',
+                     '{"moment": "cierre", "projectId": "10000000-0000-0000-0000-000000000001", "audios": 1, "photos": 1, "typed": false, "reviewed": true, "missing": 0, "secondsFromFirstCapture": 60, "online": true}',
+                     '2026-11-28T11:20:00Z', 'android', true),
+    test.usage_event('40000000-0000-0000-0000-000000000004', 'review_shown',
+                     '{"moment": "inicio", "status": "revisado", "missing": 0, "inaudible": true, "waitMs": 4000}',
+                     '2026-11-28T11:05:00Z', 'android', true),
+    test.usage_event('40000000-0000-0000-0000-000000000005', 'review_shown',
+                     '{"moment": "inicio", "status": "revisado", "missing": 2, "inaudible": false, "waitMs": 6000}',
+                     '2026-11-28T11:06:00Z', 'android', true),
+    test.usage_event('40000000-0000-0000-0000-000000000006', 'mic_denied', '{}',
+                     '2026-11-28T11:01:00Z', 'android', true)
+  )) = 6, 'Ana''s batch is saved';
+  -- The phone sends the first one again (its answer was lost on the way),
+  -- along with two stamped by a clock that is off.
+  assert public.record_usage_events(jsonb_build_array(
+    test.usage_event('40000000-0000-0000-0000-000000000001', 'app_open', '{"online": true}',
+                     '2026-11-28T11:00:00Z', 'android', true),
+    test.usage_event('40000000-0000-0000-0000-000000000007', 'app_open', '{"online": true}',
+                     '2026-11-28T13:00:00Z', 'android', true),
+    test.usage_event('40000000-0000-0000-0000-000000000008', 'app_open', '{"online": true}',
+                     '2026-11-12T12:00:00Z', 'android', true)
+  )) = 0, 'a repeat is skipped and a wrong clock left out, without failing the batch';
+end $$;
+-- Around the batch, straight into the table, the policy holds on its own.
+do $$
+begin
+  insert into public.usage_events (id, user_id, session_id, name, occurred_at, platform, standalone, app_version)
+  values (gen_random_uuid(), '00000000-0000-0000-0000-00000000000b', gen_random_uuid(), 'app_open',
+          '2026-11-28 11:00:00+00', 'android', false, 'abc1234');
+  raise exception 'Ana recorded an event in Beto''s name';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  insert into public.usage_events (id, session_id, name, occurred_at, platform, standalone, app_version)
+  values (gen_random_uuid(), gen_random_uuid(), 'app_open', '2026-11-28 13:00:00+00', 'android', true, 'abc1234');
+  raise exception 'an event from an hour ahead was saved';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  insert into public.usage_events (id, session_id, name, occurred_at, platform, standalone, app_version)
+  values (gen_random_uuid(), gen_random_uuid(), 'app_open', '2026-11-12 12:00:00+00', 'android', true, 'abc1234');
+  raise exception 'an event older than a phone keeps them was saved';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform public.record_usage_events(jsonb_build_array(
+    test.usage_event(gen_random_uuid(), 'transcript', '{}', '2026-11-28T11:00:00Z', 'android', true)));
+  raise exception 'an event the app does not record was saved';
+exception when check_violation then null;
+end $$;
+do $$
+begin
+  perform public.record_usage_events(jsonb_build_array(
+    test.usage_event(gen_random_uuid(), 'text_saved', '"Hoy fundimos 12 pilotes"',
+                     '2026-11-28T11:00:00Z', 'android', true)));
+  raise exception 'props that are not an object were saved';
+exception when check_violation then null;
+end $$;
+do $$
+begin
+  perform public.record_usage_events(jsonb_build_array(
+    test.usage_event(gen_random_uuid(), 'text_saved', jsonb_build_object('text', repeat('x', 3000)),
+                     '2026-11-28T11:00:00Z', 'android', true)));
+  raise exception 'oversized props were saved';
+exception when check_violation then null;
+end $$;
+do $$
+begin
+  update public.usage_events set name = 'app_open';
+  raise exception 'an event was rewritten';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  delete from public.usage_events;
+  raise exception 'an event was deleted';
+exception when insufficient_privilege then null;
+end $$;
+commit;
+-- Beto, three days earlier, from an iPhone's browser. He also sends an id Ana
+-- already used: it is skipped, and hers stays hers.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  assert public.record_usage_events(jsonb_build_array(
+    test.usage_event('40000000-0000-0000-0000-000000000011', 'app_open', '{"online": true}',
+                     '2026-11-25T15:00:00Z', 'ios', false),
+    test.usage_event('40000000-0000-0000-0000-000000000002', 'app_open', '{"online": true}',
+                     '2026-11-25T15:00:00Z', 'ios', false)
+  )) = 1, 'only his own new event is saved';
+end $$;
+commit;
+-- Carla opens the office's page: recorded, but not counted as a resident.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+select public.record_usage_events(jsonb_build_array(
+  test.usage_event('40000000-0000-0000-0000-000000000021', 'app_open', '{"online": true}',
+                   '2026-11-28T11:30:00Z', 'desktop', false)));
+commit;
+do $$
+begin
+  assert (select count(*) from public.usage_events) = 8, 'each event saved once';
+  assert (select count(*) from public.usage_events
+          where user_id = '00000000-0000-0000-0000-00000000000a') = 6,
+    'Ana''s are in her name, taken from the session';
+  assert (select name from public.usage_events where id = '40000000-0000-0000-0000-000000000002')
+    = 'report_sent', 'Beto''s repeat of Ana''s id changed nothing';
+end $$;
+begin;
+set local role anon;
+do $$
+begin
+  perform public.record_usage_events('[]');
+  raise exception 'a visitor recorded events';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+
+\echo '38. a resident reads no events, not even her own; a visitor neither reads nor writes'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert (select count(*) from public.usage_events) = 0, 'Ana reads none, not even her own';
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  perform count(*) from public.usage_events;
+  raise exception 'a visitor read usage events';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  insert into public.usage_events (id, user_id, session_id, name, occurred_at, platform, standalone, app_version)
+  values (gen_random_uuid(), '00000000-0000-0000-0000-00000000000a', gen_random_uuid(), 'app_open',
+          '2026-11-28 11:00:00+00', 'android', true, 'abc1234');
+  raise exception 'a visitor recorded an event';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+
+\echo '39. only supervisors read the events and their summaries'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+declare
+  today record;
+  week record;
+  ana record;
+  beto record;
+  fabio record;
+begin
+  assert (select count(*) from public.usage_events) = 8, 'Carla reads every event';
+
+  select * into today from public.usage_summary('2026-11-28', '2026-11-28');
+  assert today.active_users = 1, 'today only Ana used it; Carla is not a resident';
+  assert today.installed_users = 1, 'Ana opens it installed';
+  assert today.reports_sent = 2, 'two reports sent';
+  assert today.median_seconds_to_send = 90, 'half took less than a minute and a half';
+  assert today.pct_sent_with_missing = 50, 'one of the two went with something missing';
+  assert today.pct_inaudible_reviews = 50, 'one of the two reviews could not hear her';
+  assert today.mic_denied_users = 1, 'Ana''s microphone was blocked';
+  assert today.offline_sends = 1, 'one went without signal';
+  assert (today.install_prompts_shown, today.install_accepted, today.reminder_opt_ins) = (0, 0, 0),
+    'nothing else happened';
+
+  select * into week from public.usage_summary('2026-11-22', '2026-11-28');
+  assert (week.active_users, week.installed_users) = (2, 1), 'over the week, Ana and Beto; only Ana installed';
+
+  assert (select array_agg(full_name) from public.usage_by_user('2026-11-28', '2026-11-28'))
+    = array['Ana Residente', 'Beto Pérez Gómez', 'Fabio Prueba'],
+    'every resident, most recently used first, never opened last; no coordinator';
+  select * into ana from public.usage_by_user('2026-11-28', '2026-11-28')
+    where user_id = '00000000-0000-0000-0000-00000000000a';
+  assert (ana.last_open_at, ana.opens, ana.reports_sent, ana.median_seconds_to_send, ana.missing_rate,
+          ana.installed, ana.platform)
+    = ('2026-11-28 11:00:00+00'::timestamptz, 1, 2, 90, 50, true, 'android'::text), 'Ana''s day';
+  select * into beto from public.usage_by_user('2026-11-28', '2026-11-28')
+    where user_id = '00000000-0000-0000-0000-00000000000b';
+  assert (beto.last_open_at, beto.opens, beto.reports_sent, beto.median_seconds_to_send,
+          beto.missing_rate, beto.installed, beto.platform)
+    is not distinct from
+    ('2026-11-25 15:00:00+00'::timestamptz, 0, 0, null::integer, null::integer, false, 'ios'::text),
+    'Beto has not opened it today; his last time is still known';
+  select * into fabio from public.usage_by_user('2026-11-28', '2026-11-28')
+    where user_id = '00000000-0000-0000-0000-00000000000f';
+  assert fabio.last_open_at is null and fabio.opens = 0 and not fabio.installed and fabio.platform is null,
+    'Fabio never opened it';
+end $$;
+do $$
+begin
+  perform public.usage_summary('2026-11-28', '2026-11-27');
+  raise exception 'a range that ends before it starts was read';
+exception when invalid_parameter_value then null;
+end $$;
+do $$
+begin
+  perform public.usage_by_user('2026-01-01', '2026-11-28');
+  raise exception 'a range of most of a year was read';
+exception when invalid_parameter_value then null;
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  perform public.usage_summary('2026-11-28', '2026-11-28');
+  raise exception 'a resident read the summary';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform public.usage_by_user('2026-11-28', '2026-11-28');
+  raise exception 'a resident read everyone''s use';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform public.usage_number('{"missing": 2}', 'missing');
+  raise exception 'a resident called the summaries'' helper';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000e', 'visitante');
+do $$
+begin
+  perform public.usage_summary('2026-11-28', '2026-11-28');
+  raise exception 'a role the app never defined read the summary';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+do $$
+begin
+  assert not has_function_privilege('anon', 'public.record_usage_events(jsonb)', 'execute')
+    and not has_function_privilege('anon', 'public.usage_summary(date, date)', 'execute')
+    and not has_function_privilege('anon', 'public.usage_by_user(date, date)', 'execute')
+    and not has_function_privilege('anon', 'public.usage_number(jsonb, text)', 'execute'),
+    'a visitor cannot call them at all';
+end $$;
+
+\echo '40. a voice note uploaded days after its report is still accepted, in its own folder only'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(
+  test.report('20000000-0000-0000-0000-000000000040', '10000000-0000-0000-0000-000000000001', 'cierre')
+);
+commit;
+reset role;
+update public.reports set created_at = public.report_clock() - interval '3 days'
+  where id = '20000000-0000-0000-0000-000000000040';
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+insert into public.report_media (id, report_id, kind, storage_path, mime)
+values ('40000000-0000-0000-0000-000000000040', '20000000-0000-0000-0000-000000000040', 'audio',
+        '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000040/voz.webm', 'audio/webm');
+do $$
+begin
+  insert into public.report_media (id, report_id, kind, storage_path, mime)
+  values (gen_random_uuid(), '20000000-0000-0000-0000-000000000040', 'audio',
+          '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000018/voz.webm', 'audio/webm');
+  raise exception 'a voice note went into another report''s folder';
+exception when insufficient_privilege then null;
+end $$;
+select public.save_media_transcript('40000000-0000-0000-0000-000000000040', 'llegó tarde');
+-- Never reviewed until now: three days after it arrived, its first extraction still goes in.
+select public.apply_report_extraction('20000000-0000-0000-0000-000000000040', '{"notes":"Llegó tarde y se leyó"}', 1);
+do $$
+begin
+  assert (select transcript from public.report_media where id = '40000000-0000-0000-0000-000000000040')
+    = 'llegó tarde', 'the late voice note is reviewed too';
+  assert (select notes = 'Llegó tarde y se leyó' and extracted_at is not null
+          from public.reports where id = '20000000-0000-0000-0000-000000000040'),
+    'and the report gets its first extraction';
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  insert into public.report_media (id, report_id, kind, storage_path, mime)
+  values (gen_random_uuid(), '20000000-0000-0000-0000-000000000040', 'audio',
+          '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000040/otro.webm', 'audio/webm');
+  raise exception 'a stranger added a voice note to Ana''s report';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+
+-- Blocks 41-45 sit here, after 40 and before 46, because they need Ana on
+-- Magangué (the assignment in force) and no site coordinates there yet.
+\echo '41. the database, not the phone, names the moment'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+-- 10:59, 11:00 and 15:00 in Bogotá, then two more in the morning.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000410', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-27T15:59:00Z"}'));
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000411', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-27T16:00:00Z"}'));
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000412', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-27T20:00:00Z"}'));
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000413', '10000000-0000-0000-0000-000000000001', 'cierre',
+  '{"capturedAt":"2026-11-27T14:00:00Z"}'));
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000414', '10000000-0000-0000-0000-000000000001', 'cierre',
+  '{"capturedAt":"2026-11-27T14:30:00Z"}'));
+do $$
+begin
+  assert (select moment from public.reports where id = '20000000-0000-0000-0000-000000000410') = 'manana', '10:59 is morning';
+  assert (select moment from public.reports where id = '20000000-0000-0000-0000-000000000411') = 'mediodia', '11:00 is midday';
+  assert (select moment from public.reports where id = '20000000-0000-0000-0000-000000000412') = 'tarde', '15:00 is afternoon';
+  assert (select count(*) from public.reports where id::text like '20000000-0000-0000-0000-00000000041_') = 5,
+    'five reports of one day, none refused';
+  assert (select count(*) from public.reports where id::text like '20000000-0000-0000-0000-00000000041_' and moment = 'manana') = 3,
+    'a moment takes several reports';
+  assert public.moment_of('2026-11-27T07:00:00Z') = 'manana', '2:00 in Bogotá is morning';
+end $$;
+commit;
+
+\echo '42. without a position the report is stamped sin_ubicacion'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+-- Magangué has no site yet.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000420', '10000000-0000-0000-0000-000000000001', 'inicio'));
+-- No position at all.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000421', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"location":null}'));
+commit;
+reset role;
+update public.projects set site_latitude = 9.24, site_longitude = -74.75
+  where id = '10000000-0000-0000-0000-000000000001';
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000422', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"location":null}'));
+-- About 400 m north, 10 m of precision.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000423', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"location":{"latitude":9.2436,"longitude":-74.75,"accuracyM":10}}'));
+-- About 800 m north, 10 m of precision.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000424', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"location":{"latitude":9.2472,"longitude":-74.75,"accuracyM":10}}'));
+-- The same 800 m, but the phone only knows it within 900 m.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000425', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"location":{"latitude":9.2472,"longitude":-74.75,"accuracyM":900}}'));
+-- Too vague to say anything.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000426', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"location":{"latitude":9.24,"longitude":-74.75,"accuracyM":5000}}'));
+do $$
+begin
+  assert (select site_status from public.reports where id = '20000000-0000-0000-0000-000000000420') = 'sin_ubicacion'
+    and (select site_distance_m from public.reports where id = '20000000-0000-0000-0000-000000000420') is null,
+    'a project without a site stamps sin_ubicacion';
+  assert (select site_status from public.reports where id = '20000000-0000-0000-0000-000000000421') = 'sin_ubicacion',
+    'no position, no site: sin_ubicacion, and the report is saved';
+  assert (select site_status from public.reports where id = '20000000-0000-0000-0000-000000000422') = 'sin_ubicacion'
+    and (select site_distance_m from public.reports where id = '20000000-0000-0000-0000-000000000422') is null,
+    'no position stamps sin_ubicacion with no distance';
+  assert (select site_status from public.reports where id = '20000000-0000-0000-0000-000000000423') = 'en_obra', '400 m is on site';
+  assert (select site_status from public.reports where id = '20000000-0000-0000-0000-000000000424') = 'fuera_de_obra', '800 m is off site';
+  assert (select site_distance_m from public.reports where id = '20000000-0000-0000-0000-000000000424') between 700 and 900,
+    'the distance is kept';
+  assert (select site_status from public.reports where id = '20000000-0000-0000-0000-000000000425') = 'en_obra',
+    'a vague fix widens the radius';
+  assert (select site_status from public.reports where id = '20000000-0000-0000-0000-000000000426') = 'sin_ubicacion'
+    and (select site_distance_m from public.reports where id = '20000000-0000-0000-0000-000000000426') is null,
+    'a fix beyond 2,000 m of error says nothing';
+end $$;
+commit;
+reset role;
+update public.projects set site_latitude = null, site_longitude = null
+  where id = '10000000-0000-0000-0000-000000000001';
+
+\echo '43. a report recorded at 10:58 and sent at 11:03 is a morning report'
+begin;
+select set_config('klima.test_now', '2026-11-30 16:03:00+00', true);
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000430', '10000000-0000-0000-0000-000000000001', 'mediodia',
+  '{"capturedAt":"2026-11-30T15:58:00Z"}'));
+do $$
+begin
+  assert (select moment from public.reports where id = '20000000-0000-0000-0000-000000000430') = 'manana',
+    'the moment is the one of the capture, not of the sending';
+  assert (select report_date from public.reports where id = '20000000-0000-0000-0000-000000000430') = '2026-11-30',
+    'and so is the day';
+end $$;
+commit;
+
+\echo '44. the cached old app still gets its report in, under the moment of its capture'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+-- `kind` and `reportDate` as the old app sends them, and no clientCapturedAt.
+-- Friday the 20th, a day nothing else in these checks reports on.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000440', '10000000-0000-0000-0000-000000000001', 'cierre',
+  '{"capturedAt":"2026-11-20T13:00:00Z","reportDate":"2026-11-20"}'));
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000441', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-27T21:00:00Z","reportDate":"2026-11-27"}'));
+do $$
+begin
+  assert (select moment from public.reports where id = '20000000-0000-0000-0000-000000000440') = 'manana',
+    'a cierre captured at 8:00 is a morning report: the moment is the database''s';
+  assert (select client_captured_at from public.reports where id = '20000000-0000-0000-0000-000000000440') is null,
+    'nothing to record when the phone did not say';
+  assert (select moment from public.reports where id = '20000000-0000-0000-0000-000000000441') = 'tarde',
+    'an inicio captured at 16:00 is an afternoon report';
+end $$;
+-- A payload with no kind at all is the new app's; a kind that is not one is no kind.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000442', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-27T21:00:00Z"}') - 'kind' - 'reportDate');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000443', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-27T13:00:00Z"}') - 'kind' - 'reportDate');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000444', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-27T17:00:00Z","kind":"almuerzo"}'));
+do $$
+begin
+  assert (select moment from public.reports where id = '20000000-0000-0000-0000-000000000442') = 'tarde',
+    'the new app sends no kind and no date: the afternoon';
+  assert (select moment from public.reports where id = '20000000-0000-0000-0000-000000000443') = 'manana',
+    'and the morning';
+  assert (select moment from public.reports where id = '20000000-0000-0000-0000-000000000444') = 'mediodia',
+    'a kind the database does not know changes nothing, and the report is not refused';
+end $$;
+commit;
+-- What reads the moment — the board, the reminders — takes the old app's 8:00 closing as the morning's.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  assert (select array_agg(moment) from public.project_day_board('2026-11-20') where code = '0054')
+    = array['manana']::public.report_moment[], 'the board shows it in the morning, and no afternoon';
+end $$;
+reset role;
+insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)
+values ('00000000-0000-0000-0000-00000000000a', 'https://push.test/ana-44', 'llave', 'auth');
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  assert not exists (select 1 from public.pending_moment_reminders('2026-11-20', 'manana')
+                     where user_id = '00000000-0000-0000-0000-00000000000a'),
+    'nobody reminds her of the morning she sent';
+  assert exists (select 1 from public.pending_moment_reminders('2026-11-20', 'tarde')
+                 where user_id = '00000000-0000-0000-0000-00000000000a'),
+    'the afternoon she did not send is still pending';
+end $$;
+rollback;
+
+\echo '45. a capture from the future is saved at the server''s time, never refused'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000450', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-28T15:00:00Z","reportDate":"2026-11-28"}'));
+-- What the phone said about its own clock is kept.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000000451', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-27T13:00:00Z","clientCapturedAt":"2026-11-27T09:00:00Z"}'));
+do $$
+begin
+  assert (select captured_at from public.reports where id = '20000000-0000-0000-0000-000000000450') = public.report_clock(),
+    'a capture from the future is saved at the server''s time';
+  assert (select client_captured_at from public.reports where id = '20000000-0000-0000-0000-000000000450') = '2026-11-28T15:00:00Z',
+    'what the phone said is kept';
+  assert (select report_date from public.reports where id = '20000000-0000-0000-0000-000000000450') = '2026-11-28',
+    'the day is today''s';
+  assert (select client_captured_at from public.reports where id = '20000000-0000-0000-0000-000000000451') = '2026-11-27T09:00:00Z',
+    'the phone''s own time is kept when it sends it';
+end $$;
+-- Nobody writes a report except through submit_report.
+do $$
+begin
+  insert into public.reports (id, project_id, author_name, moment, report_date, captured_at)
+  values (gen_random_uuid(), '10000000-0000-0000-0000-000000000001', 'Ana', 'manana',
+          '2026-11-27', '2026-11-27T12:00:00Z');
+  raise exception 'a resident inserted a report by hand';
+exception when insufficient_privilege then null;
+end $$;
+commit;
+-- Eva has a session but no project: submit_report refuses with 42501.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000e', 'residente');
+do $$
+begin
+  perform public.submit_report(test.report(
+    '20000000-0000-0000-0000-000000000452', '10000000-0000-0000-0000-000000000001', 'inicio'));
+  raise exception 'a resident with no assignment saved a report';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+-- Ana's project is not Beto's.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  perform public.submit_report(test.report(
+    '20000000-0000-0000-0000-000000000453', '10000000-0000-0000-0000-000000000001', 'inicio'));
+  raise exception 'a resident saved a report on a project that is not theirs';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+
+
+\echo '46. one person, one project: assigning again ends the previous one and keeps who and when'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-00000000000a', '10000000-0000-0000-0000-000000000002');
+-- The same project again changes nothing.
+select public.assign_project('00000000-0000-0000-0000-00000000000a', '10000000-0000-0000-0000-000000000002');
+do $$
+declare
+  previous public.project_assignments;
+  current_one public.project_assignments;
+  row record;
+begin
+  assert (select count(*) from public.project_assignments
+          where user_id = '00000000-0000-0000-0000-00000000000a') = 2, 'the history keeps both';
+  select * into strict current_one from public.project_assignments
+    where user_id = '00000000-0000-0000-0000-00000000000a' and ended_at is null;
+  assert current_one.project_id = '10000000-0000-0000-0000-000000000002', 'one active assignment: Girón';
+  assert current_one.assigned_by = '00000000-0000-0000-0000-00000000000d', 'Darío assigned it';
+  assert current_one.user_name = 'Ana Residente', 'under the name she had then';
+  select * into strict previous from public.project_assignments
+    where user_id = '00000000-0000-0000-0000-00000000000a' and ended_at is not null;
+  assert previous.project_id = '10000000-0000-0000-0000-000000000001', 'Magangué ended';
+  assert previous.ended_by = '00000000-0000-0000-0000-00000000000d', 'and who ended it is kept';
+
+  -- The admin's list: who has no project comes first, then by name.
+  select * into strict row from public.assignable_people(200, 0)
+    where user_id = '00000000-0000-0000-0000-00000000000a';
+  assert row.project_code = '0063' and row.assigned_by_name = 'Darío Admin', 'the list says who assigned';
+  assert row.role = 'residente', 'and the role';
+  assert (select project_id from public.assignable_people(1, 0)) is null, 'people without a project come first';
+  assert (select count(*) from public.assignable_people(0, 0)) = 1, 'the page size has a floor';
+  assert not exists (select 1 from public.assignable_people(200, 0) where role not in ('residente', 'lider_regional')),
+    'only people who can carry a project';
+end $$;
+-- The table itself takes no writes, not even from an admin.
+do $$
+begin
+  insert into public.project_assignments (user_id, user_name, project_id)
+  values ('00000000-0000-0000-0000-00000000000b', 'Beto', '10000000-0000-0000-0000-000000000001');
+  raise exception 'an admin wrote an assignment past the function';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  update public.project_assignments set ended_at = null;
+  raise exception 'an admin rewrote the history';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  delete from public.project_assignments;
+  raise exception 'an admin deleted the history';
+exception when insufficient_privilege then null;
+end $$;
+-- Only people who can carry a project, and only projects that are running.
+do $$
+begin
+  perform public.assign_project('00000000-0000-0000-0000-00000000000c', '10000000-0000-0000-0000-000000000002');
+  raise exception 'a coordinator was given a project';
+exception when invalid_parameter_value then null;
+end $$;
+do $$
+begin
+  perform public.assign_project('00000000-0000-0000-0000-00000000000a', gen_random_uuid());
+  raise exception 'a project that does not exist was assigned';
+exception when invalid_parameter_value then null;
+end $$;
+commit;
+-- Not even the owner writes an incoherent row: an end before its start, or an
+-- assignment still in force that says who ended it.
+do $$
+begin
+  begin
+    insert into public.project_assignments (user_id, user_name, project_id, assigned_at, ended_at)
+    values ('00000000-0000-0000-0000-00000000000c', 'Carla', '10000000-0000-0000-0000-000000000001',
+            now(), now() - interval '1 day');
+    raise exception 'an assignment ended before it started';
+  exception when check_violation then null;
+  end;
+  begin
+    insert into public.project_assignments (user_id, user_name, project_id, ended_by)
+    values ('00000000-0000-0000-0000-00000000000c', 'Carla', '10000000-0000-0000-0000-000000000001',
+            '00000000-0000-0000-0000-00000000000d');
+    raise exception 'an assignment in force says who ended it';
+  exception when check_violation then null;
+  end;
+end $$;
+-- Nobody else assigns: not a coordinator, not quality, not a regional leader, not the resident.
+do $$
+declare
+  caller record;
+begin
+  for caller in
+    select * from (values
+      ('00000000-0000-0000-0000-00000000000c'::uuid, 'coordinador'),
+      ('00000000-0000-0000-0000-000000000012'::uuid, 'calidad'),
+      ('00000000-0000-0000-0000-000000000011'::uuid, 'lider_regional'),
+      ('00000000-0000-0000-0000-00000000000a'::uuid, 'residente')
+    ) as t (id, role)
+  loop
+    perform test.sign_in(caller.id, caller.role);
+    begin
+      perform public.assign_project('00000000-0000-0000-0000-00000000000a', '10000000-0000-0000-0000-000000000001');
+      raise exception '% assigned a project', caller.role;
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      perform public.assignable_people(200, 0);
+      raise exception '% listed the people', caller.role;
+    exception when insufficient_privilege then null;
+    end;
+    reset role;
+  end loop;
+end $$;
+-- The notices' audience and the reminders follow the new project.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  assert (select '00000000-0000-0000-0000-00000000000a'::uuid = any (resident_ids)
+          from public.notice_audience() where project_id = '10000000-0000-0000-0000-000000000002'),
+    'a notice to Girón now reaches Ana';
+  assert (select not '00000000-0000-0000-0000-00000000000a'::uuid = any (resident_ids)
+          from public.notice_audience() where project_id = '10000000-0000-0000-0000-000000000001'),
+    'and one to Magangué no longer does';
+end $$;
+commit;
+reset role;
+insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)
+values ('00000000-0000-0000-0000-00000000000a', 'https://push.test/ana-46', 'llave', 'auth')
+on conflict do nothing;
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  assert (select array_agg(distinct project_code) from public.pending_moment_reminders('2026-12-05', 'manana')
+          where user_id = '00000000-0000-0000-0000-00000000000a')
+    = array['0063'], 'she is reminded of Girón, and only of Girón';
+end $$;
+commit;
+-- Left without a project: no reminder, no notice.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-00000000000a', null);
+do $$
+begin
+  assert (select count(*) from public.project_assignments
+          where user_id = '00000000-0000-0000-0000-00000000000a' and ended_at is null) = 0, 'nor an assignment in force';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  assert not exists (select 1 from public.pending_moment_reminders('2026-12-05', 'manana')
+                     where user_id = '00000000-0000-0000-0000-00000000000a'), 'nobody reminds her of a project she has not got';
+end $$;
+rollback;
+
+\echo '47. a reassigned resident still delivers what was recorded for the previous project'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(
+  test.report('20000000-0000-0000-0000-000000000047', '10000000-0000-0000-0000-000000000001', 'cierre')
+);
+insert into storage.objects (bucket_id, name)
+values ('report-media', '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000047/voz.webm');
+insert into public.report_media (id, report_id, kind, storage_path, mime)
+values ('40000000-0000-0000-0000-000000000047', '20000000-0000-0000-0000-000000000047', 'audio',
+        '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000047/voz.webm', 'audio/webm');
+-- The review of what she said, which is where a voice report's blockers come from.
+select public.apply_report_extraction(
+  '20000000-0000-0000-0000-000000000047',
+  '{"newBlockers":[{"id":"30000000-0000-0000-0000-000000000047","description":"Falta cable","category":"materiales","owner":null,"dueDate":null}]}',
+  1200
+);
+select public.mark_report_published('20000000-0000-0000-0000-000000000047', '4747');
+do $$
+begin
+  assert (select discord_message_id from public.reports where id = '20000000-0000-0000-0000-000000000047') = '4747',
+    'she reads her report of the previous project, and it is marked published';
+  assert (select count(*) from storage.objects
+          where name = '10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000047/voz.webm') = 1,
+    'she reads the file she just stored';
+  assert (select count(*) from public.projects where id = '10000000-0000-0000-0000-000000000001') = 1,
+    'the previous project stays readable while its reports can still arrive';
+  -- What the others wrote there is no longer hers to read.
+  assert (select count(*) from public.reports
+          where project_id = '10000000-0000-0000-0000-000000000001' and author_id <> auth.uid()) = 0,
+    'only her own reports of the previous project';
+  assert (select count(*) from public.reports where project_id = '10000000-0000-0000-0000-000000000002') > 0,
+    'and she reads her new project';
+end $$;
+commit;
+do $$
+begin
+  assert (select count(*) from public.blockers where id = '30000000-0000-0000-0000-000000000047') = 1,
+    'the blocker the review found in the late report was saved too';
+end $$;
+-- Sixteen days after the assignment ended, the previous project is closed to her.
+begin;
+select set_config('klima.test_now', (now() + interval '16 days')::text, true);
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+declare
+  v_at timestamptz := public.report_clock() - interval '1 hour';
+begin
+  perform public.submit_report(
+    test.report(
+      '20000000-0000-0000-0000-000000000048', '10000000-0000-0000-0000-000000000001', 'cierre',
+      jsonb_build_object('capturedAt', v_at, 'reportDate', (v_at at time zone 'America/Bogota')::date)
+    )
+  );
+  raise exception 'a report entered a project left more than 15 days ago';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  insert into storage.objects (bucket_id, name)
+  values ('report-media', '10000000-0000-0000-0000-000000000001/r/tarde.webm');
+  raise exception 'a file entered a project left more than 15 days ago';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+declare
+  v_at timestamptz := public.report_clock() - interval '1 hour';
+begin
+  assert (select count(*) from public.projects where id = '10000000-0000-0000-0000-000000000001') = 0,
+    'nor is the project listed any more';
+  -- Her current project is untouched by the passing of time.
+  perform public.submit_report(
+    test.report(
+      '20000000-0000-0000-0000-000000000049', '10000000-0000-0000-0000-000000000002', 'cierre',
+      jsonb_build_object('capturedAt', v_at, 'reportDate', (v_at at time zone 'America/Bogota')::date)
+    )
+  );
+end $$;
+rollback;
+
+\echo '48. a regional leader reads her region and nothing else'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000011', 'lider_regional');
+do $$
+begin
+  assert (select array_agg(code) from public.projects) = array['0054'], 'only the project of her region';
+  assert (select count(*) from public.reports where project_id = '10000000-0000-0000-0000-000000000001') > 0,
+    'its reports';
+  assert (select count(*) from public.blockers where project_id = '10000000-0000-0000-0000-000000000001') > 0,
+    'its blockers';
+  assert (select count(*) from storage.objects) > 0, 'its files';
+  assert (select count(*) from public.reports where project_id <> '10000000-0000-0000-0000-000000000001') = 0,
+    'no report of another region';
+  assert (select count(*) from public.blockers where project_id <> '10000000-0000-0000-0000-000000000001') = 0,
+    'no blocker of another region';
+  assert (select count(*) from public.report_media m join public.reports r on r.id = m.report_id
+          where r.project_id <> '10000000-0000-0000-0000-000000000001') = 0, 'no file record of another region';
+  assert (select count(*) from public.project_assignments
+          where project_id <> '10000000-0000-0000-0000-000000000001') = 0, 'nor who works outside it';
+  assert (select count(*) from public.project_assignments) > 0, 'she sees who works in her region';
+  assert (select array_agg(region) from public.region_leaders) = array['sabana_costa']::public.region[],
+    'she reads her own regions';
+  assert (select count(*) from public.choosable_projects()) = 0, 'a leader does not choose her project';
+end $$;
+-- Reading a region is not working in it.
+do $$
+begin
+  perform public.submit_report(
+    test.report('20000000-0000-0000-0000-0000000000f1', '10000000-0000-0000-0000-000000000001', 'inicio')
+  );
+  raise exception 'a regional leader reported without an assignment';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  insert into storage.objects (bucket_id, name)
+  values ('report-media', '10000000-0000-0000-0000-000000000001/r/lider.jpg');
+  raise exception 'a regional leader stored a file without an assignment';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  insert into public.region_leaders (user_id, region, assigned_by)
+  values ('00000000-0000-0000-0000-000000000011', 'santander', '00000000-0000-0000-0000-000000000011');
+  raise exception 'a regional leader gave herself a region';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  perform public.choose_my_project('10000000-0000-0000-0000-000000000002');
+  raise exception 'a regional leader chose her own project';
+exception when insufficient_privilege then null;
+end $$;
+update public.projects set region = 'sabana_costa';
+commit;
+do $$
+begin
+  assert (select region from public.projects where code = '0063') is null, 'a leader cannot move a project into her region';
+end $$;
+-- The role is what gives the region: the same account as a resident reads nothing.
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000011', 'residente');
+do $$
+begin
+  assert (select count(*) from public.projects) = 0, 'without the role, no project';
+  assert (select count(*) from public.reports) = 0, 'and no report';
+end $$;
+commit;
+
+\echo '49. a regional leader with a project reports in it'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-000000000011', '10000000-0000-0000-0000-000000000002');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000011', 'lider_regional');
+select public.submit_report(
+  test.report('20000000-0000-0000-0000-0000000000f2', '10000000-0000-0000-0000-000000000002', 'inicio')
+);
+do $$
+begin
+  assert (select author_name from public.reports where id = '20000000-0000-0000-0000-0000000000f2') = 'Lina Líder',
+    'her report entered, in her name';
+  assert (select array_agg(code order by code) from public.projects) = array['0054', '0063'],
+    'her region and her own project';
+end $$;
+commit;
+
+\echo '50. quality reads everything and assigns nothing'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000012', 'calidad');
+do $$
+begin
+  assert (select count(*) from public.projects where code in ('0054', '0063')) = 2, 'both projects';
+  assert (select count(distinct project_id) from public.reports
+          where project_id in ('10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002')) = 2,
+    'and the reports of both';
+  assert (select count(*) from public.project_assignments where ended_at is null) >= 3, 'who works where';
+end $$;
+do $$
+begin
+  perform public.set_region_leader('00000000-0000-0000-0000-000000000011', array['santander']::public.region[]);
+  raise exception 'quality assigned a region';
+exception when insufficient_privilege then null;
+end $$;
+do $$
+begin
+  insert into public.projects (code, name) values ('9998', 'No autorizado');
+  raise exception 'quality created a project';
+exception when insufficient_privilege then null;
+end $$;
+update public.projects set region = 'santander';
+commit;
+do $$
+begin
+  assert (select count(*) from public.projects where region = 'santander') = 0, 'quality cannot set a project''s region';
+  assert (select array_agg(region) from public.region_leaders
+          where user_id = '00000000-0000-0000-0000-000000000011') = array['sabana_costa']::public.region[],
+    'the leader''s regions are as the admin left them';
+end $$;
+-- The admin does both; a region goes only to a regional leader.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.set_region_leader(
+  '00000000-0000-0000-0000-000000000011', array['santander', 'cesar_guajira', 'santander']::public.region[]);
+update public.projects set region = 'santander' where code = '0063';
+do $$
+begin
+  assert (select array_agg(region order by region) from public.region_leaders
+          where user_id = '00000000-0000-0000-0000-000000000011')
+    = array['cesar_guajira', 'santander']::public.region[], 'her regions are replaced, each once';
+  assert (select assigned_by from public.region_leaders limit 1) = '00000000-0000-0000-0000-00000000000d',
+    'who gave them is the session';
+  assert (select region from public.projects where code = '0063') = 'santander', 'the admin sets a project''s region';
+end $$;
+do $$
+begin
+  perform public.set_region_leader('00000000-0000-0000-0000-00000000000a', array['santander']::public.region[]);
+  raise exception 'a resident was made leader of a region';
+exception when invalid_parameter_value then null;
+end $$;
+select public.set_region_leader('00000000-0000-0000-0000-000000000011', '{}');
+do $$
+begin
+  assert (select count(*) from public.region_leaders) = 0, 'an empty list leaves her with no region';
+end $$;
+commit;
+
+\echo '51. a resident chooses her project once, and only among the ones she already had'
+-- iris: a resident with nothing carried over. julia and lucas had several
+-- projects before: the data step carried them over as ended, by nobody (no
+-- assigned_by, no ended_by: block 0), and each may pick one of those, once.
+-- julia had one running (0511), one without a Discord thread (0512), one that
+-- ended (0051), a test one (0513) and one out of construction (0514). 0515 was
+-- never hers.
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000000014', 'iris@x.test', '{"role":"residente","name":"Iris Nueva"}'),
+  ('00000000-0000-0000-0000-000000000015', 'julia@x.test', '{"role":"residente","name":"Julia Varias"}'),
+  ('00000000-0000-0000-0000-000000000018', 'lucas@x.test', '{"role":"residente","name":"Lucas Varias"}');
+insert into public.projects (id, code, name, active, is_test, discord_thread_id) values
+  ('10000000-0000-0000-0000-000000000511', '0511', 'Suya en obra', true, false, '5110000000000000001'),
+  ('10000000-0000-0000-0000-000000000512', '0512', 'Suya sin hilo', true, false, null),
+  ('10000000-0000-0000-0000-000000000051', '0051', 'Terminada', false, false, '5100000000000000001'),
+  ('10000000-0000-0000-0000-000000000513', '0513', 'Suya de prueba', true, true, '5130000000000000001'),
+  ('10000000-0000-0000-0000-000000000514', '0514', 'Suya fuera de construcción', true, false, '5140000000000000001'),
+  ('10000000-0000-0000-0000-000000000515', '0515', 'Nunca suya', true, false, '5150000000000000001');
+update public.projects set under_construction = false where code = '0514';
+insert into public.project_assignments (user_id, user_name, project_id, ended_at)
+select '00000000-0000-0000-0000-000000000015', 'Julia Varias', p.id, now()
+from public.projects p where p.code in ('0511', '0512', '0051', '0513', '0514');
+insert into public.project_assignments (user_id, user_name, project_id, ended_at) values
+  ('00000000-0000-0000-0000-000000000018', 'Lucas Varias', '10000000-0000-0000-0000-000000000511', now()),
+  ('00000000-0000-0000-0000-000000000018', 'Lucas Varias', '10000000-0000-0000-0000-000000000512', now());
+-- Nothing carried over: nothing to pick. An admin gives her a project.
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000014', 'residente');
+do $$
+begin
+  assert (select count(*) from public.projects) = 0, 'she reads no project';
+  assert (select count(*) from public.choosable_projects()) = 0, 'and is offered none';
+  perform public.choose_my_project('10000000-0000-0000-0000-000000000515');
+  raise exception 'a resident with nothing carried over chose a project';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+-- A project without a Discord thread posts nowhere: once an admin gives 0512 one, it is offered. Rolled back.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+update public.projects set discord_thread_id = '5120000000000000001' where code = '0512';
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000015', 'residente');
+do $$
+begin
+  assert (select array_agg(code) from public.choosable_projects()) = array['0511', '0512'],
+    'with its thread, her project 0512 is offered';
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000015', 'residente');
+do $$
+begin
+  assert (select array_agg(code) from public.choosable_projects()) = array['0511'],
+    'only her own earlier projects that are running, not tests, in construction and with a thread';
+end $$;
+do $$
+declare
+  attempt record;
+begin
+  for attempt in
+    select * from (values
+      ('10000000-0000-0000-0000-000000000515'::uuid, 'a project she never had'),
+      ('10000000-0000-0000-0000-000000000512', 'one of hers without a Discord thread'),
+      ('10000000-0000-0000-0000-000000000051', 'one of hers that is not running'),
+      ('10000000-0000-0000-0000-000000000513', 'one of hers that is a test'),
+      ('10000000-0000-0000-0000-000000000514', 'one of hers out of construction')
+    ) as t (id, what)
+  loop
+    begin
+      perform public.choose_my_project(attempt.id);
+      raise exception 'a resident chose %', attempt.what;
+    exception when insufficient_privilege then null;
+    end;
+  end loop;
+end $$;
+do $$
+begin
+  perform public.assign_project('00000000-0000-0000-0000-000000000015', '10000000-0000-0000-0000-000000000515');
+  raise exception 'a resident assigned herself with the admin''s function';
+exception when insufficient_privilege then null;
+end $$;
+select public.choose_my_project('10000000-0000-0000-0000-000000000511');
+do $$
+declare
+  row public.project_assignments;
+begin
+  select * into strict row from public.project_assignments where user_id = auth.uid() and ended_at is null;
+  assert row.project_id = '10000000-0000-0000-0000-000000000511' and row.assigned_by = auth.uid()
+    and row.user_name = 'Julia Varias', 'chosen by herself, under her name';
+  assert (select count(*) from public.choosable_projects()) = 0, 'and there is nothing left to choose';
+end $$;
+do $$
+begin
+  perform public.choose_my_project('10000000-0000-0000-0000-000000000512');
+  raise exception 'a resident chose a second project';
+exception when insufficient_privilege then
+  assert sqlerrm = 'Tu obra ya está asignada. Pide el cambio a un administrador.', 'in words she can read';
+end $$;
+do $$
+begin
+  update public.project_assignments set project_id = '10000000-0000-0000-0000-000000000512';
+  raise exception 'a resident moved herself to another project';
+exception when insufficient_privilege then null;
+end $$;
+commit;
+-- Once is once: an admin leaving her without a project does not hand the choice back.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-000000000015', null);
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000015', 'residente');
+do $$
+begin
+  assert (select count(*) from public.project_assignments where user_id = auth.uid() and ended_at is null) = 0,
+    'she has no project';
+  assert (select count(*) from public.choosable_projects()) = 0, 'and is offered none: her next one is an admin''s to give';
+  perform public.choose_my_project('10000000-0000-0000-0000-000000000511');
+  raise exception 'a resident chose again after an admin took her project away';
+exception when insufficient_privilege then null;
+end $$;
+commit;
+-- Whoever an admin assigned and then left without a project does not choose
+-- either, not even among the projects carried over for him.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-000000000018', '10000000-0000-0000-0000-000000000511');
+select public.assign_project('00000000-0000-0000-0000-000000000018', null);
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000018', 'residente');
+do $$
+begin
+  assert (select count(*) from public.choosable_projects()) = 0, 'Lucas, whom an admin assigned, is offered none';
+  perform public.choose_my_project('10000000-0000-0000-0000-000000000511');
+  raise exception 'a resident chose after an admin assigned him and ended it';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  assert (select count(*) from public.choosable_projects()) = 0, 'a coordinator is offered nothing';
+  perform public.choose_my_project('10000000-0000-0000-0000-000000000002');
+  raise exception 'a coordinator chose a project';
+exception when insufficient_privilege then null;
+end $$;
+commit;
+begin;
+set local role anon;
+do $$
+declare
+  attempt text;
+begin
+  foreach attempt in array array[
+    'select public.choosable_projects()',
+    'select public.choose_my_project(''10000000-0000-0000-0000-000000000002'')',
+    'select public.assign_project(''00000000-0000-0000-0000-00000000000a'', null)',
+    'select public.assignable_people(10, 0)',
+    'select public.set_region_leader(''00000000-0000-0000-0000-000000000011'', ''{}'')',
+    'select public.leads_project(''10000000-0000-0000-0000-000000000001'')',
+    'select count(*) from public.project_assignments',
+    'select count(*) from public.region_leaders'
+  ]
+  loop
+    begin
+      execute attempt;
+      raise exception 'a visitor ran: %', attempt;
+    exception when insufficient_privilege then null;
+    end;
+  end loop;
+end $$;
+rollback;
+
+\echo '52. only an admin or the robot brings Solarverso in, and it never removes anything'
+-- The batch has Magangué (which Solarverso knows by its Discord thread, under another code),
+-- a new project under construction and a new one that is not. Girón is not named.
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+declare
+  v_batch constant jsonb := '[
+    {"solarversoId":5401,"code":"X054","name":"Nombre de Solarverso","discordThreadId":"1384510618622758952",
+     "site":{"latitude":9.25,"longitude":-74.76},"underConstruction":true,
+     "snapshot":{"id":5401,"state":"Construcción","progress":42.5}},
+    {"solarversoId":7001,"code":"0070","name":"Nueva en obra","discordThreadId":null,
+     "site":null,"underConstruction":true,"snapshot":{"id":7001,"state":"Despliegue"}},
+    {"solarversoId":7002,"code":"0071","name":"Nueva sin obra","discordThreadId":null,
+     "site":null,"underConstruction":false,"snapshot":{"id":7002,"state":"Operación y Mantenimiento"}}
+  ]';
+  v_result record;
+begin
+  select * into v_result from public.apply_solarverso_sync(v_batch);
+  assert v_result.updated = 1 and v_result.added = 1, 'one matched, one new in construction';
+  begin
+    insert into public.projects (code, name) values ('ROBOT', 'Con la mano');
+    raise exception 'the robot wrote a project directly';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.apply_solarverso_sync(
+      (select jsonb_agg('{}'::jsonb) from generate_series(1, 2001))
+    );
+    raise exception 'a batch past the limit was accepted';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.apply_solarverso_sync('[{"solarversoId":"uno"}]');
+    raise exception 'a malformed element was accepted';
+  exception when invalid_parameter_value then null;
+  end;
+end $$;
+reset role;
+do $$
+declare
+  magangue public.projects;
+begin
+  select * into strict magangue from public.projects where id = '10000000-0000-0000-0000-000000000001';
+  assert magangue.name = 'Magangué Occidente' and magangue.code = '0054',
+    'a person''s name and code are not replaced';
+  assert magangue.active and magangue.discord_thread_id = '1384510618622758952', 'nor its thread or active';
+  assert magangue.solarverso_id = 5401 and magangue.site_latitude = 9.25 and magangue.site_longitude = -74.76,
+    'but the link and the site come from Solarverso';
+  assert magangue.under_construction and magangue.solarverso_synced_at is not null
+    and magangue.solarverso_snapshot ->> 'state' = 'Construcción', 'with what it said';
+  assert (select solarverso_id is null and solarverso_snapshot is null and solarverso_synced_at is null
+          from public.projects where id = '10000000-0000-0000-0000-000000000002'),
+    'a project the batch does not name stays as it was';
+  assert (select count(*) from public.projects where code = '0070' and solarverso_id = 7001 and active) = 1,
+    'the new one in construction is added';
+  assert (select count(*) from public.projects where code = '0071') = 0, 'the one not in construction is not';
+  assert (select count(*) from public.projects where code = 'ROBOT') = 0, 'and the robot wrote nothing by hand';
+end $$;
+-- An admin can; nobody else can.
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+begin
+  assert (select updated || '/' || added from public.apply_solarverso_sync('[]')) = '0/0', 'an admin brings it in too';
+end $$;
+reset role;
+do $$
+declare
+  who record;
+begin
+  for who in
+    select * from (values
+      ('00000000-0000-0000-0000-00000000000a'::uuid, 'residente'),
+      ('00000000-0000-0000-0000-00000000000c', 'coordinador'),
+      ('00000000-0000-0000-0000-00000000000f', 'residente'),
+      ('00000000-0000-0000-0000-000000000011', 'lider_regional'),
+      ('00000000-0000-0000-0000-000000000012', 'calidad')
+    ) as t (id, role)
+  loop
+    perform test.sign_in(who.id, who.role);
+    begin
+      perform public.apply_solarverso_sync('[]');
+      raise exception 'a % brought Solarverso in', who.role;
+    exception when insufficient_privilege then null;
+    end;
+    reset role;
+  end loop;
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  perform public.apply_solarverso_sync('[]');
+  raise exception 'a visitor brought Solarverso in';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+
+\echo '52b. a thread belongs to one project, and the Solarverso link never jumps to another'
+-- 0081 is linked to Solarverso 8100 and holds a thread; 0082 is not linked yet.
+begin;
+insert into public.projects (id, code, name, discord_thread_id, solarverso_id) values
+  ('10000000-0000-0000-0000-000000000081', '0081', 'Enlazada', '8100000000000000001', 8100),
+  ('10000000-0000-0000-0000-000000000082', '0082', 'Sin enlace', null, null);
+do $$
+begin
+  update public.projects set discord_thread_id = '8100000000000000001' where code = '0082';
+  raise exception 'two projects share a thread';
+exception when unique_violation then null;
+end $$;
+-- Solarverso also has an extension that uses the parent's thread, and another
+-- project under the same code. Read twice, as two days of the daily job would.
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+declare
+  v_result record;
+begin
+  for i in 1..2 loop
+    select * into v_result from public.apply_solarverso_sync('[
+      {"solarversoId":8100,"code":"0081","name":"Madre","discordThreadId":"8100000000000000001",
+       "site":null,"underConstruction":true,"snapshot":{"id":8100}},
+      {"solarversoId":8200,"code":"X082","name":"Ampliación con el hilo de la madre","discordThreadId":"8100000000000000001",
+       "site":null,"underConstruction":true,"snapshot":{"id":8200}},
+      {"solarversoId":8201,"code":"0081","name":"Otra con el mismo código","discordThreadId":null,
+       "site":null,"underConstruction":true,"snapshot":{"id":8201}},
+      {"solarversoId":8202,"code":"0082","name":"La que faltaba","discordThreadId":null,
+       "site":null,"underConstruction":true,"snapshot":{"id":8202}}
+    ]');
+    assert (v_result.updated, v_result.added) = (2, 0),
+      'the two projects are brought in line; the two that would take them over are skipped';
+  end loop;
+end $$;
+reset role;
+do $$
+begin
+  assert (select solarverso_id from public.projects where code = '0081') = 8100
+    and (select solarverso_snapshot ->> 'id' from public.projects where code = '0081') = '8100',
+    'the linked project keeps its link and its own copy';
+  assert (select solarverso_id from public.projects where code = '0082') = 8202,
+    'a project not linked yet is linked by its code';
+  assert not exists (select 1 from public.projects where solarverso_id in (8200, 8201)),
+    'what shares a thread or a code with a project linked elsewhere is neither merged nor added';
+end $$;
+rollback;
+
+\echo '52c. what the robot brings in takes no thread and moves no site; an admin''s still does'
+-- 0083 has its site placed; 0084 has none; 0085 sits at (0, 0), which is how an unfilled one looks.
+begin;
+insert into public.projects (id, code, name, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000000083', '0083', 'Con sitio', 9.3, -74.7),
+  ('10000000-0000-0000-0000-000000000084', '0084', 'Sin sitio', null, null),
+  ('10000000-0000-0000-0000-000000000085', '0085', 'En cero', 0, 0);
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+select * from public.apply_solarverso_sync('[
+  {"solarversoId":8300,"code":"0083","name":"x","discordThreadId":null,
+   "site":{"latitude":1.5,"longitude":-70.5},"underConstruction":true,"snapshot":{"id":8300}},
+  {"solarversoId":8400,"code":"0084","name":"x","discordThreadId":null,
+   "site":{"latitude":1.5,"longitude":-70.5},"underConstruction":true,"snapshot":{"id":8400}},
+  {"solarversoId":8500,"code":"0085","name":"x","discordThreadId":null,
+   "site":{"latitude":1.5,"longitude":-70.5},"underConstruction":true,"snapshot":{"id":8500}},
+  {"solarversoId":8600,"code":"0086","name":"Nueva del robot","discordThreadId":"8600000000000000001",
+   "site":{"latitude":2.5,"longitude":-71.5},"underConstruction":true,"snapshot":{"id":8600}}
+]');
+reset role;
+do $$
+begin
+  assert (select (site_latitude, site_longitude) from public.projects where code = '0083')
+    = (9.3::double precision, -74.7::double precision), 'the robot never moves a site a project already has';
+  assert (select (site_latitude, site_longitude) from public.projects where code = '0084')
+    = (1.5::double precision, -70.5::double precision), 'it fills an empty one';
+  assert (select (site_latitude, site_longitude) from public.projects where code = '0085')
+    = (1.5::double precision, -70.5::double precision), 'and one left at (0, 0)';
+  assert (select solarverso_id = 8600 and active and site_latitude = 2.5 and discord_thread_id is null
+          from public.projects where code = '0086'),
+    'a project the robot adds comes in without a thread: an admin gives it one';
+end $$;
+-- An admin calling the same function keeps what it did before.
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select * from public.apply_solarverso_sync('[
+  {"solarversoId":8300,"code":"0083","name":"x","discordThreadId":null,
+   "site":{"latitude":1.6,"longitude":-70.6},"underConstruction":true,"snapshot":{"id":8300}},
+  {"solarversoId":8700,"code":"0087","name":"Nueva del admin","discordThreadId":"8700000000000000001",
+   "site":null,"underConstruction":true,"snapshot":{"id":8700}}
+]');
+reset role;
+do $$
+begin
+  assert (select (site_latitude, site_longitude) from public.projects where code = '0083')
+    = (1.6::double precision, -70.6::double precision), 'an admin''s copy moves the site';
+  assert (select discord_thread_id from public.projects where code = '0087') = '8700000000000000001',
+    'and adds a project with its thread';
+end $$;
+rollback;
+
+\echo '53. a project that left construction is no longer offered'
+-- lola reports on a project that is leaving construction; kira has none yet and
+-- chooses among the two carried over for her: that one and Magangué.
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000000016', 'kira@x.test', '{"role":"residente","name":"Kira Nueva"}'),
+  ('00000000-0000-0000-0000-000000000017', 'lola@x.test', '{"role":"residente","name":"Lola Actual"}');
+insert into public.projects (id, code, name, discord_thread_id) values
+  ('10000000-0000-0000-0000-000000000072', '0072', 'Terminando obra', '7200000000000000001');
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by) values
+  ('00000000-0000-0000-0000-000000000017', 'Lola Actual', '10000000-0000-0000-0000-000000000072',
+   '00000000-0000-0000-0000-00000000000d');
+insert into public.project_assignments (user_id, user_name, project_id, ended_at) values
+  ('00000000-0000-0000-0000-000000000016', 'Kira Nueva', '10000000-0000-0000-0000-000000000072', now()),
+  ('00000000-0000-0000-0000-000000000016', 'Kira Nueva', '10000000-0000-0000-0000-000000000001', now());
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000016', 'residente');
+do $$
+begin
+  assert exists (select 1 from public.choosable_projects() where code = '0072'),
+    'while it is in construction it is offered';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+select * from public.apply_solarverso_sync('[
+  {"solarversoId":7201,"code":"0072","name":"Otro","discordThreadId":null,"site":null,
+   "underConstruction":false,"snapshot":{"id":7201,"state":"Operación y Mantenimiento"}}
+]');
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000016', 'residente');
+do $$
+begin
+  assert not exists (select 1 from public.choosable_projects() where code = '0072'), 'afterwards it is not offered';
+  assert exists (select 1 from public.choosable_projects() where code = '0054'), 'her other one still is';
+  begin
+    perform public.choose_my_project('10000000-0000-0000-0000-000000000072');
+    raise exception 'a project that left construction was chosen';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000017', 'residente');
+do $$
+begin
+  assert (select count(*) from public.projects where code = '0072') = 1, 'whoever has it still reads it';
+  assert public.can_report_in('10000000-0000-0000-0000-000000000072'), 'and still reports in it';
+  assert (select under_construction from public.projects where code = '0072') = false, 'although it is out of construction';
+end $$;
+rollback;
+
+\echo '53b. a Solarverso copy always carries the date it was read, even from an admin''s direct update'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+begin
+  begin
+    update public.projects set solarverso_snapshot = '{}'::jsonb where code = '0072';
+    raise exception 'a snapshot without a date was accepted';
+  exception when check_violation then null;
+  end;
+  begin
+    update public.projects set solarverso_synced_at = now() where code = '0072';
+    raise exception 'a date without a snapshot was accepted';
+  exception when check_violation then null;
+  end;
+end $$;
+rollback;
+
+\echo '55. an extraction keeps achievements and leaves what it no longer reads alone'
+-- A report written before: it has weather, a plan for tomorrow and a contractor issue.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(
+  test.report(
+    '20000000-0000-0000-0000-000000000055', '10000000-0000-0000-0000-000000000001', 'cierre',
+    jsonb_build_object('weather', 'lluvia', 'tomorrowPlan', '["Terminar cajas BT"]'::jsonb)
+  )
+);
+commit;
+reset role;
+update public.reports
+set safety_topic = 'Trabajo en alturas',
+    contractor_issues = '[{"company":"Construyendo","description":"No trajo la retro"}]'
+where id = '20000000-0000-0000-0000-000000000055';
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+-- The payload the previous server sends: no achievements, and the four keys the new server drops.
+select public.apply_report_extraction(
+  '20000000-0000-0000-0000-000000000055',
+  '{"weather":"nublado","tomorrowPlan":["Otra cosa"],"safetyTopic":"Otra charla",
+    "contractorIssues":[],"notes":"Sin novedad","activities":[],"crew":[],"newBlockers":[],"closedBlockerIds":[]}',
+  1000
+);
+do $$
+declare
+  r record;
+begin
+  select * into r from public.reports where id = '20000000-0000-0000-0000-000000000055';
+  assert r.achievements = '{}', 'an old payload keeps working and leaves no achievements';
+  assert r.weather = 'nublado' and r.tomorrow_plan = array['Otra cosa']
+    and r.safety_topic = 'Otra charla' and r.contractor_issues = '[]',
+    'the previous server''s payload still saves weather, plan, safety topic and contractor issues';
+  assert r.notes = 'Sin novedad' and r.extracted_at is not null, 'what it still reads is saved';
+end $$;
+-- Back to what an older report holds, then a new-shape payload (none of the four keys).
+reset role;
+update public.reports
+set weather = 'lluvia', tomorrow_plan = array['Terminar cajas BT'], safety_topic = 'Trabajo en alturas',
+    contractor_issues = '[{"company":"Construyendo","description":"No trajo la retro"}]'
+where id = '20000000-0000-0000-0000-000000000055';
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.apply_report_extraction(
+  '20000000-0000-0000-0000-000000000055',
+  '{"achievements":["Terminamos el hincado","Llegaron los módulos"],"activities":[],"crew":[],"newBlockers":[],"closedBlockerIds":[]}',
+  1000
+);
+do $$
+begin
+  assert (select achievements from public.reports where id = '20000000-0000-0000-0000-000000000055')
+    = array['Terminamos el hincado', 'Llegaron los módulos'], 'achievements saved in order';
+  assert (select weather from public.reports where id = '20000000-0000-0000-0000-000000000055') = 'lluvia'
+    and (select tomorrow_plan from public.reports where id = '20000000-0000-0000-0000-000000000055')
+      = array['Terminar cajas BT']
+    and (select safety_topic from public.reports where id = '20000000-0000-0000-0000-000000000055') is not null
+    and (select jsonb_array_length(contractor_issues) from public.reports where id = '20000000-0000-0000-0000-000000000055') = 1,
+    'a payload without those keys leaves the report''s own weather, plan, safety topic and contractor issues';
+end $$;
+-- Too many, or too long: the database says no, and the earlier ones stay.
+do $$
+begin
+  perform public.apply_report_extraction(
+    '20000000-0000-0000-0000-000000000055',
+    jsonb_build_object('achievements', (select jsonb_agg('logro ' || n) from generate_series(1, 31) n)),
+    1000
+  );
+  raise exception '31 achievements were accepted';
+exception when check_violation then null;
+end $$;
+do $$
+begin
+  perform public.apply_report_extraction(
+    '20000000-0000-0000-0000-000000000055',
+    jsonb_build_object('achievements', jsonb_build_array(repeat('x', 201))),
+    1000
+  );
+  raise exception 'an achievement of 201 characters was accepted';
+exception when check_violation then null;
+end $$;
+do $$
+begin
+  assert cardinality((select achievements from public.reports where id = '20000000-0000-0000-0000-000000000055')) = 2,
+    'a refused extraction leaves the saved one';
+end $$;
+commit;
+-- Another project's resident cannot write them.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  perform public.apply_report_extraction(
+    '20000000-0000-0000-0000-000000000055', '{"achievements":["ajeno"]}', 1
+  );
+  raise exception 'a resident of another project wrote achievements';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+reset role;
+do $$
+begin
+  assert (select achievements from public.reports where id = '20000000-0000-0000-0000-000000000055')
+    = array['Terminamos el hincado', 'Llegaron los módulos'], 'nobody else changed them';
+end $$;
+
+\echo '56. one Discord message per project and day, recorded by a report''s author only'
+-- From here on Ana works on Magangué again, whose site is placed, and Fabio leads
+-- its region. Her Thursday there: two morning reports, the second without a
+-- position, and one in the afternoon. The first raises a problem.
+reset role;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-00000000000a', '10000000-0000-0000-0000-000000000001');
+commit;
+update auth.users set raw_app_meta_data = raw_app_meta_data || '{"role":"lider_regional"}'
+  where id = '00000000-0000-0000-0000-00000000000f';
+insert into public.region_leaders (user_id, region, assigned_by) values
+  ('00000000-0000-0000-0000-00000000000f', 'sabana_costa', '00000000-0000-0000-0000-00000000000d');
+update public.projects set site_latitude = 9.24, site_longitude = -74.75
+  where id = '10000000-0000-0000-0000-000000000001';
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000000561', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-26T11:52:00Z","newBlockers":[{"id":"30000000-0000-0000-0000-000000000561",
+    "description":"falta cable de 35 mm","category":"materiales","owner":null,"dueDate":null}]}'));
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000000562', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-26T14:30:00Z","location":null}'));
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000000563', '10000000-0000-0000-0000-000000000001', 'cierre',
+  '{"capturedAt":"2026-11-26T21:00:00Z"}'));
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert public.record_day_message('20000000-0000-0000-0000-000000000561', '1500000000000000561', false)
+    = '1500000000000000561', 'the first message of the day is recorded';
+  assert public.record_day_message('20000000-0000-0000-0000-000000000563', '1500000000000000999', false)
+    = '1500000000000000561', 'a second one, from another report of the day, gets the first back';
+  assert (select array_agg(discord_message_id || ' ' || report_date) from public.project_day_messages
+          where project_id = '10000000-0000-0000-0000-000000000001')
+    = array['1500000000000000561 2026-11-26'], 'one row: the project and the day come from the report';
+  begin
+    perform public.record_day_message('20000000-0000-0000-0000-000000000561', 'no es un id', true);
+    raise exception 'a message id that is not Discord''s was recorded';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    insert into public.project_day_messages (project_id, report_date, discord_message_id)
+    values ('10000000-0000-0000-0000-000000000001', '2026-11-25', '1');
+    raise exception 'a day message was inserted by hand';
+  exception when insufficient_privilege then null;
+  end;
+  -- A message Discord no longer has is replaced, and the new one is what stays.
+  assert public.record_day_message('20000000-0000-0000-0000-000000000562', '1500000000000000777', true)
+    = '1500000000000000777', 'a replacement is recorded';
+  assert (select discord_message_id from public.project_day_messages
+          where project_id = '10000000-0000-0000-0000-000000000001' and report_date = '2026-11-26')
+    = '1500000000000000777', 'and replaces the one that was gone';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  begin
+    perform public.record_day_message('20000000-0000-0000-0000-000000000561', '1500000000000000001', true);
+    raise exception 'Beto recorded the message of Ana''s report';
+  exception when insufficient_privilege then null;
+  end;
+  assert (select count(*) from public.project_day_messages) = 0, 'nor does he read another project''s';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+begin
+  assert (select count(*) from public.project_day_messages) = 1, 'an admin reads it';
+  begin
+    update public.project_day_messages set discord_message_id = '2';
+    raise exception 'an admin changed a day message by hand';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    delete from public.project_day_messages;
+    raise exception 'an admin deleted a day message by hand';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.record_day_message('20000000-0000-0000-0000-000000000561', '1500000000000000002', true);
+    raise exception 'an admin recorded the message of someone else''s report';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  begin
+    perform public.record_day_message('20000000-0000-0000-0000-000000000561', '1', false);
+    raise exception 'a visitor recorded a day message';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform count(*) from public.project_day_messages;
+    raise exception 'a visitor read the day messages';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+rollback;
+
+\echo '57. the board shows each project''s three moments and stamp'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+declare
+  morning record;
+  afternoon record;
+  idle record;
+begin
+  select * into strict morning from public.project_day_board('2026-11-26')
+    where code = '0054' and moment = 'manana';
+  assert morning.reports = 2, 'two reports in the morning';
+  assert morning.last_at = '2026-11-26T14:30:00Z' and morning.last_by = 'Ana Residente',
+    'when the last one came, and from whom';
+  assert morning.last_site_status = 'sin_ubicacion', 'and the stamp of the last one, which had no position';
+  assert morning.region = 'sabana_costa' and morning.assignees = array['Ana Residente'],
+    'the region and who works there';
+  assert morning.open_blockers = (
+      select array_agg(description order by created_at, id) from (
+        select description, created_at, id from public.blockers
+        where project_id = '10000000-0000-0000-0000-000000000001' and status = 'abierto'
+        order by created_at, id limit 3) oldest)
+    and 'falta cable de 35 mm' = any (morning.open_blockers), 'the open blockers, oldest first';
+  select * into strict afternoon from public.project_day_board('2026-11-26')
+    where code = '0054' and moment = 'tarde';
+  assert afternoon.reports = 1 and afternoon.last_site_status = 'en_obra', 'one in the afternoon, on the site';
+  assert not exists (select 1 from public.project_day_board('2026-11-26') where code = '0054' and moment = 'mediodia'),
+    'no row for a moment nobody reported';
+  select * into strict idle from public.project_day_board('2026-11-26') where code = '0063';
+  assert idle.moment is null and idle.reports = 0 and idle.last_at is null and idle.last_site_status is null,
+    'a project without reports that day has one row, without a moment';
+  assert 'beto' = any (idle.assignees), 'and its people';
+end $$;
+-- More blockers than the board lists: three, the oldest first.
+reset role;
+insert into public.blockers (id, project_id, description, category, opened_by, created_at) values
+  ('30000000-0000-0000-0000-000000000571', '10000000-0000-0000-0000-000000000001', 'cuarto', 'otro',
+   '00000000-0000-0000-0000-00000000000a', '2030-01-01'),
+  ('30000000-0000-0000-0000-000000000572', '10000000-0000-0000-0000-000000000001', 'quinto', 'otro',
+   '00000000-0000-0000-0000-00000000000a', '2030-01-02');
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+declare
+  listed text[] := (select open_blockers from public.project_day_board('2026-11-26')
+                    where code = '0054' and moment = 'manana');
+begin
+  assert cardinality(listed) = 3, 'at most three';
+  assert listed[1] = (select description from public.blockers
+                      where project_id = '10000000-0000-0000-0000-000000000001' and status = 'abierto'
+                      order by created_at, id limit 1)
+    and not 'quinto' = any (listed), 'the oldest ones';
+end $$;
+rollback;
+
+\echo '58. the board is the caller''s own view'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+begin
+  assert (select array_agg(distinct code) from public.project_day_board('2026-11-26')) = array['0054'],
+    'a regional leader sees the projects of her region, nothing else';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000012', 'calidad');
+do $$
+begin
+  assert (select count(distinct code) from public.project_day_board('2026-11-26') where code in ('0054', '0063')) = 2,
+    'quality sees both';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+begin
+  assert (select count(distinct code) from public.project_day_board('2026-11-26') where code in ('0054', '0063')) = 2,
+    'an admin sees both';
+end $$;
+reset role;
+-- Ana left Girón days ago and may still send what she recorded there, but it is no longer hers.
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert public.can_report_in('10000000-0000-0000-0000-000000000002'), 'she can still report in the project she left';
+  assert (select array_agg(distinct code) from public.project_day_board('2026-11-26')) = array['0054'],
+    'a resident sees the project she works on today, and only that one';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000e', 'jefe_de_algo');
+do $$
+begin
+  assert (select count(*) from public.project_day_board('2026-11-26')) = 0, 'a role the app never defined sees nothing';
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  perform public.project_day_board('2026-11-26');
+  raise exception 'a visitor read the board';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+
+\echo '59. the day''s text: whoever reads the project, and a reassigned author for the days she reported in'
+-- Mario also works on Magangué, and reported that Thursday evening.
+begin;
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000000019', 'mario@x.test', '{"role":"residente","name":"Mario Segundo"}');
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by) values
+  ('00000000-0000-0000-0000-000000000019', 'Mario Segundo', '10000000-0000-0000-0000-000000000001',
+   '00000000-0000-0000-0000-00000000000d');
+select test.sign_in('00000000-0000-0000-0000-000000000019', 'residente');
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000000594', '10000000-0000-0000-0000-000000000001', 'cierre',
+  '{"capturedAt":"2026-11-26T22:30:00Z","location":{"latitude":9.3,"longitude":-74.75,"accuracyM":10}}'));
+select public.record_day_message('20000000-0000-0000-0000-000000000594', '1500000000000000594', false);
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+declare
+  day jsonb := public.project_day_reports('10000000-0000-0000-0000-000000000001', '2026-11-26');
+begin
+  assert day ->> 'code' = '0054' and day ->> 'name' = 'Magangué Occidente', 'the project';
+  assert day ->> 'message_id' = '1500000000000000594', 'the message of the day';
+  assert (select array_agg(r ->> 'author_name' || ' ' || (r ->> 'moment') order by n)
+          from jsonb_array_elements(day -> 'reports') with ordinality as t (r, n))
+    = array['Ana Residente manana', 'Ana Residente manana', 'Ana Residente tarde', 'Mario Segundo tarde'],
+    'every report of the day, in the order they were captured';
+  assert day -> 'reports' -> 0 ->> 'site_status' = 'en_obra'
+    and day -> 'reports' -> 3 ->> 'site_status' = 'fuera_de_obra'
+    and (day -> 'reports' -> 3 ->> 'site_distance_m')::integer between 6000 and 7000,
+    'each with its stamp, and how far it was';
+  assert day -> 'reports' -> 0 -> 'problems' -> 0 ->> 'description' = 'falta cable de 35 mm'
+    and day -> 'reports' -> 0 -> 'problems' -> 0 ->> 'category' = 'materiales', 'and the problems each one raised';
+  assert jsonb_array_length(day -> 'reports' -> 0 -> 'crew') = 1
+    and (day -> 'reports' -> 0 ->> 'voice_notes')::integer = 0, 'with who was there, and how many voice notes';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+begin
+  assert jsonb_array_length(public.project_day_reports('10000000-0000-0000-0000-000000000001', '2026-11-26') -> 'reports') = 4,
+    'the leader of its region reads it';
+  perform public.project_day_reports('10000000-0000-0000-0000-000000000002', '2026-11-26');
+  raise exception 'a regional leader read a project outside her region';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  perform public.project_day_reports('10000000-0000-0000-0000-000000000001', '2026-11-26');
+  raise exception 'a resident of another project read the day';
+exception when insufficient_privilege then null;
+end $$;
+-- Ana is moved to Girón. What she still sends for Magangué edits that day's
+-- message, so she reads that day whole — Mario's report included — and no other.
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-00000000000a', '10000000-0000-0000-0000-000000000002');
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert jsonb_array_length(public.project_day_reports('10000000-0000-0000-0000-000000000001', '2026-11-26') -> 'reports') = 4,
+    'a reassigned author reads every report of a day she reported in';
+  perform public.project_day_reports('10000000-0000-0000-0000-000000000001', '2026-11-25');
+  raise exception 'a reassigned author read a day she did not report in';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  perform public.project_day_reports('10000000-0000-0000-0000-000000000001', '2026-11-26');
+  raise exception 'a visitor read the day';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+
+\echo '60. a regional leader sends only to her region; quality and admins to any'
+-- Fabio leads Sabana y Costa, where Magangué is; Girón is in Santander, where
+-- Beto and Lina work.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+declare
+  sent record;
+begin
+  assert (select array_agg(project_id) from public.notice_audience())
+    = array['10000000-0000-0000-0000-000000000001']::uuid[], 'a leader picks among the projects of her region';
+  assert (select resident_ids from public.notice_audience())
+    = array['00000000-0000-0000-0000-00000000000a']::uuid[], 'with whoever works there now';
+
+  select * into sent from public.post_notice(
+    '60000000-0000-0000-0000-000000000601', 'reporte_oficina', '  Se pagó el anticipo del tracker.  ',
+    array['10000000-0000-0000-0000-000000000001'::uuid], null);
+  assert (sent.notice_id, sent.author_name, sent.recipients, sent.created)
+    = ('60000000-0000-0000-0000-000000000601'::uuid, 'Fabio Prueba'::text, 1, true),
+    'Fabio sends to Magangué, and it reaches Ana';
+  assert (select (kind, body, all_projects, created_by, audio_path) from public.notices
+          where id = '60000000-0000-0000-0000-000000000601')
+    = ('reporte_oficina'::public.notice_kind, 'Se pagó el anticipo del tracker.'::text, false,
+       '00000000-0000-0000-0000-00000000000f'::uuid, null::text),
+    'saved as an office report, trimmed, by him; and he reads what he sent';
+
+  begin
+    perform public.post_notice(gen_random_uuid(), 'reporte_oficina', 'Hola',
+      array['10000000-0000-0000-0000-000000000002'::uuid], null);
+    raise exception 'a regional leader sent to a project outside her region';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.post_notice(gen_random_uuid(), 'aviso', 'Hola',
+      array['10000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002']::uuid[], null);
+    raise exception 'a regional leader slipped a project of another region in with hers';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.post_notice(gen_random_uuid(), 'aviso', 'Hola', null, null);
+    raise exception 'a regional leader sent a notice to everyone';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.post_notice(gen_random_uuid(), 'reporte_oficina', 'Hola', null, null);
+    raise exception 'a regional leader sent an office report to everyone';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000012', 'calidad');
+do $$
+declare
+  sent record;
+begin
+  select * into sent from public.post_notice(
+    '60000000-0000-0000-0000-000000000602', 'aviso', 'Revisen el cerramiento antes del viernes.',
+    array['10000000-0000-0000-0000-000000000002'::uuid], null);
+  assert sent.recipients = 2, 'quality sends to Girón: Beto and Lina';
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+declare
+  sent record;
+begin
+  select * into sent from public.post_notice(
+    '60000000-0000-0000-0000-000000000603', 'reporte_oficina', 'Llegó el transformador de Girón.',
+    array['10000000-0000-0000-0000-000000000002'::uuid], null);
+  assert sent.recipients = 2, 'and so does an admin';
+
+  begin
+    perform public.post_notice(gen_random_uuid(), 'reporte_oficina', 'Hola', null, null);
+    raise exception 'an office report went to everyone';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.post_notice(gen_random_uuid(), 'aviso', 'Hola', '{}', null);
+    raise exception 'a notice to no project was sent';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.post_notice(gen_random_uuid(), 'reporte_oficina', '   ',
+      array['10000000-0000-0000-0000-000000000002'::uuid], null);
+    raise exception 'an office report with no text and no audio was sent';
+  exception when check_violation then null;
+  end;
+  begin
+    perform public.post_notice(gen_random_uuid(), 'aviso', repeat('x', 501),
+      array['10000000-0000-0000-0000-000000000002'::uuid], null);
+    raise exception 'a notice over 500 characters was sent';
+  exception when check_violation then null;
+  end;
+  begin
+    perform public.post_notice(gen_random_uuid(), 'reporte_oficina', repeat('x', 4001),
+      array['10000000-0000-0000-0000-000000000002'::uuid], null);
+    raise exception 'an office report over 4000 characters was sent';
+  exception when check_violation then null;
+  end;
+  begin
+    perform public.post_notice(gen_random_uuid(), 'aviso', 'Hola',
+      array[gen_random_uuid()], null);
+    raise exception 'a notice went to a project that does not exist';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+commit;
+-- Nobody else sends.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  perform public.post_notice(gen_random_uuid(), 'aviso', 'Hola',
+    array['10000000-0000-0000-0000-000000000001'::uuid], null);
+  raise exception 'a resident sent a notice';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000e', 'jefe_de_algo');
+do $$
+begin
+  perform public.post_notice(gen_random_uuid(), 'aviso', 'Hola',
+    array['10000000-0000-0000-0000-000000000001'::uuid], null);
+  raise exception 'a role the app never defined sent a notice';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+do $$
+begin
+  assert not has_function_privilege('anon',
+      'public.post_notice(uuid, public.notice_kind, text, uuid[], text)', 'execute')
+    and not has_function_privilege('anon', 'public.mark_notice_posted(uuid, uuid, text)', 'execute'),
+    'a visitor cannot call them at all';
+end $$;
+-- What a regional leader reads back: only what she sent.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+insert into public.push_subscriptions (endpoint, p256dh, auth)
+values ('https://push.test/ana-60', 'llave-ana-60', 'auth-ana-60');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+begin
+  assert (select array_agg(id) from public.notice_status(50))
+    = array['60000000-0000-0000-0000-000000000601'::uuid], 'a leader sees the notices she sent, no others';
+  assert (select array_agg(name) from public.notice_unread('60000000-0000-0000-0000-000000000601'))
+    = array['Ana Residente'], 'and who has not read hers';
+  assert 'https://push.test/ana-60' in (
+           select endpoint from public.notice_push_targets('60000000-0000-0000-0000-000000000601'))
+     and not exists (
+           select 1 from public.notice_push_targets('60000000-0000-0000-0000-000000000601')
+           where endpoint like 'https://push.test/beto%'),
+    'and the phones of whom she sent it to, nobody else''s';
+  begin
+    perform public.notice_unread('60000000-0000-0000-0000-000000000603');
+    raise exception 'a leader read who has not read an admin''s notice';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.notice_push_targets('60000000-0000-0000-0000-000000000603');
+    raise exception 'a leader got the phones of an admin''s notice';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.forget_push_subscription('https://push.test/beto-celular');
+    raise exception 'a leader forgot the phone of someone she never sent a notice to';
+  exception when insufficient_privilege then null;
+  end;
+  assert not exists (select 1 from public.notices where id = '60000000-0000-0000-0000-000000000603'),
+    'nor reads the notice itself';
+end $$;
+-- The push service said Ana's phone is gone.
+select public.forget_push_subscription('https://push.test/ana-60');
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000011', 'lider_regional');
+do $$
+begin
+  assert (select count(*) from public.notice_audience()) = 0, 'a leader with no region has nowhere to send';
+  assert (select count(*) from public.notice_status(50)) = 0, 'and nothing to read back';
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+begin
+  assert (select count(*) from public.notice_status(50)
+          where id in ('60000000-0000-0000-0000-000000000601', '60000000-0000-0000-0000-000000000602',
+                       '60000000-0000-0000-0000-000000000603')) = 3, 'an admin sees every notice';
+  assert not exists (select 1 from public.push_subscriptions where endpoint = 'https://push.test/ana-60'),
+    'the dead phone was forgotten';
+end $$;
+rollback;
+
+\echo '61. an office report reaches whoever is assigned now, and is saved once'
+-- Fabio is given Girón too, where Beto and Lina work; Beto is moved to Galapa
+-- just before Darío sends. All undone at the end.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-00000000000f', '10000000-0000-0000-0000-000000000002');
+select public.assign_project('00000000-0000-0000-0000-00000000000b', '10000000-0000-0000-0000-000000000003');
+do $$
+declare
+  first record;
+  again record;
+begin
+  select * into first from public.post_notice(
+    '60000000-0000-0000-0000-000000000611', 'reporte_oficina', 'Se firmó la conexión con la red.',
+    array['10000000-0000-0000-0000-000000000002'::uuid], null);
+  assert first.recipients = 2 and first.created, 'two people work on Girón now';
+  assert (select array_agg(user_id order by user_id) from public.notice_recipients
+          where notice_id = first.notice_id)
+    = array['00000000-0000-0000-0000-00000000000f', '00000000-0000-0000-0000-000000000011']::uuid[],
+    'Fabio and Lina, of whatever role; not Beto, moved away before it went out';
+
+  -- The same id again: a double tap, or a retry after the answer was lost.
+  select * into again from public.post_notice(
+    '60000000-0000-0000-0000-000000000611', 'aviso', 'Otro texto',
+    array['10000000-0000-0000-0000-000000000001'::uuid], null);
+  assert (again.notice_id, again.author_name, again.recipients, again.created)
+    = (first.notice_id, first.author_name, 2, false), 'gets back what was saved';
+  assert (select count(*) from public.notices where id = first.notice_id) = 1, 'one notice';
+  assert (select (kind, body) from public.notices where id = first.notice_id)
+    = ('reporte_oficina'::public.notice_kind, 'Se firmó la conexión con la red.'::text), 'as first sent';
+  assert (select array_agg(project_id) from public.notice_projects where notice_id = first.notice_id)
+    = array['10000000-0000-0000-0000-000000000002'::uuid], 'to the project first chosen';
+  assert (select count(*) from public.notice_recipients where notice_id = first.notice_id) = 2,
+    'and nobody added';
+
+  -- An office report goes to the projects' Discord threads even when nobody works there.
+  select * into first from public.post_notice(
+    '60000000-0000-0000-0000-000000000612', 'reporte_oficina', repeat('x', 4000),
+    array['10000000-0000-0000-0000-000000000031'::uuid], null);
+  assert first.recipients = 0 and first.created, 'an office report nobody receives is still saved, up to 4000 characters';
+  begin
+    perform public.post_notice(gen_random_uuid(), 'aviso', 'Hola',
+      array['10000000-0000-0000-0000-000000000031'::uuid], null);
+    raise exception 'a notice nobody would receive was sent';
+  exception when invalid_parameter_value then null;
+  end;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+begin
+  assert exists (select 1 from public.notices where id = '60000000-0000-0000-0000-000000000611'),
+    'Fabio reads the office report sent to him';
+  assert (select array_agg(user_id) from public.notice_recipients
+          where notice_id = '60000000-0000-0000-0000-000000000611')
+    = array['00000000-0000-0000-0000-00000000000f'::uuid], 'and only his own receipt';
+end $$;
+select public.acknowledge_notice('60000000-0000-0000-0000-000000000611');
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  assert not exists (select 1 from public.notices where id = '60000000-0000-0000-0000-000000000611'),
+    'Beto, moved before it went out, does not';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000012', 'calidad');
+do $$
+begin
+  perform public.post_notice('60000000-0000-0000-0000-000000000611', 'aviso', 'Hola',
+    array['10000000-0000-0000-0000-000000000002'::uuid], null);
+  raise exception 'someone else''s notice id was taken';
+exception when insufficient_privilege then null;
+end $$;
+-- Whoever sends never receives her own notice, even working on the project:
+-- Fabio is moved to Magangué, in his region, where Ana works.
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-00000000000f', '10000000-0000-0000-0000-000000000001');
+do $$
+begin
+  assert (select resident_ids from public.notice_audience()
+          where project_id = '10000000-0000-0000-0000-000000000001')
+    = array['00000000-0000-0000-0000-00000000000a', '00000000-0000-0000-0000-00000000000f']::uuid[],
+    'a notice of Darío''s to Magangué would reach Ana and Fabio';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+do $$
+declare
+  sent record;
+begin
+  assert (select resident_ids from public.notice_audience()
+          where project_id = '10000000-0000-0000-0000-000000000001')
+    = array['00000000-0000-0000-0000-00000000000a']::uuid[], 'one of Fabio''s, only Ana';
+  select * into sent from public.post_notice(
+    '60000000-0000-0000-0000-000000000613', 'reporte_oficina', 'Pagamos la cuadrilla de hincado.',
+    array['10000000-0000-0000-0000-000000000001'::uuid], null);
+  assert sent.recipients = 1, 'his report reaches Ana alone';
+  assert not exists (select 1 from public.notice_recipients
+                     where notice_id = '60000000-0000-0000-0000-000000000613'),
+    'and he has no receipt of his own';
+  begin
+    perform public.acknowledge_notice('60000000-0000-0000-0000-000000000613');
+    raise exception 'a sender acknowledged her own notice';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+begin
+  assert (select array_agg(user_id) from public.notice_recipients
+          where notice_id = '60000000-0000-0000-0000-000000000613')
+    = array['00000000-0000-0000-0000-00000000000a'::uuid], 'only Ana received it';
+end $$;
+rollback;
+
+\echo '62. the audio of a notice is for its recipients, its sender and the supervisors'
+-- Fabio records an office report for Magangué, where Ana works.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+insert into storage.objects (bucket_id, name, owner_id)
+values ('notice-media', '60000000-0000-0000-0000-000000000621.webm', '00000000-0000-0000-0000-00000000000f');
+select public.post_notice(
+  '60000000-0000-0000-0000-000000000621', 'reporte_oficina', 'Reporte de oficina en audio.',
+  array['10000000-0000-0000-0000-000000000001'::uuid], '60000000-0000-0000-0000-000000000621.webm');
+do $$
+begin
+  assert (select audio_path from public.notices where id = '60000000-0000-0000-0000-000000000621')
+    = '60000000-0000-0000-0000-000000000621.webm', 'the audio goes with the report';
+  assert (select count(*) from storage.objects where bucket_id = 'notice-media') = 1, 'and its sender hears it';
+  begin
+    insert into storage.objects (bucket_id, name, owner_id)
+    values ('notice-media', '60000000-0000-0000-0000-000000000621/otro.webm', '00000000-0000-0000-0000-00000000000f');
+    raise exception 'an audio was stored outside its place';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.post_notice(gen_random_uuid(), 'reporte_oficina', 'Robado',
+      array['10000000-0000-0000-0000-000000000001'::uuid], '60000000-0000-0000-0000-000000000621.webm');
+    raise exception 'a notice took another notice''s audio';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    perform public.post_notice('60000000-0000-0000-0000-000000000622', 'aviso', 'Hola',
+      array['10000000-0000-0000-0000-000000000001'::uuid], '60000000-0000-0000-0000-000000000622.webm');
+    raise exception 'a notice that is not an office report carried an audio';
+  exception when invalid_parameter_value then null;
+  end;
+end $$;
+commit;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert (select array_agg(name) from storage.objects where bucket_id = 'notice-media')
+    = array['60000000-0000-0000-0000-000000000621.webm'], 'Ana, who received it, hears it';
+  insert into storage.objects (bucket_id, name, owner_id)
+  values ('notice-media', '60000000-0000-0000-0000-000000000623.webm', '00000000-0000-0000-0000-00000000000a');
+  raise exception 'a resident stored an office audio';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+begin
+  assert (select count(*) from storage.objects where bucket_id = 'notice-media') = 1, 'a supervisor hears it';
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000b', 'residente');
+do $$
+begin
+  assert (select count(*) from storage.objects where bucket_id = 'notice-media') = 0, 'Beto, who did not receive it, does not';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000011', 'lider_regional');
+do $$
+begin
+  assert (select count(*) from storage.objects where bucket_id = 'notice-media') = 0, 'nor another leader';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000e', 'jefe_de_algo');
+do $$
+begin
+  assert (select count(*) from storage.objects where bucket_id = 'notice-media') = 0, 'nor a role the app never defined';
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+begin
+  assert (select count(*) from storage.objects where bucket_id = 'notice-media') = 0, 'nor a visitor';
+-- Here a visitor cannot even query the table; on Supabase, the policies leave it nothing.
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+-- Where it went out on Discord is recorded by its sender alone, once.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  perform public.mark_notice_posted('60000000-0000-0000-0000-000000000621',
+    '10000000-0000-0000-0000-000000000001', '1600000000000000621');
+  raise exception 'a recipient recorded where a notice went out';
+exception when insufficient_privilege then null;
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+begin
+  perform public.mark_notice_posted('60000000-0000-0000-0000-000000000621',
+    '10000000-0000-0000-0000-000000000001', '1600000000000000621');
+  raise exception 'an admin recorded where someone else''s notice went out';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000f', 'lider_regional');
+select public.mark_notice_posted('60000000-0000-0000-0000-000000000621',
+  '10000000-0000-0000-0000-000000000001', '1600000000000000621');
+select public.mark_notice_posted('60000000-0000-0000-0000-000000000621',
+  '10000000-0000-0000-0000-000000000001', '1600000000000000999');
+-- A project the report was not sent to records nothing.
+select public.mark_notice_posted('60000000-0000-0000-0000-000000000621',
+  '10000000-0000-0000-0000-000000000002', '1600000000000000002');
+do $$
+begin
+  assert (select array_agg(project_id::text || ' ' || discord_message_id) from public.notice_projects
+          where notice_id = '60000000-0000-0000-0000-000000000621')
+    = array['10000000-0000-0000-0000-000000000001 1600000000000000621'], 'the first post stays, on its project only';
+  begin
+    perform public.mark_notice_posted('60000000-0000-0000-0000-000000000621',
+      '10000000-0000-0000-0000-000000000001', 'no es un id');
+    raise exception 'a message id that is not Discord''s was recorded';
+  exception when invalid_parameter_value then null;
+  end;
+  begin
+    update public.notice_projects set discord_message_id = null;
+    raise exception 'a post was rewritten around mark_notice_posted';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    update public.notices set audio_path = null;
+    raise exception 'a notice was rewritten by its sender';
+  exception when insufficient_privilege then null;
+  end;
+  assert (select discord_expected from public.notice_projects
+          where notice_id = '60000000-0000-0000-0000-000000000621'),
+    'a notice sent through post_notice is expected on its project''s thread';
+end $$;
+commit;
+-- A notice from before this migration (its rows keep the column's default) is
+-- never expected on Discord: nothing offers it there, and nothing can be
+-- recorded for it, not even by its sender. The earlier blocks send through
+-- post_notice, so the old row is put back as the migration leaves one.
+begin;
+reset role;
+update public.notice_projects set discord_expected = false, discord_message_id = null
+where notice_id = current_setting('test.notice_magangue')::uuid;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+select public.mark_notice_posted(current_setting('test.notice_magangue')::uuid,
+  '10000000-0000-0000-0000-000000000001', '1600000000000000031');
+do $$
+begin
+  assert (select (discord_expected, discord_message_id) from public.notice_projects
+          where notice_id = current_setting('test.notice_magangue')::uuid)
+    = (false, null::text), 'an old notice is not expected on Discord, and records no post';
+end $$;
+rollback;
+do $$
+begin
+  -- legacy-notice-bucket.sql made it, public, before the migration ran.
+  assert (select public from storage.buckets where id = 'notice-media') = false,
+    'the audio bucket is private, even when someone had made it public by hand';
+end $$;
+
+\echo '63. a resident is reminded of the moment she has not sent, and only that one'
+-- Monday 2026-11-23. Ana sends her morning report on Magangué and nothing else;
+-- it is saved and not published yet. Lina, a regional leader, works on Girón
+-- and sends nothing. Nora has no project in force, Teo works on a test project,
+-- Olga on one that left construction, and Gina's role does not report: none of
+-- them is reminded, whatever their phones. All undone at the end.
+begin;
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000000631', 'nora@x.test', '{"role":"residente","name":"Nora Sinobra"}'),
+  ('00000000-0000-0000-0000-000000000632', 'teo@x.test', '{"role":"residente","name":"Teo Prueba"}'),
+  ('00000000-0000-0000-0000-000000000633', 'olga@x.test', '{"role":"residente","name":"Olga Terminada"}');
+insert into public.projects (id, code, name, is_test, under_construction) values
+  ('10000000-0000-0000-0000-000000000631', '9063', 'Prueba de recordatorios', true, true),
+  ('10000000-0000-0000-0000-000000000632', '0632', 'Ya en operación', false, false);
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-00000000000a', '10000000-0000-0000-0000-000000000001');
+select public.assign_project('00000000-0000-0000-0000-000000000011', '10000000-0000-0000-0000-000000000002');
+select public.assign_project('00000000-0000-0000-0000-000000000632', '10000000-0000-0000-0000-000000000631');
+select public.assign_project('00000000-0000-0000-0000-000000000633', '10000000-0000-0000-0000-000000000632');
+-- Nora had Magangué once; it ended.
+select public.assign_project('00000000-0000-0000-0000-000000000631', '10000000-0000-0000-0000-000000000001');
+select public.assign_project('00000000-0000-0000-0000-000000000631', null);
+reset role;
+-- A quality engineer whose assignment outlived a change of role: she no longer reports.
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by) values
+  ('00000000-0000-0000-0000-000000000012', 'Gina Calidad', '10000000-0000-0000-0000-000000000002',
+   '00000000-0000-0000-0000-00000000000d');
+insert into public.push_subscriptions (user_id, endpoint, p256dh, auth) values
+  ('00000000-0000-0000-0000-00000000000a', 'https://push.test/ana-63', 'llave-ana-63', 'auth-ana-63'),
+  ('00000000-0000-0000-0000-000000000011', 'https://push.test/lina-63-celular', 'llave', 'auth'),
+  ('00000000-0000-0000-0000-000000000011', 'https://push.test/lina-63-tableta', 'llave', 'auth'),
+  ('00000000-0000-0000-0000-000000000631', 'https://push.test/nora-63', 'llave', 'auth'),
+  ('00000000-0000-0000-0000-000000000632', 'https://push.test/teo-63', 'llave', 'auth'),
+  ('00000000-0000-0000-0000-000000000633', 'https://push.test/olga-63', 'llave', 'auth'),
+  ('00000000-0000-0000-0000-000000000012', 'https://push.test/gina-63', 'llave', 'auth');
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000000631', '10000000-0000-0000-0000-000000000001', 'inicio',
+  '{"capturedAt":"2026-11-23T12:30:00Z"}'));
+reset role;
+do $$
+begin
+  assert (select (moment, report_date, discord_message_id) from public.reports
+          where id = '20000000-0000-0000-0000-000000000631')
+    = ('manana'::public.report_moment, '2026-11-23'::date, null::text),
+    'Ana''s morning report is saved, and not published yet';
+end $$;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+declare
+  ana record;
+  moment public.report_moment;
+begin
+  assert not exists (select 1 from public.pending_moment_reminders('2026-11-23', 'manana')
+                     where user_id = '00000000-0000-0000-0000-00000000000a'),
+    'Ana sent the morning: a report saved on the server counts, published or not';
+  select * into strict ana from public.pending_moment_reminders('2026-11-23', 'mediodia')
+    where endpoint = 'https://push.test/ana-63';
+  assert (ana.user_id, ana.first_name, ana.project_code, ana.project_name, ana.p256dh, ana.auth)
+    = ('00000000-0000-0000-0000-00000000000a'::uuid, 'Ana', '0054', 'Magangué Occidente', 'llave-ana-63', 'auth-ana-63'),
+    'she is reminded of the midday, by her first name, with her project''s code and name';
+  assert exists (select 1 from public.pending_moment_reminders('2026-11-23', 'tarde')
+                 where user_id = '00000000-0000-0000-0000-00000000000a'), 'and of the afternoon';
+
+  assert (select array_agg(endpoint order by endpoint) from public.pending_moment_reminders('2026-11-23', 'manana')
+          where user_id = '00000000-0000-0000-0000-000000000011')
+    = array['https://push.test/lina-63-celular', 'https://push.test/lina-63-tableta'],
+    'a regional leader with a project is reminded too, once per phone';
+  assert (select distinct (project_code, project_name) from public.pending_moment_reminders('2026-11-23', 'manana')
+          where user_id = '00000000-0000-0000-0000-000000000011')
+    = ('0063'::text, 'Girón Occidente'::text), 'of her own project';
+
+  foreach moment in array enum_range(null::public.report_moment) loop
+    assert not exists (
+      select 1 from public.pending_moment_reminders('2026-11-23', moment)
+      where user_id in ('00000000-0000-0000-0000-000000000631', '00000000-0000-0000-0000-000000000632',
+                        '00000000-0000-0000-0000-000000000633', '00000000-0000-0000-0000-000000000012')
+    ), format('nobody without a project in force, on a test project, on one out of construction, or who does not report (%s)', moment);
+  end loop;
+
+  -- A run claims Ana's midday before pushing: a second run does not see her.
+  assert (select array_agg(user_id) from public.claim_reminder_slots('2026-11-23', 'mediodia',
+            array['00000000-0000-0000-0000-00000000000a'::uuid]))
+    = array['00000000-0000-0000-0000-00000000000a'::uuid], 'the first run claims her';
+  assert not exists (select 1 from public.pending_moment_reminders('2026-11-23', 'mediodia')
+                     where user_id = '00000000-0000-0000-0000-00000000000a'), 'claimed, she is not pending';
+  assert exists (select 1 from public.pending_moment_reminders('2026-11-23', 'tarde')
+                 where user_id = '00000000-0000-0000-0000-00000000000a'), 'the afternoon is another reminder';
+  perform public.release_reminder_slots('2026-11-23', 'mediodia', array['00000000-0000-0000-0000-00000000000a'::uuid]);
+  assert exists (select 1 from public.pending_moment_reminders('2026-11-23', 'mediodia')
+                 where user_id = '00000000-0000-0000-0000-00000000000a'), 'given back, a later run reminds her';
+
+  -- Everything else stays closed to the robot.
+  assert (select count(*) from public.project_assignments) = 0, 'the robot reads no assignments';
+end $$;
+rollback;
+
+\echo '64. the office is reminded only when it has not reported that day'
+-- Today in Bogotá, the day post_notice stamps. The office reports sent above
+-- are moved a week back, so the day starts with none. Darío (admin) and Lina
+-- (regional leader) owe one; Gina (quality), Carla (coordinator) and Ana
+-- (resident) do not, whatever their phones. All undone at the end.
+begin;
+update public.notices set created_at = created_at - interval '7 days' where kind = 'reporte_oficina';
+insert into public.push_subscriptions (user_id, endpoint, p256dh, auth) values
+  ('00000000-0000-0000-0000-00000000000d', 'https://push.test/dario-64', 'llave-dario-64', 'auth-dario-64'),
+  ('00000000-0000-0000-0000-000000000011', 'https://push.test/lina-64', 'llave', 'auth'),
+  ('00000000-0000-0000-0000-000000000012', 'https://push.test/gina-64', 'llave', 'auth'),
+  ('00000000-0000-0000-0000-00000000000c', 'https://push.test/carla-64', 'llave', 'auth'),
+  ('00000000-0000-0000-0000-00000000000a', 'https://push.test/ana-64', 'llave', 'auth');
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+declare
+  today date := (now() at time zone 'America/Bogota')::date;
+  dario record;
+begin
+  select * into strict dario from public.pending_office_reminders(today)
+    where endpoint = 'https://push.test/dario-64';
+  assert (dario.user_id, dario.first_name, dario.p256dh, dario.auth)
+    = ('00000000-0000-0000-0000-00000000000d'::uuid, 'Darío', 'llave-dario-64', 'auth-dario-64'),
+    'Darío has not sent today''s office report: he is reminded, by his first name';
+  assert exists (select 1 from public.pending_office_reminders(today)
+                 where user_id = '00000000-0000-0000-0000-000000000011'), 'and so is Lina, a regional leader';
+  assert not exists (select 1 from public.pending_office_reminders(today)
+                     where user_id in ('00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-00000000000c',
+                                       '00000000-0000-0000-0000-00000000000a')),
+    'Gina, Carla and Ana owe no office report';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.post_notice('60000000-0000-0000-0000-000000000641', 'aviso', 'Mañana viene la interventoría.',
+  array['10000000-0000-0000-0000-000000000002'::uuid], null);
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  assert exists (select 1 from public.pending_office_reminders((now() at time zone 'America/Bogota')::date)
+                 where user_id = '00000000-0000-0000-0000-00000000000d'), 'an aviso is not the office report';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.post_notice('60000000-0000-0000-0000-000000000642', 'reporte_oficina', 'Se aprobó el pago del inversor.',
+  array['10000000-0000-0000-0000-000000000002'::uuid], null);
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+declare
+  today date := (now() at time zone 'America/Bogota')::date;
+begin
+  assert not exists (select 1 from public.pending_office_reminders(today)
+                     where user_id = '00000000-0000-0000-0000-00000000000d'),
+    'once his office report went out today, Darío is not reminded';
+  assert exists (select 1 from public.pending_office_reminders(today)
+                 where user_id = '00000000-0000-0000-0000-000000000011'), 'Lina still is: each owes her own';
+  assert exists (select 1 from public.pending_office_reminders(today - 1)
+                 where user_id = '00000000-0000-0000-0000-00000000000d'), 'and today''s does not count for another day';
+
+  assert (select array_agg(user_id) from public.claim_reminder_slots(today, 'oficina',
+            array['00000000-0000-0000-0000-000000000011'::uuid]))
+    = array['00000000-0000-0000-0000-000000000011'::uuid], 'a run claims Lina';
+  assert not exists (select 1 from public.pending_office_reminders(today)
+                     where user_id = '00000000-0000-0000-0000-000000000011'), 'claimed, a second run does not see her';
+  perform public.release_reminder_slots(today, 'oficina', array['00000000-0000-0000-0000-000000000011'::uuid]);
+  assert exists (select 1 from public.pending_office_reminders(today)
+                 where user_id = '00000000-0000-0000-0000-000000000011'), 'given back, a later run reminds her';
+end $$;
+rollback;
+
+\echo '65. a slot is claimed once, and only by the robot'
+create table test.slot_attempts (attempt text not null);
+insert into test.slot_attempts values
+  ('select public.pending_moment_reminders(''2026-11-23'', ''manana'')'),
+  ('select public.pending_office_reminders(''2026-11-23'')'),
+  ('select public.claim_reminder_slots(''2026-11-23'', ''manana'', array[''00000000-0000-0000-0000-00000000000a''::uuid])'),
+  ('select public.release_reminder_slots(''2026-11-23'', ''manana'', array[''00000000-0000-0000-0000-00000000000a''::uuid])'),
+  ('select count(*) from public.reminder_claims'),
+  ('insert into public.reminder_claims (user_id, reminder_date, slot) values (''00000000-0000-0000-0000-00000000000a'', ''2026-11-23'', ''manana'')');
+grant select on test.slot_attempts to authenticated, anon;
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  assert (select array_agg(id) from public.claim_reminder_slots('2026-11-23', 'mediodia', array[
+      '00000000-0000-0000-0000-00000000000a'::uuid,
+      -- Not an account: ignored, not an error that would lose the others.
+      '00000000-0000-0000-0000-000000000999'::uuid
+    ]) as t (id)) = array['00000000-0000-0000-0000-00000000000a'::uuid], 'the first run claims Ana';
+  assert (select count(*) from public.claim_reminder_slots('2026-11-23', 'mediodia',
+      array['00000000-0000-0000-0000-00000000000a'::uuid])) = 0,
+    'a second run claims nobody: Ana is not reminded twice of the same midday';
+  assert (select count(*) from public.claim_reminder_slots('2026-11-23', 'tarde',
+      array['00000000-0000-0000-0000-00000000000a'::uuid])) = 1, 'another slot is another reminder';
+  assert (select count(*) from public.claim_reminder_slots('2026-11-24', 'mediodia',
+      array['00000000-0000-0000-0000-00000000000a'::uuid])) = 1, 'and another day, another day';
+  perform public.release_reminder_slots('2026-11-23', 'mediodia', array['00000000-0000-0000-0000-00000000000a'::uuid]);
+  assert (select count(*) from public.claim_reminder_slots('2026-11-23', 'mediodia',
+      array['00000000-0000-0000-0000-00000000000a'::uuid])) = 1, 'given back, it can be claimed again';
+end $$;
+do $$
+begin
+  perform count(*) from public.reminder_claims;
+  raise exception 'the robot read the claims around its functions';
+exception when insufficient_privilege then null;
+end $$;
+commit;
+do $$
+begin
+  assert (select count(*) from public.reminder_claims) = 3, 'each claim recorded once';
+  assert (select relrowsecurity from pg_class where oid = 'public.reminder_claims'::regclass), 'with row level security on';
+end $$;
+delete from public.reminder_claims;
+-- Ana, Carla and Darío: a resident, a coordinator and an admin.
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+declare
+  attempt text;
+begin
+  for attempt in select a.attempt from test.slot_attempts a loop
+    begin
+      execute attempt;
+      raise exception 'a resident ran: %', attempt;
+    exception when insufficient_privilege then null;
+    end;
+  end loop;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+do $$
+declare
+  attempt text;
+begin
+  for attempt in select a.attempt from test.slot_attempts a loop
+    begin
+      execute attempt;
+      raise exception 'a coordinator ran: %', attempt;
+    exception when insufficient_privilege then null;
+    end;
+  end loop;
+end $$;
+rollback;
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+do $$
+declare
+  attempt text;
+begin
+  for attempt in select a.attempt from test.slot_attempts a loop
+    begin
+      execute attempt;
+      raise exception 'an admin ran: %', attempt;
+    exception when insufficient_privilege then null;
+    end;
+  end loop;
+end $$;
+rollback;
+begin;
+set local role anon;
+do $$
+declare
+  attempt text;
+begin
+  for attempt in select a.attempt from test.slot_attempts a loop
+    begin
+      execute attempt;
+      raise exception 'a visitor ran: %', attempt;
+    exception when insufficient_privilege then null;
+    end;
+  end loop;
+end $$;
+rollback;
+do $$
+begin
+  assert not has_function_privilege('anon', 'public.pending_moment_reminders(date, public.report_moment)', 'execute')
+    and not has_function_privilege('anon', 'public.pending_office_reminders(date)', 'execute')
+    and not has_function_privilege('anon', 'public.claim_reminder_slots(date, public.reminder_slot, uuid[])', 'execute')
+    and not has_function_privilege('anon', 'public.release_reminder_slots(date, public.reminder_slot, uuid[])', 'execute'),
+    'a visitor cannot call them at all';
+  assert (select count(*) from public.reminder_claims) = 0, 'and nobody claimed anything around the robot';
+end $$;
+
+\echo '66. a phone''s renewed subscription replaces the old one, for the old one''s owner only'
+-- The browser renewed the subscription of Ana's phone. Beto's phone is his.
+begin;
+insert into public.push_subscriptions (user_id, endpoint, p256dh, auth) values
+  ('00000000-0000-0000-0000-00000000000a', 'https://push.test/ana-66-vieja', 'llave-vieja', 'auth-vieja'),
+  ('00000000-0000-0000-0000-00000000000b', 'https://push.test/beto-66', 'llave-beto-66', 'auth-beto-66');
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+begin
+  assert public.replace_push_subscription('https://push.test/ana-66-vieja', 'https://push.test/ana-66-nueva',
+    'llave-nueva', 'auth-nueva'), 'Ana replaces her own';
+  assert (select array_agg((endpoint, p256dh, auth)::text) from public.push_subscriptions
+          where endpoint like 'https://push.test/ana-66-%')
+    = array[('https://push.test/ana-66-nueva', 'llave-nueva', 'auth-nueva')::text], 'the new one, and the old one gone';
+  assert public.replace_push_subscription('https://push.test/ana-66-nueva', 'https://push.test/ana-66-nueva',
+    'llave-otra', 'auth-otra'), 'the same address with new keys';
+  assert (select p256dh from public.push_subscriptions where endpoint = 'https://push.test/ana-66-nueva') = 'llave-otra',
+    'keeps the new keys';
+  -- Again, as a retry after a lost answer: the old one is gone already.
+  assert not public.replace_push_subscription('https://push.test/ana-66-vieja', 'https://push.test/ana-66-nueva',
+    'llave-nueva', 'auth-nueva'), 'a subscription she no longer has replaces nothing';
+  assert not public.replace_push_subscription('https://push.test/beto-66', 'https://push.test/ana-66-robada',
+    'llave', 'auth'), 'nor does one that is someone else''s';
+  assert not exists (select 1 from public.push_subscriptions where endpoint = 'https://push.test/ana-66-robada'),
+    'and nothing is saved for it';
+end $$;
+reset role;
+do $$
+begin
+  assert (select (user_id, p256dh) from public.push_subscriptions where endpoint = 'https://push.test/beto-66')
+    = ('00000000-0000-0000-0000-00000000000b'::uuid, 'llave-beto-66'::text), 'Beto''s phone is untouched';
+  assert (select user_id from public.push_subscriptions where endpoint = 'https://push.test/ana-66-nueva')
+    = '00000000-0000-0000-0000-00000000000a', 'and Ana''s new one is hers';
+  assert not has_function_privilege('anon', 'public.replace_push_subscription(text, text, text, text)', 'execute'),
+    'a visitor cannot call it at all';
+end $$;
+rollback;
+
+\echo '67. the weekly table counts moments covered and full days in a row'
+-- Wednesday 2026-11-25 is the day asked for. Rita works on 0671 since the
+-- 20th, after a test project. The week before, Wednesday the 18th and Friday
+-- the 20th were full, Thursday the 19th had one moment and Saturday the 21st
+-- two. On Sunday the 22nd she sent all three; on Monday and Tuesday all three,
+-- one of them twice; today the morning, twice, and the midday — and an
+-- afternoon report on the test project. Sol started on 0671 on Tuesday at
+-- 6:00 a. m., Tom on Wednesday at 4:00 p. m., and Vera on Wednesday at
+-- midnight, after a report on Monday. Teo works only on a test project and
+-- Nora has no project in force. All undone at the end.
+begin;
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000000671', 'rita@x.test', '{"role":"residente","name":"Rita Cumplida"}'),
+  ('00000000-0000-0000-0000-000000000672', 'sol@x.test', '{"role":"residente","name":"Sol Martes"}'),
+  ('00000000-0000-0000-0000-000000000673', 'tom@x.test', '{"role":"residente","name":"Tom Tarde"}'),
+  ('00000000-0000-0000-0000-000000000674', 'vera@x.test', '{"role":"residente","name":"Vera Antes"}'),
+  ('00000000-0000-0000-0000-000000000675', 'teo@x.test', '{"role":"residente","name":"Teo Prueba"}'),
+  ('00000000-0000-0000-0000-000000000676', 'nora@x.test', '{"role":"residente","name":"Nora Sinobra"}');
+insert into public.projects (id, code, name, is_test) values
+  ('10000000-0000-0000-0000-000000000671', '0671', 'Obra de la semana', false),
+  ('10000000-0000-0000-0000-000000000672', '9671', 'Prueba de la semana', true);
+insert into public.project_assignments (user_id, user_name, project_id, assigned_at, ended_at) values
+  ('00000000-0000-0000-0000-000000000671', 'Rita Cumplida', '10000000-0000-0000-0000-000000000672',
+   '2026-11-01 00:00-05', '2026-11-20 06:00-05'),
+  ('00000000-0000-0000-0000-000000000671', 'Rita Cumplida', '10000000-0000-0000-0000-000000000671',
+   '2026-11-20 06:00-05', null),
+  ('00000000-0000-0000-0000-000000000672', 'Sol Martes', '10000000-0000-0000-0000-000000000671',
+   '2026-11-24 06:00-05', null),
+  ('00000000-0000-0000-0000-000000000673', 'Tom Tarde', '10000000-0000-0000-0000-000000000671',
+   '2026-11-25 16:00-05', null),
+  ('00000000-0000-0000-0000-000000000674', 'Vera Antes', '10000000-0000-0000-0000-000000000671',
+   '2026-11-25 00:00-05', null),
+  ('00000000-0000-0000-0000-000000000675', 'Teo Prueba', '10000000-0000-0000-0000-000000000672',
+   '2026-11-01 00:00-05', null),
+  ('00000000-0000-0000-0000-000000000676', 'Nora Sinobra', '10000000-0000-0000-0000-000000000671',
+   '2026-11-01 00:00-05', '2026-11-22 00:00-05');
+-- Times in UTC: 12:00 is 7:00 a. m. in Bogotá (morning), 13:00 is 8:00 a. m.,
+-- 17:00 is noon (midday), 18:00 is 1:00 p. m. and 22:00 is 5:00 p. m. (afternoon).
+select test.sign_in('00000000-0000-0000-0000-000000000671', 'residente');
+do $$
+declare
+  captured text;
+  n integer := 0;
+begin
+  foreach captured in array array[
+    '2026-11-18T12:00:00Z', '2026-11-18T17:00:00Z', '2026-11-18T22:00:00Z',
+    '2026-11-19T12:00:00Z',
+    '2026-11-20T12:00:00Z', '2026-11-20T17:00:00Z', '2026-11-20T22:00:00Z',
+    '2026-11-21T12:00:00Z', '2026-11-21T22:00:00Z',
+    '2026-11-22T12:00:00Z', '2026-11-22T17:00:00Z', '2026-11-22T22:00:00Z',
+    '2026-11-23T12:00:00Z', '2026-11-23T13:00:00Z', '2026-11-23T17:00:00Z', '2026-11-23T22:00:00Z',
+    '2026-11-24T12:00:00Z', '2026-11-24T17:00:00Z', '2026-11-24T18:00:00Z', '2026-11-24T22:00:00Z',
+    '2026-11-25T12:00:00Z', '2026-11-25T13:00:00Z', '2026-11-25T17:00:00Z'
+  ] loop
+    n := n + 1;
+    perform public.submit_report(test.report(
+      ('20000000-0000-0000-0000-000000671' || lpad(n::text, 3, '0'))::uuid,
+      '10000000-0000-0000-0000-000000000671', 'inicio', jsonb_build_object('capturedAt', captured)));
+  end loop;
+end $$;
+-- Her test project still takes what she sends: it does not count.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000671900',
+  '10000000-0000-0000-0000-000000000672', 'cierre', '{"capturedAt":"2026-11-25T22:00:00Z"}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000672', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000672001',
+  '10000000-0000-0000-0000-000000000671', 'inicio', '{"capturedAt":"2026-11-24T12:00:00Z"}'));
+select public.submit_report(test.report('20000000-0000-0000-0000-000000672002',
+  '10000000-0000-0000-0000-000000000671', 'inicio', '{"capturedAt":"2026-11-25T12:00:00Z"}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000674', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000674001',
+  '10000000-0000-0000-0000-000000000671', 'inicio', '{"capturedAt":"2026-11-23T12:00:00Z"}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000675', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000675001',
+  '10000000-0000-0000-0000-000000000672', 'inicio', '{"capturedAt":"2026-11-23T12:00:00Z"}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000672', 'residente');
+do $$
+declare
+  rita record;
+  sol record;
+  tom record;
+  vera record;
+begin
+  select * into strict rita from public.weekly_compliance('2026-11-25')
+    where user_id = '00000000-0000-0000-0000-000000000671';
+  assert (rita.full_name, rita.project_code) = ('Rita Cumplida'::text, '0671'::text), 'by name and project';
+  assert rita.covered = 8,
+    'Monday and Tuesday full, two moments today: a moment sent twice counts once, Sunday and the test project not at all';
+  assert rita.possible = 18, 'the whole week was hers to report';
+  assert rita.streak = 2,
+    'Monday and Tuesday in a row: today, not full yet, does not break it, and Saturday the 21st did';
+  assert rita.today_moments = array['manana', 'mediodia']::public.report_moment[], 'what today has so far';
+  assert (select (covered, streak, today_moments) from public.weekly_compliance('2026-11-24')
+          where user_id = '00000000-0000-0000-0000-000000000671')
+    = (6, 2, array['manana', 'mediodia', 'tarde']::public.report_moment[]),
+    'asked for Tuesday: up to Tuesday, and a full Tuesday counts';
+
+  select * into strict sol from public.weekly_compliance('2026-11-25')
+    where user_id = '00000000-0000-0000-0000-000000000672';
+  assert (sol.covered, sol.possible, sol.streak) = (2, 15, 0),
+    'Sol started on Tuesday: Monday was never hers, so 2 of 15';
+  select * into strict tom from public.weekly_compliance('2026-11-25')
+    where user_id = '00000000-0000-0000-0000-000000000673';
+  assert (tom.covered, tom.possible, tom.today_moments) = (0, 10, '{}'::public.report_moment[]),
+    'Tom started on Wednesday afternoon: neither that morning nor that midday were his';
+  select * into strict vera from public.weekly_compliance('2026-11-25')
+    where user_id = '00000000-0000-0000-0000-000000000674';
+  assert (vera.covered, vera.possible) = (1, 13), 'a moment she reported before is hers too: never more covered than possible';
+
+  assert not exists (select 1 from public.weekly_compliance('2026-11-25')
+                     where user_id in ('00000000-0000-0000-0000-000000000675', '00000000-0000-0000-0000-000000000676')),
+    'nobody whose only project is a test one, nor anyone without a project in force';
+end $$;
+-- Saturday the 21st gets its midday: the streak reaches back to Friday, over
+-- Sunday, and stops at Thursday's gap — Wednesday the 18th stays out.
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000671', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000671901',
+  '10000000-0000-0000-0000-000000000671', 'inicio', '{"capturedAt":"2026-11-21T17:00:00Z"}'));
+do $$
+begin
+  assert (select streak from public.weekly_compliance('2026-11-25')
+          where user_id = '00000000-0000-0000-0000-000000000671') = 4,
+    'Friday, Saturday, Monday and Tuesday: Sunday does not break it, Thursday''s gap does';
+end $$;
+-- Today's afternoon, on her project: the day is full.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000671902',
+  '10000000-0000-0000-0000-000000000671', 'cierre', '{"capturedAt":"2026-11-25T22:00:00Z"}'));
+do $$
+begin
+  assert (select (covered, streak, today_moments) from public.weekly_compliance('2026-11-25')
+          where user_id = '00000000-0000-0000-0000-000000000671')
+    = (9, 5, array['manana', 'mediodia', 'tarde']::public.report_moment[]),
+    'a full today counts in the streak';
+end $$;
+rollback;
+
+\echo '68. the table shows names and counts, to people of the app only'
+begin;
+select test.sign_in('00000000-0000-0000-0000-00000000000a', 'residente');
+do $$
+declare
+  beto jsonb;
+begin
+  select to_jsonb(w) into strict beto from public.weekly_compliance('2026-11-27') w
+    where w.user_id = '00000000-0000-0000-0000-00000000000b';
+  assert (select array_agg(k order by k) from jsonb_object_keys(beto) as t (k))
+    = array['covered', 'full_name', 'possible', 'project_code', 'streak', 'today_moments', 'user_id'],
+    'Ana sees Beto with his name, his project and his counts, and no column more';
+  assert (beto ->> 'full_name', beto ->> 'project_code') = ('Beto Pérez Gómez', '0063'),
+    'by the name an admin set';
+  assert not exists (select 1 from public.weekly_compliance('2026-11-27') where full_name like '%@%'),
+    'never an address';
+end $$;
+rollback;
+-- Every role of the app reads it.
+do $$
+declare
+  caller record;
+begin
+  for caller in
+    select * from (values
+      ('00000000-0000-0000-0000-00000000000c'::uuid, 'coordinador'),
+      ('00000000-0000-0000-0000-000000000012'::uuid, 'calidad'),
+      ('00000000-0000-0000-0000-000000000011'::uuid, 'lider_regional'),
+      ('00000000-0000-0000-0000-00000000000d'::uuid, 'admin')
+    ) as t (id, role)
+  loop
+    perform test.sign_in(caller.id, caller.role);
+    assert exists (select 1 from public.weekly_compliance('2026-11-27')
+                   where user_id = '00000000-0000-0000-0000-00000000000b'), format('%s reads it', caller.role);
+    reset role;
+  end loop;
+end $$;
+-- Eva, with a role the app never defined, and the reminders robot: refused.
+do $$
+declare
+  caller record;
+begin
+  for caller in
+    select * from (values
+      ('00000000-0000-0000-0000-00000000000e'::uuid, 'jefe_de_algo'),
+      ('00000000-0000-0000-0000-000000000010'::uuid, 'robot_recordatorios')
+    ) as t (id, role)
+  loop
+    perform test.sign_in(caller.id, caller.role);
+    begin
+      perform public.weekly_compliance('2026-11-27');
+      raise exception '% read the weekly table', caller.role;
+    exception when insufficient_privilege then null;
+    end;
+    reset role;
+  end loop;
+end $$;
+begin;
+set local role anon;
+do $$
+begin
+  perform public.weekly_compliance('2026-11-27');
+  raise exception 'a visitor read the weekly table';
+exception when insufficient_privilege then null;
+end $$;
+rollback;
+do $$
+begin
+  assert not has_function_privilege('anon', 'public.weekly_compliance(date)', 'execute'),
+    'a visitor cannot call it at all';
+end $$;
+
+-- Inés reports on Magangué, from a phone that still has the old app. An admin
+-- gives her the project: assigning goes on working in both states.
+\if :legacy_dropped
+\echo '69. after the clean-up nothing reads what it removed, and the old app still gets its report in'
+do $$
+begin
+  assert to_regclass('public.project_members') is null and to_regclass('public.reminders_sent') is null,
+    'the old tables are gone';
+  assert to_regtype('public.report_kind') is null
+     and not exists (select 1 from information_schema.columns
+                     where table_schema = 'public' and table_name = 'reports' and column_name = 'kind')
+     and to_regclass('public.reports_project_date_idx') is null,
+    'and the old column, its type and its index';
+  assert not exists (
+      select 1 from pg_proc
+      where pronamespace = 'public'::regnamespace
+        and proname in ('reporting_ranking', 'project_board', 'pending_reminders', 'claim_reminders',
+                        'release_reminders', 'send_notice', 'is_recent_report_of_author', 'sync_project_membership')
+    ) and not exists (select 1 from pg_trigger where tgname = 'project_assignments_sync_membership'),
+    'and every function that read them, and the trigger that kept project_members';
+  assert not exists (
+      select 1 from pg_proc
+      where pronamespace = 'public'::regnamespace
+        and prosrc ~ '\m(project_members|report_kind|reminders_sent|reporting_ranking|project_board|pending_reminders|claim_reminders|release_reminders|send_notice|is_recent_report_of_author)\M'
+    ), 'and no function left names any of them';
+end $$;
+begin;
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000000691', 'ines@x.test', '{"role":"residente","name":"Inés Vieja"}');
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-000000000691', '10000000-0000-0000-0000-000000000001');
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000691', 'residente');
+-- The old app's kind, with a date that disagrees; a kind and a date that are
+-- neither; and the new app's payload, with none.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000006901', '10000000-0000-0000-0000-000000000001',
+  'cierre', '{"capturedAt":"2026-11-27T13:00:00Z","reportDate":"2026-11-20"}'));
+select public.submit_report(test.report('20000000-0000-0000-0000-000000006902', '10000000-0000-0000-0000-000000000001',
+  'inicio', '{"capturedAt":"2026-11-27T17:00:00Z","kind":"almuerzo","reportDate":"ayer"}'));
+select public.submit_report(test.report('20000000-0000-0000-0000-000000006903', '10000000-0000-0000-0000-000000000001',
+  'inicio', '{"capturedAt":"2026-11-27T22:00:00Z"}') - 'kind' - 'reportDate');
+-- Sent again after an answer that got lost: saved once.
+select public.submit_report(test.report('20000000-0000-0000-0000-000000006901', '10000000-0000-0000-0000-000000000001',
+  'cierre', '{"capturedAt":"2026-11-27T13:00:00Z","reportDate":"2026-11-20"}'));
+do $$
+begin
+  assert (select array_agg(moment::text || ' ' || report_date::text order by captured_at) from public.reports
+          where author_id = auth.uid())
+    = array['manana 2026-11-27', 'mediodia 2026-11-27', 'tarde 2026-11-27'],
+    'each saved once, under the moment and the day of its capture, whatever kind and date it carried';
+end $$;
+rollback;
+\else
+\echo '69. before the clean-up the old columns fill themselves: kind from the moment, project_members from the assignments'
+begin;
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000000691', 'ines@x.test', '{"role":"residente","name":"Inés Vieja"}');
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-000000000691', '10000000-0000-0000-0000-000000000001');
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000691', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000006901', '10000000-0000-0000-0000-000000000001',
+  'cierre', '{"capturedAt":"2026-11-27T13:00:00Z","reportDate":"2026-11-20"}'));
+select public.submit_report(test.report('20000000-0000-0000-0000-000000006902', '10000000-0000-0000-0000-000000000001',
+  'inicio', '{"capturedAt":"2026-11-27T17:00:00Z","kind":"almuerzo","reportDate":"ayer"}'));
+select public.submit_report(test.report('20000000-0000-0000-0000-000000006903', '10000000-0000-0000-0000-000000000001',
+  'inicio', '{"capturedAt":"2026-11-27T22:00:00Z"}') - 'kind' - 'reportDate');
+do $$
+begin
+  assert (select (moment, kind) from public.reports where id = '20000000-0000-0000-0000-000000006901')
+    = ('manana'::public.report_moment, 'cierre'::public.report_kind),
+    'the old app''s kind is kept as it came; the moment is the capture''s';
+  assert (select (moment, kind) from public.reports where id = '20000000-0000-0000-0000-000000006902')
+    = ('mediodia'::public.report_moment, 'mediodia'::public.report_kind),
+    'a kind that is not one is taken from the moment, and the report is not refused';
+  assert (select (moment, kind) from public.reports where id = '20000000-0000-0000-0000-000000006903')
+    = ('tarde'::public.report_moment, 'cierre'::public.report_kind),
+    'the new app sends none: the afternoon fills it as a cierre';
+end $$;
+reset role;
+do $$
+begin
+  assert (select array_agg(project_id::text || ' ' || user_id::text order by project_id, user_id)
+          from public.project_members)
+    = (select array_agg(project_id::text || ' ' || user_id::text order by project_id, user_id)
+       from public.project_assignments where ended_at is null),
+    'project_members is the assignment in force, for everyone, after every change these checks made';
+end $$;
+rollback;
+\endif
+
+\echo 'ALL ACCESS CHECKS PASSED'

@@ -1,0 +1,25 @@
+export enum UserRole {
+  /** The projects engineer: assigns projects and regions, sees everything. */
+  ADMIN = 'admin',
+  /** Follows every project from the office; does not write reports. */
+  COORDINATOR = 'coordinador',
+  /** The quality engineer: reads what a coordinator reads. */
+  QUALITY = 'calidad',
+  /** Follows the projects of her regions, and may have a project of her own to report on. */
+  REGIONAL_LEADER = 'lider_regional',
+  /** The civil or electrical resident on site, who writes the reports. */
+  RESIDENT = 'residente',
+}
+
+export interface BaseEntity {
+  id: string
+  created_at: string
+  updated_at: string
+}
+
+export interface User extends BaseEntity {
+  email: string
+  name?: string | null
+  role: UserRole
+  avatar?: string | null
+}

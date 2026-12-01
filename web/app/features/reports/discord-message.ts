@@ -1,0 +1,272 @@
+/**
+ * The project's message of the day in its Discord thread: one per project and
+ * day, written again with every report that arrives, in the office's order —
+ * each report's moment, author, time and stamp; what they will do and did;
+ * problems and achievements; people, absences and overtime. Each report's
+ * files go in messages of their own, below it.
+ *
+ * Pure on purpose: no Discord, no database, no clock (the time it is written
+ * comes in `now`), no model. The server gathers the day and posts the result,
+ * and the board shows the same text whole (`limit` without end).
+ */
+import type { Absence, CrewEntry, Overtime } from '~/features/reports/schemas'
+import type { VarianceReason } from '~/features/reports/types'
+import { APP_TIME_ZONE, APP_UTC_OFFSET } from '~/config/app'
+import {
+  REPORT_MOMENT_LABELS,
+  SITE_STATUS_LABELS,
+  VARIANCE_REASON_SHORT_LABELS,
+} from '~/features/reports/labels'
+import { startedMoments } from '~/features/reports/moments'
+import { ActivityStatus, ReportMoment, SiteStatus } from '~/features/reports/types'
+import { dayAndMonth, timeOfDay, weekdayName } from '~/utils/date'
+
+/** Discord rejects a message whose content is longer than this. */
+export const DISCORD_CONTENT_LIMIT = 2000
+
+/** What a report cut down to its first line ends with: the board shows it whole. */
+const SHORTENED = ' … (completo en el tablero)'
+
+/** An activity as the message lists it. */
+interface DayActivity {
+  description: string
+  status: ActivityStatus
+  progressPct: number | null
+  varianceReason: VarianceReason | null
+}
+
+/** Something a report raised as stopping the work. */
+interface DayProblem {
+  description: string
+  category: VarianceReason
+}
+
+/** One report of the day, as saved and as a review left it. */
+interface DayReport {
+  moment: ReportMoment
+  authorName: string
+  capturedAt: string
+  siteStatus: SiteStatus
+  /** How far from the site it was written; null when that is not known. */
+  siteDistanceM: number | null
+  /** What the report holds: read by a review, or typed in the old form. */
+  activities: DayActivity[]
+  problems: DayProblem[]
+  achievements: string[]
+  crew: CrewEntry[]
+  absences: Absence[]
+  overtime: Overtime[]
+  notes: string | null
+  /** What its voice notes say, for a report no review has read. */
+  transcripts: string[]
+  /** What the resident typed instead of speaking. */
+  residentText: string | null
+  /** How many voice notes it carries. */
+  voiceNotes: number
+}
+
+export interface DayMessage {
+  projectCode: string
+  projectName: string
+  /** `YYYY-MM-DD`, the day in Bogotá. */
+  reportDate: string
+  /** Everything reported in the project that day, by anyone, in any order. */
+  reports: DayReport[]
+  /** When it is written: a moment that has not begun is not "sin reporte" yet. */
+  now: Date
+}
+
+/** A piece of the message: a report, or a moment nobody reported. */
+interface Block {
+  lines: string[]
+  /** The report cut down to its first line; null for what cannot be cut. */
+  shortened: string | null
+}
+
+/**
+ * Text a person typed or said, made safe to drop into the message: on one line,
+ * with Discord's formatting characters escaped — otherwise a note could fake a
+ * heading or a bold "resolved", or hide a link behind innocent text — and with
+ * no mention left in it. `allowed_mentions` already keeps a mention from
+ * pinging anyone; this keeps one from even showing as such.
+ */
+export function plain(text: string): string {
+  return text
+    .replace(/\s*[\r\n]+\s*/g, ' / ')
+    .replace(/[\\*_~`|[\]()<>#]/g, (char) => `\\${char}`)
+    .replace(/@(everyone|here)/gi, '@​$1')
+    .trim()
+}
+
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+/** `800 m`, `4,2 km`. */
+function distance(meters: number): string {
+  const rounded = Math.round(meters)
+  if (rounded < 1000) return `${rounded} m`
+  return `${(meters / 1000).toFixed(1).replace('.', ',')} km`
+}
+
+function stamp(report: DayReport): string {
+  const label = SITE_STATUS_LABELS[report.siteStatus]
+  if (report.siteStatus === SiteStatus.OFF_SITE && report.siteDistanceM !== null) {
+    return `${label} (a ${distance(report.siteDistanceM)})`
+  }
+  return label
+}
+
+function header(report: DayReport): string {
+  const time = timeOfDay(report.capturedAt, APP_TIME_ZONE)
+  return `**${REPORT_MOMENT_LABELS[report.moment]}** · ${plain(report.authorName)} · ${time} · 📍 ${stamp(report)}`
+}
+
+const ACTIVITY_MARKS: Record<ActivityStatus, string> = {
+  [ActivityStatus.DONE]: '✅',
+  // Worked on: how far it got follows it.
+  [ActivityStatus.PARTIAL]: '✅',
+  [ActivityStatus.NOT_DONE]: '❌',
+  [ActivityStatus.PLANNED]: '🔜',
+}
+
+function activityLine(activity: DayActivity): string {
+  const progress = activity.progressPct !== null ? ` — ${activity.progressPct} %` : ''
+  const reason = activity.varianceReason
+    ? ` (${VARIANCE_REASON_SHORT_LABELS[activity.varianceReason]})`
+    : ''
+  return `• ${ACTIVITY_MARKS[activity.status]} ${plain(activity.description)}${progress}${reason}`
+}
+
+/** Hours as people say them: `2 h`, `1,5 h`. */
+function hours(value: number): string {
+  return `${String(value).replace('.', ',')} h`
+}
+
+function because(reason: string | null): string {
+  return reason ? ` (${plain(reason)})` : ''
+}
+
+function crewLine(crew: CrewEntry[]): string[] {
+  if (crew.length === 0) return []
+  const byCompany = new Map<string, number>()
+  for (const entry of crew) {
+    const company = plain(entry.company)
+    byCompany.set(company, (byCompany.get(company) ?? 0) + entry.count)
+  }
+  return [`• Gente: ${[...byCompany].map(([company, count]) => `${company} ${count}`).join(' · ')}`]
+}
+
+function absencesLine(absences: Absence[]): string[] {
+  if (absences.length === 0) return []
+  const items = absences.map(
+    (item) =>
+      `${item.count}${item.who ? ` ${plain(item.who)}` : ''} de ${plain(item.company)}${because(item.reason)}`,
+  )
+  return [`• Faltaron: ${items.join(' · ')}`]
+}
+
+function overtimeLine(overtime: Overtime[]): string[] {
+  if (overtime.length === 0) return []
+  const items = overtime.map((item) => {
+    const who = item.who ? plain(item.who) : item.people === 1 ? 'persona' : 'personas'
+    return `${item.people} ${who}, ${hours(item.hours)}${because(item.reason)}`
+  })
+  return [`• Horas extra: ${items.join(' · ')}`]
+}
+
+function section(title: string, lines: string[]): string[] {
+  return lines.length > 0 ? [`**${title}**`, ...lines] : []
+}
+
+/**
+ * What the report holds, by the office's sections: what a review read in it,
+ * or what the old form had typed in it (that one is never reviewed). Empty
+ * for a report nothing structured is known of yet.
+ */
+function readLines(report: DayReport): string[] {
+  const lines = [
+    ...section('Qué van a hacer y qué hicieron', report.activities.map(activityLine)),
+    ...section('Problemas y logros', [
+      ...report.problems.map(
+        (problem) =>
+          `• ⚠️ ${capitalized(plain(problem.description))} (${VARIANCE_REASON_SHORT_LABELS[problem.category]})`,
+      ),
+      ...report.achievements.map((achievement) => `• 🏆 ${capitalized(plain(achievement))}`),
+    ]),
+    ...section('Gente, faltas y horas extra', [
+      ...crewLine(report.crew),
+      ...absencesLine(report.absences),
+      ...overtimeLine(report.overtime),
+    ]),
+  ]
+  return report.notes ? [...lines, `📝 ${plain(report.notes)}`] : lines
+}
+
+/** What was said, as said: for a report with nothing structured in it yet. */
+function saidLines(report: DayReport): string[] {
+  const lines = [
+    ...report.transcripts.map((transcript) => `🎙️ ${plain(transcript)}`),
+    ...(report.residentText ? [`📝 ${plain(report.residentText)}`] : []),
+  ]
+  if (lines.length > 0) return lines
+  // Photos alone follow in their own message: there is nothing to say of them here.
+  return report.voiceNotes > 0 ? ['(solo audio)'] : []
+}
+
+function reportBlock(report: DayReport): Block {
+  const read = readLines(report)
+  return {
+    lines: [header(report), ...(read.length > 0 ? read : saidLines(report))],
+    shortened: `${header(report)}${SHORTENED}`,
+  }
+}
+
+/** A report's block, then the next: single lines run together, anything longer stands apart. */
+function render(title: string, blocks: Block[]): string {
+  let body = ''
+  blocks.forEach((block, index) => {
+    const previous = blocks[index - 1]
+    if (previous) body += previous.lines.length === 1 && block.lines.length === 1 ? '\n' : '\n\n'
+    body += block.lines.join('\n')
+  })
+  return body ? `${title}\n\n${body}` : title
+}
+
+/**
+ * The message within `limit`: when the day does not fit, the oldest reports are
+ * cut down to their first line, one by one, until it does. All their first
+ * lines stay, so the thread still shows who reported and when; the board has
+ * the rest. Only a day of first lines alone too long for Discord is cut short.
+ */
+function fitDayMessage(title: string, blocks: Block[], limit: number): string {
+  const fitted = [...blocks]
+  let content = render(title, fitted)
+
+  for (let index = 0; index < fitted.length && content.length > limit; index++) {
+    const shortened = fitted[index]?.shortened
+    if (!shortened) continue
+    fitted[index] = { lines: [shortened], shortened: null }
+    content = render(title, fitted)
+  }
+
+  if (content.length <= limit) return content
+  return `${content.slice(0, limit - SHORTENED.length - 1)}\n${SHORTENED.trimStart()}`
+}
+
+export function formatDayMessage(day: DayMessage, limit = DISCORD_CONTENT_LIMIT): string {
+  // Noon in Bogotá, so the day named is the day meant whatever the server's zone.
+  const noon = `${day.reportDate}T12:00:00${APP_UTC_OFFSET}`
+  const title = `**${plain(day.projectCode)} · ${plain(day.projectName)}** — ${weekdayName(noon, APP_TIME_ZONE)} ${dayAndMonth(noon, APP_TIME_ZONE)}`
+  const started = startedMoments(day.reportDate, day.now)
+  const byTime = [...day.reports].sort((a, b) => a.capturedAt.localeCompare(b.capturedAt))
+
+  const blocks = Object.values(ReportMoment).flatMap((moment): Block[] => {
+    const reports = byTime.filter((report) => report.moment === moment)
+    if (reports.length > 0) return reports.map(reportBlock)
+    if (!started.includes(moment)) return []
+    return [{ lines: [`**${REPORT_MOMENT_LABELS[moment]}** · sin reporte`], shortened: null }]
+  })
+
+  return fitDayMessage(title, blocks, limit)
+}

@@ -1,0 +1,614 @@
+# Operación — guía corta para la oficina
+
+Qué hacer en el día a día con Klima Onsite. Para cómo está construida, ver
+[`ARCHITECTURE.md`](./ARCHITECTURE.md); para desplegar, el [`README`](../README.md).
+
+## Dar de alta a una persona
+
+1. **Cuenta.** En Supabase, _Authentication → Users_, crea el usuario con su correo y una
+   contraseña inicial.
+2. **Rol.** En el mismo usuario, `app_metadata` = `{"role": "<rol>", "name": "<nombre completo>"}`.
+   Un solo rol por cuenta:
+
+   | Rol              | Para quién                                    | Qué hace en la app                                                                      |
+   | ---------------- | --------------------------------------------- | --------------------------------------------------------------------------------------- |
+   | `residente`      | Residentes de obra                            | Reporta en su obra; ve sus avisos, su racha y la tabla de la semana                     |
+   | `lider_regional` | Líderes regionales                            | Ve el tablero y los reportes de sus regionales, les envía avisos; reporta si tiene obra |
+   | `calidad`        | Ingenieros de calidad                         | Ve el tablero y los reportes de todas las obras y envía avisos; no asigna               |
+   | `admin`          | Ingenieros de proyectos (Medellín)            | Todo lo anterior, y asigna obras y regionales en `/asignaciones`; reporta si tiene obra |
+   | `coordinador`    | Se conserva para las cuentas que ya lo tienen | Igual que `calidad`                                                                     |
+
+   Sin rol la cuenta entra pero no puede hacer nada. Solo un admin de Supabase puede escribir
+   `app_metadata`; la app no lo permite desde ningún lado. Si el panel no deja editarlo, se hace por
+   SQL (ver «Después del despliegue», paso de roles). El nombre es el que sale en Discord, en
+   el tablero y en la tabla de la semana; sin él se usa la parte del correo antes de la @.
+
+3. **Obra** (residentes, y líderes o admins que reporten): ver abajo.
+4. **Líder regional:** además, sus regionales (ver abajo). Sin regional no ve ninguna obra.
+5. **Primer ingreso.** Entrega el correo y la contraseña. Que abra la app con **señal** la primera
+   vez: ahí descarga su obra y la copia para trabajar sin señal. El celular le pedirá permiso de
+   ubicación al abrirla y de micrófono al grabar.
+6. **Instalar.** Lo primero que ve es la tarjeta «Instalar»: en Android, un botón; en iPhone, tres
+   pasos en Safari; si abrió el enlace desde WhatsApp o Gmail, «Abrir en Chrome». Pídele que
+   siempre abra la app desde el **ícono** de la pantalla de inicio. Después de su primer reporte se
+   le ofrecerá activar los recordatorios («¿Te aviso a la hora del reporte?»): conviene que diga
+   que sí.
+
+Para saber si ya la instaló, mira `/uso`.
+
+## Asignar obras y regionales (`/asignaciones`, solo `admin`)
+
+- **Residentes:** la obra de cada persona. Una sola obra por persona; asignar otra termina la
+  anterior y guarda quién y cuándo. Lo que la persona grabó para la anterior sigue entrando 15
+  días. Quien no tiene obra sale primero. Quien tenía varias obras antes del lanzamiento la elige
+  él mismo la primera vez que entra («¿Cuál es tu obra?»), una sola vez y solo entre las que ya
+  tenía (activas, no de prueba, en construcción y con hilo de Discord); quien no tenía ninguna ve
+  «Pide tu obra a un administrador». Después, solo un admin la cambia.
+- **Obras:** la regional de cada obra (`Cesar, La Guajira y Magdalena`, `Santander y sur del Cesar`
+  o `Sucre, Córdoba, Atlántico y Bolívar`). Primero salen las que no tienen. Una obra sin regional
+  solo la ven quienes leen todo (`admin`, `calidad`, `coordinador`).
+- **Líderes regionales:** qué regionales sigue cada líder. La cuenta necesita además el rol
+  `lider_regional`: sin el rol, las regionales no le dan nada.
+
+## Darle a una obra su hilo de Discord
+
+Ninguna pantalla lo pone. Las obras nuevas que trae Solarverso llegan sin hilo, y una obra sin hilo
+no publica en Discord ni se puede elegir en «¿Cuál es tu obra?». En el editor SQL de Supabase:
+
+```sql
+-- Obras activas sin hilo, con el que dice Solarverso:
+select code, name, solarverso_snapshot ->> 'discordThreadId' as hilo_en_solarverso
+from public.projects where active and discord_thread_id is null order by code;
+-- Darle su hilo (un hilo es de una sola obra; la base rechaza uno repetido):
+update public.projects set discord_thread_id = '<id del hilo>' where code = '<código>';
+```
+
+La regional de la obra se pone en `/asignaciones`, pestaña **Obras**.
+
+## Si un residente pierde la contraseña
+
+Hoy **no hay correo de recuperación**: el proyecto no tiene SMTP configurado, así que el enlace
+«¿Primera vez o se te olvidó la contraseña?» no le llega. Un admin la restablece en Supabase
+(_Authentication → Users_, el usuario) y se la entrega por otro medio.
+
+## Si alguien deja de trabajar con la app
+
+Las cuentas se **suspenden, no se borran**: con reportes u obras en su historia, Supabase no deja
+borrarla, y esa historia (quién estuvo en qué obra, quién lo asignó, qué reportó) se conserva. Para
+suspenderla: quítale la obra en **Asignaciones**, quita el rol de `app_metadata` (sin rol la cuenta
+entra pero no puede hacer nada) y cámbiale la contraseña.
+
+## Qué hace «Reintentar»
+
+Aparece en tres sitios, y en ninguno se pierde ni se duplica nada:
+
+- **En la pantalla del residente, cuando el teléfono no pudo guardar un audio** («No se pudo
+  guardar en el teléfono…», a veces por falta de espacio): el audio sigue en la pantalla y
+  «Reintentar» lo vuelve a guardar. «Descartar audio» lo borra, y pide confirmarlo. Mientras el
+  audio no se guarde, la pantalla no deja salir de ella.
+- **En «Ver» → «Reportes de este teléfono»**, en «No se pudo enviar tu reporte de…»: el servidor
+  no lo aceptó (lo que traía no era válido, o ya pasaron los 15 días en que un reporte recibe sus
+  archivos y su publicación). «Reintentar» lo vuelve a poner en la cola y lo envía ya; si la causa
+  sigue, vuelve a salir rechazado y sigue guardado en el teléfono. Un reporte que aún no entró
+  porque **no tiene acceso** a la obra no tiene botón: se reintenta solo y pide avisar al
+  coordinador. Uno que espera señal tampoco: sale solo.
+- **En `/avisos`**, en un aviso o reporte de oficina con «No salió a Discord en N obras» (la obra
+  no tenía hilo, o Discord falló): «Reintentar» lo publica solo en los hilos que aún no lo tienen.
+  No lo vuelve a enviar a los teléfonos ni lo repite donde ya salió.
+
+## Enviar un aviso o el reporte de oficina
+
+1. Entra a **Avisos** (`/avisos`): `admin`, `calidad`, `coordinador` y `lider_regional` (este solo
+   a las obras de sus regionales).
+2. Elige **aviso** (hasta 500 caracteres) o **reporte de oficina** (lo que avanzó en la semana:
+   pagos, compras, conexión…; hasta 4.000 caracteres, por texto o por audio, que se transcribe).
+   Va firmado con tu nombre. Un aviso puede ir a **Todos** (sin las obras de prueba) o a ciertas
+   obras; un reporte de oficina, siempre a obras elegidas.
+3. Envía. Le llega a quien tenga asignada cada obra en ese momento, del rol que sea; quien entre a
+   la obra después no lo recibe. Además sale en el hilo de Discord de cada obra.
+4. El residente lo ve en «Avisos de la oficina» (menú ☰), con el texto completo y **Entendido**; si
+   activó las notificaciones, le llega al celular. Sin señal, su «Entendido» sale cuando vuelva.
+5. En la misma página ves cada uno con «12 de 15 lo leyeron»; al abrirlo, **quién falta**. Al
+   residente deja de mostrársele a los 7 días; en la oficina sigue como no leído.
+
+Los lunes, miércoles y viernes, a las 3:00 p. m., a quien es `admin` o `lider_regional` y no ha
+enviado ese día un reporte de oficina le llega un recordatorio (si lo activó en `/avisos`). Un aviso
+no cuenta como reporte de oficina.
+
+## La tabla de la semana y la racha
+
+`/ranking` («Ranking de la semana», menú ☰) muestra a cada persona con obra asignada:
+
+- **Reportes a tiempo**, «11 de 18»: de los 18 momentos de la semana (mañana, mediodía y tarde, de
+  lunes a sábado), en cuántos envió al menos un reporte, hasta hoy. Varios reportes en un mismo
+  momento cuentan uno; el sello de ubicación no importa; los domingos y las obras de prueba no
+  cuentan. Quien recibió su obra a mitad de semana solo responde desde entonces: «11 de 15».
+- **Racha:** días hábiles seguidos con los tres momentos. Hoy cuenta cuando está completo y, mientras
+  no, no la rompe; el domingo ni cuenta ni la rompe.
+
+Al residente, bajo «Reportes de hoy», un renglón: «Día completo. Racha: 3 días completos.» o «Hoy
+llevas 2 de 3. Racha: 2 días completos.». Necesita señal; sin ella no aparece.
+
+## Leer «Uso»
+
+`/uso` (`admin`, `calidad` y `coordinador`) muestra cómo se usa la app, para hoy, 7 o 30 días.
+Registra eventos (abrir, grabar, enviar, permisos…) y **nunca** lo que el residente dijo o escribió
+ni dónde estaba. Las cifras traen debajo una frase de qué significan. Lo que conviene mirar:
+
+| Cifra                        | Qué te dice                                                             |
+| ---------------------------- | ----------------------------------------------------------------------- |
+| La tienen instalada          | Cuántos de los que la usan funcionan sin señal y reciben notificaciones |
+| Tiempo para enviar           | Del primer audio o foto hasta ENVIAR; la meta es de menos de 2 minutos  |
+| Enviados con algo faltante   | Reportes que salieron sin los cuatro renglones                          |
+| Audios que no se entendieron | Ruido o teléfono lejos: «No te escuché bien»                            |
+| Micrófono bloqueado          | Residentes a quienes hay que ayudar a dar el permiso                    |
+| Recordatorios activados      | Cuántos aceptaron que la app les avise                                  |
+
+La tabla **Por residente** resalta a quien **no abre la app hace 2 días o más**: vale la pena
+llamarle. Se conservan 180 días de eventos.
+
+## El sello de ubicación
+
+Cada reporte lleva un sello que pone la base al guardarlo, con la ubicación que el teléfono tenía al
+empezar el reporte: **en obra** (a 500 m o menos de la obra, o dentro de la precisión del GPS si
+esta es mayor), **fuera de obra**, o **sin ubicación** (sin permiso de GPS, una lectura con más de
+2.000 m de error, o una obra sin coordenadas). El residente nunca lo ve; la oficina lo ve en el
+tablero, junto a la hora de cada momento («📍 En obra»), y en Discord («📍 A 4,2 km de la obra»). Las
+coordenadas de la obra vienen de Solarverso, que la app copia sola una vez al día (`/cron/solarverso`,
+4:00 a. m.; ver «Las tareas programadas»). No hay botón para copiarlo antes: si hace falta, un admin
+con sesión abierta puede llamar `POST /api/projects/sync` desde la consola del navegador
+(`fetch('/api/projects/sync', { method: 'POST' })`).
+
+## Las tareas programadas
+
+Cinco, en `vercel.json`, que Vercel corre solo en producción:
+
+| Tarea                      | Hora en Colombia                       | UTC              | Qué hace                                                         |
+| -------------------------- | -------------------------------------- | ---------------- | ---------------------------------------------------------------- |
+| `/cron/solarverso`         | Todos los días, 4:00 a. m.             | `0 9 * * *`      | Copia Solarverso a la base (obras, ubicación, hito, suministros) |
+| `/cron/reminders/manana`   | Lunes a sábado, 8:30 a. m.             | `30 13 * * 1-6`  | Recuerda el reporte de la mañana a quien no lo ha enviado        |
+| `/cron/reminders/mediodia` | Lunes a sábado, 12:30 p. m.            | `30 17 * * 1-6`  | Lo mismo, el del mediodía                                        |
+| `/cron/reminders/tarde`    | Lunes a sábado, 5:00 p. m.             | `0 22 * * 1-6`   | Lo mismo, el de la tarde                                         |
+| `/cron/office-reminders`   | Lunes, miércoles y viernes, 3:00 p. m. | `0 20 * * 1,3,5` | Recuerda el reporte de oficina a `admin` y `lider_regional`      |
+
+Se ven en Vercel, _Cron Jobs → View Logs_: cada corrida debe responder 200; un 401 es el secreto
+del cron desigual (ver abajo). En el plan Hobby cada una puede salir en cualquier minuto de su hora (ver
+«Límites conocidos»).
+
+## Rotar secretos
+
+Detalle y razones en [`adr/0002-recordatorios-robot.md`](./adr/0002-recordatorios-robot.md).
+
+- **Secreto del cron.** Genera uno nuevo (`openssl rand -hex 32`) y cámbialo **a la vez** en
+  `CRON_SECRET` y `NUXT_CRON_SECRET` en Vercel; vuelve a desplegar. Revisa en _Cron Jobs → View
+  Logs_ que la siguiente corrida responda 200. Consecuencia si quedan distintos: la tarea recibe 401
+  y **nadie recibe recordatorios** hasta corregirlo (la app sigue funcionando).
+- **Contraseña del robot.** Cámbiala en Supabase, actualiza `NUXT_REMINDER_BOT_PASSWORD` y vuelve a
+  desplegar, **fuera de las horas de las tareas** (4:00–4:59 a. m., 8:00–8:59 a. m., 12:00–12:59 p. m.,
+  3:00–3:59 p. m. y 5:00–5:59 p. m.): entre el cambio y el despliegue esa corrida se pierde.
+- **Llaves VAPID.** Solo si se filtra la privada. **Consecuencia:** invalida todas las
+  suscripciones: hay que borrar `push_subscriptions` y cada residente debe volver a activar los
+  recordatorios; la app todavía no lo detecta sola, así que avísales.
+
+## Desplegar el rediseño: migrar → desplegar → `drop_legacy`
+
+Producción tiene aplicadas las migraciones hasta `20261130030000_usage_events`. Este lanzamiento
+lleva de `20261130040000` a `20261130120000`; `20261130130000_drop_legacy` **no es parte del
+lanzamiento**: va días después, en otro paso (sección siguiente). El código nuevo **no funciona sin
+`040000`–`120000`**: el `submit_report` anterior a `070000` mete el `kind` del teléfono en una
+columna obligatoria, y el servidor nuevo no lo manda, así que rechazaría todos los reportes; además
+lee columnas y funciones que solo existen después. El código que corre hoy, en cambio, sigue
+funcionando con cada una de ellas, y el código nuevo funciona con y sin `drop_legacy`. Por eso el
+orden es este, sin saltos. Quien lo sigue de noche lo sigue al pie de la letra: si algo no sale como
+dice, para y revisa «Si algo falla».
+
+### Ventana
+
+- **No desplegar entre las 8:00 y las 8:59 ni entre las 17:00 y las 17:59 (Bogotá):** los
+  recordatorios viejos y los nuevos podrían dispararse ambos una vez. Tampoco llames ninguna ruta
+  `/cron` a mano el día del despliegue. De madrugada está bien.
+- La copia diaria de Solarverso corre entre las 4:00 y las 4:59. No estorba, pero si el despliegue
+  es antes de esa hora puede correr la misma madrugada: revisa lo de «Después de la primera copia
+  de Solarverso».
+
+### 0. Comprobar, antes de tocar nada (solo lectura)
+
+1. Un admin con sesión en `/asignaciones` en producción: sin él no hay paso 7. Su cuenta necesita
+   contraseña **antes** de empezar (ver «Si un residente pierde la contraseña»).
+2. En el SQL de producción:
+
+   ```sql
+   -- Debe salir vacío: quién se quedaría sin obra por no tener un rol que reporta
+   -- (ids, roles y nombres; no imprime correos). Quien deba seguir reportando necesita
+   -- `residente` antes de seguir; pon `admin` a quien vaya a asignar obras.
+   select u.id, u.raw_app_meta_data ->> 'role' as rol, u.raw_app_meta_data ->> 'name' as nombre,
+          count(*) as obras
+   from public.project_members m join auth.users u on u.id = m.user_id
+   where coalesce(u.raw_app_meta_data ->> 'role', '') not in ('residente', 'lider_regional', 'admin')
+   group by 1, 2, 3;
+   -- Debe dar 0: una membresía con fecha futura haría fallar 050000.
+   select count(*) from public.project_members where created_at > now();
+   -- Debe salir vacío: 060000 crea un índice único sobre el hilo.
+   select discord_thread_id, count(*) from public.projects
+   where discord_thread_id is not null group by 1 having count(*) > 1;
+   -- Debe salir solo `report-media`: 100000 crea el bucket `notice-media`.
+   select id, public from storage.buckets;
+   -- Debe dar 0: que nadie esté reportando ahora.
+   select count(*) from public.reports where created_at > now() - interval '30 minutes';
+   ```
+
+3. **Anota el despliegue de producción actual**, para poder volver: `vercel inspect
+klima-onsite.vercel.app` (o `vercel ls`) y copia su id `dpl_…`.
+4. En Supabase, _Database → Backups_: anota la fecha del último respaldo automático.
+5. Si quieres ensayar los rellenos de `070000` (momento y sello de los reportes que ya existen),
+   hazlo en una rama de Supabase o en una copia de producción: en una sola transacción, aplica en
+   orden las migraciones desde la primera que falte hasta `070000`, corre esto y termina con
+   `rollback;`:
+
+   ```sql
+   select kind, moment, count(*) from public.reports group by 1, 2;  -- 1 a 1, sin sorpresas
+   select site_status, count(*) from public.reports group by 1;
+   select count(*) from public.reports r join public.projects p on p.id = r.project_id
+   where r.latitude is not null
+     and (p.site_latitude is null or (p.site_latitude = 0 and p.site_longitude = 0));
+   ```
+
+### 1. Preparar el código, sin desplegar
+
+**Nunca despliegues desde la carpeta de trabajo.** La CLI de Vercel sube el directorio entero, y
+`.vercelignore` no cubre todo lo que puede haber ahí (carpetas locales de herramientas, informes
+con datos de personas). Despliega desde un worktree limpio en el commit del lanzamiento, con
+`.vercel/` copiado:
+
+```sh
+cd /Users/edospinas/Claude/klimaonsite
+git worktree add ../klimaonsite-release <commit-del-lanzamiento>
+cp -R .vercel ../klimaonsite-release/
+```
+
+### 2. Respaldo, justo antes de `050000`, en una sola ejecución
+
+Queda en un esquema fuera del alcance de la API. `kind` se copia **como texto** (`kind::text`): si
+la copia conservara el tipo `report_kind`, `drop_legacy` fallaría días después con «cannot drop
+type report_kind because other objects depend on it».
+
+```sql
+create schema backup_20261201;
+revoke all on schema backup_20261201 from public, anon, authenticated;
+create table backup_20261201.project_members as select * from public.project_members;
+create table backup_20261201.reports_kind as
+  select id, kind::text as kind, report_date from public.reports;
+create table backup_20261201.user_roles as select id, raw_app_meta_data from auth.users;
+revoke all on all tables in schema backup_20261201 from public, anon, authenticated;
+select (select count(*) from backup_20261201.project_members) as membresias,
+       (select count(*) from backup_20261201.reports_kind) as reportes,
+       (select count(*) from backup_20261201.user_roles) as cuentas;
+```
+
+El respaldo se borra **después** de aplicar `drop_legacy` y comprobarlo (ver el paso final), nunca
+antes:
+
+```sql
+drop schema backup_20261201 cascade;
+```
+
+### 3. Migraciones
+
+1. **`20261130040000_open_report_window`** se puede aplicar sola, en cualquier momento, antes del
+   resto: audios y fotos entran hasta 15 días después del reporte, y una revisión cambia lo guardado
+   libremente los 2 primeros días y después solo si llegó algo nuevo.
+2. **`050000` → `060000` → `070000` → `080000` → `090000` → `100000` → `110000` → `120000`**,
+   seguidas, en ese orden, y cada archivo en **una sola transacción**: en el editor SQL, el archivo
+   entero entre `begin;` y `commit;`; con `psql`, `--single-transaction -v ON_ERROR_STOP=1 -f
+<archivo>`; con la API `apply_migration`, el archivo tal cual (ya corre en una transacción: sin
+   `begin`/`commit` propios). **No apliques `130000`.**
+
+   Qué hacen, para que se sepa qué esperar: `050000` crea las asignaciones y las regionales, vuelve
+   a escribir las funciones `is_supervisor` e `is_project_member`, **altera las políticas** de
+   `projects`, `reports`, `blockers`, `project_members` y de `storage` de `report-media`, quita las
+   políticas de escritura de `project_members` y deja esa tabla como copia de la asignación vigente.
+   `060000` reemplaza `choosable_projects`. `070000` reemplaza `submit_report` y quita políticas de
+   escritura de `blockers` y `report_activities`. `080000` reemplaza `apply_report_extraction`.
+   `090000`, `110000` y `120000` solo agregan. `100000` **reemplaza** `notice_audience`,
+   `notice_push_targets`, `forget_push_subscription`, `notice_status` y `notice_unread` (misma firma y
+   forma, para que el código de hoy siga funcionando), **altera la política** `notices_select` y crea
+   el bucket `notice-media` con sus políticas de `storage`. El código de hoy funciona con todas.
+
+3. **Cómo comprobar que cada archivo quedó aplicado.** Después de cada uno, esta consulta tiene una
+   columna por migración y cada una pasa a `true` cuando su archivo se aplicó (las demás siguen
+   en `false` hasta su turno):
+
+   ```sql
+   select
+     to_regprocedure('public.extraction_is_open(uuid)') is not null           as a040,
+     to_regclass('public.project_assignments') is not null                    as a050,
+     exists (select 1 from information_schema.columns
+             where table_schema = 'public' and table_name = 'projects'
+               and column_name = 'under_construction')                        as a060,
+     to_regprocedure('public.moment_of(timestamptz)') is not null             as a070,
+     to_regprocedure('public.texts_fit(text[], integer)') is not null         as a080,
+     to_regclass('public.project_day_messages') is not null                   as a090,
+     exists (select 1 from storage.buckets where id = 'notice-media')         as a100,
+     to_regclass('public.reminder_claims') is not null                        as a110,
+     to_regprocedure('public.weekly_compliance(date)') is not null            as a120;
+   ```
+
+   - **Después de `070000`:** `select kind, moment, count(*) from public.reports group by 1, 2;`
+     debe dar inicio/mañana, mediodía/mediodía y cierre/tarde, uno a uno (en el ensayo: 3, 4 y 1,
+     más lo que haya llegado desde entonces).
+   - **Después de `100000`:** `select id, public from storage.buckets;` debe mostrar `notice-media`
+     con `false`.
+   - **El registro de migraciones depende de la herramienta.** La API `apply_migration` anota cada
+     migración con una versión por la hora en que se aplicó (algo como `20261201071437`), no con el
+     nombre del archivo; el editor SQL y `psql` no anotan nada. Mira cuál es el caso con
+     `select version, name from supabase_migrations.schema_migrations order by version desc limit 12;`
+     y anota en el registro del lanzamiento qué herramienta usaste. La consulta de arriba es la
+     verdad sobre lo aplicado, no el registro.
+
+4. **Si un archivo falla a la mitad.** En una sola transacción no queda nada aplicado. Si el editor
+   deja la sesión en estado de error («current transaction is aborted…»), ejecuta `rollback;`.
+   Corre la consulta de arriba: la columna de ese archivo debe seguir en `false`. **Para ahí:** no
+   sigas con el siguiente, no despliegues, y avisa. Con `apply_migration` basta con corregir y
+   reintentar el mismo archivo.
+
+5. **Al terminar `120000`**, antes de desplegar, estas consultas:
+
+   ```sql
+   select count(*) filter (where ended_at is null) as activas,
+          count(*) filter (where ended_at is not null) as terminadas
+   from public.project_assignments;
+   -- Quién queda sin obra vigente, por rol. Lo normal:
+   --   residente: los que tenían varias obras (eligen al entrar) y los que no tenían ninguna
+   --     real (necesitan que un admin se la asigne);
+   --   admin, lider_regional: sin obra van al tablero, y su obra la pone un admin si reportan;
+   --   cuentas de prueba.
+   select u.raw_app_meta_data ->> 'role' as rol, count(*) as personas,
+          string_agg(coalesce(u.raw_app_meta_data ->> 'name', u.email), ', ') as quienes
+   from auth.users u
+   where u.raw_app_meta_data ->> 'role' in ('residente', 'lider_regional', 'admin')
+     and not exists (select 1 from public.project_assignments a
+                     where a.user_id = u.id and a.ended_at is null)
+   group by 1 order by 1;
+   -- De esos residentes, los que podrán elegir su obra al entrar: tenían alguna que se ofrece.
+   select distinct coalesce(u.raw_app_meta_data ->> 'name', u.email) as puede_elegir
+   from public.project_assignments a
+   join public.projects p on p.id = a.project_id
+   join auth.users u on u.id = a.user_id
+   where u.raw_app_meta_data ->> 'role' = 'residente'
+     and a.assigned_by is null and a.ended_by is null and a.ended_at is not null
+     and p.active and not p.is_test and p.under_construction and p.discord_thread_id is not null
+     and not exists (select 1 from public.project_assignments x
+                     where x.user_id = a.user_id
+                       and (x.ended_at is null or x.assigned_by is not null or x.ended_by is not null))
+   order by 1;
+   ```
+
+   Los residentes de la segunda consulta que no salgan en la tercera necesitan que un admin les
+   asigne la obra en `/asignaciones` (o que su obra reciba hilo de Discord). En el ensayo con los
+   datos de producción del 2026-12-01 dieron 14 activas, 63 terminadas, 22 residentes y 7 admins
+   sin obra, y 13 que pueden elegir; los números de esa noche pueden diferir si hubo cambios desde
+   entonces.
+
+### 4. Desplegar
+
+**Justo después de la última migración (`120000`), nunca antes.** Desde `050000` hasta el
+despliegue, quien tenía varias obras pierde sus membresías y la app de hoy no le muestra ninguna
+obra: no puede empezar un reporte. Lo que ya tenía en el teléfono sigue entrando, porque sus obras
+quedaron como terminadas en ese momento y valen 15 días. Quien tenía una sola obra real no nota
+nada. Después del despliegue, quien tenía varias ve «¿Cuál es tu obra?» con las que ya tenía
+(activas, no de prueba, en construcción y con hilo) y elige una vez; si ninguna cumple, ve «Pide tu
+obra a un administrador».
+
+```sh
+cd ../klimaonsite-release
+vercel deploy --prod --build-env VERCEL_GIT_COMMIT_SHA=$(git rev-parse HEAD)   # si rechaza --build-env, sin él
+curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/login                 # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/cron/reminders/manana  # 401
+curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/api/projects          # 401
+curl -s https://klima-onsite.vercel.app/login | grep -o 'appVersion[^,}]*'                     # idealmente el sha
+```
+
+Sin el `--build-env`, `appVersion` sale `dev` en producción (los despliegues por CLI no traen
+`VERCEL_GIT_COMMIT_SHA`), y `/uso` no distingue la app vieja de la nueva. En Vercel → _Cron Jobs_
+deben aparecer los cinco de la tabla de arriba y ya no `inicio`/`cierre`.
+
+### 5. Volver atrás, según dónde vayas
+
+- **Antes de cualquier migración:** no hay nada que deshacer.
+- **Después de `040000` solo:** nada que deshacer; el código de hoy funciona con ella.
+- **Después de `050000` y antes de desplegar, si tienes que parar** (que no pase la mañana con la
+  app de hoy dejando sin obra a quien tenía varias): las membresías se restauran del respaldo. La
+  tabla `project_members` es desde `050000` una copia de las asignaciones vigentes, que un
+  disparador reescribe solo cuando cambia la asignación de esa persona; como nadie asigna nada
+  mientras el código nuevo no está desplegado, el disparador no corre y las filas restauradas se
+  quedan:
+
+  ```sql
+  insert into public.project_members select * from backup_20261201.project_members on conflict do nothing;
+  ```
+
+  `submit_report` sigue aceptando los reportes de la app de hoy (deriva `kind` del momento) y lo
+  que ya tenían en el teléfono vale 15 días (`can_report_in`). Si alguien llegara a cambiar una
+  asignación antes de restaurar, el disparador vuelve a dejar a esa persona con su asignación
+  vigente: comprueba con `select count(*) from public.project_members;` contra el respaldo. Aun
+  así, **lo recomendado es seguir hacia delante hasta el despliegue** si las migraciones ya
+  pasaron: el código de hoy funciona con todas las migraciones, y el nuevo es el que deja a los 13
+  elegir su obra.
+
+- **Roles cambiados por SQL** (paso 7): el respaldo `backup_20261201.user_roles` los devuelve.
+
+  ```sql
+  update auth.users u set raw_app_meta_data = b.raw_app_meta_data
+  from backup_20261201.user_roles b
+  where b.id = u.id and u.raw_app_meta_data is distinct from b.raw_app_meta_data;
+  ```
+
+- **Después de desplegar:** `vercel rollback <dpl_… anotado>` solo es seguro **los primeros
+  minutos**, mientras casi nadie haya abierto la app nueva (de madrugada). El servidor de antes
+  exige `kind` en el envío y la app nueva no lo manda: con un rollback después de que los teléfonos
+  se actualizaron, cada reporte nuevo sería rechazado y se quedaría en el teléfono esperando
+  «Reintentar». **Después de esos minutos se corrige hacia delante** (un despliegue nuevo con el
+  arreglo). Si aun así se volvió atrás, al redesplegar hay que pedir «Ver → Reintentar» a quien
+  tenga reportes rechazados. La base queda como está: el código de hoy funciona con las nueve
+  migraciones.
+
+### 6. Después del despliegue, en este orden
+
+Como admin en `/asignaciones`, salvo lo que diga SQL:
+
+1. **Cuentas de prueba → obra `PRUEBA`:** las de los ingenieros que prueban (por ejemplo Angie,
+   Camilo M., Camilo R., José, Nicolás, Paola) y «Residente de Prueba». Las cuentas con varias
+   obras perdieron las suyas, y sin esto la prueba de humo encuentra «Pide tu obra a un
+   administrador».
+2. **Prueba de humo**, con una de esas cuentas en un Android con Chrome:
+   - abre con señal, graba unos 10 s, toma una foto y toca ENVIAR: debe decir «Enviado»;
+   - en el hilo de Discord de la obra sale **un** mensaje del día y, aparte, el de los archivos;
+   - un segundo reporte del mismo día **edita** ese mismo mensaje, no crea otro;
+   - en modo avión, abre la app: debe abrir; graba; al volver la señal, sale;
+   - comprueba en SQL:
+
+     ```sql
+     select moment, site_status, discord_message_id is not null as en_discord
+     from public.reports order by created_at desc limit 3;
+     ```
+
+   - `/tablero`, `/ranking` y `/avisos` cargan como admin y los registros de Vercel no muestran
+     errores.
+3. **Hilos de Discord, antes de asignar a nadie a esas obras.** Una obra sin hilo acepta la
+   asignación, el teléfono dice «Enviado» y el reporte nunca llega a Discord (solo sale en el
+   tablero). Pide al dueño los ids y dáselos (sentencia en «Darle a una obra su hilo de Discord»);
+   solo **después** asigna. Sin el id, avísale al dueño de que esos reportes no llegarán a Discord.
+4. **Roles por SQL** (el panel no siempre deja editar `app_metadata`):
+
+   ```sql
+   update auth.users set raw_app_meta_data = raw_app_meta_data || '{"role": "calidad"}'
+   where email in ('<correo>', '<correo>');
+   ```
+
+   La base lee el rol del token de la sesión (`jwt_role()`), que tarda hasta una hora en
+   renovarse; la app, en cambio, lo lee fresco en cada petición. Durante esa hora la persona ve
+   pantallas de un rol y filas de otro: **pídele que cierre sesión y vuelva a entrar.**
+   `lider_regional` va solo **después** del paso siguiente: un líder regional sin regionales
+   asignadas ve el tablero vacío. Hasta entonces déjalo como `coordinador`.
+
+5. **Regionales, antes de pasar a nadie a `lider_regional`:** en `/asignaciones`, pestaña _Obras_,
+   la regional de cada obra; y en la de líderes, las regionales de cada líder (`Cesar, La Guajira y
+Magdalena`, `Santander y sur del Cesar`, `Sucre, Córdoba, Atlántico y Bolívar`). Ninguna obra
+   la tiene todavía.
+6. **Admins y líderes sin obra:** quien reporte se asigna su obra (un admin se la pone en
+   `/asignaciones`).
+7. **Primera corrida de cada tarea programada:** 200 en _Cron Jobs → View Logs_.
+
+**Después de la primera copia de Solarverso** (4:00–4:59 a. m.), mira qué obras marcó como fuera
+de construcción y tienen gente asignada. Una obra fuera de construcción deja de ofrecerse para
+elegir y sus residentes dejan de recibir recordatorios:
+
+```sql
+select p.code, p.name, p.solarverso_snapshot ->> 'state' as estado, p.solarverso_synced_at
+from public.projects p
+where p.active and not p.is_test and not p.under_construction
+  and exists (select 1 from public.project_assignments a where a.project_id = p.id
+              and (a.ended_at is null or (a.assigned_by is null and a.ended_by is null)));
+```
+
+Si sale alguna, un admin asigna la obra a mano a quien deba tenerla (asignar no exige que esté en
+construcción) y se avisa al dueño de que esas personas no recibirán recordatorios.
+
+### 7. Días después: `20261130130000_drop_legacy`
+
+Borra lo que el rediseño reemplazó (`kind` y su tipo, `project_members`, `reminders_sent`,
+`project_board`, `reporting_ranking`, los recordatorios por `kind`, `send_notice`) y deja
+`submit_report` sin `kind`. Los teléfonos con la app anterior guardada siguen enviando, también
+después de aplicarla: el servidor y la base ignoran el `kind` y la fecha que mandan.
+
+**Cuándo:** solo si ningún teléfono sigue en la app vieja **y** no hay intención de volver al
+código viejo con un rollback (el código de antes necesita lo que esta migración borra). Para saber
+qué versión usa cada quien, `app_version` en `usage_events` sirve solo si el despliegue se hizo con
+`--build-env VERCEL_GIT_COMMIT_SHA` (si no, todo sale `dev`):
+
+```sql
+select app_version, count(distinct user_id) as personas, max(occurred_at) as ultimo
+from public.usage_events
+where occurred_at > now() - interval '14 days'
+group by 1 order by 3 desc;
+```
+
+**Antes de aplicarla:**
+
+1. Comprueba qué depende del tipo `report_kind`; solo deben salir objetos que la propia migración
+   borra (la columna `reports.kind`, la de `reminders_sent`, y las funciones
+   `pending_reminders`, `claim_reminders` y `release_reminders`). Si sale algo más, para:
+
+   ```sql
+   select pg_describe_object(classid, objid, objsubid) as depende, deptype
+   from pg_depend
+   where refobjid = 'public.report_kind'::regtype and deptype = 'n';
+   ```
+
+2. En una sola transacción, con un tiempo de espera para no quedarse colgada tras un bloqueo:
+
+   ```sql
+   begin;
+   set local lock_timeout = '5s';
+   -- … el archivo entero …
+   commit;
+   ```
+
+   (con `psql`, `--single-transaction`, y el `set local lock_timeout` al principio del archivo.)
+
+3. `./scripts/test-db.sh` la prueba encima de todo lo demás, y `STOP_BEFORE=20261130130000
+./scripts/test-db.sh` prueba la base sin ella, como queda entre el lanzamiento y este paso.
+
+**Después:** comprueba que funcionó y, solo entonces, borra el respaldo
+(`drop schema backup_20261201 cascade;`).
+
+## El día del lanzamiento: qué decirle a la gente
+
+Dos mensajes listos para reenviar, antes de las 6:00 a. m.
+
+**A los residentes (WhatsApp):**
+
+> Hola. Hoy se actualiza la app de reportes de obra. Antes de ir a la obra, ábrela una vez con
+> señal (con el wifi de la casa) y espera unos segundos a que se recargue.
+>
+> Si te dice «Aún no tienes proyectos asignados», ciérrala del todo (deslízala fuera de las apps
+> recientes) y ábrela otra vez.
+>
+> Si te pregunta «¿Cuál es tu obra?», elige la tuya con cuidado: solo la eliges una vez.
+>
+> Ahora son tres reportes al día: mañana, mediodía y tarde.
+
+**A la oficina:**
+
+> Hola. Hoy sale la versión nueva de Klima Onsite. Recarguen (F5) las pestañas que tengan
+> abiertas. Las obras de cada persona, las regionales de las obras y de los líderes y los avisos
+> están en el menú: «Asignaciones» (solo admin) y «Avisos».
+>
+> Ojo con la tabla semanal: esta semana cuenta desde el lanzamiento, así que los mediodías del
+> lunes y del martes salen como no enviados para todos, y lo máximo que alguien puede sacar es 16
+> de 18. Las rachas empiezan de cero.
+
+## Límites conocidos
+
+- **iPhone:** las notificaciones (recordatorios y avisos) solo funcionan con la app **instalada**
+  en la pantalla de inicio; en Safari sin instalar no se ofrecen. Además, el envío en segundo plano
+  al volver la señal es solo de Chrome en Android: en iPhone el reporte sale al abrir la app con
+  señal, y Safari puede borrar los datos de un sitio sin uso durante 7 días.
+- **Hora de los recordatorios:** salen a las 8:30 a. m., 12:30 p. m. y 5:00 p. m. (y el de oficina
+  a las 3:00 p. m. los lunes, miércoles y viernes), pero en el plan Hobby de Vercel cada tarea corre
+  una vez al día y Vercel solo garantiza la hora, no el minuto: el de las 12:30 puede salir en
+  cualquier minuto entre las 12:00 y las 12:59 p. m. (antes o después de las 12:30, nunca en otra
+  hora). En el plan Pro llega en el minuto exacto. Un recordatorio que no alcanza a llegar antes de que
+  termine su momento se descarta.
+- **Sin calendario de festivos:** los recordatorios salen de lunes a sábado, también en festivo.
+- **La tabla de la semana no sabe de festivos ni de obras paradas:** cuenta siempre 18 momentos
+  (o los que quedan desde que la persona recibió su obra). Una semana con festivo o con la obra
+  detenida baja a todos por igual; léela con eso en mente. La racha mira hacia atrás un año como
+  máximo.
+- **Sin ubicación con la app cerrada:** el sello solo sabe lo que el teléfono sabía al reportar.
+- **Sin recuperación de contraseña por correo** (ver arriba).
+- **Asignaciones con pantalla, el resto no:** la obra de cada persona, las regionales de las obras
+  y las de los líderes se manejan en `/asignaciones` (solo `admin`). Los roles de las cuentas y el
+  hilo de Discord de una obra se siguen cambiando en Supabase.
+- **Revisión con Claude:** necesita señal. Sin ella el reporte se guarda y se envía igual, y se
+  revisa después; nunca se bloquea.

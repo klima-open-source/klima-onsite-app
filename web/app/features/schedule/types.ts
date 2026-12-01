@@ -1,0 +1,112 @@
+import type { LatLng } from '~/features/reports/types'
+/**
+ * What Solarverso (Sun Factory) says about a project, reduced to what the app
+ * compares against the field reports. Solarverso is the source of truth for the
+ * schedule, supplies and procedures; the app only reads it.
+ */
+
+export interface SolarversoSupply {
+  /** As Solarverso names it: `paneles`, `tracker`, `shelter`… */
+  product: string
+  /** As Solarverso names it: `Booking`, `En zona franca`, `En Campo`… */
+  state: string | null
+  /** `YYYY-MM-DD`: when it is expected on site. */
+  arrivalDate: string | null
+}
+
+export interface SolarversoMilestone {
+  name: string
+  progress: number | null
+  expectedProgress: number | null
+  /** `YYYY-MM-DD`. */
+  plannedEnd: string | null
+  isDelayed: boolean
+}
+
+export interface SolarversoProject {
+  id: number
+  name: string
+  /** The project's code in Unergy's numbering (`0054`), or its base name when it has none. */
+  code: string
+  discordThreadId: string | null
+  /** Where the work site is, from Solarverso's coordinates. */
+  site: LatLng | null
+  /** `Construcción`, `Despliegue`, `Operación y Mantenimiento`… */
+  state: string | null
+  phase: string | null
+  progress: number | null
+  /** `YYYY-MM-DD`: commissioning date in the current schedule, and in the contract. */
+  fpoSchedule: string | null
+  fpoContract: string | null
+  contractDelayDays: number | null
+  nextMilestone: SolarversoMilestone | null
+  supplies: SolarversoSupply[]
+  /** Procedures (RETIE, interventoría…) not yet complete. */
+  pendingProcedures: string[]
+}
+
+export enum ScheduleAlertKind {
+  /** Under construction according to Solarverso, with nobody reporting from site. */
+  NO_RESIDENT = 'sin_residente',
+  /** People are assigned, but the reports stopped. */
+  STALE_REPORTS = 'sin_reportes',
+  /** A supply was due on site and Solarverso does not show it there. */
+  SUPPLY_OVERDUE = 'suministro_atrasado',
+  MILESTONE_BEHIND = 'hito_atrasado',
+  CONTRACT_DELAY = 'retraso_contrato',
+  /** Reported in the app but not in construction according to Solarverso. */
+  STATE_MISMATCH = 'estado_distinto',
+  NOT_LINKED = 'sin_enlace',
+}
+
+export interface ScheduleAlert {
+  kind: ScheduleAlertKind
+  message: string
+}
+
+/** What the field reports say of a project, to put next to Solarverso. */
+export interface FieldStatus {
+  projectId: string
+  code: string
+  name: string
+  /** The project's id in Solarverso, when linked. */
+  solarversoId: number | null
+  /** People working there today. With none, nobody is expected to report. */
+  residents: number
+  /** The last day anyone reported, up to the day asked about. */
+  lastReportDate: string | null
+  openBlockers: number
+}
+
+/** One project, field and schedule side by side. */
+export interface ScheduleRow {
+  projectId: string
+  code: string
+  name: string
+  residents: number
+  lastReportDate: string | null
+  openBlockers: number
+  solarverso: SolarversoProject | null
+  alerts: ScheduleAlert[]
+}
+
+/**
+ * One project as the daily read hands it to the database. `snapshot` is the
+ * project already reduced by the parser; the rest is what matches and places it.
+ */
+export interface SolarversoSyncItem {
+  solarversoId: number
+  code: string
+  name: string
+  discordThreadId: string | null
+  site: LatLng | null
+  /** Whether Solarverso has it under construction: only those are added as new. */
+  underConstruction: boolean
+  snapshot: SolarversoProject
+}
+
+export interface ScheduleOverview {
+  /** When the app last copied Solarverso (ISO), or null when it never has. */
+  syncedAt: string | null
+  rows: ScheduleRow[]
+}

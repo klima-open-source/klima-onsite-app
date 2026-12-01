@@ -1,0 +1,26 @@
+/**
+ * Errors an endpoint sends to the browser, in the `{ status, message }` body
+ * that `normalizeError` reads on the other side — so the phone gets a typed
+ * `AppError` with a message that is safe to show, in the user's language.
+ */
+import type { ErrorCode } from '~/core/errors'
+
+const HTTP_STATUS: Record<ErrorCode, number> = {
+  NETWORK: 503,
+  UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
+  NOT_FOUND: 404,
+  CONFLICT: 409,
+  BAD_REQUEST: 400,
+  SERVER_ERROR: 500,
+  UNKNOWN: 500,
+}
+
+export function apiError(code: ErrorCode, message: string) {
+  return createError({
+    statusCode: HTTP_STATUS[code],
+    statusMessage: code,
+    // The body carries the real message: an HTTP status line is ASCII-only.
+    data: { status: code, message },
+  })
+}

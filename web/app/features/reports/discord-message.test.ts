@@ -1,0 +1,295 @@
+import type { DayMessage } from './discord-message'
+import { describe, expect, it } from 'vitest'
+import { ActivityStatus, ReportMoment, SiteStatus, VarianceReason } from '~/features/reports/types'
+import { DISCORD_CONTENT_LIMIT, formatDayMessage } from './discord-message'
+
+type DayReport = DayMessage['reports'][number]
+
+function report(
+  moment: ReportMoment,
+  capturedAt: string,
+  overrides: Partial<DayReport> = {},
+): DayReport {
+  return {
+    moment,
+    authorName: 'Alvaro Pérez',
+    capturedAt,
+    siteStatus: SiteStatus.ON_SITE,
+    siteDistanceM: 40,
+    activities: [],
+    problems: [],
+    achievements: [],
+    crew: [],
+    absences: [],
+    overtime: [],
+    notes: null,
+    transcripts: [],
+    residentText: null,
+    voiceNotes: 1,
+    ...overrides,
+  }
+}
+
+/** Monday the 30th; `now` defaults to 4:00 p. m. in Bogotá (UTC-5), when all three moments have begun. */
+function day(reports: DayReport[], now = '2026-11-30T21:00:00.000Z'): DayMessage {
+  return {
+    projectCode: '0054',
+    projectName: 'Magangué Occidente',
+    reportDate: '2026-11-30',
+    reports,
+    now: new Date(now),
+  }
+}
+
+// 11:52Z is 6:52 a. m. on site.
+const MORNING = report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', {
+  activities: [
+    {
+      description: 'Hincado MG2',
+      status: ActivityStatus.PARTIAL,
+      progressPct: 80,
+      varianceReason: null,
+    },
+    {
+      description: 'Cajas BT',
+      status: ActivityStatus.PLANNED,
+      progressPct: null,
+      varianceReason: null,
+    },
+  ],
+  problems: [{ description: 'falta cable de 35 mm', category: VarianceReason.MATERIALS }],
+  achievements: ['Se terminó el cerramiento'],
+  crew: [
+    { company: 'Solé', role: 'Ayudantes', count: 4 },
+    { company: 'Eléctricos del Norte', role: 'Electricistas', count: 4 },
+    { company: 'Solé', role: 'Oficiales', count: 2 },
+  ],
+  absences: [{ company: 'Solé', who: '', count: 2, reason: 'permiso' }],
+  overtime: [{ company: 'Solé', who: '', people: 3, hours: 2, reason: 'descargue' }],
+})
+
+describe('formatDayMessage', () => {
+  it("follows the office's order", () => {
+    expect(formatDayMessage(day([MORNING]))).toBe(
+      [
+        '**0054 · Magangué Occidente** — lunes 30 de noviembre',
+        '',
+        '**Mañana** · Alvaro Pérez · 6:52 a. m. · 📍 En obra',
+        '**Qué van a hacer y qué hicieron**',
+        '• ✅ Hincado MG2 — 80 %',
+        '• 🔜 Cajas BT',
+        '**Problemas y logros**',
+        '• ⚠️ Falta cable de 35 mm (materiales)',
+        '• 🏆 Se terminó el cerramiento',
+        '**Gente, faltas y horas extra**',
+        '• Gente: Solé 6 · Eléctricos del Norte 4',
+        '• Faltaron: 2 de Solé (permiso)',
+        '• Horas extra: 3 personas, 2 h (descargue)',
+        '',
+        '**Mediodía** · sin reporte',
+        '**Tarde** · sin reporte',
+      ].join('\n'),
+    )
+  })
+
+  it('several reports in a moment each keep their hour and stamp', () => {
+    const later = report(ReportMoment.MORNING, '2026-11-30T14:30:00.000Z', {
+      authorName: 'Beto Díaz',
+      siteStatus: SiteStatus.OFF_SITE,
+      siteDistanceM: 799.6,
+      activities: [
+        {
+          description: 'Zanjas',
+          status: ActivityStatus.DONE,
+          progressPct: null,
+          varianceReason: null,
+        },
+      ],
+    })
+    const message = formatDayMessage(day([later, MORNING]))
+
+    const first = message.indexOf('**Mañana** · Alvaro Pérez · 6:52 a. m. · 📍 En obra')
+    const second = message.indexOf(
+      '**Mañana** · Beto Díaz · 9:30 a. m. · 📍 Fuera de obra (a 800 m)',
+    )
+    expect(first).toBeGreaterThan(0)
+    expect(second).toBeGreaterThan(first)
+    expect(message).toContain('• ✅ Zanjas')
+  })
+
+  it('stamps a report on site, away from it, or without a position', () => {
+    const header = (overrides: Partial<DayReport>) =>
+      formatDayMessage(day([report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', overrides)]))
+
+    expect(header({ siteStatus: SiteStatus.ON_SITE })).toContain('6:52 a. m. · 📍 En obra\n')
+    expect(header({ siteStatus: SiteStatus.OFF_SITE, siteDistanceM: 800 })).toContain(
+      '· 📍 Fuera de obra (a 800 m)',
+    )
+    expect(header({ siteStatus: SiteStatus.OFF_SITE, siteDistanceM: 4210 })).toContain(
+      '· 📍 Fuera de obra (a 4,2 km)',
+    )
+    expect(header({ siteStatus: SiteStatus.UNKNOWN, siteDistanceM: null })).toContain(
+      '· 📍 Sin ubicación',
+    )
+  })
+
+  it('a moment that has not started is not called missing', () => {
+    // 10:00 a. m.: midday and afternoon have not begun.
+    const morning = formatDayMessage(day([MORNING], '2026-11-30T15:00:00.000Z'))
+    expect(morning).not.toContain('Mediodía')
+    expect(morning).not.toContain('Tarde')
+
+    // At 4:00 p. m. a morning nobody reported is missing, and so is midday.
+    const afternoon = report(ReportMoment.AFTERNOON, '2026-11-30T20:30:00.000Z')
+    const late = formatDayMessage(day([afternoon]))
+    expect(late).toContain(
+      '**Mañana** · sin reporte\n**Mediodía** · sin reporte\n\n**Tarde** · Alvaro',
+    )
+  })
+
+  it('a report no review has read shows what was said, or that it was only audio', () => {
+    const unread = (overrides: Partial<DayReport>) =>
+      formatDayMessage(
+        day(
+          [report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', overrides)],
+          '2026-11-30T15:00:00.000Z',
+        ),
+      )
+
+    expect(unread({ transcripts: ['Hoy vamos con el hincado de MG2.'] })).toContain(
+      '\n🎙️ Hoy vamos con el hincado de MG2.',
+    )
+    expect(unread({ residentText: 'Sin novedad en obra.' })).toContain('\n📝 Sin novedad en obra.')
+    expect(unread({}).endsWith('📍 En obra\n(solo audio)')).toBe(true)
+    // Photos alone: they follow in their own message, so there is nothing to add.
+    expect(unread({ voiceNotes: 0 }).endsWith('📍 En obra')).toBe(true)
+  })
+
+  it('a report typed in the old form shows what it says', () => {
+    // Sent by a phone still running the old app: typed, never reviewed.
+    const typed = report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', {
+      activities: [
+        {
+          description: 'Fundida de postes',
+          status: ActivityStatus.PLANNED,
+          progressPct: null,
+          varianceReason: null,
+        },
+      ],
+      problems: [{ description: 'No ha llegado el tracker', category: VarianceReason.MATERIALS }],
+      crew: [{ company: 'Construyendo', role: 'Oficiales', count: 3 }],
+      notes: 'Llovió desde las 9',
+      voiceNotes: 0,
+    })
+
+    expect(formatDayMessage(day([typed], '2026-11-30T15:00:00.000Z'))).toBe(
+      [
+        '**0054 · Magangué Occidente** — lunes 30 de noviembre',
+        '',
+        '**Mañana** · Alvaro Pérez · 6:52 a. m. · 📍 En obra',
+        '**Qué van a hacer y qué hicieron**',
+        '• 🔜 Fundida de postes',
+        '**Problemas y logros**',
+        '• ⚠️ No ha llegado el tracker (materiales)',
+        '**Gente, faltas y horas extra**',
+        '• Gente: Construyendo 3',
+        '📝 Llovió desde las 9',
+      ].join('\n'),
+    )
+  })
+
+  it('leaves out the sections a report has nothing for', () => {
+    const message = formatDayMessage(
+      day(
+        [
+          report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', {
+            crew: [{ company: 'Solé', role: 'Ayudantes', count: 5 }],
+            notes: 'Llegó la interventoría.',
+          }),
+        ],
+        '2026-11-30T15:00:00.000Z',
+      ),
+    )
+
+    expect(message).not.toContain('Qué van a hacer')
+    expect(message).not.toContain('Problemas y logros')
+    expect(message).toContain(
+      '**Gente, faltas y horas extra**\n• Gente: Solé 5\n📝 Llegó la interventoría.',
+    )
+  })
+
+  it('the oldest reports give way when the day does not fit', () => {
+    const long = (index: number) =>
+      Array.from({ length: 8 }, (_, item) => ({
+        description: `Actividad ${index}.${item} con una descripción larga de la obra en curso`,
+        status: ActivityStatus.DONE,
+        progressPct: null,
+        varianceReason: null,
+      }))
+    // Six reports through the day, an hour apart from 6:00 a. m.
+    const reports = Array.from({ length: 6 }, (_, index) =>
+      report(
+        index < 3 ? ReportMoment.MORNING : ReportMoment.AFTERNOON,
+        new Date(Date.UTC(2026, 10, 30, index < 3 ? 11 + index : 20 + index - 3)).toISOString(),
+        { authorName: `Residente ${index}`, activities: long(index) },
+      ),
+    )
+    const full = formatDayMessage(day(reports), Number.POSITIVE_INFINITY)
+    expect(full.length).toBeGreaterThan(DISCORD_CONTENT_LIMIT)
+
+    const message = formatDayMessage(day(reports))
+
+    expect(message.length).toBeLessThanOrEqual(DISCORD_CONTENT_LIMIT)
+    for (const index of [0, 1, 2, 3, 4, 5]) expect(message).toContain(`· Residente ${index} ·`)
+    expect(message).toMatch(/Residente 0 · 6:00 a\. m\. · 📍 En obra … \(completo en el tablero\)/)
+    // The newest is kept whole.
+    for (const item of long(5)) expect(message).toContain(item.description)
+    // The whole day is still there for the board.
+    for (const item of long(0)) expect(full).toContain(item.description)
+    expect(full).not.toContain('completo en el tablero')
+  })
+
+  it('never exceeds what Discord accepts, even when one report alone is too long', () => {
+    const message = formatDayMessage(
+      day([
+        report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', {
+          transcripts: ['palabra '.repeat(600)],
+        }),
+      ]),
+    )
+
+    expect(message.length).toBeLessThanOrEqual(DISCORD_CONTENT_LIMIT)
+    expect(message).toContain('6:52 a. m. · 📍 En obra … (completo en el tablero)')
+    // So many reports that their first lines alone do not fit: the message is cut short.
+    const crowded = Array.from({ length: 40 }, (_, index) =>
+      report(ReportMoment.AFTERNOON, `2026-11-30T20:${String(index).padStart(2, '0')}:00.000Z`),
+    )
+    const cut = formatDayMessage(day(crowded))
+    expect(cut.length).toBeLessThanOrEqual(DISCORD_CONTENT_LIMIT)
+    expect(cut.endsWith('\n… (completo en el tablero)')).toBe(true)
+  })
+
+  it('text typed by hand cannot mention anyone', () => {
+    const message = formatDayMessage(
+      day(
+        [
+          report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', {
+            authorName: 'Ana <@&999>',
+            achievements: [
+              '@everyone y @here: <@123> **Resuelto**\n# Todo [ver](https://otro.sitio)',
+            ],
+          }),
+        ],
+        '2026-11-30T15:00:00.000Z',
+      ),
+    )
+
+    // Escaped, `<@…>` shows as text: only an unescaped one is a mention.
+    expect(message).not.toMatch(/(^|[^\\])<@/)
+    expect(message).not.toMatch(/@(everyone|here)/)
+    expect(message).toContain('Ana \\<@&999\\>')
+    expect(message).toContain(
+      '• 🏆 @​everyone y @​here: \\<@123\\> \\*\\*Resuelto\\*\\* / \\# Todo \\[ver\\]\\(https://otro.sitio\\)',
+    )
+  })
+})

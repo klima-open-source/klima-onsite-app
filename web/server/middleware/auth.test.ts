@@ -1,0 +1,229 @@
+import type { H3Event } from 'h3'
+import type { User } from '~/types/user'
+import { isError } from 'h3'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { AppError } from '~/core/errors'
+import { UserRole } from '~/types/user'
+import handler from './auth'
+
+// The middleware is the only thing standing between an anonymous request and
+// the app's data, so what it does on a missing, rejected or unverifiable
+// session is asserted here rather than discovered in production.
+
+const { fetchMe, refreshSession } = vi.hoisted(() => ({
+  fetchMe: vi.fn(),
+  refreshSession: vi.fn(),
+}))
+vi.mock('~~/server/utils/auth-api', () => ({ fetchMe, refreshSession }))
+
+const { getAuthSession, clearAuthSession, setAuthSession } = vi.hoisted(() => ({
+  getAuthSession: vi.fn(),
+  clearAuthSession: vi.fn(),
+  setAuthSession: vi.fn(),
+}))
+vi.mock('~~/server/utils/session', () => ({ getAuthSession, clearAuthSession, setAuthSession }))
+
+// Silenced on purpose: the outage case logs, and its own behaviour is covered
+// by app/core/logger.test.ts.
+vi.mock('~/core/logger', () => ({ logger: { error: vi.fn(() => 'logged') } }))
+
+const SESSION = { accessToken: 'access-abc', refreshToken: 'refresh-xyz' }
+
+let requestUrl = new URL('http://localhost/')
+vi.stubGlobal('getRequestURL', () => requestUrl)
+vi.stubGlobal('sendRedirect', (_event: unknown, location: string) => ({
+  kind: 'redirect',
+  location,
+}))
+
+function userWith(role: string): User {
+  return {
+    id: '1',
+    email: 'test@example.com',
+    name: 'Test',
+    role: role as UserRole,
+    avatar: null,
+    created_at: '2024-01-01T00:00:00.000Z',
+    updated_at: '2024-01-01T00:00:00.000Z',
+  }
+}
+
+type Outcome =
+  { kind: 'resolved' } | { kind: 'redirect'; location: string } | { kind: 'error'; status: number }
+
+async function callAuth(pathname: string, session: typeof SESSION | null = null) {
+  requestUrl = new URL(`http://localhost${pathname}`)
+  getAuthSession.mockReturnValue(session)
+
+  const event = { context: {} } as H3Event
+
+  let outcome: Outcome
+  try {
+    outcome = ((await handler(event)) as Outcome | undefined) ?? { kind: 'resolved' }
+  } catch (err) {
+    if (!isError(err)) throw err
+    outcome = { kind: 'error', status: err.statusCode }
+  }
+
+  return { outcome, context: event.context, cleared: clearAuthSession.mock.calls.length > 0 }
+}
+
+beforeEach(() => {
+  fetchMe.mockReset()
+  refreshSession.mockReset()
+  clearAuthSession.mockClear()
+  setAuthSession.mockClear()
+})
+
+describe('auth middleware', () => {
+  it('lets a public route through without a session', async () => {
+    const { outcome } = await callAuth('/login')
+
+    expect(outcome).toEqual({ kind: 'resolved' })
+    expect(fetchMe).not.toHaveBeenCalled()
+  })
+
+  it('leaves build assets and public files alone', async () => {
+    // Asking /auth/me about a stylesheet would put a backend call in front of
+    // every file the page loads.
+    expect((await callAuth('/_nuxt/entry.js')).outcome).toEqual({ kind: 'resolved' })
+    expect((await callAuth('/favicon.ico')).outcome).toEqual({ kind: 'resolved' })
+    expect(fetchMe).not.toHaveBeenCalled()
+  })
+
+  it('sends a page request without a session to the login page', async () => {
+    const { outcome } = await callAuth('/')
+
+    expect(outcome).toEqual({ kind: 'redirect', location: '/login' })
+  })
+
+  it('keeps the route it was headed to in the redirect', async () => {
+    const { outcome } = await callAuth('/reports')
+
+    expect(outcome).toMatchObject({ kind: 'redirect' })
+    expect((outcome as { location: string }).location).toMatch(/^\/login\?redirect=/)
+  })
+
+  it('answers an endpoint request without a session with 401 instead of redirecting', async () => {
+    // A fetch() follows a 302 in silence and then fails parsing login HTML.
+    const { outcome } = await callAuth('/api/reports')
+
+    expect(outcome).toEqual({ kind: 'error', status: 401 })
+  })
+
+  it('resolves the user and exposes the access token on a valid session', async () => {
+    fetchMe.mockResolvedValue(userWith(UserRole.ADMIN))
+
+    const { outcome, context } = await callAuth('/', SESSION)
+
+    expect(outcome).toEqual({ kind: 'resolved' })
+    expect(context.user?.role).toBe(UserRole.ADMIN)
+    expect(context.accessToken).toBe(SESSION.accessToken)
+  })
+
+  it('installs a guard bound to the resolved user', async () => {
+    fetchMe.mockResolvedValue(userWith(UserRole.RESIDENT))
+    const granted = await callAuth('/', SESSION)
+    expect(() => granted.context.requirePermission('projects:read')).not.toThrow()
+
+    // Same request, a role this app grants nothing to: the guard follows the
+    // user it was bound to, not the route.
+    fetchMe.mockResolvedValue(userWith('viewer'))
+    const refused = await callAuth('/', SESSION)
+    expect(() => refused.context.requirePermission('projects:read')).toThrow()
+  })
+
+  it('renews an expired access token instead of asking the user to sign in again', async () => {
+    // The everyday case in the field: the phone was offline for hours, the
+    // hour-long access token ran out, and the resident is back with reports.
+    const renewed = { accessToken: 'access-new', refreshToken: 'refresh-new' }
+    fetchMe.mockRejectedValue(new AppError('UNAUTHORIZED', 'Token expired.'))
+    refreshSession.mockResolvedValue({ user: userWith(UserRole.RESIDENT), session: renewed })
+
+    const { outcome, context, cleared } = await callAuth('/api/reports', SESSION)
+
+    expect(outcome).toEqual({ kind: 'resolved' })
+    expect(refreshSession.mock.calls[0]?.[1]).toBe(SESSION.refreshToken)
+    expect(setAuthSession.mock.calls[0]?.[1]).toEqual(renewed)
+    expect(context.user?.role).toBe(UserRole.RESIDENT)
+    // The rest of the request must use the token that works, not the dead one.
+    expect(context.accessToken).toBe('access-new')
+    expect(cleared).toBe(false)
+  })
+
+  it('ends the session when the refresh token is no good either', async () => {
+    fetchMe.mockRejectedValue(new AppError('UNAUTHORIZED', 'Token expired.'))
+    // Supabase answers an unusable refresh token with a 400, not a 401.
+    refreshSession.mockRejectedValue(new AppError('BAD_REQUEST', 'Invalid Refresh Token'))
+
+    const { outcome, cleared } = await callAuth('/', SESSION)
+
+    expect(outcome).toEqual({ kind: 'redirect', location: '/login' })
+    expect(cleared).toBe(true)
+  })
+
+  it('answers 401 to an endpoint without erasing cookies another request may have just renewed', async () => {
+    fetchMe.mockRejectedValue(new AppError('UNAUTHORIZED', 'Token expired.'))
+    refreshSession.mockRejectedValue(new AppError('BAD_REQUEST', 'Invalid Refresh Token'))
+
+    const { outcome, cleared } = await callAuth('/api/reports', SESSION)
+
+    expect(outcome).toEqual({ kind: 'error', status: 401 })
+    expect(cleared).toBe(false)
+  })
+
+  it('keeps the session when the renewal fails only because the backend is down', async () => {
+    // Signing a resident out here would strand their queued reports behind a
+    // login they cannot complete without signal.
+    fetchMe.mockRejectedValue(new AppError('UNAUTHORIZED', 'Token expired.'))
+    refreshSession.mockRejectedValue(new AppError('NETWORK', 'Connection refused.'))
+
+    const { outcome, cleared } = await callAuth('/api/reports', SESSION)
+
+    expect(outcome).toEqual({ kind: 'error', status: 503 })
+    expect(cleared).toBe(false)
+  })
+
+  it('fails the request but keeps the session when the backend is unreachable', async () => {
+    // An outage must not sign everyone out: that turns downtime into a stampede
+    // of logins and throws away whatever the user was doing.
+    fetchMe.mockRejectedValue(new AppError('NETWORK', 'Connection refused.'))
+
+    const { outcome, cleared } = await callAuth('/', SESSION)
+
+    expect(outcome).toEqual({ kind: 'error', status: 503 })
+    expect(cleared).toBe(false)
+  })
+
+  it('keeps the session when the backend answers 500', async () => {
+    fetchMe.mockRejectedValue(new AppError('SERVER_ERROR', 'Boom.'))
+
+    const { outcome, cleared } = await callAuth('/', SESSION)
+
+    expect(outcome).toEqual({ kind: 'error', status: 503 })
+    expect(cleared).toBe(false)
+  })
+})
+
+describe('auth middleware on endpoints', () => {
+  it('does not apply the page table to /api', async () => {
+    // /api/reports is absent from AUTH_ROUTE_PERMISSIONS by design: the handler
+    // authorizes itself, per method.
+    fetchMe.mockResolvedValue(userWith(UserRole.ADMIN))
+
+    const { outcome } = await callAuth('/api/reports', SESSION)
+
+    expect(outcome).toEqual({ kind: 'resolved' })
+  })
+
+  it('leaves the decision to the handler, which gets a guard bound to the user', async () => {
+    fetchMe.mockResolvedValue(userWith('viewer'))
+
+    const { outcome, context } = await callAuth('/api/reports', SESSION)
+
+    // The middleware passes it through...
+    expect(outcome).toEqual({ kind: 'resolved' })
+    // ...and the handler's own call is what refuses.
+    expect(() => context.requirePermission('projects:read')).toThrow()
+  })
+})

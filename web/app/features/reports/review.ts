@@ -1,0 +1,142 @@
+/**
+ * What the resident sees after each capture: which of the four points are
+ * covered and which are missing. Nothing else — the review marks, it does not
+ * write sentences.
+ *
+ * Claude says what it heard covered; the data has the last word only to add:
+ * a list that has rows proves its point, so the same report always gets the
+ * same marks. Pure: the server builds it, the phone shows it.
+ */
+import type { Extraction, ExtractionReply } from '~/features/reports/extraction'
+import { CHECKLIST, ChecklistItem } from '~/features/reports/checklist'
+
+export enum ReviewStatus {
+  REVIEWED = 'revisado',
+  /** Claude could not be reached or did not answer usably. Nothing is blocked by it. */
+  UNAVAILABLE = 'no_disponible',
+}
+
+export interface ReviewOutcome {
+  status: ReviewStatus
+  /** Points of the list, in the list's order. */
+  covered: ChecklistItem[]
+  missing: ChecklistItem[]
+  /**
+   * The recording was empty or close to it. With nothing heard before it,
+   * nothing was reviewed; after notes that were heard, the rest is what those said.
+   */
+  inaudible: boolean
+  /**
+   * Kept for the app cached on phones, whose review panel says "no falta nada"
+   * whenever this is null: one fixed sentence when something is missing or
+   * nothing was heard, null otherwise. The new screen ignores it.
+   */
+  prompt: string | null
+  // The other keys that app reads: always empty, nothing else is said any more.
+  summary: string[]
+  plan: string[]
+  tomorrowPlan: string[]
+  unusablePhotoIds: string[]
+}
+
+const INAUDIBLE_PROMPT = 'No te escuché bien. Acércate el teléfono y repítelo.'
+const MISSING_PROMPT = 'Te faltó decir algo. Graba lo que falta o envía así.'
+
+/** Fewer letters and digits than this, across all the voice notes, is not a report. */
+const MIN_SPOKEN_CHARS = 15
+
+/** Letters and digits: what is left of a recording once its punctuation is gone. */
+function spokenLength(transcript: string): number {
+  return transcript.replace(/[^\p{L}\p{N}]/gu, '').length
+}
+
+/**
+ * True when the voice notes say next to nothing — silence, wind, a machine —
+ * and nothing was typed instead. Nothing recorded yet (a photo sent first) is
+ * not a bad recording: there was nothing to hear.
+ */
+export function isInaudible(transcripts: readonly string[], residentText: string | null): boolean {
+  if (residentText?.trim() || transcripts.length === 0) return false
+  return spokenLength(transcripts.join('')) < MIN_SPOKEN_CHARS
+}
+
+/**
+ * The last voice note came out with nothing in it. Judged once the report as a
+ * whole was heard: what the earlier notes said still counts. Nothing at all,
+ * not `MIN_SPOKEN_CHARS`, which is for the notes together: a note that answers
+ * one point is short ("No faltó nadie."), and the transcription already
+ * empties what was noise or invented over it.
+ */
+function lastNoteInaudible(transcripts: readonly string[], residentText: string | null): boolean {
+  const last = transcripts.at(-1)
+  return !residentText?.trim() && last !== undefined && spokenLength(last) === 0
+}
+
+/**
+ * The points covered: what Claude marked, plus what the data proves. The data
+ * only adds, never takes away.
+ */
+export function coverageOf(
+  claimed: readonly ChecklistItem[],
+  extraction: Extraction,
+): { covered: ChecklistItem[]; missing: ChecklistItem[] } {
+  const proven: Record<ChecklistItem, boolean> = {
+    [ChecklistItem.WORK]: extraction.activities.length > 0,
+    [ChecklistItem.ISSUES]: extraction.newBlockers.length > 0 || extraction.achievements.length > 0,
+    [ChecklistItem.ATTENDANCE]: extraction.crew.length > 0 || extraction.absences.length > 0,
+    [ChecklistItem.OVERTIME]: extraction.overtime.length > 0,
+  }
+  const isCovered = (item: ChecklistItem) => claimed.includes(item) || proven[item]
+
+  return {
+    covered: CHECKLIST.filter(isCovered),
+    missing: CHECKLIST.filter((item) => !isCovered(item)),
+  }
+}
+
+function nothingReviewed(status: ReviewStatus): ReviewOutcome {
+  return {
+    status,
+    covered: [],
+    missing: [],
+    inaudible: false,
+    prompt: null,
+    summary: [],
+    plan: [],
+    tomorrowPlan: [],
+    unusablePhotoIds: [],
+  }
+}
+
+/**
+ * The answer to a review. A recording with nothing in it — or nothing Claude
+ * heard as being about the work — misses all four points; so does one whose
+ * last note came out silent, though what the earlier ones said still counts.
+ * A review Claude could not do blocks nothing and marks nothing.
+ */
+export function buildReviewOutcome(args: {
+  reply: ExtractionReply | null
+  transcripts: string[]
+  residentText: string | null
+}): ReviewOutcome {
+  const { reply } = args
+
+  if (isInaudible(args.transcripts, args.residentText) || reply?.noReport) {
+    return {
+      ...nothingReviewed(ReviewStatus.REVIEWED),
+      inaudible: true,
+      missing: [...CHECKLIST],
+      prompt: INAUDIBLE_PROMPT,
+    }
+  }
+  if (!reply) return nothingReviewed(ReviewStatus.UNAVAILABLE)
+
+  const coverage = coverageOf(reply.covered, reply.extraction)
+  const inaudible = lastNoteInaudible(args.transcripts, args.residentText)
+  return {
+    ...nothingReviewed(ReviewStatus.REVIEWED),
+    ...coverage,
+    inaudible,
+    prompt: inaudible ? INAUDIBLE_PROMPT : coverage.missing.length > 0 ? MISSING_PROMPT : null,
+  }
+}
