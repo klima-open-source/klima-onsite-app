@@ -12,17 +12,36 @@ const buildGradlePath = path.join(
   'build.gradle'
 );
 
-try {
-  if (!fs.existsSync(buildGradlePath)) {
-    console.log('ℹ onnxruntime-react-native not found, skipping patch');
-    process.exit(0);
-  }
+// The buildscript block of the package (AGP 7.4.2 conflicts with Gradle 9). Its body holds
+// `repositories { }` and `dependencies { }`, so the pattern accepts one level of nested braces:
+// stopping at the first `}` leaves an orphan block that Gradle cannot compile.
+const BUILDSCRIPT_BLOCK = /buildscript\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*\n?/s;
 
-  let content = fs.readFileSync(buildGradlePath, 'utf8');
-  const originalContent = content;
+/** True when every `{` has its `}` and none closes before it opens; comments and quoted text are ignored. */
+function bracesBalanced(source) {
+  const code = source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '')
+    .replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, '');
+  let depth = 0;
+  for (const char of code) {
+    if (char === '{') depth += 1;
+    if (char === '}') depth -= 1;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+/**
+ * The patched build.gradle of onnxruntime-react-native, as a pure function.
+ * Idempotent: patching an already patched file returns it unchanged.
+ * Throws when the result is not a file Gradle can read, or the package changed shape.
+ */
+function patchOnnxBuildGradle(original) {
+  let content = original;
 
   // Remove buildscript block (uses AGP 7.4.2 which conflicts with Gradle 9)
-  content = content.replace(/buildscript\s*\{[^}]*\}\s*\n?/s, '');
+  content = content.replace(BUILDSCRIPT_BLOCK, '');
 
   // Patch VersionNumber usage (removed in Gradle 9)
   const oldCheck = 'if (VersionNumber.parse(REACT_NATIVE_VERSION) < VersionNumber.parse("0.71")) {';
@@ -46,13 +65,37 @@ try {
     content = content.replace(oldArgs, newArgs);
   }
 
-  if (content !== originalContent) {
-    fs.writeFileSync(buildGradlePath, content, 'utf8');
-    console.log('✓ Patched onnxruntime-react-native for Gradle 9');
-  } else {
-    console.log('ℹ onnxruntime-react-native already patched');
+  if (/\bbuildscript\b/.test(content) || !bracesBalanced(content)) {
+    throw new Error(
+      'onnxruntime-react-native build.gradle is left with a broken block after patching ' +
+        '(buildscript removal); Gradle would fail to compile it. Reinstall the package and review the patch.'
+    );
   }
-} catch (err) {
-  console.error('✗ Patch failed:', err.message);
-  process.exit(1);
+  return content;
 }
+
+function main() {
+  try {
+    if (!fs.existsSync(buildGradlePath)) {
+      console.log('ℹ onnxruntime-react-native not found, skipping patch');
+      return;
+    }
+    const originalContent = fs.readFileSync(buildGradlePath, 'utf8');
+    const content = patchOnnxBuildGradle(originalContent);
+    if (content !== originalContent) {
+      fs.writeFileSync(buildGradlePath, content, 'utf8');
+      console.log('✓ Patched onnxruntime-react-native for Gradle 9');
+    } else {
+      console.log('ℹ onnxruntime-react-native already patched');
+    }
+  } catch (err) {
+    console.error('✗ Patch failed:', err.message);
+    process.exit(1);
+  }
+}
+
+if (require.main === module) {
+  main();
+}
+
+module.exports = { patchOnnxBuildGradle, bracesBalanced };

@@ -8,6 +8,12 @@ apply plugin: "com.facebook.react"
       keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
   }
 
+  // The release key lives in the git-ignored android/keystore.properties. Without it (a new machine,
+  // CI for debug builds) only RELEASE builds are refused, at the end of this file; debug builds never need it.
+  def releaseKeystoreKeys = ["storeFile", "storePassword", "keyAlias", "keyPassword"]
+  def hasReleaseKeystore = keystorePropertiesFile.exists() &&
+      releaseKeystoreKeys.every { keystoreProperties[it] }
+
 /**
  * This is the configuration block to customize your React Native Android app.
  * By default you don't need to apply any configuration, just uncomment the lines you need.
@@ -99,10 +105,14 @@ android {
     }
     signingConfigs {
         release {
-            storeFile file(keystoreProperties["storeFile"])
-storePassword keystoreProperties["storePassword"]
-            keyAlias keystoreProperties["keyAlias"]
-keyPassword keystoreProperties["keyPassword"]
+            // Configured only when the key is there: `file(null)` fails the whole configuration,
+            // debug builds included.
+            if (hasReleaseKeystore) {
+                storeFile file(keystoreProperties["storeFile"])
+                storePassword keystoreProperties["storePassword"]
+                keyAlias keystoreProperties["keyAlias"]
+                keyPassword keystoreProperties["keyPassword"]
+            }
         }
         debug {
             storeFile file('debug.keystore')
@@ -118,7 +128,10 @@ keyPassword keystoreProperties["keyPassword"]
         release {
             // Caution! In production, you need to generate your own keystore file.
             // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.release
+            // Never the debug key: without keystore.properties a release build is refused (end of this file).
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
         }
@@ -133,5 +146,20 @@ dependencies {
         implementation("com.facebook.react:hermes-android")
     } else {
         implementation jscFlavor
+    }
+}
+
+// A release build without the release key stops here, before anything is compiled, with a message that
+// says what to do. It is never signed with the debug key and never left unsigned by accident.
+gradle.taskGraph.whenReady { graph ->
+    def releaseBuild = graph.allTasks.any {
+        it.project == project && it.name ==~ /^(assemble|bundle|package)\w*Release\w*$/
+    }
+    if (releaseBuild && !hasReleaseKeystore) {
+        throw new GradleException(
+            "Release build without a release key: android/keystore.properties is missing or incomplete. " +
+            "It must define ${releaseKeystoreKeys.join(', ')}. Ask the team for the release key. " +
+            "Debug builds do not need it: ./gradlew assembleDebug."
+        )
     }
 }
