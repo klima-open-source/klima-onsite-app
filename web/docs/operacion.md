@@ -804,6 +804,21 @@ Esta migración y la de TOyM.3 (visitas) van **juntas** a producción: no se cor
 (`set_farm_point`) antes de que exista TOyM.3, porque TOyM.3 es quien engancha `om_farm_points` a la
 cadena del registro, y debe encadenar las filas que ya existan.
 
+**Cómo se aplican las tres migraciones de O&M** (`20261202000000_oym_role_terms`, `20261202010000_oym_farms`,
+`20261202020000_oym_visits`): en este orden, **cada una en su propia transacción** (tres llamadas), cada una con
+`set local lock_timeout = '5s';` al principio, y mientras `terms_acceptances` y `om_farm_points` siguen vacías
+(nadie ha aceptado términos ni corregido un punto). Nada de `set_farm_point` antes de que la tercera esté dentro.
+
+**El registro encadenado:** las columnas de `terms_acceptances`, `om_farm_points`, `om_visits`,
+`om_visit_closings` y `om_visit_fixes` **no pueden cambiar nunca después del primer despliegue** (un campo nuevo
+cambia el hash de todas las filas viejas y la cadena deja de verificar); una prueba fija la lista exacta. Si hace
+falta más, va en una tabla nueva. Un hueco en `om_ledger.seq` es una transacción deshecha, no un borrado: lo que se
+borra o se cambia aparece como un eslabón roto (`verify_om_ledger`). Ninguna coordenada de una persona se guarda en
+estas tablas: el teléfono manda solo si está dentro del radio de una granja.
+
+**La excepción a «nunca se bloquea una visita»:** una visita cuya hora de apertura corregida tenga más de 15 días
+se rechaza (ya no podría reportarse).
+
 **Después de la primera copia:** entra como admin a `/asignaciones` → Obras y ponle **región** a cada
 granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los técnicos.
 

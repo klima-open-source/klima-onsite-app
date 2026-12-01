@@ -6,8 +6,17 @@
 -- by hash into `om_ledger`, so that a change made behind the triggers is found.
 --
 -- Additive only: nothing that exists changes its signature or its body. Nothing
--- here ever refuses a visit for being far, unlocated or off the farm's point: a
--- reading is judged and the verdict is kept, never used to block.
+-- here ever refuses a visit for being far, unlocated or off the farm's point: what
+-- the phone says about where it is gets stored, never used to block.
+--
+-- NO COORDINATE OF A PERSON IS EVER SENT TO OR STORED BY THE SERVER. The phone
+-- compares where it is with the points and radii of the farms (`visitable_farms`:
+-- farm points are not personal data) and sends only the fact: inside the radius of
+-- the visit's own farm, of another farm, of none, or no usable position. The writer
+-- reads no coordinate, accuracy or distance key, so a client that sends one leaves
+-- no trace of it. HONEST LIMIT: presence is computed on the phone, so a tampered
+-- phone can lie about it; `mocked` and the clock signals (`elapsed_ms`, `boot_count`,
+-- `auto_time`) are the only integrity hints. This is the owner's choice.
 --
 -- Locks on existing tables, all brief and all on tables that hold nothing of O&M's
 -- yet or that this migration only reads:
@@ -21,14 +30,31 @@
 --   * No existing table is rewritten, altered or locked ACCESS EXCLUSIVE.
 -- Run together with `20261202010000_oym_farms`: nobody corrects a point before this
 -- one exists.
+--
+-- THE COLUMNS OF A CHAINED TABLE NEVER CHANGE AFTER THE FIRST APPLY. What is hashed
+-- is `to_jsonb(row)`: one more column (or a renamed or retyped one) changes it for
+-- every old row and the whole chain stops verifying. Tables that need more later get
+-- a new table next to them. A test pins the exact column list of each chained table.
+--
+-- The chain's order of events, for whoever writes the sweep (TOyM.7) or any later
+-- function that inserts into the record: take the per-technician lock first
+-- (`om_visits:<uid>`), do every read and every computation, and only then insert; the
+-- first chained insert takes the global ledger lock, held to the end of the
+-- transaction, so no other lock may be taken after it. A visit left open is closed,
+-- by the sweep, at least(opened_at + 12 h, the opening of its successor), where the
+-- successor is the technician's next visit by (opened_at, id).
+-- A hole in `om_ledger.seq` is a rolled-back transaction (the identity is not
+-- transactional), never a deletion: deletions show as a broken link.
 
 -- ─── Types ───────────────────────────────────────────────────────────────────
 
 create type public.om_close_reason as enum ('tecnico', 'siguiente_visita', 'automatico');
 create type public.om_fix_kind as enum ('apertura', 'durante', 'cierre');
 create type public.om_fix_status as enum ('ok', 'sin_permiso', 'gps_apagado', 'sin_lectura');
+-- What the phone says about where it is: inside the radius of the visit's own farm, of
+-- another farm, of none; no usable position; the visit's farm has no point to judge by.
 create type public.om_place_status as enum
-  ('en_granja', 'cerca', 'lejos', 'otra_granja', 'sin_ubicacion', 'granja_sin_punto');
+  ('en_granja', 'otra_granja', 'fuera', 'sin_ubicacion', 'granja_sin_punto');
 
 -- ─── Visits ──────────────────────────────────────────────────────────────────
 
@@ -69,7 +95,7 @@ create table public.om_visit_closings (
 create index om_visit_closings_closed_idx on public.om_visit_closings (closed_at);
 create index om_visit_closings_closed_by_idx on public.om_visit_closings (closed_by);
 
--- Where the phone was, and the verdict on it at the time it was saved. A reading
+-- What the phone said about where it is, as a fact and never as a position. A reading
 -- that never came (no permission, GPS off, no answer) is a row too: the hole is data.
 create table public.om_visit_fixes (
   id uuid primary key,
@@ -80,28 +106,24 @@ create table public.om_visit_fixes (
   captured_at timestamptz not null,
   client_captured_at timestamptz,
   received_at timestamptz not null default now(),
-  latitude double precision check (latitude between -90 and 90),
-  longitude double precision check (longitude between -180 and 180),
-  accuracy_m real check (accuracy_m >= 0),
+  place public.om_place_status not null,
+  other_project_id uuid references public.projects (id),
+  radius_m integer check (radius_m between 100 and 2000),
   mocked boolean,
   elapsed_ms bigint check (elapsed_ms >= 0),
   boot_count integer,
   auto_time boolean,
-  place public.om_place_status not null,
-  distance_m integer check (distance_m >= 0),
-  other_project_id uuid references public.projects (id),
-  check ((latitude is null) = (longitude is null)),
-  check ((status = 'ok') = (latitude is not null)),
-  check ((latitude is null) = (accuracy_m is null))
+  check (status = 'ok' or place = 'sin_ubicacion'),
+  check (other_project_id is null or place = 'otra_granja')
 );
 
 create index om_visit_fixes_visit_captured_idx on public.om_visit_fixes (visit_id, captured_at);
 create index om_visit_fixes_technician_captured_idx on public.om_visit_fixes (technician_id, captured_at);
 create index om_visit_fixes_other_project_idx on public.om_visit_fixes (other_project_id);
 
--- The chain of hashes. One link per row written to a table of the record.
--- `prev_hash` is unique: two links on the same predecessor would be a fork, and a
--- fork is refused outright rather than kept.
+-- The chain of hashes. One link per row written to a table of the record: a row has
+-- exactly one link (`table_name, row_id` unique) and a link names one predecessor
+-- (`prev_hash` unique: a fork is refused outright rather than kept).
 create table public.om_ledger (
   seq bigint generated always as identity primary key,
   table_name text not null,
@@ -109,13 +131,18 @@ create table public.om_ledger (
   row_hash text not null check (row_hash ~ '^[0-9a-f]{64}$'),
   prev_hash text not null unique check (prev_hash ~ '^[0-9a-f]{64}$'),
   hash text not null unique check (hash ~ '^[0-9a-f]{64}$'),
-  at timestamptz not null default now()
+  at timestamptz not null default now(),
+  unique (table_name, row_id)
 );
 
 -- ─── Who reads what ──────────────────────────────────────────────────────────
 
--- The office reads visits and closings and never a reading: where a person was is
--- for auditors, and for the technician himself (his right of access).
+-- The office reads visits and closings and never a reading: where a person was is for
+-- auditors, and for the technician himself (his right of access: it holds only what
+-- his own phone said). The phone's own claims (clock skew, which phone) are not for the
+-- office: column privileges keep them out of the table for everyone, and they are read
+-- through `visit_claims`, by the author and the auditors (privileges are per role, not
+-- per row, hence the function). RLS keeps the rows.
 alter table public.om_visits enable row level security;
 create policy om_visits_select on public.om_visits for select to authenticated
   using (technician_id = auth.uid() or public.is_supervisor());
@@ -141,18 +168,14 @@ revoke all on public.om_visits, public.om_visit_closings, public.om_visit_fixes,
 revoke insert, update, delete, truncate on public.om_visits, public.om_visit_closings,
   public.om_visit_fixes, public.om_ledger from authenticated;
 
+revoke select on public.om_visits, public.om_visit_closings from authenticated;
+grant select (id, technician_id, technician_name, project_id, opened_at, received_at, in_my_regions, platform, app_version)
+  on public.om_visits to authenticated;
+grant select (visit_id, closed_at, reason, closed_by, received_at)
+  on public.om_visit_closings to authenticated;
+
 -- Nor may the API's roles burn numbers of the chain's own counter.
 revoke all on sequence public.om_ledger_seq_seq from anon, authenticated;
-
--- The server's service key is never used here either. (Where the role does not
--- exist, as in a plain Postgres, there is nothing to revoke.)
-do $$
-begin
-  if exists (select 1 from pg_roles where rolname = 'service_role') then
-    revoke insert, update, delete, truncate on public.om_visits, public.om_visit_closings,
-      public.om_visit_fixes, public.om_ledger from service_role;
-  end if;
-end $$;
 
 -- ─── Nothing is changed or deleted ───────────────────────────────────────────
 
@@ -197,21 +220,40 @@ create trigger om_ledger_no_truncate before truncate on public.om_ledger
 -- numbers and timestamps in their canonical text), with the session settings that
 -- change that text pinned by every function that computes it: the time zone to UTC
 -- and the float format to the shortest exact one. The link is
--- sha256(prev_hash || table_name || row_id || row_hash), all text, all hex.
+-- sha256(prev_hash || table_name || row_id || row_hash || at), all text, `at` in UTC
+-- with microseconds, so that the link's own time cannot be moved either.
 
-create function public.om_chain_hash(p_prev_hash text, p_table_name text, p_row_id text, p_row_hash text)
-returns text
+create function public.om_chain_hash(
+  p_prev_hash text, p_table_name text, p_row_id text, p_row_hash text, p_at timestamptz
+) returns text
 language sql immutable
 set search_path = ''
 as $$
-  select encode(sha256(convert_to(p_prev_hash || p_table_name || p_row_id || p_row_hash, 'UTF8')), 'hex')
+  select encode(sha256(convert_to(
+    p_prev_hash || p_table_name || p_row_id || p_row_hash
+      || to_char(p_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US'),
+    'UTF8')), 'hex')
 $$;
 
-revoke execute on function public.om_chain_hash(text, text, text, text) from public, anon, authenticated;
+revoke execute on function public.om_chain_hash(text, text, text, text, timestamptz) from public, anon, authenticated;
 
--- The hash of a row as it is stored now, found by its table's single-column primary
--- key; null when it is not there. Only a table that carries the chain trigger is
--- looked at, whatever name the ledger says.
+-- A time from text that a phone sent, or null: an optional claim never refuses anything.
+create function public.om_try_timestamptz(p_text text) returns timestamptz
+language plpgsql stable
+set search_path = ''
+as $$
+begin
+  return p_text::timestamptz;
+exception when others then
+  return null;
+end;
+$$;
+
+revoke execute on function public.om_try_timestamptz(text) from public, anon, authenticated;
+
+-- The hash of a row as it is stored now, found by its table's primary key (a single
+-- uuid column, so the lookup is by the index); null when it is not there. Only a
+-- table that carries the chain trigger is looked at, whatever name the ledger says.
 create function public.om_row_hash(p_table_name text, p_row_id text) returns text
 language plpgsql stable
 security definer
@@ -227,6 +269,7 @@ begin
   from pg_catalog.pg_trigger tg
   join pg_catalog.pg_index i on i.indrelid = tg.tgrelid and i.indisprimary and i.indnatts = 1
   join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
+    and a.atttypid = 'uuid'::regtype
   where tg.tgfoid = 'public.om_ledger_append()'::regprocedure
     and tg.tgrelid = to_regclass('public.' || quote_ident(p_table_name))
   limit 1;
@@ -235,20 +278,25 @@ begin
     return null;
   end if;
 
-  execute format(
-    'select encode(sha256(convert_to(to_jsonb(t)::text, ''UTF8'')), ''hex'') from public.%I t where t.%I::text = $1',
-    p_table_name, v_key
-  ) into v_hash using p_row_id;
+  begin
+    execute format(
+      'select encode(sha256(convert_to(to_jsonb(t)::text, ''UTF8'')), ''hex'') from public.%I t where t.%I = $1::uuid',
+      p_table_name, v_key
+    ) into v_hash using p_row_id;
+  exception when data_exception then
+    return null;
+  end;
   return v_hash;
 end;
 $$;
 
 revoke execute on function public.om_row_hash(text, text) from public, anon, authenticated;
 
--- Adds one link. The lock is held to the end of the transaction, so a second writer
--- waits for the first to commit and then reads the head it left: the chain has one
--- order and cannot fork (and `prev_hash` is unique, so a fork under a stricter
--- isolation level fails loudly instead of being kept).
+-- Adds one link. The lock is held to the end of the transaction (not to the end of
+-- the statement), so a second writer waits for the first to commit and then, in its
+-- own new statement, reads the head the first left: the chain has one order and
+-- cannot fork. `prev_hash` is unique, so a fork under a stricter isolation level
+-- fails loudly instead of being kept. `at` never goes back, whatever the clock does.
 create function public.om_ledger_link(p_table_name text, p_row_id text, p_row_hash text) returns void
 language plpgsql
 security definer
@@ -256,15 +304,18 @@ set search_path = ''
 as $$
 declare
   v_prev text;
+  v_prev_at timestamptz;
+  v_at timestamptz;
 begin
   perform pg_advisory_xact_lock(hashtextextended('om_ledger', 0));
-  select l.hash into v_prev from public.om_ledger l order by l.seq desc limit 1;
+  select l.hash, l.at into v_prev, v_prev_at from public.om_ledger l order by l.seq desc limit 1;
   v_prev := coalesce(v_prev, repeat('0', 64));
+  v_at := greatest(clock_timestamp(), coalesce(v_prev_at, '-infinity'));
   insert into public.om_ledger (table_name, row_id, row_hash, prev_hash, hash, at)
   values (
     p_table_name, p_row_id, p_row_hash, v_prev,
-    public.om_chain_hash(v_prev, p_table_name, p_row_id, p_row_hash),
-    clock_timestamp()
+    public.om_chain_hash(v_prev, p_table_name, p_row_id, p_row_hash, v_at),
+    v_at
   );
 end;
 $$;
@@ -326,93 +377,6 @@ create trigger om_visit_closings_chain after insert on public.om_visit_closings
 create trigger om_visit_fixes_chain after insert on public.om_visit_fixes
   for each row execute function public.om_ledger_append();
 
--- ─── Distance and place ──────────────────────────────────────────────────────
-
--- Great-circle distance in meters (haversine, Earth radius 6.371.000 m), with the
--- `least` that keeps a rounding error from pushing the root past 1.
-create function public.om_distance_m(
-  p_lat1 double precision, p_lon1 double precision, p_lat2 double precision, p_lon2 double precision
-) returns double precision
-language sql immutable strict
-set search_path = ''
-as $$
-  select 2 * 6371000 * asin(least(1, sqrt(
-    sin(radians(p_lat2 - p_lat1) / 2) ^ 2
-    + cos(radians(p_lat1)) * cos(radians(p_lat2)) * sin(radians(p_lon2 - p_lon1) / 2) ^ 2
-  )))
-$$;
-
-revoke execute on function public.om_distance_m(double precision, double precision, double precision, double precision)
-  from public, anon, authenticated;
-
--- The verdict on a reading against the farm's effective point and radius `r`, with
--- `d` the distance and `a` the reading's accuracy, in this order:
---   sin_ubicacion     no reading, no accuracy, a (0, 0), or a > OM_MAX_ACCURACY_M (500)
---   granja_sin_punto  the farm has no point
---   en_granja         d <= r + a
---   otra_granja       within r' + a of the point of another active farm of the same
---                     kind (test or real); `other_project_id` is the nearest one
---   cerca             d <= r + a + OM_FAR_MARGIN_M (250): in doubt, never an alarm
---   lejos             everything else
--- `distance_m` is the distance to this visit's own farm. Internal: it is called by
--- the functions that save a reading, and the verdict saved is never recomputed.
-create function public.om_place_of(
-  p_project_id uuid, p_latitude double precision, p_longitude double precision, p_accuracy_m real
-) returns table (place public.om_place_status, distance_m integer, other_project_id uuid)
-language plpgsql stable
-security definer
-set search_path = ''
-as $$
-#variable_conflict use_column
-declare
-  v_point record;
-  v_distance double precision;
-  v_accuracy double precision := p_accuracy_m;
-  v_other uuid;
-begin
-  if p_latitude is null or p_longitude is null or p_accuracy_m is null
-     or p_latitude not between -90 and 90 or p_longitude not between -180 and 180
-     or (p_latitude = 0 and p_longitude = 0)
-     or p_accuracy_m < 0 or p_accuracy_m > 500 then
-    return query select 'sin_ubicacion'::public.om_place_status, null::integer, null::uuid;
-    return;
-  end if;
-
-  select e.latitude, e.longitude, e.radius_m into v_point from public.om_effective_point(p_project_id) e;
-  if not found then
-    return query select 'granja_sin_punto'::public.om_place_status, null::integer, null::uuid;
-    return;
-  end if;
-
-  v_distance := public.om_distance_m(p_latitude, p_longitude, v_point.latitude, v_point.longitude);
-
-  if v_distance <= v_point.radius_m + v_accuracy then
-    return query select 'en_granja'::public.om_place_status, round(v_distance)::integer, null::uuid;
-    return;
-  end if;
-
-  select o.id into v_other
-  from public.projects o
-  join public.projects me on me.id = p_project_id
-  cross join lateral public.om_effective_point(o.id) e
-  where o.active and o.id <> p_project_id and o.is_test = me.is_test
-    and public.om_distance_m(p_latitude, p_longitude, e.latitude, e.longitude) <= e.radius_m + v_accuracy
-  order by public.om_distance_m(p_latitude, p_longitude, e.latitude, e.longitude), o.id
-  limit 1;
-  if v_other is not null then
-    return query select 'otra_granja'::public.om_place_status, round(v_distance)::integer, v_other;
-    return;
-  end if;
-
-  return query select
-    (case when v_distance <= v_point.radius_m + v_accuracy + 250 then 'cerca' else 'lejos' end)::public.om_place_status,
-    round(v_distance)::integer, null::uuid;
-end;
-$$;
-
-revoke execute on function public.om_place_of(uuid, double precision, double precision, real)
-  from public, anon, authenticated;
-
 -- ─── Who may write to a visit ────────────────────────────────────────────────
 
 -- The author, while the visit is under OM_OPEN_DAYS (15) old: the time a phone
@@ -435,19 +399,22 @@ grant execute on function public.can_write_visit(uuid) to authenticated;
 
 -- ─── Opening ─────────────────────────────────────────────────────────────────
 
--- p_visit: { id, projectId, openedAt, clientOpenedAt?, platform, appVersion, deviceId }
+-- p_visit: { id, projectId, openedAt, platform, deviceId, appVersion?, clientOpenedAt? }
 --
 -- Who is opening comes from the session. A technician who has accepted the terms
 -- (at the time of the visit, or now: a phone whose clock is behind is not refused
 -- for it) opens a visit on any active farm; nothing about where he is, whether he
 -- gave a permission or whether the farm has a point is asked. The id is the phone's:
 -- the same visit again saves nothing, and an id that is somebody else's gets the
--- same answer as any other refusal, so it neither reveals nor changes that row.
+-- same answer as any other refusal, so it neither reveals nor changes that row; the
+-- same id for another farm is 22023, as `record_terms_decision` does.
 -- A time more than 10 minutes ahead of the server is the server's now, with the
--- claim kept; one older than 15 days is refused (it could no longer be reported).
--- Opening closes the visits this technician left open before it, by the opening's
--- own time; a visit that arrives late, older than one he already has, is the one
--- that is closed, at the opening of the next one, and closes nothing else.
+-- claim kept; one older than 15 days is refused (it could no longer be reported):
+-- the one exception to "a visit is never refused". What is optional (the phone's own
+-- time, the version's text) never refuses anything: it is stored empty or shortened.
+-- Opening closes the visits this technician left open before it, each at the opening
+-- of ITS successor (his next visit by (opened_at, id)): a visit that arrives late
+-- stays open until its own close arrives, and that close is clamped to its successor.
 create function public.open_visit(p_visit jsonb) returns void
 language plpgsql
 security definer
@@ -466,10 +433,9 @@ declare
   v_device uuid;
   v_farm record;
   v_rows integer;
-  v_next timestamptz;
 begin
   if v_uid is null or not public.is_om_technician() then
-    raise exception 'No puedes abrir visitas.' using errcode = '42501';
+    raise exception 'No eres técnico de O&M.' using errcode = '42501';
   end if;
 
   begin
@@ -479,17 +445,16 @@ begin
     v_id := (p_visit ->> 'id')::uuid;
     v_project := (p_visit ->> 'projectId')::uuid;
     v_claimed := (p_visit ->> 'openedAt')::timestamptz;
-    v_client := (p_visit ->> 'clientOpenedAt')::timestamptz;
     v_platform := (p_visit ->> 'platform')::public.client_platform;
-    v_app := p_visit ->> 'appVersion';
     v_device := (p_visit ->> 'deviceId')::uuid;
   exception when data_exception then
     raise exception 'Los datos de la visita no son válidos.' using errcode = '22023';
   end;
-  if v_id is null or v_project is null or v_claimed is null or v_platform is null or v_device is null
-     or v_app is null or char_length(v_app) not between 1 and 40 then
+  if v_id is null or v_project is null or v_claimed is null or v_platform is null or v_device is null then
     raise exception 'Los datos de la visita no son válidos.' using errcode = '22023';
   end if;
+  v_client := public.om_try_timestamptz(p_visit ->> 'clientOpenedAt');
+  v_app := coalesce(nullif(left(btrim(coalesce(p_visit ->> 'appVersion', '')), 40), ''), 'desconocida');
 
   -- One at a time per technician: two opens (or an open and a close) of his never interleave.
   perform pg_advisory_xact_lock(hashtextextended('om_visits:' || v_uid::text, 0));
@@ -497,6 +462,9 @@ begin
   -- Already saved by an earlier attempt: checked before anything else, so a late
   -- retry is never refused for what changed since.
   if exists (select 1 from public.om_visits v where v.id = v_id and v.technician_id = v_uid) then
+    if not exists (select 1 from public.om_visits v where v.id = v_id and v.project_id = v_project) then
+      raise exception 'Esa visita ya existe con otros datos.' using errcode = '22023';
+    end if;
     return;
   end if;
   if exists (select 1 from public.om_visits v where v.id = v_id) then
@@ -506,7 +474,7 @@ begin
   v_opened := case when v_claimed > v_now + interval '10 minutes' then v_now else v_claimed end;
 
   if not (public.has_accepted_terms(v_opened) or public.has_accepted_terms(clock_timestamp())) then
-    raise exception 'No puedes abrir visitas.' using errcode = '42501';
+    raise exception 'Falta aceptar los términos.' using errcode = '42501';
   end if;
   if v_opened < v_now - interval '15 days' then
     raise exception 'Esa visita es demasiado antigua.' using errcode = '22023';
@@ -539,22 +507,17 @@ begin
     return;
   end if;
 
-  -- What he left open before this one ends when this one begins.
+  -- What he left open before this one ends when ITS successor began: this one for the
+  -- latest of them, an earlier one of his for the visits that arrived late between.
   insert into public.om_visit_closings (visit_id, closed_at, reason, closed_by, received_at)
-  select v.id, v_opened, 'siguiente_visita', null, clock_timestamp()
+  select v.id,
+    (select min(n.opened_at) from public.om_visits n
+     where n.technician_id = v_uid and (n.opened_at, n.id) > (v.opened_at, v.id)),
+    'siguiente_visita', null, clock_timestamp()
   from public.om_visits v
-  where v.technician_id = v_uid and v.id <> v_id and v.opened_at < v_opened
+  where v.technician_id = v_uid and (v.opened_at, v.id) < (v_opened, v_id)
     and not exists (select 1 from public.om_visit_closings c where c.visit_id = v.id)
   order by v.opened_at, v.id;
-
-  -- A visit that arrives late ended when the next one he has began.
-  select min(v.opened_at) into v_next
-  from public.om_visits v where v.technician_id = v_uid and v.opened_at > v_opened;
-  if v_next is not null then
-    insert into public.om_visit_closings (visit_id, closed_at, reason, closed_by, received_at)
-    values (v_id, v_next, 'siguiente_visita', null, clock_timestamp())
-    on conflict (visit_id) do nothing;
-  end if;
 end;
 $$;
 
@@ -564,10 +527,11 @@ grant execute on function public.open_visit(jsonb) to authenticated;
 -- ─── Closing ─────────────────────────────────────────────────────────────────
 
 -- The author closes it once; closing again (also one the system already closed)
--- does nothing and never fails. The time is never before the opening nor ahead of
--- the server, and the phone's claim is kept when it was moved. Closing needs no
--- terms and no reading: it is never refused for either. Anyone else, or a visit
--- that does not exist, gets the same refusal.
+-- does nothing and never fails. The time is never before the opening, nor ahead of
+-- the server, nor after the opening of its successor (his next visit by
+-- (opened_at, id): a visit does not outlast the next one), and the phone's claim is
+-- kept when it was moved. Closing needs no terms and no reading: it is never refused
+-- for either. Anyone else, or a visit that does not exist, gets the same refusal.
 create function public.close_visit(p_visit_id uuid, p_closed_at timestamptz, p_client_closed_at timestamptz)
 returns void
 language plpgsql
@@ -579,6 +543,7 @@ declare
   v_now timestamptz := public.report_clock();
   v_opened timestamptz;
   v_technician uuid;
+  v_successor timestamptz;
   v_closed timestamptz;
 begin
   if v_uid is null or p_visit_id is null then
@@ -598,7 +563,11 @@ begin
     raise exception 'Esa visita ya no admite cierre.' using errcode = '22023';
   end if;
 
-  v_closed := least(greatest(coalesce(p_closed_at, v_now), v_opened), v_now);
+  select min(n.opened_at) into v_successor
+  from public.om_visits n
+  where n.technician_id = v_uid and (n.opened_at, n.id) > (v_opened, p_visit_id);
+
+  v_closed := least(greatest(coalesce(p_closed_at, v_now), v_opened), v_now, coalesce(v_successor, 'infinity'));
   insert into public.om_visit_closings (visit_id, closed_at, client_closed_at, reason, closed_by, received_at)
   values (
     p_visit_id, v_closed,
@@ -614,20 +583,27 @@ grant execute on function public.close_visit(uuid, timestamptz, timestamptz) to 
 
 -- ─── Readings ────────────────────────────────────────────────────────────────
 
--- p_fixes: an array of at most 50 { id, kind, status, capturedAt, clientCapturedAt?,
--- latitude?, longitude?, accuracyM?, mocked?, elapsedMs?, bootCount?, autoTime? }.
--- Returns how many were saved. The author, on a visit under 15 days old.
+-- p_fixes: an array of at most 50 { id, kind, capturedAt, status?, place?,
+-- otherProjectId?, radiusM?, mocked?, elapsedMs?, bootCount?, autoTime?,
+-- clientCapturedAt? }. Returns how many were stored, how many were dropped and how
+-- many named a farm that is not an active one of the same kind (stored without it).
+-- The author, on a visit under 15 days old.
 --
--- A reading that cannot be kept is left out and the rest go in; it is never a
--- refusal of the batch: a time more than 10 minutes ahead of the server, one older
--- than 15 days, one from a moment with no accepted terms (nothing about where he
--- was is kept before he accepted or after he withdrew), or one that cannot be
--- read at all. A time a little ahead is the server's now, with the claim kept.
--- A reading that says it is good but has no position or accuracy is saved as
--- `sin_lectura`: the hole is the fact. The verdict of the place is computed here,
--- against the point effective now, and saved. The id is the phone's: one that
--- already exists (anyone's) saves nothing and says nothing about whose it is.
-create function public.record_visit_fixes(p_visit_id uuid, p_fixes jsonb) returns integer
+-- Only these keys are read. Any other (a coordinate, an accuracy, a distance) is
+-- ignored: it is not stored, not hashed and not logged here.
+-- Everything optional is stored empty when it cannot be read, never a reason to lose
+-- the reading; a status that is not one of ours is `sin_lectura`; a place that is not
+-- one of ours, or any place when the status is not `ok`, is `sin_ubicacion`; another
+-- farm that is the visit's own is `en_granja`. A time more than 10 minutes ahead of
+-- the server is the server's now, with the claim kept in `client_captured_at`. The
+-- ONLY elements dropped are those that cannot be stored at all: not an object, no
+-- valid `id`, no valid `kind`, no valid `capturedAt`, or one from a moment with no
+-- accepted terms (nothing about where he was is kept before he accepted or after he
+-- withdrew). An id that already exists (anyone's) is neither: it saves nothing and
+-- says nothing about whose it is. Every element is read before the first insert,
+-- which takes the chain's lock.
+create function public.record_visit_fixes(p_visit_id uuid, p_fixes jsonb)
+returns table (stored integer, dropped integer, unknown_farms integer)
 language plpgsql
 security definer
 set search_path = ''
@@ -636,20 +612,18 @@ declare
   v_uid uuid := auth.uid();
   v_now timestamptz := public.report_clock();
   v_project uuid;
+  v_test boolean;
   v_fix jsonb;
-  v_id uuid;
   v_kind public.om_fix_kind;
   v_status public.om_fix_status;
+  v_place public.om_place_status;
+  v_other uuid;
   v_captured timestamptz;
   v_client timestamptz;
-  v_latitude double precision;
-  v_longitude double precision;
-  v_accuracy real;
-  v_elapsed bigint;
-  v_boot integer;
-  v_place record;
-  v_rows integer;
-  v_saved integer := 0;
+  v_ready jsonb := '[]';
+  v_stored integer := 0;
+  v_dropped integer := 0;
+  v_unknown integer := 0;
 begin
   if v_uid is null or not public.can_write_visit(p_visit_id) then
     raise exception 'No puedes agregar lecturas a esa visita.' using errcode = '42501';
@@ -658,83 +632,159 @@ begin
     raise exception 'Se esperaban hasta 50 lecturas.' using errcode = '22023';
   end if;
 
-  select v.project_id into v_project from public.om_visits v where v.id = p_visit_id;
+  select v.project_id, p.is_test into v_project, v_test
+  from public.om_visits v join public.projects p on p.id = v.project_id where v.id = p_visit_id;
 
   for v_fix in select value from jsonb_array_elements(p_fixes)
   loop
     begin
-      if jsonb_typeof(v_fix) is distinct from 'object' then
+      if jsonb_typeof(v_fix) is distinct from 'object'
+         or coalesce(v_fix ->> 'id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+        v_dropped := v_dropped + 1;
         continue;
       end if;
-      v_id := (v_fix ->> 'id')::uuid;
-      v_kind := (v_fix ->> 'kind')::public.om_fix_kind;
-      v_status := (v_fix ->> 'status')::public.om_fix_status;
-      v_captured := (v_fix ->> 'capturedAt')::timestamptz;
-      v_client := (v_fix ->> 'clientCapturedAt')::timestamptz;
-      v_latitude := (v_fix ->> 'latitude')::double precision;
-      v_longitude := (v_fix ->> 'longitude')::double precision;
-      v_accuracy := (v_fix ->> 'accuracyM')::real;
-      v_elapsed := (v_fix ->> 'elapsedMs')::bigint;
-      v_boot := (v_fix ->> 'bootCount')::integer;
-      if v_id is null or v_kind is null or v_status is null or v_captured is null then
+      select k into v_kind from unnest(enum_range(null::public.om_fix_kind)) k where k::text = v_fix ->> 'kind';
+      v_captured := public.om_try_timestamptz(v_fix ->> 'capturedAt');
+      if v_kind is null or v_captured is null then
+        v_dropped := v_dropped + 1;
         continue;
       end if;
+      v_client := public.om_try_timestamptz(v_fix ->> 'clientCapturedAt');
 
-      -- A time that cannot be: ahead of the server, or too old to be part of this visit.
-      if v_captured > v_now + interval '10 minutes' or v_captured < v_now - interval '15 days' then
-        continue;
-      end if;
-      if not public.has_accepted_terms(v_captured) then
-        continue;
-      end if;
-      if v_captured > v_now then
+      -- A time ahead of the server is the server's now, and the claim stays visible.
+      if v_captured > v_now + interval '10 minutes' then
         v_client := coalesce(v_client, v_captured);
         v_captured := v_now;
       end if;
+      if not public.has_accepted_terms(v_captured) then
+        v_dropped := v_dropped + 1;
+        continue;
+      end if;
 
-      -- A position is whole or it is not there: the table's checks, made gentle.
-      if v_status <> 'ok'
-         or v_latitude is null or v_longitude is null or v_accuracy is null
-         or v_latitude not between -90 and 90 or v_longitude not between -180 and 180 or v_accuracy < 0 then
-        if v_status = 'ok' then
-          v_status := 'sin_lectura';
+      select k into v_status from unnest(enum_range(null::public.om_fix_status)) k where k::text = v_fix ->> 'status';
+      v_status := coalesce(v_status, 'sin_lectura');
+      select k into v_place from unnest(enum_range(null::public.om_place_status)) k where k::text = v_fix ->> 'place';
+      v_place := coalesce(v_place, 'sin_ubicacion');
+      v_other := null;
+      if v_status <> 'ok' then
+        v_place := 'sin_ubicacion';
+      elsif v_place = 'otra_granja' then
+        if coalesce(v_fix ->> 'otherProjectId', '') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+          v_other := (v_fix ->> 'otherProjectId')::uuid;
         end if;
-        v_latitude := null;
-        v_longitude := null;
-        v_accuracy := null;
-      end if;
-      if v_elapsed < 0 then
-        v_elapsed := null;
+        if v_other = v_project then
+          v_place := 'en_granja';
+          v_other := null;
+        elsif v_other is null or not exists (
+          select 1 from public.projects o where o.id = v_other and o.active and o.is_test = v_test
+        ) then
+          v_other := null;
+          v_unknown := v_unknown + 1;
+        end if;
       end if;
 
-      select p.place, p.distance_m, p.other_project_id into v_place
-      from public.om_place_of(v_project, v_latitude, v_longitude, v_accuracy) p;
-
-      insert into public.om_visit_fixes (
-        id, visit_id, technician_id, kind, status, captured_at, client_captured_at, received_at,
-        latitude, longitude, accuracy_m, mocked, elapsed_ms, boot_count, auto_time,
-        place, distance_m, other_project_id
-      ) values (
-        v_id, p_visit_id, v_uid, v_kind, v_status, v_captured, v_client, clock_timestamp(),
-        v_latitude, v_longitude, v_accuracy,
-        (v_fix ->> 'mocked')::boolean, v_elapsed, v_boot, (v_fix ->> 'autoTime')::boolean,
-        v_place.place, v_place.distance_m, v_place.other_project_id
-      )
-      on conflict (id) do nothing;
-      get diagnostics v_rows = row_count;
-      v_saved := v_saved + v_rows;
-    exception when data_exception or check_violation or not_null_violation then
-      -- One reading that cannot be read does not cost the others.
-      null;
+      v_ready := v_ready || jsonb_build_array(jsonb_build_object(
+        'id', v_fix ->> 'id', 'kind', v_kind, 'status', v_status, 'captured_at', v_captured,
+        'client_captured_at', v_client, 'place', v_place, 'other_project_id', v_other,
+        'radius_m', case when v_place in ('en_granja', 'otra_granja') and jsonb_typeof(v_fix -> 'radiusM') = 'number'
+                              and (v_fix ->> 'radiusM')::numeric between 100 and 2000
+                         then (v_fix ->> 'radiusM')::numeric::integer end,
+        'mocked', case when jsonb_typeof(v_fix -> 'mocked') = 'boolean' then (v_fix ->> 'mocked')::boolean end,
+        'elapsed_ms', case when jsonb_typeof(v_fix -> 'elapsedMs') = 'number'
+                            and (v_fix ->> 'elapsedMs')::numeric between 0 and 9000000000000000000
+                           then (v_fix ->> 'elapsedMs')::numeric::bigint end,
+        'boot_count', case when jsonb_typeof(v_fix -> 'bootCount') = 'number'
+                            and (v_fix ->> 'bootCount')::numeric between -2000000000 and 2000000000
+                           then (v_fix ->> 'bootCount')::numeric::integer end,
+        'auto_time', case when jsonb_typeof(v_fix -> 'autoTime') = 'boolean' then (v_fix ->> 'autoTime')::boolean end
+      ));
+    exception when others then
+      -- Whatever is left that could not be read: this element alone, never the batch.
+      v_dropped := v_dropped + 1;
     end;
   end loop;
 
-  return v_saved;
+  insert into public.om_visit_fixes (
+    id, visit_id, technician_id, kind, status, captured_at, client_captured_at, received_at,
+    place, other_project_id, radius_m, mocked, elapsed_ms, boot_count, auto_time
+  )
+  select r.id, p_visit_id, v_uid, r.kind, r.status, r.captured_at, r.client_captured_at, clock_timestamp(),
+    r.place, r.other_project_id, r.radius_m, r.mocked, r.elapsed_ms, r.boot_count, r.auto_time
+  from jsonb_populate_recordset(null::public.om_visit_fixes, v_ready) r
+  on conflict (id) do nothing;
+  get diagnostics v_stored = row_count;
+
+  return query select v_stored, v_dropped, v_unknown;
 end;
 $$;
 
 revoke execute on function public.record_visit_fixes(uuid, jsonb) from public, anon;
 grant execute on function public.record_visit_fixes(uuid, jsonb) to authenticated;
+
+-- ─── What only auditors, or the author, read ────────────────────────────────
+
+-- The readings of a visit, in order, for auditors only; paginated. (The technician
+-- reads his own through the table.)
+create function public.audit_visit_fixes(p_visit_id uuid, p_limit integer, p_offset integer)
+returns table (
+  id uuid, kind public.om_fix_kind, status public.om_fix_status,
+  captured_at timestamptz, client_captured_at timestamptz, received_at timestamptz,
+  place public.om_place_status, other_project_id uuid, radius_m integer, mocked boolean,
+  elapsed_ms bigint, boot_count integer, auto_time boolean
+)
+language plpgsql stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+begin
+  if not public.is_auditor() then
+    raise exception 'Solo auditoría lee las lecturas.' using errcode = '42501';
+  end if;
+  if p_limit is null or p_limit not between 1 and 500 or p_offset is null or p_offset < 0 then
+    raise exception 'Página fuera de rango.' using errcode = '22023';
+  end if;
+
+  return query
+  select f.id, f.kind, f.status, f.captured_at, f.client_captured_at, f.received_at,
+    f.place, f.other_project_id, f.radius_m, f.mocked, f.elapsed_ms, f.boot_count, f.auto_time
+  from public.om_visit_fixes f
+  where f.visit_id = p_visit_id
+  order by f.captured_at, f.id
+  limit p_limit offset p_offset;
+end;
+$$;
+
+revoke execute on function public.audit_visit_fixes(uuid, integer, integer) from public, anon;
+grant execute on function public.audit_visit_fixes(uuid, integer, integer) to authenticated;
+
+-- What the phone claimed about a visit (its own times, which phone): for the author
+-- and for auditors, not for the office.
+create function public.visit_claims(p_visit_id uuid)
+returns table (client_opened_at timestamptz, client_closed_at timestamptz, device_id uuid)
+language plpgsql stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+begin
+  if not exists (
+    select 1 from public.om_visits v
+    where v.id = p_visit_id and (v.technician_id = auth.uid() or public.is_auditor())
+  ) then
+    raise exception 'No puedes ver esa visita.' using errcode = '42501';
+  end if;
+
+  return query
+  select v.client_opened_at, c.client_closed_at, v.device_id
+  from public.om_visits v
+  left join public.om_visit_closings c on c.visit_id = v.id
+  where v.id = p_visit_id;
+end;
+$$;
+
+revoke execute on function public.visit_claims(uuid) from public, anon;
+grant execute on function public.visit_claims(uuid) to authenticated;
 
 -- ─── The admin's list of technicians ─────────────────────────────────────────
 
@@ -788,12 +838,16 @@ grant execute on function public.om_technicians(integer, integer) to authenticat
 
 -- ─── Checking the chain ──────────────────────────────────────────────────────
 
--- Walks the chain from its first link: each link must name the one before, its hash
--- must be the one its parts give, and the row it names must still hash to what was
--- written. The first that fails is `broken_at` (its `seq`) and `checked` counts up to
--- and including it. A chain rewritten whole is not found from the inside: the head,
--- published elsewhere every day, is what shows it. Auditors and the robot.
-create function public.verify_om_ledger() returns table (ok boolean, checked bigint, broken_at bigint)
+-- Walks the chain from its first link: each link must name the one before, carry a
+-- time that never goes back, hash to what its parts give, and name a row that still
+-- hashes to what was written. The first that fails is `broken_at` (its `seq`) and
+-- `checked` counts up to and including it. Then the other way: every row of every
+-- chained table has its link; the first that has none is `unlinked`
+-- ('table:id', and `broken_at` null). A chain rewritten whole is not found from the
+-- inside: the head, published elsewhere every day, is what shows it. Auditors and
+-- the robot.
+create function public.verify_om_ledger()
+returns table (ok boolean, checked bigint, broken_at bigint, unlinked text)
 language plpgsql stable
 security definer
 set search_path = ''
@@ -803,27 +857,53 @@ as $$
 #variable_conflict use_column
 declare
   v_link record;
+  v_table record;
   v_prev text := repeat('0', 64);
+  v_prev_at timestamptz := '-infinity';
   v_checked bigint := 0;
+  v_missing text;
 begin
   if not (public.is_auditor() or public.is_reminder_bot()) then
     raise exception 'Solo auditoría verifica el registro.' using errcode = '42501';
   end if;
 
-  for v_link in select l.seq, l.table_name, l.row_id, l.row_hash, l.prev_hash, l.hash
+  for v_link in select l.seq, l.table_name, l.row_id, l.row_hash, l.prev_hash, l.hash, l.at
                 from public.om_ledger l order by l.seq
   loop
     v_checked := v_checked + 1;
     if v_link.prev_hash <> v_prev
-       or v_link.hash <> public.om_chain_hash(v_link.prev_hash, v_link.table_name, v_link.row_id, v_link.row_hash)
+       or v_link.at < v_prev_at
+       or v_link.hash <> public.om_chain_hash(v_link.prev_hash, v_link.table_name, v_link.row_id, v_link.row_hash, v_link.at)
        or v_link.row_hash is distinct from public.om_row_hash(v_link.table_name, v_link.row_id) then
-      return query select false, v_checked, v_link.seq;
+      return query select false, v_checked, v_link.seq, null::text;
       return;
     end if;
     v_prev := v_link.hash;
+    v_prev_at := v_link.at;
   end loop;
 
-  return query select true, v_checked, null::bigint;
+  for v_table in
+    select c.relname::text as name, a.attname::text as key
+    from pg_catalog.pg_trigger tg
+    join pg_catalog.pg_class c on c.oid = tg.tgrelid
+    join pg_catalog.pg_index i on i.indrelid = tg.tgrelid and i.indisprimary and i.indnatts = 1
+    join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
+    where tg.tgfoid = 'public.om_ledger_append()'::regprocedure and c.relnamespace = 'public'::regnamespace
+    order by c.relname
+  loop
+    execute format(
+      'select t.%I::text from public.%I t where not exists (
+         select 1 from public.om_ledger l where l.table_name = %L and l.row_id = t.%I::text)
+       order by t.%I::text limit 1',
+      v_table.key, v_table.name, v_table.name, v_table.key, v_table.key
+    ) into v_missing;
+    if v_missing is not null then
+      return query select false, v_checked, null::bigint, v_table.name || ':' || v_missing;
+      return;
+    end if;
+  end loop;
+
+  return query select true, v_checked, null::bigint, null::text;
 end;
 $$;
 
@@ -848,3 +928,23 @@ $$;
 
 revoke execute on function public.om_ledger_head() from public, anon;
 grant execute on function public.om_ledger_head() to authenticated;
+
+-- ─── The server's service key ────────────────────────────────────────────────
+
+-- It reads no reading and runs none of the internals: nothing planned needs it to,
+-- and it bypasses RLS. (Where the role does not exist, as in a plain Postgres, there
+-- is nothing to revoke.)
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke insert, update, delete, truncate on public.om_visits, public.om_visit_closings,
+      public.om_visit_fixes, public.om_ledger from service_role;
+    revoke select on public.om_visit_fixes from service_role;
+    revoke execute on function public.om_forbid_change() from service_role;
+    revoke execute on function public.om_chain_hash(text, text, text, text, timestamptz) from service_role;
+    revoke execute on function public.om_try_timestamptz(text) from service_role;
+    revoke execute on function public.om_row_hash(text, text) from service_role;
+    revoke execute on function public.om_ledger_link(text, text, text) from service_role;
+    revoke execute on function public.om_ledger_append() from service_role;
+  end if;
+end $$;

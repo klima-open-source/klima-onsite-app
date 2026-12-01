@@ -448,6 +448,15 @@ err)` y responde lo de la primera (la copia de mañana lo reintenta).
   borra.»; `verify_om_ledger()` da `ok`; como dueño, `alter table … disable trigger`, un `update` a una lectura y
   `enable trigger` → `verify_om_ledger()` da `broken_at` = el `seq` de esa fila; `truncate` falla.
 
+**Enmienda (decisión del dueño, ronda de revisión 1):** ninguna coordenada de una persona llega al servidor ni se
+guarda. El teléfono calcula la presencia contra los puntos de `visitable_farms` y manda solo el hecho
+(`en_granja` · `otra_granja` · `fuera` · `sin_ubicacion` · `granja_sin_punto`); `om_visit_fixes` no tiene
+latitud, longitud, precisión ni distancia, y `om_place_of`/`om_distance_m` no existen. Una lectura con hora futura
+**no se descarta**: se guarda con la hora del servidor y la afirmación en `client_captured_at`. Un visita que sigue
+abierta se cierra en la apertura de su sucesora (`(opened_at, id)`); una que llega tarde espera su propio cierre. Las
+pruebas de umbrales del bloque 106 pasan a la función pura del teléfono (TOyM.4/TOyM.9/TOyM.15); el bloque 106 de
+`access.sql` prueba ahora el hecho guardado y que no queda rastro de coordenadas.
+
 **Pasos**
 
 - [ ] Bloques 105–109; `./scripts/test-db.sh`: falla.
@@ -457,6 +466,8 @@ err)` y responde lo de la primera (la copia de mañana lo reintenta).
 - [ ] Commit: `feat(db): visitas de O&M con lectura de lugar, cierre y registro encadenado que no se cambia`
 
 ## TOyM.4 — Endpoints de la visita y catálogo de granjas
+
+> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
 
 **Archivos**
 
@@ -645,6 +656,8 @@ antes de publicarla.»); `ensureVisitReviewed`; armar el texto; publicar con la 
 
 ## TOyM.7 — Alertas: reglas en la base, robot, canal privado y barrido diario
 
+> Enmiendas de TOyM.3 para esta tarea: (1) el barrido cierra (`automatico`) a `least(opened_at + 12 h, apertura de su sucesora)`, con la sucesora por `(opened_at, id)`, y respeta el orden de candados (por técnico, luego el del registro; ningún candado por técnico después del primer insert encadenado); (2) las reglas basadas en distancia (`lejos_de_la_granja`, `punto_dudoso`) se re-planean sobre los lugares `fuera`/`otra_granja`/`sin_ubicacion` que manda el teléfono (pendiente de enmienda); (3) un hueco en `om_ledger.seq` es una transacción deshecha, no un borrado.
+
 **Archivos**
 
 - Crear: `web/supabase/migrations/20261202040000_oym_alerts.sql`
@@ -760,6 +773,8 @@ rango ≤ 31 días (400 «Elige un rango de hasta 31 días.»). Sin bandera de a
 - [ ] Commit: `feat(api): visitas para la oficina, integridad para auditoría, técnicos y puntos para admin`
 
 ## TOyM.9 — Dominio puro para la app: bandeja de visitas y orden de granjas
+
+> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
 
 **Depende de:** T2.1 (puertos genéricos `OutboxStore<F>`, `StoredFile`). Si T2.1 no está hecha, se hace primero
 tal como la define el plan.
@@ -1058,6 +1073,8 @@ Textos y estados: diseño §4.2–§4.4 (O1–O5, menú), exactos; los de Klima,
 - [ ] Commit: `feat(onsite): el día del técnico de O&M, una visita a la vez, sin hablar de ubicación`
 
 ## TOyM.15 — La ubicación de la visita, sin decir nada
+
+> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
 
 **Depende de:** T2.9 (ubicación), TOyM.14.
 

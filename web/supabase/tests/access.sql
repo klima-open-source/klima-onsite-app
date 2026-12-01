@@ -6266,11 +6266,7 @@ select test.expect_error($$select public.set_om_regions('00000000-0000-0000-0000
 reset role;
 rollback;
 
--- ─── TOyM.3: visits, the place of a reading and a record nobody rewrites ─────
-
--- Meters north of a latitude, on the same meridian: the distance between two such points is exact.
-create function test.north(p_lat double precision, p_meters double precision) returns double precision
-language sql immutable as $$ select p_lat + p_meters / (6371000 * pi() / 180) $$;
+-- ─── TOyM.3: visits, what the phone says about where it is, and a record nobody rewrites ───
 
 create function test.visit(p_id uuid, p_project uuid, p_opened text, p_extra jsonb default '{}')
 returns jsonb language sql as $$
@@ -6279,18 +6275,14 @@ returns jsonb language sql as $$
     'appVersion', '1.0.0', 'deviceId', '70000000-0000-0000-0000-000000000001') || p_extra
 $$;
 
-create function test.fix(
-  p_id uuid, p_kind text, p_at text, p_lat double precision, p_lon double precision, p_acc real,
-  p_extra jsonb default '{}'
-) returns jsonb language sql as $$
-  select jsonb_build_object(
-    'id', p_id, 'kind', p_kind, 'status', 'ok', 'capturedAt', p_at,
-    'latitude', p_lat, 'longitude', p_lon, 'accuracyM', p_acc) || p_extra
+-- A reading as the phone sends it: a fact about the place, never a position.
+create function test.fix(p_id uuid, p_kind text, p_at text, p_place text default 'en_granja', p_extra jsonb default '{}')
+returns jsonb language sql as $$
+  select jsonb_build_object('id', p_id, 'kind', p_kind, 'status', 'ok', 'capturedAt', p_at, 'place', p_place) || p_extra
 $$;
 
-grant execute on function test.north(double precision, double precision) to authenticated, anon;
 grant execute on function test.visit(uuid, uuid, text, jsonb) to authenticated, anon;
-grant execute on function test.fix(uuid, text, text, double precision, double precision, real, jsonb) to authenticated, anon;
+grant execute on function test.fix(uuid, text, text, text, jsonb) to authenticated, anon;
 
 -- Everyone the O&M blocks sign in as, by a short name.
 create table test.people (name text primary key, id uuid not null, role text not null, meta jsonb not null default '{}');
@@ -6329,6 +6321,22 @@ begin
 end;
 $$;
 
+-- The message a refusal carries.
+create function test.message_of(p_who text, p_sql text) returns text language plpgsql as $$
+declare
+  v_message text := 'no error';
+begin
+  perform test.sign_in_as(p_who);
+  begin
+    execute p_sql;
+  exception when others then
+    v_message := sqlerrm;
+  end;
+  reset role;
+  return v_message;
+end;
+$$;
+
 -- A scalar read as that person.
 create function test.count_as(p_who text, p_sql text) returns bigint language plpgsql as $$
 declare
@@ -6352,11 +6360,11 @@ begin
 end;
 $$;
 
-create function test.verify_as(p_who text) returns table (ok boolean, checked bigint, broken_at bigint)
+create function test.verify_as(p_who text) returns table (ok boolean, checked bigint, broken_at bigint, unlinked text)
 language plpgsql as $$
 begin
   perform test.sign_in_as(p_who);
-  return query select v.ok, v.checked, v.broken_at from public.verify_om_ledger() v;
+  return query select v.ok, v.checked, v.broken_at, v.unlinked from public.verify_om_ledger() v;
   reset role;
 end;
 $$;
@@ -6370,11 +6378,11 @@ begin
 end;
 $$;
 
--- Where a reading is judged, one string: place:distance:other farm.
-create function test.place_at(p_project uuid, p_meters double precision, p_accuracy real) returns text
-language sql as $$
-  select p.place::text || ':' || coalesce(p.distance_m::text, '-') || ':' || coalesce(p.other_project_id::text, '-')
-  from public.om_place_of(p_project, test.north(9.5, p_meters), -74.5, p_accuracy) p
+-- The columns of a table, in order, with their types: what its rows are hashed from.
+create function test.columns_of(p_table text) returns text language sql as $$
+  select string_agg(a.attname || ' ' || replace(format_type(a.atttypid, a.atttypmod), 'public.', ''), ', ' order by a.attnum)
+  from pg_attribute a
+  where a.attrelid = ('public.' || p_table)::regclass and a.attnum > 0 and not a.attisdropped
 $$;
 
 \echo '105. only a technician who accepted the terms opens a visit, once, and the clock never refuses it'
@@ -6401,9 +6409,18 @@ insert into public.projects (id, code, name, region, active, is_test, site_latit
 insert into public.projects (id, code, name, region, active, is_test) values
   ('10000000-0000-0000-0000-000000010504', 'Q704', 'Granja sin punto', 'santander', true, false);
 
--- Olivo has not accepted: no visit, whatever the farm.
+-- Olivo has not accepted: no visit, whatever the farm, and the refusal says why.
 select test.refuses('olivo', $$select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010501', '10000000-0000-0000-0000-000000010501', '2031-06-10T14:00:00Z'))$$);
+do $$
+begin
+  assert test.message_of('olivo', $q$select public.open_visit(test.visit(
+    '60000000-0000-0000-0000-000000010501', '10000000-0000-0000-0000-000000010501', '2031-06-10T14:00:00Z'))$q$)
+    = 'Falta aceptar los términos.', 'a technician who has not accepted is told so';
+  assert test.message_of('ana', $q$select public.open_visit(test.visit(
+    '60000000-0000-0000-0000-000000010501', '10000000-0000-0000-0000-000000010501', '2031-06-10T14:00:00Z'))$q$)
+    = 'No eres técnico de O&M.', 'and someone who is no technician is told that';
+end $$;
 select test.decide('olivo', true);
 select test.decide('otto', true);
 
@@ -6429,6 +6446,10 @@ begin
     'the arrival is the server''s own time, apart from what the phone said';
 end $$;
 
+-- The same id for another farm is not a retry.
+select test.refuses('olivo', $$select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010501', '10000000-0000-0000-0000-000000010502', '2031-06-10T14:00:00Z'))$$, '22023');
+
 -- Otto sends Olivo's id: refused, and nothing of Olivo's moves.
 select test.refuses('otto', $$select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010501', '10000000-0000-0000-0000-000000010502', '2031-06-10T14:05:00Z'))$$);
@@ -6440,7 +6461,7 @@ begin
   assert (select count(*) from public.om_visits) = 1, 'and Otto saved nothing';
 end $$;
 
--- A farm with no zone of his: false; a farm with no region: true.
+-- A farm with no region counts as his.
 select test.sign_in_as('olivo');
 select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010502', '10000000-0000-0000-0000-000000010502', '2031-06-10T14:20:00Z'));
@@ -6451,7 +6472,7 @@ begin
     'a farm with no region counts as his';
 end $$;
 
--- The clock never refuses: 3 h ahead is the server''s now, with the claim kept; 9 min ahead is believed.
+-- The clock never refuses: 3 h ahead is the server's now, with the claim kept; 9 min ahead is believed.
 select test.sign_in_as('otto');
 select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010503', '10000000-0000-0000-0000-000000010502', '2031-06-10T18:00:00Z'));
@@ -6468,7 +6489,24 @@ begin
     = ('2031-06-10 15:09:00+00'::timestamptz, '2031-06-10 15:08:00+00'::timestamptz),
     'a time 9 min ahead is within the margin and kept, with what the phone said';
 end $$;
--- Nothing about where he is, a permission or a point is asked: a farm with no point, in a zone he does not cover.
+
+-- What is optional never refuses: an unreadable phone time is empty, a long version is cut, a missing one is named.
+select test.sign_in_as('otto');
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010513', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:10Z',
+  jsonb_build_object('clientOpenedAt', 'basura', 'appVersion', repeat('v', 60))));
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010514', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:09:20Z') - 'appVersion');
+reset role;
+do $$
+begin
+  assert (select (client_opened_at is null, app_version) from public.om_visits where id = '60000000-0000-0000-0000-000000010513')
+    = (true, repeat('v', 40)), 'an unreadable claim is stored empty and a long version is cut to 40';
+  assert (select app_version from public.om_visits where id = '60000000-0000-0000-0000-000000010514') = 'desconocida',
+    'a visit with no version still opens';
+end $$;
+
+-- Nothing about where he is, a permission or a point is asked: a farm with no point, outside his zones.
 select test.sign_in_as('otto');
 select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010512', '10000000-0000-0000-0000-000000010504', '2031-06-10T15:08:30Z'));
@@ -6521,12 +6559,12 @@ select test.refuses('olivo', $$select public.open_visit(test.visit(
 select test.refuses('olivo', $$select public.open_visit('[]'::jsonb)$$, '22023');
 select test.refuses('olivo', $$select public.open_visit(null)$$, '22023');
 
--- Nobody else opens one, and the people of the web app never reach it.
+-- Nobody else opens one, and the people of the web app never reach it. (The robot too.)
 do $$
 declare
   v_who text;
 begin
-  foreach v_who in array array['ana', 'carla', 'dario', 'lina', 'gina', 'ines', 'eva', 'anon'] loop
+  foreach v_who in array array['ana', 'carla', 'dario', 'lina', 'gina', 'ines', 'eva', 'robot', 'anon'] loop
     perform test.refuses(v_who, $q$select public.open_visit(test.visit(
       '60000000-0000-0000-0000-000000010510', '10000000-0000-0000-0000-000000010502', '2031-06-10T15:07:00Z'))$q$);
   end loop;
@@ -6549,93 +6587,114 @@ begin
 end $$;
 rollback;
 
-\echo '106. the place of a reading at each threshold'
+\echo '106. a reading is a fact about the place, never a position, and nothing of a person''s coordinates is kept'
 begin;
 select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
--- A and C share a point (two farms on one terrain); B and D are a kilometre north; E stands alone.
 insert into public.projects (id, code, name, active, is_test, site_latitude, site_longitude) values
   ('10000000-0000-0000-0000-000000010601', 'Q711', 'Granja A', true, false, 9.5, -74.5),
-  ('10000000-0000-0000-0000-000000010602', 'Q712', 'Granja B', true, false, test.north(9.5, 1000), -74.5),
-  ('10000000-0000-0000-0000-000000010603', 'Q713', 'Granja C con el punto de A', true, false, 9.5, -74.5),
-  ('10000000-0000-0000-0000-000000010604', 'Q714', 'Granja D', true, false, test.north(9.5, 1100), -74.5),
+  ('10000000-0000-0000-0000-000000010602', 'Q712', 'Granja B', true, false, 9.51, -74.5),
   ('10000000-0000-0000-0000-000000010605', 'Q715', 'Sin punto', true, false, null, null),
-  ('10000000-0000-0000-0000-000000010606', 'Q716', 'Apagada', false, false, test.north(9.5, 3000), -74.5),
-  ('10000000-0000-0000-0000-000000010607', 'Q717', 'De prueba', true, true, test.north(9.5, 2000), -74.5),
-  ('10000000-0000-0000-0000-000000010608', 'Q718', 'Granja E', true, false, 9.9, -74.9);
-
-do $$
-declare
-  a constant text := '10000000-0000-0000-0000-000000010601';
-  b constant text := '10000000-0000-0000-0000-000000010602';
-  c constant text := '10000000-0000-0000-0000-000000010603';
-  d constant text := '10000000-0000-0000-0000-000000010604';
-begin
-  -- Radius 300 and accuracy 20: on the farm up to 320 m, in doubt up to 570 m, far beyond. (A millimetre of
-  -- margin: the great-circle distance of a point built at "320 m" is 320 m plus a floating-point speck.)
-  assert test.place_at(a::uuid, 319.999, 20) = 'en_granja:320:-',
-    'a reading at radius plus accuracy is on the farm, and far needs 250 m more: 320 m is still the farm';
-  assert test.place_at(a::uuid, 320.001, 20) = 'cerca:320:-', 'a millimetre past is in doubt, never an alarm by itself';
-  assert test.place_at(a::uuid, 321, 20) = 'cerca:321:-', '321 m is in doubt';
-  assert test.place_at(a::uuid, 569.999, 20) = 'cerca:570:-', 'and 570 m still is';
-  assert test.place_at(a::uuid, 570.001, 20) = 'lejos:570:-', 'far starts 250 m after the farm';
-  assert test.place_at(a::uuid, 571, 20) = 'lejos:571:-', 'and 571 m is far';
-  assert test.place_at(a::uuid, 0, 500) = 'en_granja:0:-', 'an accuracy of 500 m is still a reading';
-  assert test.place_at(a::uuid, 5000, 500) = 'lejos:5000:-', 'and, with that vague a reading, 5 km is far';
-  assert test.place_at(a::uuid, 5000, 501) = 'sin_ubicacion:-:-',
-    'a reading vaguer than 500 m is unknown, never far';
-  assert (select place from public.om_place_of(a::uuid, null, null, null)) = 'sin_ubicacion', 'no reading is unknown';
-  assert (select place from public.om_place_of(a::uuid, 9.5, -74.5, null)) = 'sin_ubicacion', 'a position without its accuracy is unknown';
-  assert (select place from public.om_place_of(a::uuid, 0, 0, 10)) = 'sin_ubicacion', '(0, 0) is an unfilled reading, not a place';
-  assert test.place_at(a::uuid, 400, 20) = 'cerca:400:-', 'between the farms, in doubt, not another farm';
-
-  -- Two farms on one terrain: next door is otra_granja with its id, never lejos.
-  assert test.place_at(a::uuid, 1000, 20) = 'otra_granja:1000:' || b,
-    'a reading on the farm next door is otra_granja, never lejos';
-  assert test.place_at(a::uuid, 800, 20) = 'otra_granja:800:' || b, 'within reach of two others, the nearest one';
-  assert test.place_at(a::uuid, 1080, 20) = 'otra_granja:1080:' || d, 'and the nearest is the one whose point is closer';
-  assert test.place_at(c::uuid, 0, 20) = 'en_granja:0:-' and test.place_at(a::uuid, 0, 20) = 'en_granja:0:-',
-    'on a shared point both farms are their own: the visit''s own farm wins';
-  assert test.place_at(b::uuid, 0, 20) = 'otra_granja:1000:' || a,
-    'from B, the shared point is another farm: the lower id of the two on it';
-
-  -- Not an active farm, not a test farm of the other kind, no point: nothing to be another farm.
-  assert test.place_at(a::uuid, 3000, 20) = 'lejos:3000:-', 'an inactive farm is not another farm';
-  assert test.place_at(a::uuid, 2000, 20) = 'lejos:2000:-', 'neither is a test farm, for a real one';
-  assert test.place_at('10000000-0000-0000-0000-000000010607', 0, 20) = 'lejos:2000:-',
-    'and a real farm is no other farm for a test one';
-  assert test.place_at('10000000-0000-0000-0000-000000010605', 0, 20) = 'granja_sin_punto:-:-',
-    'a farm with no point is valid and never far';
-  assert test.place_at('10000000-0000-0000-0000-000000010605', 0, 501) = 'sin_ubicacion:-:-',
-    'the reading is judged first: unknown, even without a point';
-  assert (select place from public.om_place_of(gen_random_uuid(), 9.5, -74.5, 10)) = 'granja_sin_punto',
-    'a farm that does not exist has no point either';
-end $$;
-
--- A corrected point is used from then on, and the verdicts already saved stay.
+  ('10000000-0000-0000-0000-000000010606', 'Q716', 'Apagada', false, false, 9.52, -74.5),
+  ('10000000-0000-0000-0000-000000010607', 'Q717', 'De prueba', true, true, 9.53, -74.5);
 select test.decide('olivo', true);
 select test.sign_in_as('olivo');
 select public.open_visit(test.visit(
-  '60000000-0000-0000-0000-000000010601', '10000000-0000-0000-0000-000000010608', '2031-06-10T10:00:00Z'));
-select public.record_visit_fixes('60000000-0000-0000-0000-000000010601', jsonb_build_array(
-  test.fix('80000000-0000-0000-0000-000000010601', 'apertura', '2031-06-10T10:00:05Z', 9.9, -74.9, 20)));
-reset role;
-select test.sign_in_as('dario');
-select public.set_farm_point('10000000-0000-0000-0000-000000010608', test.north(9.9, 5000), -74.9, 100, 'El punto estaba mal puesto');
-reset role;
-select test.sign_in_as('olivo');
-select public.record_visit_fixes('60000000-0000-0000-0000-000000010601', jsonb_build_array(
-  test.fix('80000000-0000-0000-0000-000000010602', 'durante', '2031-06-10T10:10:00Z', 9.9, -74.9, 20)));
+  '60000000-0000-0000-0000-000000010601', '10000000-0000-0000-0000-000000010601', '2031-06-10T10:00:00Z'));
+do $$
+declare
+  v_result record;
+begin
+  -- One of each place, with the extras a phone sends and the coordinates it must not.
+  select * into v_result from public.record_visit_fixes('60000000-0000-0000-0000-000000010601', jsonb_build_array(
+    test.fix('80000000-0000-0000-0000-000000010601', 'apertura', '2031-06-10T10:00:05Z', 'en_granja',
+      '{"radiusM":300,"mocked":false,"elapsedMs":1234,"bootCount":3,"autoTime":true,
+        "latitude":9.5123456,"longitude":-74.4987654,"accuracyM":12.5,"distanceM":77,"bearing":123}'),
+    test.fix('80000000-0000-0000-0000-000000010602', 'durante', '2031-06-10T10:10:00Z', 'otra_granja',
+      '{"otherProjectId":"10000000-0000-0000-0000-000000010602","radiusM":450}'),
+    test.fix('80000000-0000-0000-0000-000000010603', 'durante', '2031-06-10T10:20:00Z', 'fuera', '{"radiusM":300}'),
+    test.fix('80000000-0000-0000-0000-000000010604', 'durante', '2031-06-10T10:30:00Z', 'granja_sin_punto'),
+    -- Another farm that is the visit's own is the visit's own.
+    test.fix('80000000-0000-0000-0000-000000010605', 'durante', '2031-06-10T10:40:00Z', 'otra_granja',
+      '{"otherProjectId":"10000000-0000-0000-0000-000000010601"}'),
+    -- Another farm that is not an active one of the same kind: kept as "another farm", without it, and counted.
+    test.fix('80000000-0000-0000-0000-000000010606', 'durante', '2031-06-10T10:50:00Z', 'otra_granja',
+      '{"otherProjectId":"10000000-0000-0000-0000-000000010606"}'),
+    test.fix('80000000-0000-0000-0000-000000010607', 'durante', '2031-06-10T11:00:00Z', 'otra_granja',
+      '{"otherProjectId":"10000000-0000-0000-0000-000000010607"}'),
+    test.fix('80000000-0000-0000-0000-000000010608', 'durante', '2031-06-10T11:10:00Z', 'otra_granja',
+      '{"otherProjectId":"no es un id"}'),
+    -- A hole says no place; a place that is not one of ours is no place; a radius out of range is empty.
+    jsonb_build_object('id', '80000000-0000-0000-0000-000000010609', 'kind', 'durante', 'status', 'sin_permiso',
+      'capturedAt', '2031-06-10T11:20:00Z', 'place', 'en_granja', 'radiusM', 300),
+    test.fix('80000000-0000-0000-0000-00000001060a', 'durante', '2031-06-10T11:30:00Z', 'cerca', '{"radiusM":50}'),
+    test.fix('80000000-0000-0000-0000-00000001060b', 'durante', '2031-06-10T11:40:00Z', 'en_granja', '{"radiusM":5000}'),
+    -- Another farm's id on a reading that is not "another farm" is not kept.
+    test.fix('80000000-0000-0000-0000-00000001060c', 'durante', '2031-06-10T11:50:00Z', 'fuera',
+      '{"otherProjectId":"10000000-0000-0000-0000-000000010602"}')));
+  assert (v_result.stored, v_result.dropped, v_result.unknown_farms) = (12, 0, 3), 'twelve stored, none dropped, three unknown farms';
+end $$;
 reset role;
 do $$
 begin
-  assert (select place::text || ':' || distance_m from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010601')
-    = 'en_granja:0', 'a corrected point is used from then on and old verdicts stay: the first reading keeps its verdict';
-  assert (select place::text || ':' || distance_m from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010602')
-    = 'lejos:5000', 'and the new reading is judged against the new point';
+  assert (select (place, radius_m, mocked, elapsed_ms, boot_count, auto_time) from public.om_visit_fixes
+          where id = '80000000-0000-0000-0000-000000010601')
+    = ('en_granja'::public.om_place_status, 300, false, 1234::bigint, 3, true), 'the fact and the clock signals are kept';
+  assert (select (place, other_project_id, radius_m) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010602')
+    = ('otra_granja'::public.om_place_status, '10000000-0000-0000-0000-000000010602'::uuid, 450), 'another farm, with its id';
+  assert (select place from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010603') = 'fuera', 'inside none';
+  assert (select (place, radius_m is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010603')
+    = ('fuera'::public.om_place_status, true), 'with no farm, no radius is kept';
+  assert (select place from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010604') = 'granja_sin_punto', 'a farm with no point';
+  assert (select (place, other_project_id is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010605')
+    = ('en_granja'::public.om_place_status, true), 'the visit''s own farm named as another is the visit''s own';
+  assert (select count(*) from public.om_visit_fixes where id in (
+            '80000000-0000-0000-0000-000000010606', '80000000-0000-0000-0000-000000010607', '80000000-0000-0000-0000-000000010608')
+          and place = 'otra_granja' and other_project_id is null) = 3,
+    'an inactive farm, a test farm and a bad id are another farm, never refused, without the id';
+  assert (select (status, place, radius_m is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010609')
+    = ('sin_permiso'::public.om_fix_status, 'sin_ubicacion'::public.om_place_status, true), 'a hole has no place';
+  assert (select (place, radius_m is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060a')
+    = ('sin_ubicacion'::public.om_place_status, true), 'a place that is not ours is no place, and a radius of 50 is empty';
+  assert (select radius_m is null from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060b'),
+    'a radius of 5000 is empty';
+  assert (select other_project_id is null from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060c'),
+    'an id on a reading that is not "another farm" is dropped';
+
+  -- No coordinate of a person is kept: not in the row, not in anything of the record.
+  assert (select array_agg(k order by k) from public.om_visit_fixes f, jsonb_object_keys(to_jsonb(f)) k
+          where f.id = '80000000-0000-0000-0000-000000010601')
+    = array['auto_time', 'boot_count', 'captured_at', 'client_captured_at', 'elapsed_ms', 'id', 'kind', 'mocked',
+            'other_project_id', 'place', 'radius_m', 'received_at', 'status', 'technician_id', 'visit_id'],
+    'the stored row has exactly the fields of a fact: no coordinate, accuracy, distance or bearing';
+  assert not exists (
+    select 1 from public.om_visits v where to_jsonb(v)::text ~ '9\.5123456|74\.4987654')
+    and not exists (select 1 from public.om_visit_fixes f where to_jsonb(f)::text ~ '9\.5123456|74\.4987654|"accuracy|"distance|"bearing|"latitude|"longitude')
+    and not exists (select 1 from public.om_ledger l where to_jsonb(l)::text ~ '9\.5123456|74\.4987654'),
+    'what the phone sent as coordinates left no trace in the rows nor in the ledger';
+  assert not exists (
+    select 1 from information_schema.columns c
+    where c.table_schema = 'public' and c.table_name in ('om_visits', 'om_visit_closings', 'om_visit_fixes', 'om_ledger')
+      and c.column_name ~ 'latitude|longitude|accuracy|distance|bearing|coord|point'),
+    'no table of the record has a column that could hold a person''s position (a farm''s point is another table)';
+end $$;
+
+-- Another farm's own kind: a test farm's visit takes only test farms as "another farm".
+select test.decide('otto', true);
+select test.sign_in_with('00000000-0000-0000-0000-000000001002', 'tecnico_oym', '{"demo":true}');
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010602', '10000000-0000-0000-0000-000000010607', '2031-06-10T10:00:00Z'));
+select * from public.record_visit_fixes('60000000-0000-0000-0000-000000010602', jsonb_build_array(
+  test.fix('80000000-0000-0000-0000-00000001060d', 'durante', '2031-06-10T11:50:00Z', 'otra_granja',
+    '{"otherProjectId":"10000000-0000-0000-0000-000000010601"}')));
+reset role;
+do $$
+begin
+  assert (select (place, other_project_id is null) from public.om_visit_fixes where id = '80000000-0000-0000-0000-00000001060d')
+    = ('otra_granja'::public.om_place_status, true), 'a real farm is no "other farm" of a test visit';
 end $$;
 rollback;
 
-\echo '107. opening another visit closes the one left open; an older visit arriving late does not'
+\echo '107. opening another visit closes the one left open at its successor; an older visit arriving late waits for its own close'
 begin;
 select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
 insert into public.projects (id, code, name, active, is_test, site_latitude, site_longitude) values
@@ -6667,18 +6726,28 @@ begin
     'and another technician''s visit is never closed by Olivo''s';
 end $$;
 
--- C was opened at 7:00 without signal and arrives last: it does not close B, and it ended when A began.
+-- C was opened at 7:00 without signal and arrives last: nothing is closed, it waits for its own close.
 select test.sign_in_as('olivo');
 select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010703', '10000000-0000-0000-0000-000000010701', '2031-06-10T07:00:00Z'));
 reset role;
 do $$
 begin
-  assert not exists (select 1 from public.om_visit_closings where visit_id = '60000000-0000-0000-0000-000000010702'),
-    'an older visit arriving late does not close the one left open';
-  assert (select (reason, closed_at) from public.om_visit_closings where visit_id = '60000000-0000-0000-0000-000000010703')
-    = ('siguiente_visita'::public.om_close_reason, '2031-06-10 08:00:00+00'::timestamptz),
-    'it is itself over when the next one began, so there is still one open at a time';
+  assert not exists (select 1 from public.om_visit_closings where visit_id in (
+      '60000000-0000-0000-0000-000000010702', '60000000-0000-0000-0000-000000010703')),
+    'an older visit arriving late closes nothing and is not closed for the technician';
+end $$;
+-- His own close arrives: clamped to the opening of its successor (A, at 8:00), the claim kept.
+select test.sign_in_as('olivo');
+select public.close_visit('60000000-0000-0000-0000-000000010703', '2031-06-10T09:00:00Z', null);
+reset role;
+do $$
+begin
+  assert (select (reason, closed_at, client_closed_at, closed_by)
+          from public.om_visit_closings where visit_id = '60000000-0000-0000-0000-000000010703')
+    = ('tecnico'::public.om_close_reason, '2031-06-10 08:00:00+00'::timestamptz, '2031-06-10 09:00:00+00'::timestamptz,
+       '00000000-0000-0000-0000-000000001001'::uuid),
+    'its close is clamped to when its successor began, and what the phone said is kept';
 end $$;
 
 -- Closing A again changes nothing, though the system closed it; Otto cannot close Olivo's.
@@ -6709,6 +6778,40 @@ begin
 end $$;
 rollback;
 
+\echo '107b. a visit that arrives late keeps the hours it was really worked; visits at the same instant are ordered by id'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+insert into public.projects (id, code, name, active, is_test, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000010711', 'Q723', 'Granja tres', true, false, 9.5, -74.5);
+select test.decide('olivo', true);
+select test.sign_in_as('olivo');
+-- The next day's 7:00 visit arrives first; the day before's 17:00 to 18:00 visit arrives after it.
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010711', '10000000-0000-0000-0000-000000010711', '2031-06-09T07:00:00Z'));
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-000000010712', '10000000-0000-0000-0000-000000010711', '2031-06-08T17:00:00Z'));
+select public.close_visit('60000000-0000-0000-0000-000000010712', '2031-06-08T18:00:00Z', null);
+-- Two visits tapped at the same instant: the lower id is the first one.
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-0000000107a2', '10000000-0000-0000-0000-000000010711', '2031-06-10T09:00:00Z'));
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-0000000107a1', '10000000-0000-0000-0000-000000010711', '2031-06-10T09:00:00Z'));
+select public.open_visit(test.visit(
+  '60000000-0000-0000-0000-0000000107a3', '10000000-0000-0000-0000-000000010711', '2031-06-10T11:00:00Z'));
+reset role;
+do $$
+begin
+  assert (select (opened_at, closed_at) from public.om_visits v join public.om_visit_closings c on c.visit_id = v.id
+          where v.id = '60000000-0000-0000-0000-000000010712')
+    = ('2031-06-08 17:00:00+00'::timestamptz, '2031-06-08 18:00:00+00'::timestamptz),
+    'a visit that arrives after the next day''s is recorded 17:00 to 18:00, as it was worked';
+  assert (select closed_at from public.om_visit_closings where visit_id = '60000000-0000-0000-0000-0000000107a1')
+    = '2031-06-10 09:00:00+00', 'of two at the same instant the lower id ends when the other begins, at once';
+  assert (select closed_at from public.om_visit_closings where visit_id = '60000000-0000-0000-0000-0000000107a2')
+    = '2031-06-10 11:00:00+00', 'and the other one when the next begins';
+end $$;
+rollback;
+
 \echo '108. readings and closing are the author''s own; the office reads neither readings nor anyone else''s'
 begin;
 select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
@@ -6725,94 +6828,117 @@ select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010802', '10000000-0000-0000-0000-000000010801', '2031-06-10T10:00:00Z'));
 reset role;
 
--- A good reading, one with a time that cannot be, and one that never arrived: the first and the last enter.
 select test.sign_in_as('olivo');
 do $$
+declare
+  v_result record;
 begin
-  assert public.record_visit_fixes('60000000-0000-0000-0000-000000010801', jsonb_build_array(
-    test.fix('80000000-0000-0000-0000-000000010801', 'apertura', '2031-06-10T10:00:05Z', 9.5, -74.5, 20.5,
+  -- A good reading, one with a time ahead of the server, and one that never arrived: all enter.
+  select * into v_result from public.record_visit_fixes('60000000-0000-0000-0000-000000010801', jsonb_build_array(
+    test.fix('80000000-0000-0000-0000-000000010801', 'apertura', '2031-06-10T10:00:05Z', 'en_granja',
       '{"mocked":false,"elapsedMs":1234,"bootCount":3,"autoTime":true,"clientCapturedAt":"2031-06-10T10:00:01Z"}'),
-    test.fix('80000000-0000-0000-0000-000000010802', 'durante', '2031-06-10T18:00:00Z', 9.5, -74.5, 20),
+    test.fix('80000000-0000-0000-0000-000000010802', 'durante', '2031-06-10T18:00:00Z', 'fuera'),
     jsonb_build_object('id', '80000000-0000-0000-0000-000000010803', 'kind', 'durante', 'status', 'sin_permiso',
-      'capturedAt', '2031-06-10T10:10:00Z'))) = 2,
-    'a reading with a future time is discarded and the others enter';
-  -- One reading that cannot be read does not cost the good ones; a good status without a position is a hole.
-  assert public.record_visit_fixes('60000000-0000-0000-0000-000000010801', jsonb_build_array(
-    test.fix('80000000-0000-0000-0000-000000010804', 'durante', '2031-06-10T10:20:00Z', 9.5, -74.5, 20),
-    jsonb_build_object('id', 'no es un id', 'kind', 'durante', 'status', 'ok', 'capturedAt', '2031-06-10T10:21:00Z'),
+      'capturedAt', '2031-06-10T10:10:00Z')));
+  assert v_result.stored = 3 and v_result.dropped = 0, 'a reading with a future time is kept, with the server''s now';
+
+  -- Only what cannot be stored at all is dropped: no id, no kind, no time. An unreadable status stays as a hole.
+  select * into v_result from public.record_visit_fixes('60000000-0000-0000-0000-000000010801', jsonb_build_array(
+    test.fix('80000000-0000-0000-0000-000000010804', 'durante', '2031-06-10T10:20:00Z', 'fuera'),
+    jsonb_build_object('id', 'no es un id', 'kind', 'durante', 'capturedAt', '2031-06-10T10:21:00Z'),
     jsonb_build_object('id', '80000000-0000-0000-0000-000000010805', 'kind', 'nope', 'status', 'ok',
-      'capturedAt', '2031-06-10T10:22:00Z', 'latitude', 9.5, 'longitude', -74.5, 'accuracyM', 10),
-    jsonb_build_object('id', '80000000-0000-0000-0000-000000010806', 'kind', 'durante', 'status', 'ok',
-      'capturedAt', '2031-06-10T10:23:00Z'))) = 2,
-    'the good reading and the empty one enter; the two that cannot be read do not';
-  assert public.record_visit_fixes('60000000-0000-0000-0000-000000010801', jsonb_build_array(
-    test.fix('80000000-0000-0000-0000-000000010804', 'durante', '2031-06-10T10:20:00Z', 9.5, -74.5, 20))) = 0,
-    'the same reading again saves nothing';
+      'capturedAt', '2031-06-10T10:22:00Z', 'place', 'fuera'),
+    jsonb_build_object('id', '80000000-0000-0000-0000-000000010806', 'kind', 'durante', 'status', 'raro',
+      'capturedAt', '2031-06-10T10:23:00Z', 'mocked', 'quizá', 'elapsedMs', 'x', 'clientCapturedAt', 'mañana'),
+    jsonb_build_object('id', '80000000-0000-0000-0000-000000010807', 'kind', 'durante'),
+    '"una lectura que no es un objeto"'::jsonb));
+  assert v_result.stored = 2 and v_result.dropped = 4, 'the good and the half-readable enter; four cannot be stored';
+
+  select * into v_result from public.record_visit_fixes('60000000-0000-0000-0000-000000010801', jsonb_build_array(
+    test.fix('80000000-0000-0000-0000-000000010804', 'durante', '2031-06-10T10:20:00Z', 'fuera')));
+  assert v_result.stored = 0 and v_result.dropped = 0, 'the same reading again saves nothing and drops nothing';
 end $$;
 reset role;
 do $$
 begin
-  assert (select (technician_id, kind, status, place, distance_m, mocked, elapsed_ms, boot_count, auto_time, accuracy_m,
+  assert (select (technician_id, kind, status, place, mocked, elapsed_ms, boot_count, auto_time,
                   captured_at, client_captured_at)
           from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010801')
     = ('00000000-0000-0000-0000-000000001001'::uuid, 'apertura'::public.om_fix_kind, 'ok'::public.om_fix_status,
-       'en_granja'::public.om_place_status, 0, false, 1234::bigint, 3, true, 20.5::real,
+       'en_granja'::public.om_place_status, false, 1234::bigint, 3, true,
        '2031-06-10 10:00:05+00'::timestamptz, '2031-06-10 10:00:01+00'::timestamptz),
-    'the reading keeps the clock anchor, what the phone said and the verdict of the place';
-  assert (select (status, place, latitude is null, distance_m is null)
-          from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010803')
-    = ('sin_permiso'::public.om_fix_status, 'sin_ubicacion'::public.om_place_status, true, true),
+    'the reading keeps the clock anchor, what the phone said and the place';
+  assert (select (captured_at, client_captured_at) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010802')
+    = ('2031-06-10 15:00:00+00'::timestamptz, '2031-06-10 18:00:00+00'::timestamptz),
+    'a reading from the future is kept at the server''s now, and the claim stays visible';
+  assert (select (status, place) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010803')
+    = ('sin_permiso'::public.om_fix_status, 'sin_ubicacion'::public.om_place_status),
     'a reading that never arrived is saved as a hole, with no place';
-  assert (select (status, place) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010806')
-    = ('sin_lectura'::public.om_fix_status, 'sin_ubicacion'::public.om_place_status),
-    'a reading that says ok with no position is a hole too';
-  assert not exists (select 1 from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010802'),
-    'the future reading is not saved';
+  assert (select (status, place, mocked is null, elapsed_ms is null, client_captured_at is null)
+          from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010806')
+    = ('sin_lectura'::public.om_fix_status, 'sin_ubicacion'::public.om_place_status, true, true, true),
+    'a status that is not ours is a hole, and what cannot be read of the optional fields is empty';
 end $$;
 
 -- Fifty at a time, not fifty-one; and a list is a list.
 select test.sign_in_as('olivo');
 do $$
+declare
+  v_result record;
 begin
-  assert public.record_visit_fixes('60000000-0000-0000-0000-000000010801',
-    (select jsonb_agg(test.fix(gen_random_uuid(), 'durante', '2031-06-10T11:00:00Z', 9.5, -74.5, 20))
-     from generate_series(1, 50))) = 50, 'fifty readings in one request';
+  select * into v_result from public.record_visit_fixes('60000000-0000-0000-0000-000000010801',
+    (select jsonb_agg(test.fix(gen_random_uuid(), 'durante', '2031-06-10T11:00:00Z', 'fuera')) from generate_series(1, 50)));
+  assert v_result.stored = 50, 'fifty readings in one request';
 end $$;
-select test.expect_error($$select public.record_visit_fixes('60000000-0000-0000-0000-000000010801',
-  (select jsonb_agg(test.fix(gen_random_uuid(), 'durante', '2031-06-10T11:00:00Z', 9.5, -74.5, 20)) from generate_series(1, 51)))$$, '22023');
-select test.expect_error($$select public.record_visit_fixes('60000000-0000-0000-0000-000000010801', '{}'::jsonb)$$, '22023');
+select test.expect_error($$select * from public.record_visit_fixes('60000000-0000-0000-0000-000000010801',
+  (select jsonb_agg(test.fix(gen_random_uuid(), 'durante', '2031-06-10T11:00:00Z', 'fuera')) from generate_series(1, 51)))$$, '22023');
+select test.expect_error($$select * from public.record_visit_fixes('60000000-0000-0000-0000-000000010801', '{}'::jsonb)$$, '22023');
 reset role;
 
 -- Otto adds nothing to Olivo's visit, closes nothing of his, and cannot take over a reading's id.
-select test.refuses('otto', $$select public.record_visit_fixes('60000000-0000-0000-0000-000000010801', jsonb_build_array(
-  test.fix(gen_random_uuid(), 'durante', '2031-06-10T12:00:00Z', 9.5, -74.5, 20)))$$);
+select test.refuses('otto', $$select * from public.record_visit_fixes('60000000-0000-0000-0000-000000010801', jsonb_build_array(
+  test.fix(gen_random_uuid(), 'durante', '2031-06-10T12:00:00Z')))$$);
 select test.refuses('otto', $$select public.close_visit('60000000-0000-0000-0000-000000010801', '2031-06-10T12:00:00Z', null)$$);
-select test.refuses('otto', $$select public.record_visit_fixes(gen_random_uuid(), '[]'::jsonb)$$);
+select test.refuses('otto', $$select * from public.record_visit_fixes(gen_random_uuid(), '[]'::jsonb)$$);
 select test.sign_in_as('otto');
 do $$
+declare
+  v_result record;
 begin
-  assert public.record_visit_fixes('60000000-0000-0000-0000-000000010802', jsonb_build_array(
-    test.fix('80000000-0000-0000-0000-000000010801', 'durante', '2031-06-10T12:00:00Z', 9.9, -74.9, 5))) = 0,
-    'an id that is already Olivo''s saves nothing for Otto';
+  select * into v_result from public.record_visit_fixes('60000000-0000-0000-0000-000000010802', jsonb_build_array(
+    test.fix('80000000-0000-0000-0000-000000010801', 'durante', '2031-06-10T12:00:00Z', 'fuera')));
+  assert v_result.stored = 0, 'an id that is already Olivo''s saves nothing for Otto';
 end $$;
 reset role;
 do $$
 begin
-  assert (select (technician_id, visit_id, accuracy_m) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010801')
-    = ('00000000-0000-0000-0000-000000001001'::uuid, '60000000-0000-0000-0000-000000010801'::uuid, 20.5::real),
+  assert (select (technician_id, visit_id, place) from public.om_visit_fixes where id = '80000000-0000-0000-0000-000000010801')
+    = ('00000000-0000-0000-0000-000000001001'::uuid, '60000000-0000-0000-0000-000000010801'::uuid, 'en_granja'::public.om_place_status),
     'Olivo''s reading is still his, untouched';
   assert not exists (select 1 from public.om_visit_closings where visit_id = '60000000-0000-0000-0000-000000010801'),
     'and his visit is still open';
 end $$;
 
+-- Others cannot write to his visit either: the office, the admin, the robot.
+select test.refuses('gina', $$select public.close_visit('60000000-0000-0000-0000-000000010801', null, null)$$);
+select test.refuses('carla', $$select public.close_visit('60000000-0000-0000-0000-000000010801', null, null)$$);
+select test.refuses('robot', $$select public.close_visit('60000000-0000-0000-0000-000000010801', null, null)$$);
+select test.refuses('dario', $$select public.close_visit('60000000-0000-0000-0000-000000010801', null, null)$$);
+select test.refuses('gina', $$select * from public.record_visit_fixes('60000000-0000-0000-0000-000000010801', '[]'::jsonb)$$);
+select test.refuses('carla', $$select * from public.record_visit_fixes('60000000-0000-0000-0000-000000010801', '[]'::jsonb)$$);
+select test.refuses('robot', $$select * from public.record_visit_fixes('60000000-0000-0000-0000-000000010801', '[]'::jsonb)$$);
+select test.refuses('ines', $$select * from public.record_visit_fixes('60000000-0000-0000-0000-000000010801', '[]'::jsonb)$$);
+
 -- Closing is never blocked, not even by a withdrawn consent; the times are clamped, the claims kept.
 select test.decide('olivo', false);
 select test.sign_in_as('olivo');
 do $$
+declare
+  v_result record;
 begin
-  assert public.record_visit_fixes('60000000-0000-0000-0000-000000010801', jsonb_build_array(
-    test.fix('80000000-0000-0000-0000-000000010807', 'cierre', '2031-06-10T12:00:00Z', 9.5, -74.5, 20))) = 0,
-    'after withdrawing the terms no new reading is kept';
+  select * into v_result from public.record_visit_fixes('60000000-0000-0000-0000-000000010801', jsonb_build_array(
+    test.fix('80000000-0000-0000-0000-000000010809', 'cierre', '2031-06-10T12:00:00Z', 'en_granja')));
+  assert v_result.stored = 0 and v_result.dropped = 1, 'after withdrawing the terms no new reading is kept';
 end $$;
 select public.close_visit('60000000-0000-0000-0000-000000010801', '2031-06-10T09:00:00Z', null);
 reset role;
@@ -6839,9 +6965,12 @@ declare
   v_fixes constant text := 'select count(*) from public.om_visit_fixes where visit_id = ''60000000-0000-0000-0000-000000010801''';
   v_all_fixes constant text := 'select count(*) from public.om_visit_fixes';
   v_who text;
+  v_table text;
 begin
   assert (test.count_as('olivo', v_visit), test.count_as('olivo', v_closing), test.count_as('olivo', v_fixes))
-    = (1::bigint, 1::bigint, 54::bigint), 'Olivo reads his visit, his closing and his readings (4 + 50)';
+    = (1::bigint, 1::bigint, 55::bigint), 'Olivo reads his visit, his closing and his readings (5 + 50)';
+  assert test.count_as('olivo', 'select count(place) from (select place from public.om_visit_fixes) f') = 55,
+    'in full: what his own phone said is his';
   assert (test.count_as('otto', v_visit), test.count_as('otto', v_closing), test.count_as('otto', v_fixes))
     = (0::bigint, 0::bigint, 0::bigint), 'Otto reads nothing of Olivo''s';
   assert test.count_as('otto', 'select count(*) from public.om_visits') = 1, 'and his own visit';
@@ -6851,19 +6980,64 @@ begin
     assert test.count_as(v_who, v_all_fixes) = 0,
       v_who || ': but no reading, not even an admin without the auditor flag';
   end loop;
-  assert test.count_as('ines', v_fixes) = 54 and test.count_as('ines', v_all_fixes) = 54,
+  assert test.count_as('ines', v_fixes) = 55 and test.count_as('ines', v_all_fixes) = 55,
     'an auditor reads the readings of everyone';
-  foreach v_who in array array['ana', 'lina', 'eva'] loop
-    assert (test.count_as(v_who, 'select count(*) from public.om_visits'),
-            test.count_as(v_who, 'select count(*) from public.om_visit_closings'),
-            test.count_as(v_who, v_all_fixes)) = (0::bigint, 0::bigint, 0::bigint),
-      v_who || ' reads no visit, no closing and no reading';
+  foreach v_who in array array['ana', 'lina', 'eva', 'robot'] loop
+    foreach v_table in array array['om_visits', 'om_visit_closings', 'om_visit_fixes', 'om_ledger'] loop
+      assert test.count_as(v_who, format('select count(*) from public.%I', v_table)) = 0,
+        v_who || ' reads nothing of ' || v_table;
+    end loop;
+  end loop;
+  foreach v_who in array array['ana', 'lina', 'eva', 'carla', 'robot'] loop
+    assert test.count_as(v_who, 'select count(*) from public.om_ledger') = 0, v_who || ' reads no chain';
   end loop;
 end $$;
 select test.refuses('anon', 'select count(*) from public.om_visits');
 select test.refuses('anon', 'select count(*) from public.om_visit_closings');
 select test.refuses('anon', 'select count(*) from public.om_visit_fixes');
 select test.refuses('anon', 'select count(*) from public.om_ledger');
+
+-- What the phone claimed (its clock, which phone) is for the author and the auditors, not the office.
+select test.refuses('gina', 'select client_opened_at from public.om_visits');
+select test.refuses('carla', 'select device_id from public.om_visits');
+select test.refuses('olivo', 'select device_id from public.om_visits');
+select test.refuses('dario', 'select client_closed_at from public.om_visit_closings');
+select test.refuses('olivo', 'select client_closed_at from public.om_visit_closings');
+do $$
+begin
+  assert test.count_as('olivo', 'select count(*) from public.visit_claims(''60000000-0000-0000-0000-000000010801'')') = 1,
+    'the author reads the claims of his visit';
+  assert test.count_as('ines', 'select count(*) from public.visit_claims(''60000000-0000-0000-0000-000000010801'')') = 1,
+    'and an auditor';
+  assert test.count_as('ines', 'select count(*) from public.visit_claims(''60000000-0000-0000-0000-000000010801'') where client_closed_at = ''2031-06-10 09:00:00+00''') = 1,
+    'with the closing''s claim too';
+end $$;
+select test.refuses('otto', $$select * from public.visit_claims('60000000-0000-0000-0000-000000010801')$$);
+select test.refuses('gina', $$select * from public.visit_claims('60000000-0000-0000-0000-000000010801')$$);
+select test.refuses('carla', $$select * from public.visit_claims('60000000-0000-0000-0000-000000010801')$$);
+select test.refuses('dario', $$select * from public.visit_claims('60000000-0000-0000-0000-000000010801')$$);
+select test.refuses('ana', $$select * from public.visit_claims('60000000-0000-0000-0000-000000010801')$$);
+select test.refuses('robot', $$select * from public.visit_claims('60000000-0000-0000-0000-000000010801')$$);
+select test.refuses('anon', $$select * from public.visit_claims('60000000-0000-0000-0000-000000010801')$$);
+
+-- The auditor's reader of readings, paginated; nobody else's.
+do $$
+begin
+  assert test.count_as('ines', 'select count(*) from public.audit_visit_fixes(''60000000-0000-0000-0000-000000010801'', 100, 0)') = 55,
+    'an auditor reads the readings of a visit through the function';
+  assert test.count_as('ines', 'select count(*) from public.audit_visit_fixes(''60000000-0000-0000-0000-000000010801'', 10, 50)') = 5,
+    'a page at a time';
+end $$;
+select test.refuses('ines', $$select * from public.audit_visit_fixes('60000000-0000-0000-0000-000000010801', 0, 0)$$, '22023');
+select test.refuses('ines', $$select * from public.audit_visit_fixes('60000000-0000-0000-0000-000000010801', 501, 0)$$, '22023');
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['olivo', 'otto', 'gina', 'carla', 'dario', 'ana', 'lina', 'eva', 'robot', 'anon'] loop
+    perform test.refuses(v_who, $q$select * from public.audit_visit_fixes('60000000-0000-0000-0000-000000010801', 10, 0)$q$);
+  end loop;
+end $$;
 
 -- Nobody writes the tables directly, whoever they are.
 do $$
@@ -6894,7 +7068,7 @@ select test.sign_in_as('olivo');
 select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010811', '10000000-0000-0000-0000-000000010811', '2031-06-10T10:00:00Z'));
 reset role;
--- Distance, place, the hash chain's pieces and the triggers' functions: no one calls them from outside.
+-- The hash chain's pieces and the triggers' functions: no one calls them from outside.
 do $$
 declare
   v_who text;
@@ -6902,11 +7076,10 @@ declare
 begin
   foreach v_who in array array['olivo', 'dario', 'ines', 'robot', 'anon'] loop
     foreach v_sql in array array[
-      'select public.om_distance_m(1.0, 1.0, 1.0, 1.0)',
-      'select * from public.om_place_of(null, 1.0, 1.0, 1)',
       'select public.om_row_hash(''om_visits'', ''x'')',
-      'select public.om_chain_hash(repeat(''0'', 64), ''t'', ''i'', repeat(''0'', 64))',
+      'select public.om_chain_hash(repeat(''0'', 64), ''t'', ''i'', repeat(''0'', 64), now())',
       'select public.om_ledger_link(''om_visits'', ''x'', repeat(''0'', 64))',
+      'select public.om_try_timestamptz(''2031-01-01'')',
       'select public.om_ledger_append()',
       'select public.om_forbid_change()'
     ] loop
@@ -6917,14 +7090,19 @@ begin
   foreach v_sql in array array[
     'select public.open_visit(null)',
     'select public.close_visit(null, null, null)',
-    'select public.record_visit_fixes(null, null)',
+    'select * from public.record_visit_fixes(null, null)',
     'select * from public.om_technicians(10, 0)',
     'select * from public.verify_om_ledger()',
     'select * from public.om_ledger_head()',
+    'select * from public.audit_visit_fixes(null, 1, 0)',
+    'select * from public.visit_claims(null)',
     'select public.can_write_visit(null)'
   ] loop
     perform test.refuses('anon', v_sql);
   end loop;
+  -- No distance, no place, no haversine: the server has none of it.
+  assert not exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace
+                     and p.proname in ('om_distance_m', 'om_place_of')), 'the server computes no distance and no place';
 end $$;
 -- Whether a visit can still be written to: its author, within fifteen days.
 select test.sign_in_as('olivo');
@@ -6980,9 +7158,9 @@ select test.decide('olivo', true);
 select test.sign_in_as('olivo');
 select public.open_visit(test.visit(
   '60000000-0000-0000-0000-000000010901', '10000000-0000-0000-0000-000000010901', '2031-06-10T10:00:00Z'));
-select public.record_visit_fixes('60000000-0000-0000-0000-000000010901', jsonb_build_array(
-  test.fix('80000000-0000-0000-0000-000000010901', 'apertura', '2031-06-10T10:00:05Z', 9.5, -74.5, 20.37),
-  test.fix('80000000-0000-0000-0000-000000010902', 'durante', '2031-06-10T10:10:00Z', 9.5001, -74.5002, 12.3)));
+select * from public.record_visit_fixes('60000000-0000-0000-0000-000000010901', jsonb_build_array(
+  test.fix('80000000-0000-0000-0000-000000010901', 'apertura', '2031-06-10T10:00:05Z', 'en_granja', '{"radiusM":300,"elapsedMs":98765}'),
+  test.fix('80000000-0000-0000-0000-000000010902', 'durante', '2031-06-10T10:10:00Z', 'fuera')));
 select public.close_visit('60000000-0000-0000-0000-000000010901', '2031-06-10T12:00:00Z', null);
 reset role;
 select test.sign_in_as('dario');
@@ -7048,9 +7226,9 @@ begin
 end $$;
 
 -- As Olivo and as Darío, any change is refused before it reaches a row.
-select test.refuses('olivo', 'update public.om_visit_fixes set accuracy_m = 1');
+select test.refuses('olivo', 'update public.om_visit_fixes set mocked = true');
 select test.refuses('olivo', 'delete from public.om_visits');
-select test.refuses('dario', 'update public.om_visit_fixes set accuracy_m = 1');
+select test.refuses('dario', 'update public.om_visit_fixes set mocked = true');
 select test.refuses('dario', 'delete from public.om_visits');
 select test.refuses('dario', 'truncate public.om_visit_fixes');
 
@@ -7088,7 +7266,7 @@ end $$;
 -- Tampering as the owner, with the trigger out of the way: the chain finds the row.
 savepoint tamper_reading;
 alter table public.om_visit_fixes disable trigger om_visit_fixes_immutable;
-update public.om_visit_fixes set accuracy_m = 1 where id = '80000000-0000-0000-0000-000000010901';
+update public.om_visit_fixes set mocked = true where id = '80000000-0000-0000-0000-000000010901';
 alter table public.om_visit_fixes enable trigger om_visit_fixes_immutable;
 do $$
 begin
@@ -7161,6 +7339,71 @@ begin
     'a link whose stored hash of the row was rewritten is found';
 end $$;
 rollback to savepoint tamper_link;
+
+
+-- A row written with the chain's trigger out of the way has no link: found from the other side.
+savepoint tamper_unlinked;
+alter table public.om_farm_points disable trigger om_farm_points_chain;
+insert into public.om_farm_points (id, project_id, latitude, longitude, radius_m, reason, set_by, set_by_name)
+values ('40000000-0000-0000-0000-000000010999', '10000000-0000-0000-0000-000000010901', 9.5, -74.5, 300,
+        'Sin eslabón', '00000000-0000-0000-0000-00000000000d', 'Darío');
+alter table public.om_farm_points enable trigger om_farm_points_chain;
+do $$
+begin
+  assert (select (ok, unlinked) from test.verify_as('ines')) = (false, 'om_farm_points:40000000-0000-0000-0000-000000010999'::text),
+    'a row with no link is reported, by table and id';
+  assert (select broken_at is null from test.verify_as('ines')), 'with no broken link to point at';
+end $$;
+rollback to savepoint tamper_unlinked;
+
+-- The time of a link is part of it: moved, the link no longer matches; and it never goes back.
+savepoint tamper_time;
+alter table public.om_ledger disable trigger om_ledger_immutable;
+update public.om_ledger set at = at + interval '1 second' where seq = (select seq from public.om_ledger order by seq offset 2 limit 1);
+alter table public.om_ledger enable trigger om_ledger_immutable;
+do $$
+begin
+  assert (select (ok, broken_at) from test.verify_as('ines'))
+    = (false, (select seq from public.om_ledger order by seq offset 2 limit 1)), 'a link whose time was moved is found';
+end $$;
+rollback to savepoint tamper_time;
+
+-- A link is the only one of its row, and of its predecessor.
+do $$
+declare
+  v_stopped boolean := false;
+begin
+  begin
+    insert into public.om_ledger (table_name, row_id, row_hash, prev_hash, hash)
+    select table_name, row_id, row_hash, repeat('b', 64), repeat('c', 64) from public.om_ledger limit 1;
+  exception when unique_violation then
+    v_stopped := true;
+  end;
+  assert v_stopped, 'a second link for the same row is refused';
+end $$;
+
+-- The lookup of a row is by its primary key (a uuid compared as a uuid), so it uses the index.
+do $$
+begin
+  assert (select prosrc from pg_proc where proname = 'om_row_hash' and pronamespace = 'public'::regnamespace) like '%= $1::uuid%',
+    'the row is looked up by primary key as a uuid, not by casting the column to text';
+  assert (select public.om_row_hash('om_visits', '60000000-0000-0000-0000-000000010901')) is not null
+    and public.om_row_hash('om_visits', 'no es un id') is null and public.om_row_hash('reports', 'x') is null,
+    'and a name or an id that is not a chained row hashes to nothing';
+end $$;
+
+-- The columns of the chained tables, exactly: a new column would change every old row's hash and
+-- break the chain from the first one that exists. A table that needs more gets another table.
+do $$
+begin
+  assert test.columns_of('terms_acceptances') = 'id uuid, user_id uuid, user_name text, role text, terms_version text, accepted boolean, platform client_platform, app_version text, client_decided_at timestamp with time zone, decided_at timestamp with time zone';
+  assert test.columns_of('om_farm_points') = 'id uuid, project_id uuid, latitude double precision, longitude double precision, radius_m integer, reason text, set_by uuid, set_by_name text, set_at timestamp with time zone';
+  assert test.columns_of('om_visits') = 'id uuid, technician_id uuid, technician_name text, project_id uuid, opened_at timestamp with time zone, client_opened_at timestamp with time zone, received_at timestamp with time zone, in_my_regions boolean, platform client_platform, app_version text, device_id uuid';
+  assert test.columns_of('om_visit_closings') = 'visit_id uuid, closed_at timestamp with time zone, client_closed_at timestamp with time zone, reason om_close_reason, closed_by uuid, received_at timestamp with time zone';
+  assert test.columns_of('om_visit_fixes') = 'id uuid, visit_id uuid, technician_id uuid, kind om_fix_kind, status om_fix_status, captured_at timestamp with time zone, client_captured_at timestamp with time zone, received_at timestamp with time zone, place om_place_status, other_project_id uuid, radius_m integer, mocked boolean, elapsed_ms bigint, boot_count integer, auto_time boolean';
+  assert test.columns_of('om_ledger') = 'seq bigint, table_name text, row_id text, row_hash text, prev_hash text, hash text, at timestamp with time zone',
+    'the columns of the record are pinned: see the migration''s header before changing any';
+end $$;
 
 do $$
 begin
