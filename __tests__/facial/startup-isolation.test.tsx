@@ -9,10 +9,10 @@ import TestRenderer, { act } from 'react-test-renderer';
 import { databaseService } from '../../src/facial/services/DatabaseService';
 import { locationService } from '../../src/facial/services/LocationService';
 import { mlService } from '../../src/facial/services/MLService';
-import FacialGate from '../../src/facial/FacialGate';
+import FacialGate, { resetFacialStartup } from '../../src/facial/FacialGate';
 
 jest.mock('@react-navigation/native', () => ({
-  useNavigation: () => ({ goBack: jest.fn() }),
+  useNavigation: () => ({ goBack: jest.fn(), canGoBack: () => true }),
 }));
 jest.mock('../../src/facial/services/DatabaseService', () => ({
   databaseService: {
@@ -55,6 +55,7 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  resetFacialStartup();
   jest.clearAllMocks();
   initialize.mockResolvedValue(undefined);
   loadModels.mockResolvedValue(undefined);

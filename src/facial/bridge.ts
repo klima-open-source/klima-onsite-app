@@ -28,9 +28,13 @@ export interface AttendanceSendResult {
 }
 
 /**
- * What the rest of the app may know about attendance, read-only and local. It
- * never loads the face models, never asks for the location, never writes, and
- * never carries a cédula, a template, a photo or a coordinate out of the module.
+ * What the rest of the app may know about attendance. It never loads the face
+ * models, never asks for the location, and never carries a cédula, a template,
+ * a photo or a coordinate out of the module. Reading is local, but not inert:
+ * `snapshot` and `marks` call `databaseService.initialize()`, which on a phone
+ * that never used attendance creates `zentrack.db`, migrates it and seeds its
+ * first place. `sendPending` is the one that is neither read-only nor local: it
+ * is the publish of «Sincronizar» — it uses the network and marks rows as sent.
  */
 export interface AttendanceBridge {
   /** null when zentrack.db does not open or does not answer in time: the caller shows no attendance and goes on. */
@@ -52,9 +56,9 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 /** Colombia has no daylight saving time: the stored wall time is always UTC-5. */
 const BOGOTA_OFFSET = '-05:00';
 
-/** The name of what failed, never its data. */
-function warn(operation: string): void {
-  console.warn(WARN_SCOPE, `${operation} failed`);
+/** What happened, never to whom. */
+function warn(what: string): void {
+  console.warn(WARN_SCOPE, what);
 }
 
 /** The work or `null`, whichever comes first; an exception is `null` too. */
@@ -72,7 +76,7 @@ async function withinDeadline<T>(
   try {
     return await Promise.race([work(), deadline]);
   } catch {
-    warn(operation);
+    warn(`${operation} failed`);
     return null;
   } finally {
     clearTimeout(timer);
@@ -132,6 +136,8 @@ export function createAttendanceBridge(): AttendanceBridge {
     async sendPending() {
       if (isDemoMode()) return { published: 0, attempted: 0, failed: false };
       try {
+        // Nobody may have opened the database yet: publishing reads it.
+        await databaseService.initialize();
         const result = await publishPendingRegistros();
         return {
           published: result.published,
@@ -139,7 +145,7 @@ export function createAttendanceBridge(): AttendanceBridge {
           failed: result.errors.length > 0,
         };
       } catch {
-        warn('sendPending');
+        warn('sendPending failed');
         return { published: 0, attempted: 0, failed: true };
       }
     },

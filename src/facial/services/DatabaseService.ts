@@ -66,11 +66,22 @@ class DatabaseService {
   async initialize(): Promise<void> {
     if (this.db) return;
     this.db = open({ name: DB_NAME });
-    for (const sql of CREATE_TABLES) {
-      this.db.executeSync(sql);
+    try {
+      for (const sql of CREATE_TABLES) {
+        this.db.executeSync(sql);
+      }
+      this.runMigrations();
+      this.seedInitialData();
+    } catch (err) {
+      // A half-initialised handle must not look initialised: close it so a retry runs everything again.
+      try {
+        this.db?.close();
+      } catch {
+        // Nothing more to do with a handle that will not close.
+      }
+      this.db = null;
+      throw err;
     }
-    this.runMigrations();
-    this.seedInitialData();
   }
 
   private runMigrations(): void {

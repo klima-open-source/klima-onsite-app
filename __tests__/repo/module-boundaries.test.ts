@@ -224,6 +224,8 @@ describe('module boundaries: src/day, src/facial and the Klima code', () => {
     const files = [
       ...sourceFiles(path.join(SRC, 'onsite')),
       ...sourceFiles(path.join(SRC, 'shell')),
+      path.join(root, 'App.tsx'),
+      path.join(root, 'index.js'),
     ];
     expect(files.length).toBeGreaterThan(0);
     const offenders = files.flatMap(file => {
@@ -335,6 +337,165 @@ describe('module boundaries: src/day, src/facial and the Klima code', () => {
       'react-native',
     ]) {
       expect([good, readsBackendConfig(file, good)]).toEqual([good, false]);
+    }
+  });
+});
+
+/** `require(x)` or `import(x)` whose argument is not a plain string literal: no scanner can say where it points. */
+function hasDynamicImport(source: string): boolean {
+  return /(?<![\w.])(?:require|import)\s*\(\s*(?!['"][^'"`$]*['"]\s*\))/.test(
+    source,
+  );
+}
+
+const DOOR_FILES: Array<{
+  file: string;
+  exports: string[];
+  typesOnly?: boolean;
+}> = [
+  {
+    file: path.join(FACIAL, 'bridge.ts'),
+    exports: [
+      'ATTENDANCE_BRIDGE_TIMEOUT_MS',
+      'AttendanceBridge',
+      'AttendanceProfile',
+      'AttendanceSendResult',
+      'AttendanceSnapshot',
+      'createAttendanceBridge',
+    ],
+  },
+  {
+    file: path.join(FACIAL, 'FacialGate.tsx'),
+    exports: ['FacialGateProps', 'default', 'resetFacialStartup'],
+  },
+  {
+    file: path.join(FACIAL, 'navigation', 'FacialNavigator.tsx'),
+    exports: ['default'],
+  },
+  {
+    file: path.join(FACIAL, 'navigation', 'types.ts'),
+    exports: [
+      'AppScreenProps',
+      'AppStackParams',
+      'AuthScreenProps',
+      'AuthStackParams',
+      'CheckInFlowParams',
+      'RootScreenProps',
+      'RootStackParams',
+    ],
+    typesOnly: true,
+  },
+];
+
+/** What a file exports, and whether it re-exports anything from elsewhere (which a door must never do). */
+function exportSurface(source: string): {
+  names: string[];
+  reexports: boolean;
+  values: string[];
+} {
+  const names: string[] = [];
+  const values: string[] = [];
+  for (const match of source.matchAll(
+    /^export\s+(default\s+)?(?:(type|interface)\s+|(?:async\s+)?(function|const|class|enum)\s+)(\w+)/gm,
+  )) {
+    const name = match[1] ? 'default' : match[4];
+    names.push(name);
+    if (!match[2]) values.push(name);
+  }
+  for (const match of source.matchAll(
+    /^export\s+default\s+(?!function|class|async)(\w+)/gm,
+  )) {
+    names.push('default');
+    values.push(match[1]);
+  }
+  const reexports = /^export\s+(?:type\s+)?(?:\*|\{)/m.test(source);
+  return { names: [...new Set(names)].sort(), reexports, values };
+}
+
+describe('module boundaries: the doors and dynamic imports', () => {
+  it('the doors into the attendance module export exactly what they are meant to, and re-export nothing', () => {
+    for (const door of DOOR_FILES) {
+      const surface = exportSurface(fs.readFileSync(door.file, 'utf8'));
+      expect([path.relative(root, door.file), surface.names]).toEqual([
+        path.relative(root, door.file),
+        [...door.exports].sort(),
+      ]);
+      expect([path.relative(root, door.file), surface.reexports]).toEqual([
+        path.relative(root, door.file),
+        false,
+      ]);
+      if (door.typesOnly) expect(surface.values).toEqual([]);
+    }
+  });
+
+  it('the export check rejects a door that re-exports a service or adds a value', () => {
+    expect(
+      exportSurface("export * from './services/MLService';\n").reexports,
+    ).toBe(true);
+    expect(
+      exportSurface("export { mlService } from './services/MLService';\n")
+        .reexports,
+    ).toBe(true);
+    expect(
+      exportSurface("export type { Persona } from '../types';\n").reexports,
+    ).toBe(true);
+    expect(
+      exportSurface('export const secret = 1;\nexport function f() {}\n').names,
+    ).toEqual(['f', 'secret']);
+    expect(exportSurface('export const secret = 1;\n').values).toEqual([
+      'secret',
+    ]);
+    expect(
+      exportSurface('export type A = 1;\nexport interface B {}\n').values,
+    ).toEqual([]);
+  });
+
+  it('no file scans as clean while hiding an import behind a template literal or an expression', () => {
+    const files = [
+      ...sourceFiles(SRC),
+      path.join(root, 'App.tsx'),
+      path.join(root, 'index.js'),
+    ];
+    const offenders = files.filter(file =>
+      hasDynamicImport(fs.readFileSync(file, 'utf8')),
+    );
+    expect(offenders.map(file => path.relative(root, file))).toEqual([]);
+  });
+
+  it('the dynamic import check rejects what it should', () => {
+    for (const bad of [
+      'const x = require(`../facial/services/${name}`);',
+      'const x = require(path);',
+      "const x = require('../facial/' + 'services/DatabaseService');",
+      "await import(base + '/x');",
+      'import(`./${x}`)',
+    ]) {
+      expect([bad, hasDynamicImport(bad)]).toEqual([bad, true]);
+    }
+    for (const good of [
+      "const x = require('./a');",
+      "await import('./a');",
+      "import React from 'react';",
+      'function important(x) { return x; }',
+      "jest.requireActual('./a')",
+    ]) {
+      expect([good, hasDynamicImport(good)]).toEqual([good, false]);
+    }
+  });
+
+  it('the doors rule covers App.tsx and index.js: a violation in either is caught', () => {
+    for (const entry of ['App.tsx', 'index.js']) {
+      const file = path.join(root, entry);
+      expect(
+        reachesFacialThroughADoor(
+          file,
+          './src/facial/services/DatabaseService',
+          false,
+        ),
+      ).toBe(false);
+      expect(
+        reachesFacialThroughADoor(file, './src/facial/FacialGate', false),
+      ).toBe(true);
     }
   });
 });

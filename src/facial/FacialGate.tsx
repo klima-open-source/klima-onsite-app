@@ -66,17 +66,65 @@ function GateScreen(props: {
   );
 }
 
-/** «VOLVER» without a shell to ask: the stack this module sits in. */
-function GoBackButton(): React.JSX.Element {
-  const navigation = useNavigation();
+/** The navigation this gate sits in, or null when there is none (no parent navigator). */
+function useParentNavigation() {
+  try {
+    return useNavigation();
+  } catch {
+    return null;
+  }
+}
+
+/** «VOLVER» without a shell to ask: the stack this module sits in; no button when there is nowhere to go back to. */
+function GoBackButton(): React.JSX.Element | null {
+  const navigation = useParentNavigation();
+  if (!navigation || !navigation.canGoBack()) return null;
   return (
-    <BigActionButton
-      label={GATE_TEXTS.back}
-      variant={ButtonVariant.OUTLINE}
-      size={ButtonSize.L}
-      onPress={() => navigation.goBack()}
-    />
+    <>
+      <View style={styles.gap} />
+      <BigActionButton
+        label={GATE_TEXTS.back}
+        variant={ButtonVariant.OUTLINE}
+        size={ButtonSize.L}
+        onPress={() => navigation.goBack()}
+      />
+    </>
   );
+}
+
+/**
+ * The one start of the module, shared by every mount and every retry: the 166 MB
+ * model must never load twice at once (two copies racing on the same file), and
+ * a retry never begins while the other half of a failed attempt is still running.
+ * It stays resolved after a success, and is forgotten after a failure.
+ */
+let starting: Promise<void> | null = null;
+
+function prepare(): Promise<void> {
+  if (starting) return starting;
+  const run = async (work: () => Promise<void>) => work();
+  let current: Promise<void> | null = null;
+  current = (async () => {
+    const results = await Promise.allSettled([
+      run(() => databaseService.initialize()),
+      run(() => mlService.loadModels()),
+    ]);
+    // Only now, with both finished, is a failure reported (and a retry allowed).
+    const failure = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (failure) {
+      if (starting === current) starting = null;
+      throw failure.reason;
+    }
+  })();
+  starting = current;
+  return current;
+}
+
+/** Forgets a finished start: only for tests, which share this module's state. */
+export function resetFacialStartup(): void {
+  starting = null;
 }
 
 /** The attendance module starts here: database, models and the warm GPS watch — only once someone opens it. */
@@ -94,11 +142,14 @@ export default function FacialGate(props: FacialGateProps): React.JSX.Element {
     setInitError(null);
     setSlow(false);
     try {
-      await Promise.all([databaseService.initialize(), mlService.loadModels()]);
+      await prepare();
       databaseService.purgeOldSyncedRegistros();
       if (attempt.current === mine) setReady(true);
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message =
+        e instanceof Error
+          ? e.message
+          : String((e as { message?: unknown })?.message ?? e);
       if (attempt.current === mine) setInitError(message);
     }
   }, []);
@@ -161,14 +212,16 @@ export default function FacialGate(props: FacialGateProps): React.JSX.Element {
             size={ButtonSize.XL}
             onPress={start}
           />
-          <View style={styles.gap} />
           {onLeave ? (
-            <BigActionButton
-              label={GATE_TEXTS.back}
-              variant={ButtonVariant.OUTLINE}
-              size={ButtonSize.L}
-              onPress={onLeave}
-            />
+            <>
+              <View style={styles.gap} />
+              <BigActionButton
+                label={GATE_TEXTS.back}
+                variant={ButtonVariant.OUTLINE}
+                size={ButtonSize.L}
+                onPress={onLeave}
+              />
+            </>
           ) : (
             <GoBackButton />
           )}

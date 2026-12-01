@@ -7,13 +7,18 @@ import TestRenderer, { act } from 'react-test-renderer';
 import { databaseService } from '../../src/facial/services/DatabaseService';
 import { locationService } from '../../src/facial/services/LocationService';
 import { mlService } from '../../src/facial/services/MLService';
-import FacialGate from '../../src/facial/FacialGate';
+import FacialGate, { resetFacialStartup } from '../../src/facial/FacialGate';
 import { GATE_SLOW_AFTER_MS, GATE_TEXTS } from '../../src/facial/gate-texts';
 
 const mockGoBack = jest.fn();
+let mockCanGoBack = true;
+let mockNoNavigator = false;
 
 jest.mock('@react-navigation/native', () => ({
-  useNavigation: () => ({ goBack: mockGoBack }),
+  useNavigation: () => {
+    if (mockNoNavigator) throw new Error("Couldn't find a navigation object");
+    return { goBack: mockGoBack, canGoBack: () => mockCanGoBack };
+  },
 }));
 jest.mock('../../src/facial/services/DatabaseService', () => ({
   databaseService: {
@@ -91,6 +96,9 @@ function pressLabel(renderer: TestRenderer.ReactTestRenderer, label: string) {
 let appStateHandler: (state: string) => void = () => undefined;
 
 beforeEach(() => {
+  resetFacialStartup();
+  mockCanGoBack = true;
+  mockNoNavigator = false;
   jest.clearAllMocks();
   jest.useFakeTimers({ now: Date.parse('2026-12-01T20:00:00Z') });
   initialize.mockResolvedValue(undefined);
@@ -265,5 +273,98 @@ describe('FacialGate', () => {
 
     models.reject(new Error('tarde'));
     await expect(flush()).resolves.toBeUndefined();
+  });
+
+  it('VOLVER is not drawn when there is nowhere to go back to, and nothing throws without a parent navigator', async () => {
+    loadModels.mockRejectedValue(new Error('x'));
+    mockCanGoBack = false;
+    const noHistory = mount();
+    await flush();
+    expect(textsOf(noHistory)).toContain(GATE_TEXTS.failed);
+    expect(textsOf(noHistory)).not.toContain(GATE_TEXTS.back);
+
+    mockNoNavigator = true;
+    const noNavigator = mount();
+    await flush();
+    expect(textsOf(noNavigator)).toContain(GATE_TEXTS.failed);
+    expect(textsOf(noNavigator)).not.toContain(GATE_TEXTS.back);
+  });
+
+  it('re-mounting while the models are still loading starts one load, not two', async () => {
+    const models = deferred();
+    loadModels.mockReturnValue(models.promise);
+    const first = mount();
+    await flush();
+    act(() => first.unmount());
+    const second = mount();
+    await flush();
+
+    expect(loadModels).toHaveBeenCalledTimes(1);
+    expect(initialize).toHaveBeenCalledTimes(1);
+    models.resolve();
+    await flush();
+    expect(second.toJSON()).toBe(CHILD);
+  });
+
+  it('a second mount after a success does not load again', async () => {
+    const first = mount();
+    await flush();
+    expect(first.toJSON()).toBe(CHILD);
+    const second = mount();
+    await flush();
+
+    expect(second.toJSON()).toBe(CHILD);
+    expect(loadModels).toHaveBeenCalledTimes(1);
+    expect(initialize).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failure only after both halves settled, and a retry before that joins the same attempt', async () => {
+    const database = deferred();
+    initialize.mockReturnValueOnce(database.promise);
+    loadModels.mockRejectedValueOnce(new Error('modelo dañado'));
+    const renderer = mount();
+    await flush();
+
+    // The models failed at once; the database is still working: no error screen yet.
+    expect(textsOf(renderer)).toContain(GATE_TEXTS.loading);
+    expect(textsOf(renderer)).not.toContain(GATE_TEXTS.failed);
+
+    database.resolve();
+    await flush();
+
+    expect(textsOf(renderer)).toContain(GATE_TEXTS.detail('modelo dañado'));
+    expect(initialize).toHaveBeenCalledTimes(1);
+    expect(loadModels).toHaveBeenCalledTimes(1);
+  });
+
+  it('a retry after a failure starts exactly one new attempt', async () => {
+    loadModels.mockRejectedValueOnce(new Error('sin memoria'));
+    const renderer = mount();
+    await flush();
+    expect(initialize).toHaveBeenCalledTimes(1);
+
+    pressLabel(renderer, GATE_TEXTS.retry);
+    await flush();
+
+    expect(initialize).toHaveBeenCalledTimes(2);
+    expect(loadModels).toHaveBeenCalledTimes(2);
+    expect(renderer.toJSON()).toBe(CHILD);
+  });
+
+  it('shows the error on a first database failure and reaches ready after REINTENTAR only when the second init completed', async () => {
+    initialize.mockRejectedValueOnce(new Error('disco lleno'));
+    const renderer = mount();
+    await flush();
+    expect(textsOf(renderer)).toContain(GATE_TEXTS.detail('disco lleno'));
+
+    const second = deferred();
+    initialize.mockReturnValueOnce(second.promise);
+    pressLabel(renderer, GATE_TEXTS.retry);
+    await flush();
+    expect(renderer.toJSON()).not.toBe(CHILD);
+
+    second.resolve();
+    await flush();
+    expect(renderer.toJSON()).toBe(CHILD);
   });
 });

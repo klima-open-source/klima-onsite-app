@@ -346,4 +346,47 @@ describe('attendance bridge', () => {
       failed: true,
     });
   });
+
+  it('sendPending opens the database first, so a phone nobody opened yet does not report failed', async () => {
+    const order: string[] = [];
+    db.initialize.mockImplementation(async () => {
+      order.push('initialize');
+    });
+    (publishPendingRegistros as jest.Mock).mockImplementation(async () => {
+      order.push('publish');
+      return { published: 1, attempted: 1, errors: [] };
+    });
+
+    await expect(createAttendanceBridge().sendPending()).resolves.toEqual({
+      published: 1,
+      attempted: 1,
+      failed: false,
+    });
+    expect(order).toEqual(['initialize', 'publish']);
+  });
+
+  it('sendPending reports failed, without publishing, when the database does not open', async () => {
+    db.initialize.mockRejectedValue(new Error('disco lleno'));
+
+    await expect(createAttendanceBridge().sendPending()).resolves.toEqual({
+      published: 0,
+      attempted: 0,
+      failed: true,
+    });
+    expect(publishPendingRegistros).not.toHaveBeenCalled();
+  });
+
+  it('warning texts read as one sentence', async () => {
+    db.initialize.mockRejectedValue(new Error('x'));
+    await createAttendanceBridge().snapshot();
+    db.initialize.mockReturnValue(new Promise(() => {}));
+    const slow = createAttendanceBridge().snapshot();
+    await jest.advanceTimersByTimeAsync(ATTENDANCE_BRIDGE_TIMEOUT_MS + 10);
+    await slow;
+
+    expect(warn.mock.calls.map(call => call[1])).toEqual([
+      'snapshot failed',
+      'snapshot timed out',
+    ]);
+  });
 });

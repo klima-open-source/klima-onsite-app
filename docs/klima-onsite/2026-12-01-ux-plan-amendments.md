@@ -868,6 +868,11 @@ export function useAttendanceDay(): AttendanceDay
   thing is filled at a time`.
 - En `texts-parity`: «Reportes de hoy», «recién enviado», «enviando…», `REPORT_MOMENT_NAMES`.
 
+**Pendiente de la revisión de T1.7b.**
+
+- `currentPersonaId` del puente nunca es el respaldo de «es mío»: solo vale el enlace local, o el único
+  perfil del teléfono. Sin enlace y con 0 o con 2 o más perfiles, no se llama a `marks`.
+
 **Pasos**
 
 - [ ] Escribir las pruebas y correrlas: fallan.
