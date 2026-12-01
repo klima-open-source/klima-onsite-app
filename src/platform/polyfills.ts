@@ -1,0 +1,42 @@
+import 'react-native-get-random-values';
+
+const UUID_BYTES = 16;
+
+/** RFC 4122 v4 from 16 random bytes: what `today.ts` and the media ids need, and what the server's z.guid() accepts. */
+export function uuidFromBytes(bytes: Uint8Array): string {
+  if (bytes.length !== UUID_BYTES) {
+    throw new RangeError(
+      `A UUID needs ${UUID_BYTES} bytes, got ${bytes.length}.`,
+    );
+  }
+  const copy = Uint8Array.from(bytes);
+  copy[6] = 0x40 + (copy[6] % 0x10); // version 4
+  copy[8] = 0x80 + (copy[8] % 0x40); // variant 10xx
+  const hex = Array.from(copy, byte => byte.toString(16).padStart(2, '0'));
+  return [
+    hex.slice(0, 4).join(''),
+    hex.slice(4, 6).join(''),
+    hex.slice(6, 8).join(''),
+    hex.slice(8, 10).join(''),
+    hex.slice(10).join(''),
+  ].join('-');
+}
+
+interface RandomSource {
+  getRandomValues(array: Uint8Array): Uint8Array;
+  randomUUID?: () => string;
+}
+
+/**
+ * Hermes has no `crypto.randomUUID`; the shared Klima code calls it on the
+ * phone. This is the one file that touches the global: it goes through
+ * `globalThis` (never the bare `crypto` the ESLint rule forbids elsewhere).
+ */
+function installRandomUuid(): void {
+  const source = (globalThis as { crypto?: RandomSource }).crypto;
+  if (!source || typeof source.randomUUID === 'function') return;
+  source.randomUUID = () =>
+    uuidFromBytes(source.getRandomValues(new Uint8Array(UUID_BYTES)));
+}
+
+installRandomUuid();
