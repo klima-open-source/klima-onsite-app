@@ -153,6 +153,21 @@ describe('the app is called Klima Onsite on both platforms', () => {
       expect([file, read(file).includes('Solé Face ID')]).toEqual([file, false]);
     }
   });
+
+  // Ignored while the project uses its own Info.plist, but a generated one would take it: never a second name.
+  it('the Xcode project names it as the Info.plist does, in both configurations', () => {
+    const plistName =
+      /<key>CFBundleDisplayName<\/key>\s*<string>([^<]*)<\/string>/.exec(
+        read('ios', 'Facial', 'Info.plist'),
+      )?.[1];
+    const projectNames = [
+      ...read('ios', 'Facial.xcodeproj', 'project.pbxproj').matchAll(
+        /INFOPLIST_KEY_CFBundleDisplayName = (?:"([^"]*)"|([^;]*));/g,
+      ),
+    ].map(match => match[1] ?? match[2]);
+    expect(plistName).toBe(COPIED_TEXTS.appName);
+    expect(projectNames).toEqual([plistName, plistName]);
+  });
 });
 
 describe('it is the same app: it updates in place and keeps what is on the phone', () => {
