@@ -14,6 +14,13 @@ export function requireUser(event: H3Event): User {
   return user
 }
 
+/** The token of the signed-in user, for a call that has to ask the database as her. Same 401 as `requireUser`. */
+export function requireAccessToken(event: H3Event): string {
+  const token = event.context.accessToken
+  if (!token) throw apiError('UNAUTHORIZED', 'Tu sesión venció. Inicia sesión de nuevo.')
+  return token
+}
+
 /** A `YYYY-MM-DD` day that exists in the calendar: `2026-13-45` is refused, not a 500 later on. */
 export const CalendarDateSchema = z.iso.date('Fecha inválida.')
 

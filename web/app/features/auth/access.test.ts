@@ -1,7 +1,7 @@
 import type { User } from '~/types/user'
 import { describe, expect, it } from 'vitest'
 import { UserRole } from '~/types/user'
-import { loginUrl, pageAccess } from './access'
+import { isPublicRoute, loginUrl, pageAccess } from './access'
 import { decodeRedirect } from './redirect'
 
 // The page half of authorization. Both the route middleware and — through it —
@@ -29,6 +29,25 @@ describe('pageAccess', () => {
   it('leaves the scheduled jobs to check their own secret: no session can reach them', () => {
     expect(pageAccess(null, '/cron/reminders')).toBe('public')
     expect(pageAccess(null, '/cronograma')).toBe('unauthenticated')
+  })
+
+  it('keeps the two doors of a phone\'s account closed, though they sit under /api/auth', () => {
+    // The claim and its status are asked by a phone's account, which has a session and no role: the session is
+    // resolved for them (the handler needs to know whose it is), while the rest of /api/auth stays the way in.
+    for (const path of ['/api/auth/native/claim', '/api/auth/native/claim-status']) {
+      expect(isPublicRoute(path)).toBe(false)
+      expect(pageAccess(null, path)).toBe('unauthenticated')
+    }
+    for (const path of [
+      '/api/auth/native/login',
+      '/api/auth/native/refresh',
+      '/api/auth/native/logout',
+      '/api/auth/native/device',
+      '/api/auth/native/claims',
+      '/api/auth/login',
+    ]) {
+      expect(isPublicRoute(path)).toBe(true)
+    }
   })
 
   it('sends a visitor without a session to sign in', () => {

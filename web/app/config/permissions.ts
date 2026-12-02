@@ -47,6 +47,13 @@ import { UserRole } from '~/types/user'
  *   farms the phone watches for that. Every role holds it, as `usage:write`: whoever enters a farm
  *   leaves the record. The database stores it only for a moment the person had accepted the terms,
  *   and never a position. Nobody reads anyone's entries through the app.
+ * - `people:approve` — see the claims of the people who ask for an account and decide them. The
+ *   database decides WHICH: a resident only a storekeeper of her own project, the office the three roles.
+ * - `people:retire` — end a person's role. The database allows a resident only her own storekeepers.
+ * - `people:reinstate` — give a retired person her role back: the office.
+ * - `people:code` — put a project's join code and see when it was put: the office any project, a resident
+ *   her own. The code is shown once, when it is put.
+ * - `people:settings` — open and close the claims and change their limits: the office.
  */
 export type Permission =
   | 'projects:read'
@@ -66,6 +73,11 @@ export type Permission =
   | 'visitors:report'
   | 'visitors:read'
   | 'presence:write'
+  | 'people:approve'
+  | 'people:retire'
+  | 'people:reinstate'
+  | 'people:code'
+  | 'people:settings'
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.ADMIN]: 'Ingeniero de proyectos',
@@ -146,6 +158,11 @@ export const ROLE_PERMISSIONS = {
     'visitors:report',
     'visitors:read',
     'presence:write',
+    'people:approve',
+    'people:retire',
+    'people:reinstate',
+    'people:code',
+    'people:settings',
   ],
   [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,
   [UserRole.QUALITY]: OFFICE_READER_PERMISSIONS,
@@ -172,6 +189,9 @@ export const ROLE_PERMISSIONS = {
     'terms:accept',
     'visitors:report',
     'presence:write',
+    'people:approve',
+    'people:retire',
+    'people:code',
   ],
   // Never sees a project, a report or the board: only the visits it makes, the visitors it
   // reports at a farm, its own farm entries, and the terms those rest on.
@@ -208,6 +228,15 @@ export const AUTH_PUBLIC_ROUTE_PREFIXES = [
   '/api/auth',
   '/cron',
 ] as const
+
+/**
+ * Under a public prefix and still not open: the doors a phone's account uses with its own session. The account has
+ * no role, so it holds no permission and the handler asks nothing of `requirePermission`; the session is resolved
+ * for it all the same, because the handler has to know whose claim it is. They are exceptions to
+ * `AUTH_PUBLIC_ROUTE_PREFIXES` by route, whole segments only: the way in (`/api/auth/native/login`, `/refresh`,
+ * `/device`) stays open.
+ */
+export const AUTH_SESSION_ROUTES = ['/api/auth/native/claim', '/api/auth/native/claim-status'] as const
 
 /**
  * Which permission each **page** needs. Pages are a tree the user navigates, so

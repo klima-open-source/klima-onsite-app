@@ -98,9 +98,11 @@ describe('hasPermission', () => {
 })
 
 describe('the O&M permissions', () => {
-  // `presence:write` is every role's, and has its own block below.
+  // `presence:write` is every role's and the `people:` ones the approvers': each has its own block.
   const granted = (role: UserRole) =>
-    [...ROLE_PERMISSIONS[role]].filter((permission) => permission !== 'presence:write').toSorted()
+    [...ROLE_PERMISSIONS[role]]
+      .filter((permission) => permission !== 'presence:write' && !permission.startsWith('people:'))
+      .toSorted()
 
   it('an O&M technician holds exactly terms:accept, visits:create, visitors:report and usage:write', () => {
     expect(granted(UserRole.OM_TECHNICIAN)).toEqual(['terms:accept', 'usage:write', 'visitors:report', 'visits:create'])
@@ -192,7 +194,12 @@ describe('the visitors permissions', () => {
   it('everything else every role could do before is exactly as it was', () => {
     const withoutVisitors = (role: UserRole) =>
       [...ROLE_PERMISSIONS[role]]
-        .filter((permission) => !permission.startsWith('visitors:') && !permission.startsWith('presence:'))
+        .filter(
+          (permission) =>
+            !permission.startsWith('visitors:') &&
+            !permission.startsWith('presence:') &&
+            !permission.startsWith('people:'),
+        )
         .toSorted()
     const office = [
       'projects:read', 'board:read', 'ranking:read', 'notices:send', 'notices:read', 'usage:write', 'usage:read',
@@ -360,6 +367,45 @@ describe('the sidebar never offers a link the guard would refuse', () => {
         hasPermission(ROLE_PERMISSIONS, role, required!),
         `${role} sees "${item.title}" but would be refused at ${item.to}`,
       ).toBe(true)
+    }
+  })
+})
+
+describe('the people permissions', () => {
+  const PEOPLE_PERMISSIONS = [
+    'people:approve',
+    'people:retire',
+    'people:reinstate',
+    'people:code',
+    'people:settings',
+  ] as const satisfies readonly Permission[]
+  const held = (role: string) =>
+    PEOPLE_PERMISSIONS.filter((permission) => hasPermission(ROLE_PERMISSIONS, role, permission))
+
+  it('the office holds all of them: approving, retiring, reinstating, the codes and the settings', () => {
+    expect(held(UserRole.ADMIN)).toEqual([...PEOPLE_PERMISSIONS])
+  })
+
+  it('a resident approves, retires and rotates the code, and never reinstates or changes the settings', () => {
+    expect(held(UserRole.RESIDENT)).toEqual(['people:approve', 'people:retire', 'people:code'])
+  })
+
+  it('nobody else holds any of them, a regional leader included', () => {
+    for (const role of [
+      UserRole.COORDINATOR,
+      UserRole.QUALITY,
+      UserRole.REGIONAL_LEADER,
+      UserRole.OM_TECHNICIAN,
+      UserRole.SAFETY_OFFICER,
+      UserRole.STOREKEEPER,
+    ]) {
+      expect(held(role)).toEqual([])
+    }
+  })
+
+  it('an account with no role, a null one and an unknown one hold none', () => {
+    for (const role of ['', null, undefined, 'jefe_de_algo']) {
+      expect(held(role as string)).toEqual([])
     }
   })
 })
