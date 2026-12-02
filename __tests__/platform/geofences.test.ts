@@ -50,6 +50,11 @@ describe('with the module (Android)', () => {
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
+  it('a plan during which a transition was delivered answers no epoch: nothing is confirmed under it', async () => {
+    install({ replace: async () => null, clear: async () => null, watchEpoch: async () => 4 });
+    expect(await replaceGeofences([CIRCLE], 120_000)).toBeNull();
+  });
+
   it('a process that has not registered the circles itself has no trusted epoch', async () => {
     install({ replace: async () => 3, clear: async () => null, watchEpoch: async () => null });
     expect(await currentWatchEpoch()).toBeNull();

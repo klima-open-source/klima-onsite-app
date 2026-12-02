@@ -158,6 +158,18 @@ describe('a transition with the app closed', () => {
     expect(h.sync).toHaveBeenCalledWith('tec');
   });
 
+  it('a plan the module answers with no epoch (a transition delivered while it ran) confirms nothing: the farm is not watched', async () => {
+    const h = harness();
+    h.replace.mockResolvedValue(null);
+    await h.handle({ ...reading(T0 + 60_000), watchEpoch: 1 });
+    h.setNow(T0 + 60_000 + ARRIVAL_DWELL_MS);
+    await h.handle({ ...reading(T0 + 60_000 + ARRIVAL_DWELL_MS), watchEpoch: 1 });
+    expect(h.store.forOwner('tec').tracker().farms.a).toMatchObject({
+      phase: FarmPhase.INSIDE,
+      watchEpoch: null,
+    });
+  });
+
   it('the inner circle’s exit under the unbroken watch is the departure, dated then, with that reading’s signals', async () => {
     const h = harness();
     await h.handle({ ...reading(T0 + 60_000), transition: 'enter', circleIds: ['arrival:a'], watchEpoch: 1 });

@@ -60,8 +60,8 @@ export interface GeofenceCircle {
 }
 
 interface KlimaGeofenceModule {
-  /** Resolves with the watch epoch the circles are now registered under. */
-  replace(regions: readonly GeofenceCircle[], dwellMs: number): Promise<number>;
+  /** Resolves with the watch epoch the circles are now registered under; null when a transition was delivered meanwhile. */
+  replace(regions: readonly GeofenceCircle[], dwellMs: number): Promise<number | null>;
   clear(): Promise<null>;
   /** The trusted epoch; null until this process registered the circles itself. */
   watchEpoch(): Promise<number | null>;
@@ -102,7 +102,10 @@ export function geofencesAvailable(): boolean {
   return nativeModule() !== null;
 }
 
-/** Makes the system's geofences these (the module sends only what changed). The watch epoch, or null when it could not. */
+/**
+ * Makes the system's geofences these (the module sends only what changed). The watch epoch, or null
+ * when it could not, or when a transition was delivered while it ran (then nothing is confirmed).
+ */
 export async function replaceGeofences(
   circles: readonly GeofenceCircle[],
   dwellMs: number,

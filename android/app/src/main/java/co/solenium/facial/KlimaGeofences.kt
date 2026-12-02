@@ -44,7 +44,8 @@ import org.json.JSONObject
  * not be judged in order: every registration from nothing (the first plan of a process, after a
  * failure, after GEOFENCE_NOT_AVAILABLE), every restore after a reboot or an update, a changed
  * departure circle, every clear that had something to remove, every transition delivered, and every
- * transition whose job was lost or refused. A plan resolves with the epoch it left. A reading or a
+ * transition whose job was lost or refused. A plan resolves with the epoch it left (none when a
+ * transition was delivered while it ran: nothing is confirmed under it). A reading or a
  * transition carries the TRUSTED epoch (`trustedEpoch`), which is none at all until this process has
  * registered the set itself, and none after a reboot: a force-stop, an OEM kill, a reboot whose boot
  * receiver never ran or a silent Play services drop leave no trace a new process could read, so a
@@ -112,11 +113,17 @@ object KlimaGeofences {
    */
   @Volatile private var synced = false
 
-  /** This process handed geofences to the system (so a clear has something to remove). */
+  /**
+   * This process handed geofences to the system, or the system delivered one of theirs: a clear has
+   * something to remove.
+   */
   @Volatile private var touched = false
 
   /** GEOFENCE_NOT_AVAILABLE seen in this process (main thread only): a plan that spans one failed. */
   private var drops = 0
+
+  /** Transitions delivered in this process (main thread only): a plan that spans one confirms nothing. */
+  private var deliveries = 0
 
   /** Runs `operation` after every earlier one finished; `operation` calls its argument when done. */
   private fun enqueue(operation: (() -> Unit) -> Unit) {
@@ -197,6 +204,9 @@ object KlimaGeofences {
    */
   fun delivered(context: Context): Int? {
     val epoch = trustedEpoch(context)
+    deliveries += 1
+    // A delivery proves something is registered: a clear in this process must remove it.
+    touched = true
     bumpWatch(context)
     return epoch
   }
@@ -392,11 +402,16 @@ object KlimaGeofences {
    * Makes the system's geofences these (see the class comment for what is sent and kept). Arrival
    * circles fire at once if the phone is already inside; departure circles if it is already
    * outside. Fails without the location permission or Play services.
+   *
+   * Resolves with the epoch they are registered under, or null when a transition was delivered while
+   * the plan ran: that delivery moved the epoch, and its job may run after the farm's next sighting,
+   * so nothing may be confirmed under the epoch it left (the next plan confirms).
    */
-  fun replace(context: Context, regions: List<Region>, dwellMs: Int, onDone: (Exception?, Int) -> Unit) {
+  fun replace(context: Context, regions: List<Region>, dwellMs: Int, onDone: (Exception?, Int?) -> Unit) {
     enqueue { finished ->
+      val deliveriesAtStart = deliveries
       apply(context, regions, dwellMs) { error ->
-        onDone(error, watchEpoch(context))
+        onDone(error, if (deliveries == deliveriesAtStart) watchEpoch(context) else null)
         finished()
       }
     }
@@ -404,8 +419,11 @@ object KlimaGeofences {
 
   /**
    * Removes every geofence of the record from the system and forgets them. When none was ever handed
-   * to the system here (nothing kept, none sent by this process, the boot receiver as it shipped),
-   * it does nothing at all: no file, no epoch, no component state, no call to Play services.
+   * to the system here (nothing kept, none sent or delivered in this process, the boot receiver as it
+   * shipped), it does nothing at all: no file, no epoch, no component state, no call to Play services.
+   * The kept list is forgotten only once Play services confirms the removal: after a failure it stays,
+   * so a clear in any later process tries again (the boot receiver is off, so a reboot never puts
+   * them back).
    */
   fun clear(context: Context, onDone: (Exception?) -> Unit) {
     enqueue { finished ->
@@ -414,14 +432,16 @@ object KlimaGeofences {
         finished()
         return@enqueue
       }
-      forgetStored(context)
       bootRestore(context, false)
       bumpWatch(context)
       // Nothing registered by this process any more: the next plan starts from nothing.
       synced = false
       try {
         LocationServices.getGeofencingClient(context).removeGeofences(pendingIntent(context)).addOnCompleteListener { task ->
-          if (task.isSuccessful) touched = false
+          if (task.isSuccessful) {
+            forgetStored(context)
+            touched = false
+          }
           onDone(if (task.isSuccessful) null else task.exception)
           finished()
         }

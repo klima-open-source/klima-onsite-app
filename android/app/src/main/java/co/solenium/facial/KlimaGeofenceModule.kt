@@ -8,10 +8,10 @@ import com.facebook.react.bridge.ReadableArray
 
 /**
  * The farm-entry record's geofences, for JS (src/platform/geofences.ts). Three calls: make the
- * system's geofences these (only what changed is sent; resolves with the watch epoch), remove them
- * all (nothing at all when there are none), and read the trusted watch epoch (null until this process
- * registered them itself). The circles are farms' points and radii; no position of the person
- * crosses this bridge in this direction.
+ * system's geofences these (only what changed is sent; resolves with the watch epoch, or null when a
+ * transition arrived meanwhile), remove them all (nothing at all when there are none), and read the
+ * trusted watch epoch (null until this process registered them itself). The circles are farms'
+ * points and radii; no position of the person crosses this bridge in this direction.
  */
 class KlimaGeofenceModule(private val reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
