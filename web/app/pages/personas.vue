@@ -19,6 +19,7 @@ enum Tab {
 // asks for its own permission again.
 const { user, can } = useAuth()
 const isOffice = computed(() => user.value?.role === UserRole.ADMIN)
+const { total: pendingCount } = usePendingClaimsCount()
 </script>
 
 <template>
@@ -28,10 +29,10 @@ const isOffice = computed(() => user.value?.role === UserRole.ADMIN)
     <GTabs :default-value="Tab.PENDING">
       <GTabsList class="h-auto flex-wrap">
         <GTabsTrigger :value="Tab.PENDING" class="h-11 text-base">
-          {{ PEOPLE_TEXTS.tabPending }}
+          {{ PEOPLE_TEXTS.tabPendingCount(pendingCount) }}
         </GTabsTrigger>
         <GTabsTrigger v-if="can('people:retire')" :value="Tab.PEOPLE" class="h-11 text-base">
-          {{ PEOPLE_TEXTS.tabPeople }}
+          {{ isOffice ? PEOPLE_TEXTS.tabPeople : PEOPLE_TEXTS.tabStorekeepers }}
         </GTabsTrigger>
         <GTabsTrigger v-if="can('people:code')" :value="Tab.CODE" class="h-11 text-base">
           {{ PEOPLE_TEXTS.tabCode }}
@@ -45,7 +46,7 @@ const isOffice = computed(() => user.value?.role === UserRole.ADMIN)
         <PendingClaims :is-office="isOffice" />
       </GTabsContent>
       <GTabsContent v-if="can('people:retire')" :value="Tab.PEOPLE">
-        <PeopleOfProject :can-reinstate="can('people:reinstate')" />
+        <PeopleOfProject :is-office="isOffice" />
       </GTabsContent>
       <GTabsContent v-if="can('people:code')" :value="Tab.CODE">
         <JoinCodePanel :is-office="isOffice" />

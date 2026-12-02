@@ -17,6 +17,7 @@ import {
 import { logger } from '~/core/logger'
 import InstallCard from '~/features/install/components/InstallCard.vue'
 import { InstallMode } from '~/features/install/types'
+import { PEOPLE_TEXTS } from '~/features/people/labels'
 import { MOMENT_REMINDER_TIMES } from '~/features/reports/reminders'
 import { PushState } from '~/features/reports/types'
 import { UsageEvent } from '~/features/usage/events'
@@ -50,6 +51,7 @@ const { user, can, signOut } = useAuth()
 const { mayLeave } = useReportGuard()
 const { track } = useUsage()
 const { notices, refresh: refreshNotices } = useNotices()
+const { total: pending, refresh: refreshPending } = usePendingClaimsCount()
 const { state: reminders, enable, disable: stopReminders } = usePushReminders()
 const { mode, isDismissedToday } = useInstallApp()
 const { readiness, check: checkReadiness } = useOfflineReadiness()
@@ -84,6 +86,7 @@ onMounted(() => {
 })
 
 function openMenu() {
+  if (can('people:approve')) void refreshPending()
   settle()
   installOpen.value = false
   remindersFailed.value = false
@@ -240,7 +243,8 @@ const AFTER = 'ml-auto text-right text-lg font-normal text-foreground/80'
         :class="ROW"
         @click="go('/personas')"
       >
-        <UserCheckIcon class="size-6" aria-hidden="true" /> Personas por aprobar
+        <UserCheckIcon class="size-6" aria-hidden="true" />
+        {{ pending ? PEOPLE_TEXTS.navPending(pending) : PEOPLE_TEXTS.navPendingPlain }}
       </Button>
 
       <Button

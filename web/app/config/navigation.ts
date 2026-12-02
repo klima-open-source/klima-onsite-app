@@ -35,6 +35,9 @@ export interface NavigationItem {
 
 // ─── Navigation items ─────────────────────────────────────────────────────────
 // Add/remove items here. The sidebar and the site header derive from this list.
+/** The entry that carries the pending count. */
+export const PEOPLE_PATH = '/personas'
+
 export const NAVIGATION_ITEMS: NavigationItem[] = [
   {
     title: 'Hoy',
@@ -82,7 +85,7 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
   {
     title: 'Personas',
     icon: UserCheckIcon,
-    to: '/personas',
+    to: PEOPLE_PATH,
     group: NavigationGroup.Main,
     requiredPermission: 'people:approve',
   },

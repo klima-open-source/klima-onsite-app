@@ -5,7 +5,7 @@ import type {
   ClaimSettings,
   ClaimSwitches,
   JoinCodeStatus,
-  PendingClaim,
+  PendingClaimsPage,
   PersonOfProject,
   RejectReason,
   RotatedJoinCode,
@@ -31,7 +31,7 @@ export class PeopleService extends BaseService {
   }
 
   listClaims(page: number) {
-    return this.api<Page<PendingClaim>>(PeopleEndpoint.CLAIMS, { query: { page } })
+    return this.api<PendingClaimsPage>(PeopleEndpoint.CLAIMS, { query: { page } })
   }
 
   /** The role is the one the approver gives: the database decides whether she may. */

@@ -97,6 +97,8 @@ export interface PendingClaim {
   /** Beyond the approver's window: the office sees it, a resident does not. */
   heldForOffice: boolean
   canDecide: boolean
+  /** Why the caller cannot decide it, in words for the screen; null when she can. */
+  cannotDecideReason: string | null
   createdAt: string
 }
 

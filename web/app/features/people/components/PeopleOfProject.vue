@@ -9,8 +9,8 @@ import {
 } from '~/features/people/labels'
 import { PersonStatus } from '~/features/people/types'
 
-/** The office also brings a retired person back; a resident only retires her own storekeepers. */
-defineProps<{ canReinstate: boolean }>()
+/** The office sees every person and also brings a retired one back; a resident sees and retires her own storekeepers. */
+const props = defineProps<{ isOffice: boolean }>()
 
 const flow = usePeopleOfProject()
 
@@ -30,8 +30,12 @@ onMounted(() => void flow.people.reload())
 
     <EmptyState
       v-if="flow.people.items.length === 0 && !flow.people.isLoading && !flow.people.error"
-      :title="PEOPLE_TEXTS.peopleEmptyTitle"
-      :description="PEOPLE_TEXTS.peopleEmptyDescription"
+      :title="props.isOffice ? PEOPLE_TEXTS.peopleEmptyTitle : PEOPLE_TEXTS.storekeepersEmptyTitle"
+      :description="
+        props.isOffice
+          ? PEOPLE_TEXTS.peopleEmptyDescription
+          : PEOPLE_TEXTS.storekeepersEmptyDescription
+      "
     />
 
     <ul class="flex flex-col gap-3">
@@ -69,7 +73,7 @@ onMounted(() => void flow.people.reload())
           {{ PEOPLE_TEXTS.retire }}
         </Button>
         <Button
-          v-if="person.status === PersonStatus.RETIRED && canReinstate"
+          v-if="person.status === PersonStatus.RETIRED && props.isOffice"
           type="button"
           variant="outline"
           class="h-12 text-base"

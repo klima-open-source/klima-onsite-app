@@ -16,6 +16,17 @@ const SETTINGS: ClaimSettings = {
     pendingDays: 14,
     retentionDays: 30,
   },
+  ranges: {
+    approverWindow: { min: 5, max: 100 },
+    maxPendingPerProject: { min: 10, max: 1000 },
+    maxClaimsPerProjectDay: { min: 10, max: 500 },
+    maxClaimsPerAccountDay: { min: 1, max: 10 },
+    maxClaimsPerDigestAccountDay: { min: 1, max: 10 },
+    pendingDays: { min: 3, max: 60 },
+    retentionDays: { min: 7, max: 365 },
+  },
+  updatedBy: 'Karol Domínguez',
+  updatedAt: '2026-12-03T10:00:00Z',
 }
 
 function serviceWith(overrides: Record<string, unknown> = {}) {
@@ -116,5 +127,28 @@ describe('useClaimSettings', () => {
 
     expect(service.saveLimits).not.toHaveBeenCalled()
     expect(flow.limitsSave.error?.message).toContain('Otra persona cambió los ajustes')
+  })
+
+  it('judges the form by the ranges the server sent', async () => {
+    const served = { ...SETTINGS, ranges: { ...SETTINGS.ranges, approverWindow: { min: 26, max: 40 } } }
+    const { typed } = serviceWith({ loadSettings: vi.fn().mockResolvedValue(served) })
+    const flow = useClaimSettings(typed)
+    await flow.load()
+
+    expect(flow.outOfRange).toEqual(['approverWindow'])
+    if (flow.limitsDraft) flow.limitsDraft.approverWindow = 26
+    expect(flow.outOfRange).toEqual([])
+  })
+
+  it('does not save over a change that only moved who or when changed last', async () => {
+    const { service, typed } = serviceWith()
+    const flow = useClaimSettings(typed)
+    await flow.load()
+    service.loadSettings.mockResolvedValue({ ...SETTINGS, updatedBy: 'Otra', updatedAt: '2026-12-03T11:00:00Z' })
+
+    flow.askSwitch(ClaimSwitch.CLAIMS_OPEN, true)
+    await flow.applySwitch()
+
+    expect(service.saveSwitches).not.toHaveBeenCalled()
   })
 })

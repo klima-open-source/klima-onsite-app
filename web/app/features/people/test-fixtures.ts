@@ -18,6 +18,7 @@ export function claim(overrides: Partial<PendingClaim> = {}): PendingClaim {
     duplicatePending: false,
     heldForOffice: false,
     canDecide: true,
+    cannotDecideReason: null,
     createdAt: '2026-12-03T14:40:00Z',
     ...overrides,
   }

@@ -54,7 +54,13 @@ export const PEOPLE_TEXTS = {
   pageTitle: 'Personas',
   pageDescription: 'Quién pide entrar a la obra, quién trabaja en ella y el código para unirse.',
   tabPending: 'Por aprobar',
-  tabPeople: 'Personas de mi obra',
+  tabPeople: 'Personas',
+  tabStorekeepers: 'Almacenistas de mi obra',
+  tabPendingCount: (total: number | null) => (total === null ? 'Por aprobar' : `Por aprobar · ${total}`),
+  navPendingPlain: 'Personas por aprobar',
+  navPending: (total: number) => `Personas por aprobar · ${total}`,
+  lastChange: (name: string | null, when: string | null) =>
+    name && when ? `Último cambio: ${name}, ${when}.` : 'Nadie ha cambiado estos ajustes todavía.',
   tabCode: 'Código de la obra',
   tabSettings: 'Ajustes',
 
@@ -83,12 +89,14 @@ export const PEOPLE_TEXTS = {
   badgeHeldForOffice: 'La decide la oficina',
   badgeCannotDecide: 'No la puedes decidir tú',
   kindPhoneChange: 'Cambio de teléfono',
-  kindPhoneChangeHint: 'Ya tenía un teléfono. Aprueba solo si la persona te lo confirmó.',
+  kindPhoneChangeHint: 'Ya tenía un teléfono. Confírmalo con la persona antes de aprobar.',
   kindTransfer: 'Traslado de obra',
-  kindTransferHint: 'Ya trabaja en otra obra. Aprueba si te confirmaron el traslado.',
+  kindTransferHint: 'Ya trabaja en otra obra. Confirma el traslado antes de aprobar.',
 
-  peopleEmptyTitle: 'Aún no hay personas en tu obra',
-  peopleEmptyDescription: 'Quien apruebes aparece aquí.',
+  peopleEmptyTitle: 'Aún no hay personas',
+  peopleEmptyDescription: 'Quien se apruebe aparece aquí.',
+  storekeepersEmptyTitle: 'Aún no hay almacenistas en tu obra',
+  storekeepersEmptyDescription: 'Los almacenistas que apruebes aparecen aquí.',
   peopleLoadError: 'No pudimos cargar las personas.',
   retire: 'RETIRAR',
   reinstate: 'REINTEGRAR',
@@ -211,4 +219,10 @@ export function claimNotes(claim: PendingClaim): ClaimNote[] {
     notes.push({ badge: PEOPLE_TEXTS.kindTransfer, hint: PEOPLE_TEXTS.kindTransferHint })
   }
   return notes
+}
+
+/** What the card says in place of the buttons: the server's reason, or a plain line when it gave none. */
+export function cannotDecideNote(claim: PendingClaim): string {
+  if (claim.cannotDecideReason) return claim.cannotDecideReason
+  return claim.heldForOffice ? PEOPLE_TEXTS.badgeHeldForOffice : PEOPLE_TEXTS.badgeCannotDecide
 }

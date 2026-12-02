@@ -34,6 +34,7 @@ export function useClaimSettings(service: PeopleService = new PeopleService()) {
     const unchanged =
       fresh.claimsOpen === shown.claimsOpen &&
       fresh.claimRequiresCode === shown.claimRequiresCode &&
+      fresh.updatedAt === shown.updatedAt &&
       sameLimits(fresh.limits, shown.limits)
     if (!unchanged) {
       await load()
@@ -62,12 +63,15 @@ export function useClaimSettings(service: PeopleService = new PeopleService()) {
     await load()
   }
 
-  const outOfRange = computed(() => (limitsDraft.value ? limitsOutOfRange(limitsDraft.value) : []))
+  const outOfRange = computed(() =>
+    limitsDraft.value && settings.data ? limitsOutOfRange(limitsDraft.value, settings.data.ranges) : [],
+  )
 
   /** Saves the form once every limit is inside its range; the database checks the ranges again. */
   async function saveLimits() {
     const shown = settings.data
-    const limits = limitsDraft.value ? validLimits(limitsDraft.value) : null
+    const limits =
+      limitsDraft.value && shown ? validLimits(limitsDraft.value, shown.ranges) : null
     if (limits === null) return
     notice.value = null
     limitsSave.ask(limits)

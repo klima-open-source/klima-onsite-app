@@ -1,6 +1,7 @@
 import type { PendingClaim , RejectReason } from '~/features/people/types'
 import { useConfirmation } from '~/composables/useConfirmation'
 import { usePagedList } from '~/composables/usePagedList'
+import { usePendingClaimsCount } from '~/composables/usePendingClaimsCount'
 import { claimKeepsRole } from '~/features/people/claims'
 import { PeopleService } from '~/features/people/services/people'
 import { ClaimableRole } from '~/features/people/types'
@@ -15,7 +16,15 @@ import { PEOPLE_TEXTS } from '~/features/people/labels'
  * the server says approving gives, and the database refuses anything else.
  */
 export function useClaimDecisions(isOffice: boolean, service: PeopleService = new PeopleService()) {
-  const claims = usePagedList<PendingClaim>((page) => service.listClaims(page), (claim) => claim.id)
+  const { total } = usePendingClaimsCount(service)
+  const claims = usePagedList<PendingClaim>(
+    async (page) => {
+      const answer = await service.listClaims(page)
+      total.value = answer.total
+      return answer
+    },
+    (claim) => claim.id,
+  )
   const approval = useConfirmation<PendingClaim>()
   const rejection = useConfirmation<PendingClaim>()
   const role = ref<ClaimableRole>(ClaimableRole.STOREKEEPER)
@@ -64,6 +73,7 @@ export function useClaimDecisions(isOffice: boolean, service: PeopleService = ne
 
   return reactive({
     claims,
+    total,
     approval,
     rejection,
     role,

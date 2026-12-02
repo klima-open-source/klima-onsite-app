@@ -5,12 +5,14 @@ import { useClaimDecisions } from '~/composables/useClaimDecisions'
 import { claim } from '~/features/people/test-fixtures'
 import { ClaimableRole, ClaimKind, RejectReason } from '~/features/people/types'
 
+vi.stubGlobal('useState', <T>(_key: string, init: () => T) => ref(init()))
+
 // The approver's flow: ask, confirm, and only then does the server hear of it. Nothing happens on screen
 // before the server says yes.
 
 function serviceWith(overrides: Record<string, unknown> = {}) {
   const service = {
-    listClaims: vi.fn().mockResolvedValue({ items: [claim()], hasMore: false }),
+    listClaims: vi.fn().mockResolvedValue({ items: [claim()], hasMore: false, total: 7 }),
     approve: vi.fn().mockResolvedValue(null),
     reject: vi.fn().mockResolvedValue(null),
     ...overrides,
@@ -163,5 +165,33 @@ describe('useClaimDecisions', () => {
 
     flow.askApprove(claim({ personOrphaned: true, effectiveRole: ClaimableRole.SAFETY_OFFICER }))
     expect(flow.roleChoices).toEqual([ClaimableRole.SAFETY_OFFICER])
+  })
+
+  it('keeps the pending count the server gave, and takes the new one after a decision', async () => {
+    const { service, typed } = serviceWith()
+    const flow = useClaimDecisions(false, typed)
+    await flow.claims.reload()
+    expect(flow.total).toBe(7)
+
+    service.listClaims.mockResolvedValue({ items: [], hasMore: false, total: 6 })
+    flow.askApprove(claim())
+    await flow.approve()
+
+    expect(flow.total).toBe(6)
+  })
+
+  it('gives a resident no path to a card the server says she cannot decide', () => {
+    const flow = useClaimDecisions(false, serviceWith().typed)
+    const move = claim({
+      canDecide: false,
+      cannotDecideReason: 'Esa persona ya está registrada. Lo resuelve la oficina.',
+      kind: ClaimKind.TRANSFER,
+    })
+
+    flow.askApprove(move)
+    flow.askReject(move)
+
+    expect(flow.approval.target).toBeNull()
+    expect(flow.rejection.target).toBeNull()
   })
 })

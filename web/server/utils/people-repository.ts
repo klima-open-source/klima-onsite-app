@@ -201,6 +201,7 @@ const ClaimRowSchema = z.object({
   duplicate_pending: z.boolean(),
   held_for_office: z.boolean(),
   can_decide: z.boolean(),
+  cannot_decide_reason: z.string().nullable(),
   created_at: z.string(),
   total: z.number().int(),
 })
@@ -239,6 +240,7 @@ export async function listPendingClaims(
       duplicatePending: row.duplicate_pending,
       heldForOffice: row.held_for_office,
       canDecide: row.can_decide,
+      cannotDecideReason: row.cannot_decide_reason,
       createdAt: row.created_at,
     })),
   }

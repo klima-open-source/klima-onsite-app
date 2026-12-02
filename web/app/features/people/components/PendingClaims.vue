@@ -3,6 +3,7 @@ import { useNow } from '@vueuse/core'
 import { BadgeCheckIcon } from '@lucide/vue'
 import {
   approveSummary,
+  cannotDecideNote,
   CLAIMABLE_ROLE_LABELS,
   claimNotes,
   elapsedSince,
@@ -93,9 +94,9 @@ onMounted(() => void decisions.claims.reload())
             {{ PEOPLE_TEXTS.reject }}
           </Button>
         </div>
-        <GBadge v-else variant="outline" class="self-start whitespace-normal">
-          {{ claim.heldForOffice ? PEOPLE_TEXTS.badgeHeldForOffice : PEOPLE_TEXTS.badgeCannotDecide }}
-        </GBadge>
+        <p v-else class="rounded-lg border border-dashed p-3 text-sm font-medium">
+          {{ cannotDecideNote(claim) }}
+        </p>
       </li>
     </ul>
 

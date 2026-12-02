@@ -1,13 +1,11 @@
 <script setup lang="ts">
 import type { ClaimLimits } from '~/features/people/types'
 import { BadgeCheckIcon } from '@lucide/vue'
-import { CLAIM_LIMIT_RANGES } from '~/features/people/limits'
 import { CLAIM_LIMIT_LABELS, PEOPLE_TEXTS } from '~/features/people/labels'
 import { ClaimSwitch } from '~/features/people/types'
 
 const flow = useClaimSettings()
 
-const LIMIT_NAMES = Object.keys(CLAIM_LIMIT_RANGES) as (keyof ClaimLimits)[]
 
 /** The confirmation the pending switch change asks: what turning it that way means. */
 const question = computed(() => {
@@ -22,6 +20,11 @@ const question = computed(() => {
     ? [PEOPLE_TEXTS.requiresCodeOnTitle, PEOPLE_TEXTS.requiresCodeOnWarning]
     : [PEOPLE_TEXTS.requiresCodeOffTitle, PEOPLE_TEXTS.requiresCodeOffWarning]
 })
+
+/** The names of the limits, in the order the server sent them. */
+function limitNames(ranges: Record<keyof ClaimLimits, unknown>): (keyof ClaimLimits)[] {
+  return (Object.keys(ranges) as (keyof ClaimLimits)[])
+}
 
 function askSwitch(name: ClaimSwitch, value: unknown) {
   flow.askSwitch(name, value === true)
@@ -51,6 +54,9 @@ onMounted(() => void flow.load())
       </template>
       <template #default="{ data }">
         <div class="flex flex-col gap-4">
+          <p class="text-sm text-muted-foreground">
+            {{ PEOPLE_TEXTS.lastChange(data.updatedBy, data.updatedAt ? new Date(data.updatedAt).toLocaleString('es-CO') : null) }}
+          </p>
           <div class="flex items-start gap-3 rounded-xl border p-4">
             <GSwitch
               id="claims-open"
@@ -89,15 +95,15 @@ onMounted(() => void flow.load())
             @submit.prevent="flow.saveLimits"
           >
             <h2 class="text-base font-bold">{{ PEOPLE_TEXTS.limitsTitle }}</h2>
-            <div v-for="name in LIMIT_NAMES" :key="name" class="flex flex-col gap-1">
+            <div v-for="name in limitNames(data.ranges)" :key="name" class="flex flex-col gap-1">
               <GLabel :for="`limit-${name}`">{{ CLAIM_LIMIT_LABELS[name].label }}</GLabel>
               <Input
                 :id="`limit-${name}`"
                 type="number"
                 inputmode="numeric"
                 class="h-12 text-base"
-                :min="CLAIM_LIMIT_RANGES[name].min"
-                :max="CLAIM_LIMIT_RANGES[name].max"
+                :min="data.ranges[name].min"
+                :max="data.ranges[name].max"
                 :model-value="flow.limitsDraft[name] ?? ''"
                 :aria-invalid="flow.outOfRange.includes(name)"
                 @update:model-value="setLimit(name, $event)"
@@ -111,7 +117,7 @@ onMounted(() => void flow.load())
                 ]"
               >
                 {{ CLAIM_LIMIT_LABELS[name].hint }}
-                {{ PEOPLE_TEXTS.limitsRange(CLAIM_LIMIT_RANGES[name].min, CLAIM_LIMIT_RANGES[name].max) }}
+                {{ PEOPLE_TEXTS.limitsRange(data.ranges[name].min, data.ranges[name].max) }}
               </p>
             </div>
             <p v-if="flow.limitsSave.error" role="alert" class="text-sm font-medium text-destructive">
