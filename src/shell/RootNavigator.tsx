@@ -28,7 +28,12 @@ import {
 import { useSession } from '../onsite/auth/SessionProvider';
 import { SignInScreen } from '../onsite/auth/SignInScreen';
 import { PendingCapturesProvider } from '../onsite/home/pending-captures';
-import { MyProjectProvider, useMyProject } from '../onsite/home/use-my-project';
+import { ProjectLoadingScreen } from '../onsite/home/ProjectLoadingScreen';
+import {
+  MyProjectProvider,
+  ProjectStatus,
+  useMyProject,
+} from '../onsite/home/use-my-project';
 import { MenuEntry } from '../onsite/menu/menu';
 import OnsiteNavigator from '../onsite/navigation/OnsiteNavigator';
 import { OnsiteScreen } from '../onsite/navigation/screens';
@@ -199,7 +204,8 @@ function EntrarRoute({ navigation, route }: ShellProps<ShellRoute.ENTRAR>) {
 function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
   const { state, signOut } = useSession();
   const attendance = useAttendance();
-  const { project, settled } = useMyProject();
+  const projectView = useMyProject();
+  const { project } = projectView;
   const decision = decideEntry({
     auth: state,
     faceProfiles: attendance.snapshot?.profiles.length ?? null,
@@ -219,7 +225,22 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
   if (!decision.klima) return null;
   // The copy of the project on the phone decides between the report and «Usa la web»: one
   // neutral moment (bounded) rather than one home drawn and replaced by another.
-  if (!settled) return <View style={styles.neutral} />;
+  if (projectView.status === ProjectStatus.READING) {
+    return <View style={styles.neutral} />;
+  }
+  // No copy: «Usa la web» only once the server said there is no single project.
+  if (projectView.status === ProjectStatus.LOOKING) {
+    return (
+      <ProjectLoadingScreen
+        offline={projectView.offline}
+        onMarkAttendance={() =>
+          navigation.navigate(ShellRoute.ASISTENCIA, {
+            origin: AttendanceOrigin.MINE,
+          })
+        }
+      />
+    );
+  }
   const snapshot = attendance.snapshot;
   const owner = snapshot?.profiles.find(
     profile => profile.personaId === snapshot.currentPersonaId,

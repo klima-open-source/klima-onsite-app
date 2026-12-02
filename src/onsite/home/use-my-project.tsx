@@ -1,3 +1,20 @@
+/**
+ * The signed-in person's project, for whoever's home it decides: someone who
+ * reports, with the native report on.
+ *
+ * - **With a copy on the phone**, the home opens with it at once and the server
+ *   is asked in the background. If the server names another project (or none),
+ *   the home switches at the next safe moment: never while a recording, a
+ *   capture or a report with captures not sent is on screen (`useProjectHold`).
+ * - **Without a copy**, the home waits on «Buscando tu obra…» — never «Usa la
+ *   web» — until the server has answered whether there is a single project.
+ *   A failed ask is tried again by itself (5 s, doubling to 2 min), when the
+ *   network comes back and when the app comes to the front.
+ * - **The copy is its owner's**: removed when the session signs out, and a copy
+ *   of someone else is removed when it is read.
+ *
+ * Nothing is read or asked for anyone else.
+ */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, {
   createContext,
@@ -6,7 +23,9 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { AppState } from 'react-native';
 import { logger } from '~/core/logger';
+import { onConnectivityRegained } from '../../platform/net-state';
 import { canOpen } from '../auth/access';
 import { SessionStatus } from '../auth/auth-service';
 import { useSession } from '../auth/SessionProvider';
@@ -16,31 +35,58 @@ import type { HomeProject } from './my-project';
 
 const LOG_SCOPE = 'my-project';
 
-/** The copy on the phone never holds the home longer than this: past it, the home opens as if there were none. */
+/** The copy on the phone never holds the home longer than this: past it, the home looks for the project as if there were none. */
 export const PROJECT_READ_DEADLINE_MS = 1_000;
+/** The first wait after a failed ask; it doubles up to `PROJECT_RETRY_MAX_MS`. */
+export const PROJECT_RETRY_FIRST_MS = 5_000;
+export const PROJECT_RETRY_MAX_MS = 120_000;
+
+export enum ProjectStatus {
+  /** Nobody here needs a project: the home does not depend on one. */
+  NOT_NEEDED = 'not_needed',
+  /** The copy on the phone is being read (bounded): one neutral moment. */
+  READING = 'reading',
+  /** No copy: waiting for the server to say. */
+  LOOKING = 'looking',
+  /** From a copy, or from the server. */
+  KNOWN = 'known',
+}
 
 interface MyProjectView {
   project: HomeProject | null;
-  /** False only while the copy on the phone is being read for someone whose home it decides. */
-  settled: boolean;
+  status: ProjectStatus;
+  /** The last ask did not get through (no signal): it is tried again by itself. */
+  offline: boolean;
 }
 
-const SETTLED_NONE: MyProjectView = { project: null, settled: true };
+interface MyProjectShared extends MyProjectView {
+  hold(held: boolean): void;
+}
 
-const MyProjectContext = createContext<MyProjectView>(SETTLED_NONE);
+const NOT_NEEDED: MyProjectShared = {
+  project: null,
+  status: ProjectStatus.NOT_NEEDED,
+  offline: false,
+  hold: () => undefined,
+};
 
-/**
- * The signed-in person's project, for whoever's home it decides: someone who
- * reports, with the native report on. The copy on the phone first (bounded),
- * then the server; a later answer replaces it, a failed one leaves it. Nothing
- * is read or asked for anyone else.
- */
+const MyProjectContext = createContext<MyProjectShared>(NOT_NEEDED);
+
+interface State {
+  userId: string | null;
+  project: HomeProject | null;
+  status: ProjectStatus;
+  offline: boolean;
+  /** What the server said while the home was held: applied once it is safe. */
+  next: { project: HomeProject | null } | null;
+}
+
 export function MyProjectProvider(props: {
   children: React.ReactNode;
 }): React.JSX.Element {
   const { state, api } = useSession();
   const [cache] = useState(() => createMyProjectCache(AsyncStorage));
-  // The latest client, without being a reason to read again: only the person is.
+  // The latest client, without being a reason to ask again: only the person is.
   const client = useRef(api);
   client.current = api;
   const userId =
@@ -49,56 +95,162 @@ export function MyProjectProvider(props: {
     canOpen(state.profile.user, OnsiteScreen.HOY)
       ? state.profile.user.id
       : null;
-  const [view, setView] = useState<MyProjectView & { userId: string | null }>({
-    ...SETTLED_NONE,
+  const [view, setView] = useState<State>({
     userId: null,
+    project: null,
+    status: ProjectStatus.NOT_NEEDED,
+    offline: false,
+    next: null,
   });
+  const [held, setHeld] = useState(false);
+  const heldNow = useRef(false);
+  heldNow.current = held;
+
+  // The copy is its owner's: it goes with the session.
+  useEffect(() => {
+    if (state.status !== SessionStatus.SIGNED_OUT) return;
+    cache.clear().catch(err => logger.error(LOG_SCOPE, err));
+  }, [state.status, cache]);
 
   useEffect(() => {
     if (userId === null) {
-      setView({ ...SETTLED_NONE, userId: null });
+      setView({
+        userId: null,
+        project: null,
+        status: ProjectStatus.NOT_NEEDED,
+        offline: false,
+        next: null,
+      });
       return undefined;
     }
     let cancelled = false;
     let answered = false;
-    setView({ project: null, settled: false, userId });
-    const settle = () =>
+    let asking = false;
+    let wait = PROJECT_RETRY_FIRST_MS;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    setView({
+      userId,
+      project: null,
+      status: ProjectStatus.READING,
+      offline: false,
+      next: null,
+    });
+
+    const noCopy = () =>
       setView(current =>
-        current.userId === userId ? { ...current, settled: true } : current,
+        current.userId === userId && current.status === ProjectStatus.READING
+          ? { ...current, status: ProjectStatus.LOOKING }
+          : current,
       );
     const deadline = setTimeout(() => {
-      if (!cancelled) settle();
+      if (!cancelled) noCopy();
     }, PROJECT_READ_DEADLINE_MS);
+
     cache
       .read(userId)
       .then(copy => {
         // The server answered first: its word stands.
         if (cancelled || answered) return;
-        setView({ project: copy, settled: true, userId });
+        if (copy === undefined) {
+          noCopy();
+          return;
+        }
+        setView(current =>
+          current.userId === userId
+            ? { ...current, project: copy, status: ProjectStatus.KNOWN }
+            : current,
+        );
       })
       .catch(err => {
         logger.error(LOG_SCOPE, err);
-        if (!cancelled) settle();
+        if (!cancelled) noCopy();
       });
-    fetchMyProject(client.current, userId)
-      .then(project => {
-        if (cancelled) return;
-        answered = true;
-        setView({ project, settled: true, userId });
-        return cache.write(userId, project);
-      })
-      // Without signal: the copy stays.
-      .catch(err => logger.error(LOG_SCOPE, err));
+
+    const ask = () => {
+      if (cancelled || answered || asking) return;
+      asking = true;
+      clearTimeout(retry);
+      fetchMyProject(client.current, userId)
+        .then(project => {
+          if (cancelled) return;
+          answered = true;
+          setView(current => {
+            if (current.userId !== userId) return current;
+            const changes =
+              current.status === ProjectStatus.KNOWN &&
+              current.project?.id !== project?.id;
+            // A different project while the home holds a report: later.
+            if (changes && heldNow.current) {
+              return { ...current, offline: false, next: { project } };
+            }
+            return {
+              userId,
+              project,
+              status: ProjectStatus.KNOWN,
+              offline: false,
+              next: null,
+            };
+          });
+          return cache.write(userId, project);
+        })
+        .catch(err => {
+          logger.error(LOG_SCOPE, err);
+          if (cancelled || answered) return;
+          setView(current =>
+            current.userId === userId ? { ...current, offline: true } : current,
+          );
+          retry = setTimeout(ask, wait);
+          wait = Math.min(PROJECT_RETRY_MAX_MS, wait * 2);
+        })
+        .finally(() => {
+          asking = false;
+        });
+    };
+    ask();
+
+    // Until the server answers once: the network back, or the app in front, asks again at once.
+    const again = () => {
+      wait = PROJECT_RETRY_FIRST_MS;
+      ask();
+    };
+    const stopWatchingNetwork = onConnectivityRegained(again);
+    const appState = AppState.addEventListener('change', next => {
+      if (next === 'active') again();
+    });
     return () => {
       cancelled = true;
       clearTimeout(deadline);
+      clearTimeout(retry);
+      stopWatchingNetwork();
+      appState.remove();
     };
   }, [userId, cache]);
 
-  const value =
+  // Safe again: what the server said meanwhile is applied now.
+  useEffect(() => {
+    if (held || view.next === null) return;
+    const { project } = view.next;
+    setView(current =>
+      current.next === null
+        ? current
+        : { ...current, project, status: ProjectStatus.KNOWN, next: null },
+    );
+  }, [held, view.next]);
+
+  const value: MyProjectShared =
     view.userId === userId
-      ? { project: view.project, settled: view.settled }
-      : { project: null, settled: userId === null };
+      ? {
+          project: view.project,
+          status: view.status,
+          offline: view.offline,
+          hold: setHeld,
+        }
+      : {
+          ...NOT_NEEDED,
+          status:
+            userId === null ? ProjectStatus.NOT_NEEDED : ProjectStatus.READING,
+          hold: setHeld,
+        };
   return (
     <MyProjectContext.Provider value={value}>
       {props.children}
@@ -108,5 +260,15 @@ export function MyProjectProvider(props: {
 
 /** The signed-in person's project, as the provider above knows it. */
 export function useMyProject(): MyProjectView {
-  return useContext(MyProjectContext);
+  const { project, status, offline } = useContext(MyProjectContext);
+  return { project, status, offline };
+}
+
+/** While `held`, a project the server changed is not applied: the home has a report on screen. */
+export function useProjectHold(held: boolean): void {
+  const { hold } = useContext(MyProjectContext);
+  useEffect(() => {
+    hold(held);
+  }, [hold, held]);
+  useEffect(() => () => hold(false), [hold]);
 }

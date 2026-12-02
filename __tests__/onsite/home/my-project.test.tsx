@@ -3,7 +3,7 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React from 'react';
-import { Text } from 'react-native';
+import { AppState, Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { AppError } from '~/core/errors';
 import { UserRole } from '~/types/user';
@@ -18,10 +18,12 @@ import {
 import {
   MyProjectProvider,
   PROJECT_READ_DEADLINE_MS,
+  PROJECT_RETRY_FIRST_MS,
   useMyProject,
+  useProjectHold,
 } from '../../../src/onsite/home/use-my-project';
 import type { OnsiteApi } from '../../../src/onsite/net/api';
-import { flush, render, textsOf } from '../../../test-support/screen';
+import { flush, render, rerender, textsOf } from '../../../test-support/screen';
 
 jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
 
@@ -33,6 +35,14 @@ const mockApi: OnsiteApi = { request: (...args) => mockRequest(...args) };
 jest.mock('../../../src/onsite/auth/SessionProvider', () => ({
   useSession: () => ({ state: mockState, api: mockApi }),
 }));
+let mockRegained: () => void = () => undefined;
+jest.mock('../../../src/platform/net-state', () => ({
+  onConnectivityRegained: (listener: () => void) => {
+    mockRegained = listener;
+    return () => undefined;
+  },
+}));
+const mockAppState: Array<(state: string) => void> = [];
 
 function signedIn(role: UserRole, reportScreen: boolean, id = 'u1'): AuthState {
   return {
@@ -52,28 +62,43 @@ function signedIn(role: UserRole, reportScreen: boolean, id = 'u1'): AuthState {
   };
 }
 
-function Probe(): React.JSX.Element {
-  const { project, settled } = useMyProject();
+function Probe(props: { held?: boolean }): React.JSX.Element {
+  const { project, status, offline } = useMyProject();
+  useProjectHold(props.held === true);
   return (
-    <Text>{`${settled ? 'settled' : 'reading'}:${
-      project?.code ?? 'none'
+    <Text>{`${status}:${project?.code ?? 'none'}${
+      offline ? ':offline' : ''
     }`}</Text>
   );
 }
 
-function open(state: AuthState) {
+function tree(state: AuthState, held = false) {
   mockState = state;
-  return render(
+  return (
     <MyProjectProvider>
-      <Probe />
-    </MyProjectProvider>,
+      <Probe held={held} />
+    </MyProjectProvider>
   );
+}
+
+function open(state: AuthState, held = false) {
+  return render(tree(state, held));
 }
 
 beforeEach(async () => {
   jest.clearAllMocks();
   jest.useRealTimers();
+  mockAppState.length = 0;
+  jest
+    .spyOn(AppState, 'addEventListener')
+    .mockImplementation((_type, handler) => {
+      mockAppState.push(handler as (state: string) => void);
+      return { remove: () => undefined };
+    });
   await AsyncStorage.clear();
+});
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 describe('theProjectIn: the web’s rule, a list of exactly one', () => {
@@ -109,36 +134,49 @@ describe('fetchMyProject', () => {
 });
 
 describe('the copy on the phone', () => {
-  it('is read back only for the person it belongs to', async () => {
+  it('is read back only for the person it belongs to; someone else’s goes', async () => {
     const cache = createMyProjectCache(AsyncStorage);
     await cache.write('u1', PROJECT);
     await expect(cache.read('u1')).resolves.toEqual(PROJECT);
-    await expect(cache.read('u2')).resolves.toBeNull();
+    await expect(cache.read('u2')).resolves.toBeUndefined();
+    await expect(
+      AsyncStorage.getItem(OnsiteStorageKey.MY_PROJECT),
+    ).resolves.toBeNull();
   });
 
-  it('a damaged copy is no copy', async () => {
+  it('tells «the server said none» apart from «no copy»', async () => {
+    const cache = createMyProjectCache(AsyncStorage);
+    await expect(cache.read('u1')).resolves.toBeUndefined();
+    await cache.write('u1', null);
+    await expect(cache.read('u1')).resolves.toBeNull();
+  });
+
+  it('a damaged copy is no copy, and goes', async () => {
     await AsyncStorage.setItem(OnsiteStorageKey.MY_PROJECT, '{nope');
     await expect(
       createMyProjectCache(AsyncStorage).read('u1'),
+    ).resolves.toBeUndefined();
+    await expect(
+      AsyncStorage.getItem(OnsiteStorageKey.MY_PROJECT),
     ).resolves.toBeNull();
   });
 });
 
 describe('MyProjectProvider', () => {
-  it('for whoever it does not decide the home of, reads and asks nothing, and is settled at once', async () => {
+  it('for whoever it does not decide the home of, reads and asks nothing', async () => {
     for (const state of [
       { status: SessionStatus.SIGNED_OUT, profile: null } as AuthState,
       signedIn(UserRole.RESIDENT, false),
       signedIn(UserRole.COORDINATOR, true),
     ]) {
       const renderer = open(state);
-      expect(textsOf(renderer)).toEqual(['settled:none']);
+      expect(textsOf(renderer)).toEqual(['not_needed:none']);
       await flush();
     }
     expect(mockRequest).not.toHaveBeenCalled();
   });
 
-  it('a pilot resident: the copy on the phone first, then the server, which is kept for next time', async () => {
+  it('a copy on the phone: the home opens with it at once, and the server’s answer replaces it', async () => {
     await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
     let answer: (value: unknown) => void = () => undefined;
     mockRequest.mockReturnValue(
@@ -149,22 +187,91 @@ describe('MyProjectProvider', () => {
     const renderer = open(signedIn(UserRole.RESIDENT, true));
     expect(textsOf(renderer)).toEqual(['reading:none']);
     await flush();
-    expect(textsOf(renderer)).toEqual(['settled:0054']);
+    expect(textsOf(renderer)).toEqual(['known:0054']);
 
-    answer([{ ...PROJECT, code: '0099' }]);
+    answer([{ ...PROJECT, id: 'p9', code: '0099' }]);
     await flush();
-    expect(textsOf(renderer)).toEqual(['settled:0099']);
+    expect(textsOf(renderer)).toEqual(['known:0099']);
     await expect(
       createMyProjectCache(AsyncStorage).read('u1'),
     ).resolves.toMatchObject({ code: '0099' });
   });
 
-  it('without signal the copy stays', async () => {
+  it('a changed assignment waits while the home holds a report, and applies once it is let go', async () => {
+    await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
+    let answer: (value: unknown) => void = () => undefined;
+    mockRequest.mockReturnValue(
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+    );
+    const renderer = open(signedIn(UserRole.RESIDENT, true), true);
+    await flush();
+    answer([{ ...PROJECT, id: 'p9', code: '0099' }]);
+    await flush();
+    expect(textsOf(renderer)).toEqual(['known:0054']);
+
+    rerender(renderer, tree(signedIn(UserRole.RESIDENT, true), false));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['known:0099']);
+  });
+
+  it('no copy: it keeps looking — never «no project» — until the server answers', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    mockRequest.mockReturnValue(
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+    );
+    const renderer = open(signedIn(UserRole.RESIDENT, true));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['looking:none']);
+    answer([PROJECT]);
+    await flush();
+    expect(textsOf(renderer)).toEqual(['known:0054']);
+  });
+
+  it('no copy, and the server says there is none: then it is known that there is none', async () => {
+    mockRequest.mockResolvedValue([]);
+    const renderer = open(signedIn(UserRole.RESIDENT, true));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['known:none']);
+  });
+
+  it('no copy and no signal: still looking, and it asks again by itself, when the network is back and in front', async () => {
+    jest.useFakeTimers();
+    mockRequest.mockRejectedValue(new AppError('NETWORK'));
+    const renderer = open(signedIn(UserRole.RESIDENT, true));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['looking:none:offline']);
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(PROJECT_RETRY_FIRST_MS);
+    });
+    expect(mockRequest).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      mockRegained();
+      await Promise.resolve();
+    });
+    expect(mockRequest).toHaveBeenCalledTimes(3);
+
+    mockRequest.mockResolvedValue([PROJECT]);
+    await act(async () => {
+      mockAppState.forEach(listener => listener('active'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(textsOf(renderer)).toEqual(['known:0054']);
+  });
+
+  it('a copy and no signal: the copy stays', async () => {
     await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
     mockRequest.mockRejectedValue(new AppError('NETWORK'));
     const renderer = open(signedIn(UserRole.RESIDENT, true));
     await flush();
-    expect(textsOf(renderer)).toEqual(['settled:0054']);
+    expect(textsOf(renderer)).toEqual(['known:0054:offline']);
   });
 
   it('the server saying «none» ends a stale copy', async () => {
@@ -172,18 +279,36 @@ describe('MyProjectProvider', () => {
     mockRequest.mockResolvedValue([]);
     const renderer = open(signedIn(UserRole.RESIDENT, true));
     await flush();
-    expect(textsOf(renderer)).toEqual(['settled:none']);
+    expect(textsOf(renderer)).toEqual(['known:none']);
   });
 
-  it('a copy that belongs to someone else is never shown', async () => {
+  it('a copy that belongs to someone else is never shown, and goes', async () => {
     await createMyProjectCache(AsyncStorage).write('u2', PROJECT);
     mockRequest.mockReturnValue(new Promise(() => undefined));
     const renderer = open(signedIn(UserRole.RESIDENT, true, 'u1'));
     await flush();
-    expect(textsOf(renderer)).toEqual(['settled:none']);
+    expect(textsOf(renderer)).toEqual(['looking:none']);
+    await expect(
+      AsyncStorage.getItem(OnsiteStorageKey.MY_PROJECT),
+    ).resolves.toBeNull();
   });
 
-  it('a storage that never answers holds the home only for its bounded time', async () => {
+  it('signing out removes the copy', async () => {
+    await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
+    mockRequest.mockResolvedValue([PROJECT]);
+    const renderer = open(signedIn(UserRole.RESIDENT, true));
+    await flush();
+    rerender(
+      renderer,
+      tree({ status: SessionStatus.SIGNED_OUT, profile: null }),
+    );
+    await flush();
+    await expect(
+      AsyncStorage.getItem(OnsiteStorageKey.MY_PROJECT),
+    ).resolves.toBeNull();
+  });
+
+  it('a storage that never answers holds the neutral moment only for its bounded time', async () => {
     jest.useFakeTimers();
     jest
       .spyOn(AsyncStorage, 'getItem')
@@ -194,6 +319,6 @@ describe('MyProjectProvider', () => {
     act(() => {
       jest.advanceTimersByTime(PROJECT_READ_DEADLINE_MS);
     });
-    expect(textsOf(renderer)).toEqual(['settled:none']);
+    expect(textsOf(renderer)).toEqual(['looking:none']);
   });
 });

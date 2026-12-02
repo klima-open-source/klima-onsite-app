@@ -19,6 +19,7 @@ import type { AttendanceSummary } from './casa';
 import type { HomeProject } from './my-project';
 import { ReporterHomeView } from './ReporterHomeView';
 import { useBeforeSignOut } from './sign-out';
+import { useProjectHold } from './use-my-project';
 import { CASA_COPIED_TEXTS } from './texts';
 import { RecorderPhase, useReport } from './use-report';
 import type { ReportDeps } from './use-report';
@@ -67,6 +68,13 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
   const { tell, phase } = report;
 
   useBeforeSignOut(report.finishCaptures);
+  // A report on screen holds the project: a change the server made waits until it is sent or let go.
+  useProjectHold(
+    report.busy ||
+      phase !== RecorderPhase.IDLE ||
+      report.pendings.length > 0 ||
+      (report.inProgress?.media.length ?? 0) > 0,
+  );
 
   // Android's back while the microphone is open or the audio is being saved: the recording comes first.
   useEffect(() => {

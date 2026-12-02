@@ -406,6 +406,27 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     expect(frontTexts(renderer)).toContain('ana@example.com');
   });
 
+  it('with no copy of the project and no signal: «Buscando tu obra…» with attendance at hand — never «Usa la web»', async () => {
+    mockRequest.mockRejectedValue(new Error('sin señal'));
+    const renderer = render(
+      <AttendanceProvider>
+        <RootNavigator />
+      </AttendanceProvider>,
+    );
+    await settle();
+    await flush();
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Buscando tu obra…',
+        'Sin conexión. Se intenta de nuevo solo.',
+      ]),
+    );
+    expect(textsOf(renderer)).not.toContain('Por ahora, reporta en la web');
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+  });
+
   it('without the pilot the same person opens on «Usa la web», and the project is never asked', async () => {
     mockAuth = {
       ...resident(),

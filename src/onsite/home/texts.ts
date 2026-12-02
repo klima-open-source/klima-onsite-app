@@ -151,3 +151,9 @@ export const MY_RECORD_TEXTS = {
   diagnostics: 'Diagnóstico',
   version: (version: string) => `Klima Onsite ${version} · Una app de Solé`,
 } as const;
+
+/** While the phone has no copy of the person's project and the server has not answered. PROPUESTOS. */
+export const PROJECT_TEXTS = {
+  looking: 'Buscando tu obra…',
+  offline: 'Sin conexión. Se intenta de nuevo solo.',
+} as const;
