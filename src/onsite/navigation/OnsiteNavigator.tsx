@@ -1,5 +1,6 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { BackHandler } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { JornadaScreen } from '../day/JornadaScreen';
 import { recordLine } from '../day/jornada-lines';
@@ -35,7 +36,8 @@ type OnsiteNavigatorProps = Omit<KlimaCasaProps, 'homeNavigation'>;
  * Every pushed screen has the header's back arrow; the phone's back does the
  * same (the stack handles it). Nothing is more than two levels deep. The
  * hours of this phone's marks and «Lo que pediste» are read once for the whole
- * stack, and only for a person whose home shows them.
+ * stack, and only for a person whose home shows them; the hours again each
+ * time Klima is back in front from attendance, where a mark was just made.
  */
 export default function OnsiteNavigator(
   props: OnsiteNavigatorProps,
@@ -56,12 +58,30 @@ export default function OnsiteNavigator(
           homeUser ? props.attendance?.ownerPersonaId ?? null : null
         }
       >
+        <HoursReadOnReturn />
         <RequestsProvider userId={homeUser?.id ?? null}>
           <Screens {...props} />
         </RequestsProvider>
       </JornadaProvider>
     </SignOutProvider>
   );
+}
+
+/**
+ * Klima back in front (from attendance, by its strip or the phone's back):
+ * the hours are read again at once, so a mark just made is on the card and on
+ * «Jornada». Not at the first focus: the provider has just read them.
+ */
+function HoursReadOnReturn(): null {
+  const { refresh } = useJornada();
+  const shown = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (shown.current) refresh();
+      shown.current = true;
+    }, [refresh]),
+  );
+  return null;
 }
 
 /** The screens; while signing out, no swipe takes anyone back (the phone's back is held by the provider). */

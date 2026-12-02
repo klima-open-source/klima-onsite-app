@@ -164,6 +164,10 @@ function AsistenciaRoute({
 }: ShellProps<ShellRoute.ASISTENCIA>) {
   const { state } = useSession();
   const { project } = useMyProject();
+  const { refresh: readAttendanceAgain } = useAttendance();
+  // Leaving attendance — back to Klima or anywhere else — what it holds (a face enrolled,
+  // a mark made) is read again at once, not only at the next return to the foreground.
+  useFocusEffect(useCallback(() => readAttendanceAgain, [readAttendanceAgain]));
   const facialRoute = useNavigationState(shellState =>
     activeFacialRoute(shellState, route.key),
   );

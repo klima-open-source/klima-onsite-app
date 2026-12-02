@@ -510,6 +510,64 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     expect(atHome(renderer)).toBe(true);
   });
 
+  it('back from attendance, what it holds is read again at once: a second face enrolled there takes «Mi registro»’s number away (M-R1-2 / L4)', async () => {
+    const today = bogotaDay();
+    mockMarks.mockResolvedValue([
+      { kind: 'entrada', at: `${today}T07:00:00-05:00`, sent: true },
+      { kind: 'salida', at: `${today}T17:30:00-05:00`, sent: true },
+    ]);
+    const renderer = await openHome();
+    await settle();
+    expect(frontLabels(renderer)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^Mi registro\. Tiempo extra estimado de Ana/),
+      ]),
+    );
+    tap(renderer, 'Jornada');
+    await flush();
+    tap(renderer, 'MARCAR');
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+
+    // Someone else enrols their face meanwhile; the app never left the front.
+    mockProfiles = [
+      { personaId: 1, name: 'Ana' },
+      { personaId: 2, name: 'Beto' },
+    ];
+    press(renderer, 'Volver al inicio');
+    await settle();
+    await flush();
+    expect(atHome(renderer)).toBe(true);
+    expect(frontLabels(renderer)).toContain(
+      'Mi registro. Lo que registra la app y tu cuenta',
+    );
+  });
+
+  it('back from attendance by the phone’s back, today’s marks are read again at once: the mark just made is on the card', async () => {
+    const today = bogotaDay();
+    mockMarks.mockResolvedValue([]);
+    const renderer = await openHome();
+    await settle();
+    expect(frontLabels(renderer)).toContain('Jornada. Perfil: Ana');
+    tap(renderer, 'Jornada');
+    await flush();
+    tap(renderer, 'MARCAR');
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+
+    // The entry was marked in attendance.
+    mockMarks.mockResolvedValue([
+      { kind: 'entrada', at: `${today}T07:00:00-05:00`, sent: false },
+    ]);
+    expect(pressBack()).toBe(true);
+    await settle();
+    await flush();
+    expect(textsOf(renderer)).not.toContain('attendance:Login');
+    expect(frontTexts(renderer)).toEqual(
+      expect.arrayContaining(['Entrada', '7:00 a. m.']),
+    );
+  });
+
   it('the hours of this phone reach the home: the Jornada card and «Mi registro»', async () => {
     const today = bogotaDay();
     mockMarks.mockResolvedValue([
