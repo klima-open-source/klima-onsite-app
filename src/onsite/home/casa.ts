@@ -12,6 +12,7 @@ import type { OutboxEntry, OutboxMedia } from '~/features/reports/outbox';
 import { MediaKind, ReportMoment } from '~/features/reports/types';
 import { capitalize } from '~/utils/string';
 import { OutboxProblemKind } from '../outbox/outbox-controller';
+import { PendingReason } from '../report/capture-keeper';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import { MENU_TEXTS } from '../menu/texts';
 import type { HomeProject } from './my-project';
@@ -145,3 +146,43 @@ export const SENT_TITLE: Record<SentState, string> = {
   [SentState.WAITING]: CASA_COPIED_TEXTS.waiting,
   [SentState.ATTENTION]: CASA_COPIED_TEXTS.reportFailed,
 };
+
+/** What a capture the phone could not keep allows, by why it is pending. */
+export interface PendingChoices {
+  /** «Reintentar» can help. */
+  retry: boolean;
+  /** «Descartar» is offered (always asked twice). */
+  discard: boolean;
+  /** The file is still on the phone: «Tu audio de 0:42 sigue aquí.». */
+  stillHere: boolean;
+}
+
+const PENDING_CHOICES: Record<PendingReason, PendingChoices> = {
+  // The rules refuse it: trying again refuses it again.
+  [PendingReason.REFUSED]: { retry: false, discard: true, stillHere: true },
+  [PendingReason.NO_SPACE]: { retry: true, discard: true, stillHere: true },
+  [PendingReason.NOT_KEPT]: { retry: true, discard: true, stillHere: true },
+  // Still being written: in a moment «Reintentar» keeps it whole; nothing to discard while it grows.
+  [PendingReason.STILL_WRITING]: {
+    retry: true,
+    discard: false,
+    stillHere: true,
+  },
+  // Its file is gone: only letting it go helps, and it is not «aquí».
+  [PendingReason.FILE_MISSING]: {
+    retry: false,
+    discard: true,
+    stillHere: false,
+  },
+};
+
+/** The choices of a pending capture; one from before reasons existed is read by its failure. */
+export function pendingChoices(
+  reason: PendingReason | undefined,
+  refused: boolean,
+): PendingChoices {
+  if (reason) return PENDING_CHOICES[reason];
+  return PENDING_CHOICES[
+    refused ? PendingReason.REFUSED : PendingReason.NOT_KEPT
+  ];
+}

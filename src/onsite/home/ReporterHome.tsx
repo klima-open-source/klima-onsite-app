@@ -54,6 +54,7 @@ import type { PendingCapture } from '../report/capture-keeper';
 import {
   avisosLine,
   capturedLine,
+  pendingChoices,
   guidePointsFor,
   jornadaLine,
   momentOnScreen,
@@ -88,6 +89,20 @@ const styles = StyleSheet.create({
   point: { marginTop: JORNADA_SPACE.xs },
   actions: { marginTop: JORNADA_SPACE.sm },
 });
+
+/** What the header says under the project while the recorder is busy. */
+const PHASE_LINE: Record<Exclude<RecorderPhase, RecorderPhase.IDLE>, string> = {
+  [RecorderPhase.STARTING]: CASA_COPIED_TEXTS.openingMicrophone,
+  [RecorderPhase.RECORDING]: CASA_TEXTS.recording,
+  [RecorderPhase.STOPPING]: CASA_COPIED_TEXTS.savingAudio,
+};
+
+/** Why the home cannot be left while the recorder is busy (the web's `leaveBlockReason`). */
+const LEAVE_LINE: Record<Exclude<RecorderPhase, RecorderPhase.IDLE>, string> = {
+  [RecorderPhase.STARTING]: CASA_COPIED_TEXTS.finishRecording,
+  [RecorderPhase.RECORDING]: CASA_COPIED_TEXTS.finishRecording,
+  [RecorderPhase.STOPPING]: CASA_COPIED_TEXTS.waitForAudio,
+};
 
 const SENT_VARIANT: Record<SentState, CardVariant> = {
   [SentState.SENT]: CardVariant.LIME,
@@ -128,11 +143,17 @@ function PendingCard(props: {
   const audio = pending.capture.kind === MediaKind.AUDIO;
   const clock = formatClock(pending.capture.durationS ?? 0);
   const body = CARD_TEXT[CardVariant.WARN].body;
+  const choices = pendingChoices(
+    pending.reason,
+    pending.failure === CaptureFailure.REFUSED,
+  );
   return (
     <Card variant={CardVariant.WARN} title={pending.message}>
-      <JText role={TextRole.BODY} tone={body}>
-        {audio ? CASA_TEXTS.stillHereAudio(clock) : CASA_TEXTS.stillHerePhoto}
-      </JText>
+      {choices.stillHere ? (
+        <JText role={TextRole.BODY} tone={body}>
+          {audio ? CASA_TEXTS.stillHereAudio(clock) : CASA_TEXTS.stillHerePhoto}
+        </JText>
+      ) : null}
       {confirming ? (
         <View style={styles.actions}>
           <JText role={TextRole.LABEL} tone={body}>
@@ -157,27 +178,29 @@ function PendingCard(props: {
         </View>
       ) : (
         <View style={styles.actions}>
-          {pending.failure === CaptureFailure.REFUSED ? null : (
-            <>
-              <BigActionButton
-                label={CASA_COPIED_TEXTS.retry}
-                variant={ButtonVariant.OUTLINE}
-                size={ButtonSize.L}
-                busy={props.busy}
-                onPress={props.onRetry}
-              />
-              <View style={styles.gap} />
-            </>
-          )}
-          <BigActionButton
-            label={
-              audio ? CASA_COPIED_TEXTS.discardAudio : CASA_TEXTS.discardPhoto
-            }
-            variant={ButtonVariant.QUIET}
-            size={ButtonSize.L}
-            disabled={props.busy}
-            onPress={() => setConfirming(true)}
-          />
+          {choices.retry ? (
+            <BigActionButton
+              label={CASA_COPIED_TEXTS.retry}
+              variant={ButtonVariant.OUTLINE}
+              size={ButtonSize.L}
+              busy={props.busy}
+              onPress={props.onRetry}
+            />
+          ) : null}
+          {choices.retry && choices.discard ? (
+            <View style={styles.gap} />
+          ) : null}
+          {choices.discard ? (
+            <BigActionButton
+              label={
+                audio ? CASA_COPIED_TEXTS.discardAudio : CASA_TEXTS.discardPhoto
+              }
+              variant={ButtonVariant.QUIET}
+              size={ButtonSize.L}
+              disabled={props.busy}
+              onPress={() => setConfirming(true)}
+            />
+          ) : null}
         </View>
       )}
     </Card>
@@ -197,17 +220,17 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
   });
   const [camera, setCamera] = useState(false);
   const recording = report.phase !== RecorderPhase.IDLE;
-  const { tell } = report;
+  const { tell, phase } = report;
 
-  // Android's back while the microphone is open: the recording comes first.
+  // Android's back while the microphone is open or the audio is being saved: the recording comes first.
   useEffect(() => {
-    if (!recording) return undefined;
+    if (phase === RecorderPhase.IDLE) return undefined;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      tell(CASA_COPIED_TEXTS.finishRecording);
+      tell(LEAVE_LINE[phase]);
       return true;
     });
     return () => sub.remove();
-  }, [recording, tell]);
+  }, [phase, tell]);
 
   const media = report.inProgress?.media ?? [];
   const photos = media.filter(item => item.kind === MediaKind.PHOTO).length;
@@ -252,7 +275,11 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
     <View style={styles.screen}>
       <ScreenHeader
         title={label}
-        subtitle={recording ? CASA_TEXTS.recording : reportWindowLine(moment)}
+        subtitle={
+          phase === RecorderPhase.IDLE
+            ? reportWindowLine(moment)
+            : PHASE_LINE[phase]
+        }
       />
       {props.notice}
       {band === ScreenBand.REPORT_FAILED ? (
@@ -319,13 +346,15 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
               : CASA_TEXTS.audio
           }
           sublabel={
-            recording
+            phase === RecorderPhase.RECORDING
               ? CASA_TEXTS.stopHint
-              : audioHint({
+              : phase === RecorderPhase.IDLE
+              ? audioHint({
                   primary: primaryAction({ said, review: null }),
                   audios,
                   listingToday: showingSent,
                 })
+              : PHASE_LINE[phase]
           }
           disabled={
             report.pending !== null ||
@@ -361,6 +390,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
             {report.pending ? (
               <>
                 <PendingCard
+                  key={report.pending.capture.mediaId}
                   pending={report.pending}
                   busy={report.busy}
                   onRetry={report.retryPending}

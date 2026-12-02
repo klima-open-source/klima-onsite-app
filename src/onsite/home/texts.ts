@@ -81,6 +81,11 @@ export const CASA_COPIED_TEXTS = {
   sent: 'Enviado',
   sending: 'Enviando…',
   waiting: 'Guardado. Se envía solo cuando haya señal.',
+  /** `report-screen.ts` (`leaveBlockReason`): leaving while the audio is being saved. */
+  waitForAudio: 'Espera a que se guarde el audio antes de salir.',
+  /** `RecordButton.vue`: the microphone opening, and a recording being closed. */
+  openingMicrophone: 'Abriendo el micrófono…',
+  savingAudio: 'Guardando el audio…',
   /** `ReportScreen.vue`: the band and the capture the phone could not keep. */
   reportFailed: 'Un reporte no se pudo enviar.',
   sendNow: 'Enviar ahora',
@@ -128,6 +133,9 @@ export const CASA_TEXTS = {
   confirmDiscardAudio: (clock: string) =>
     `¿Descartar el audio de ${clock}? No se puede recuperar.`,
   confirmDiscardPhoto: '¿Descartar la foto? No se puede recuperar.',
+  /** «Descartar» found the capture already in the report: nothing was deleted. */
+  alreadyKept: 'Ya estaba guardado en el reporte.',
+  discardFailed: 'No se pudo descartar. Intenta de nuevo.',
 } as const;
 
 /** «Qué registra la app» (identidad R.6.4), exact copy approved by the owner. */

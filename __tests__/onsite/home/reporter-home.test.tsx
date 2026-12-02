@@ -18,6 +18,8 @@ import {
 import type { ReporterHomeProps } from '../../../src/onsite/home/ReporterHome';
 import type { ReportDeps } from '../../../src/onsite/home/use-report';
 import { CaptureExtension } from '../../../src/onsite/outbox/files';
+import { createCaptureKeeper } from '../../../src/onsite/report/capture-keeper';
+import { CAPTURE_TEXTS } from '../../../src/onsite/report/texts';
 import { OutboxProblemKind } from '../../../src/onsite/outbox/outbox-controller';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
 import { OWNER } from '../../../test-support/outbox-rules';
@@ -87,6 +89,8 @@ jest.mock('../../../src/onsite/report/PhotoCaptureScreen', () => {
 interface SoundFake {
   __isRecording(): boolean;
   __reset(): void;
+  __stopLate(value: boolean): void;
+  __finishStop(tail?: string): void;
 }
 const sound: SoundFake = require('react-native-nitro-sound');
 
@@ -104,6 +108,7 @@ const MIDDAY = Date.parse('2026-12-01T17:20:00.000Z');
 
 let phone: Phone;
 let failOpen: boolean;
+let allowMicrophone: boolean;
 let ids: number;
 let backHandlers: Array<() => boolean | null | undefined>;
 
@@ -120,6 +125,7 @@ function deps(overrides: Partial<ReportDeps> = {}): ReportDeps {
         ids += 1;
         return `m${ids}`;
       },
+      mayRecord: async () => allowMicrophone,
     },
     ...overrides,
   };
@@ -188,6 +194,7 @@ beforeEach(() => {
   });
   phone = newPhone();
   failOpen = false;
+  allowMicrophone = true;
   ids = 0;
   mockSnapshot = QUIET;
   mockOutboxListeners.clear();
@@ -452,12 +459,15 @@ describe('ReporterHome: a capture the phone could not keep', () => {
     expect(textsOf(renderer)).toContain(
       '¿Descartar el audio de 0:05? No se puede recuperar.',
     );
+    // The confirmation takes no tap for a moment: a double tap cannot answer it.
+    await wait(1_500);
     press(renderer, 'No, quedármelo');
     expect(hasButton(renderer, 'Reintentar')).toBe(true);
 
     await wait(1_500);
     press(renderer, 'Descartar audio');
     failOpen = false;
+    await wait(1_500);
     press(renderer, 'Sí, descartar');
     await settle();
     expect(hasButton(renderer, 'Reintentar')).toBe(false);
@@ -612,5 +622,181 @@ describe('ReporterHome: the band', () => {
     expect(textsOf(renderer)).toContain('2 reportes por enviar.');
     press(renderer, 'Enviar ahora');
     expect(mockSendNow).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ReporterHome: with the recorder and keeper of fix rounds 1 and 2', () => {
+  it('a voice note is kept without waiting for the outbox: AUDIO, FOTO and ENVIAR come back while the send never ends', async () => {
+    mockAfterCapture.mockReturnValue(new Promise(() => undefined));
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    press(renderer, '0:05');
+    await settle();
+    expect(textsOf(renderer)).toContain('Guardado: 1 audio');
+    expect(isDisabled(renderer, 'ENVIAR')).toBe(false);
+    expect(isDisabled(renderer, 'FOTO')).toBe(false);
+    expect(isDisabled(renderer, 'AUDIO')).toBe(false);
+  });
+
+  it('a slow stop says «Guardando el audio…»; an audio whose stop never answered is not attached while it grows', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    sound.__stopLate(true);
+    press(renderer, '0:05');
+    await settle();
+
+    expect(
+      textsOf(renderer).filter(text => text === 'Guardando el audio…'),
+    ).toHaveLength(2);
+    expect(isDisabled(renderer, 'AUDIO')).toBe(true);
+    let handled: boolean | null | undefined = false;
+    act(() => {
+      handled = backHandlers[backHandlers.length - 1]();
+    });
+    expect(handled).toBe(true);
+    expect(textsOf(renderer)).toContain(
+      'Espera a que se guarde el audio antes de salir.',
+    );
+
+    // The recorder waits for its native stop, then hands the audio over as unsettled.
+    await wait(64_000);
+    for (
+      let step = 0;
+      step < 10 && textsOf(renderer).includes('Guardando el audio…');
+      step += 1
+    ) {
+      await wait(500);
+    }
+    expect(textsOf(renderer)).not.toContain('Guardando el audio…');
+    // The file grows between the keeper's two reads: it stays pending, «Reintentar» in a moment.
+    sound.__finishStop('+moov');
+    await wait(1_000);
+
+    expect(textsOf(renderer)).toContain(CAPTURE_TEXTS.stillWriting);
+    expect(hasButton(renderer, 'Reintentar')).toBe(true);
+    expect(hasButton(renderer, 'Descartar audio')).toBe(false);
+    expect(await storedEntries()).toEqual([]);
+  });
+
+  it('«Descartar» of a capture a report already holds says it was kept, and deletes nothing', async () => {
+    const view = home();
+    await settle();
+    press(view.renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    failOpen = true;
+    press(view.renderer, '0:05');
+    await settle();
+    failOpen = false;
+
+    // Another try kept the same capture meanwhile.
+    const tmpPath = phone.files.tmpPathFor('m1', CaptureExtension.M4A);
+    await act(async () => {
+      await createCaptureKeeper({
+        open: () => ({ store: phone.unbound, files: phone.files }),
+        afterCapture: async () => undefined,
+        freeBytes: async () => 1_000_000_000,
+      }).keep(
+        {
+          kind: MediaKind.AUDIO,
+          mediaId: 'm1',
+          tmpPath,
+          mime: 'audio/mp4',
+          durationS: 5,
+        },
+        {
+          ownerId: OWNER,
+          projectId: 'p1',
+          location: null,
+          startedAt: new Date(MIDDAY),
+        },
+      );
+    });
+    await settle();
+
+    press(view.renderer, 'Descartar audio');
+    await wait(1_500);
+    press(view.renderer, 'Sí, descartar');
+    await settle();
+    expect(textsOf(view.renderer)).toContain(
+      'Ya estaba guardado en el reporte.',
+    );
+    expect(hasButton(view.renderer, 'Reintentar')).toBe(false);
+    expect((await storedEntries())[0].media.map(item => item.id)).toEqual([
+      'm1',
+    ]);
+  });
+
+  it('a capture whose file is gone offers only «Descartar», and does not say it is still here', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'FOTO');
+    act(() => {
+      (mockCamera.props?.onPhoto as (photo: unknown, at: Date) => void)(
+        {
+          kind: MediaKind.PHOTO,
+          mediaId: 'ph9',
+          tmpPath: phone.files.tmpPathFor('ph9'),
+          mime: 'image/jpeg',
+        },
+        new Date(MIDDAY),
+      );
+    });
+    await settle();
+    expect(textsOf(renderer)).toContain(CAPTURE_TEXTS.captureGone);
+    expect(textsOf(renderer)).not.toContain('Tu foto sigue aquí.');
+    expect(hasButton(renderer, 'Descartar foto')).toBe(true);
+    expect(hasButton(renderer, 'Reintentar')).toBe(false);
+  });
+
+  it('a start that does not happen leaves the report just sent on screen', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    press(renderer, '0:05');
+    await settle();
+    await wait(1_500);
+    press(renderer, 'ENVIAR');
+    await settle();
+    expect(textsOf(renderer)).toContain(
+      'Guardado. Se envía solo cuando haya señal.',
+    );
+
+    allowMicrophone = false;
+    await wait(1_500);
+    press(renderer, 'AUDIO');
+    await settle();
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Guardado. Se envía solo cuando haya señal.',
+        'Sin permiso para el micrófono: abre Ajustes → Klima Onsite → Micrófono y actívalo.',
+      ]),
+    );
+  });
+
+  it('the line about leaving goes once the recording is stopped and kept', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    act(() => {
+      backHandlers[backHandlers.length - 1]();
+    });
+    expect(textsOf(renderer)).toContain('Termina la grabación antes de salir.');
+    await wait(5_000);
+    press(renderer, '0:05');
+    await settle();
+    expect(textsOf(renderer)).not.toContain(
+      'Termina la grabación antes de salir.',
+    );
+    expect(textsOf(renderer)).toContain('Guardado: 1 audio');
   });
 });

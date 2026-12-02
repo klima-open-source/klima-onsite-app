@@ -10,15 +10,20 @@
  *   at its tap (who, which project, when): two captures never start two
  *   reports, and a sign-out while recording leaves the recording with its
  *   author. «Guardado» means kept on the phone — never sent: the keeper
- *   answers as soon as the capture is in the outbox, and nothing here waits
- *   for an upload.
+ *   answers KEPT once the file and the entry are written, and tells the
+ *   outbox without waiting for it (`keep()` does not await `afterCapture`).
+ *   Nothing here waits for an upload.
  * - **The recorder is touched once per tap.** AUDIO takes no tap while the
- *   recorder is opening or closing, a recording is stopped and kept exactly
+ *   recorder is opening or closing (a slow native stop can take about a
+ *   minute: «Guardando el audio…»), a recording is stopped and kept exactly
  *   once — the tap, the limit or an interruption, whichever comes first — and
  *   one the screen loses by going away is kept by `useRecorder`'s hand-over.
+ *   An audio whose native stop never answered goes to the keeper marked
+ *   `unsettled`, so a file that may still grow is never attached.
  * - **Nothing is lost to a failure.** A capture the phone could not keep stays
- *   here with the keeper's «Reintentar» and «Descartar»; only the keeper's
- *   own discard deletes it, and only when the person asks.
+ *   here with what its reason allows («Reintentar», «Descartar»); only the
+ *   keeper's own discard deletes it, only when the person asks, and a capture
+ *   a report already holds is said to be kept, never discarded.
  * - **ENVIAR** marks the report finished on the phone (the web's `finish`) and
  *   asks the outbox to send now, without waiting: it never waits for a review,
  *   a position or the signal.
@@ -40,19 +45,24 @@ import { freeBytes as phoneFreeBytes } from '../../platform/free-space';
 import { openOutboxDb } from '../outbox/outbox-db';
 import type { OutboxView } from '../outbox/useOutbox';
 import type { OutboxDb } from '../outbox/runner';
-import { createCaptureKeeper, KeepStatus } from '../report/capture-keeper';
+import {
+  createCaptureKeeper,
+  DiscardOutcome,
+  KeepStatus,
+} from '../report/capture-keeper';
 import type {
   CaptureContext,
   CaptureFile,
   PendingCapture,
 } from '../report/capture-keeper';
 import type { CapturedPhoto } from '../report/photo';
-import { dropLine, RecorderError } from '../report/recorder';
+import { dropLine, RecorderError, RecorderProblem } from '../report/recorder';
 import type { RecordedAudioFile, RecorderDeps } from '../report/recorder';
 import { CAPTURE_COPIED_TEXTS } from '../report/texts';
 import { useRecorder } from '../report/useRecorder';
 import { sentStateOf } from './casa';
 import type { SentState } from './casa';
+import { CASA_TEXTS } from './texts';
 
 const LOG_SCOPE = 'report';
 
@@ -139,6 +149,8 @@ export function useReport(input: {
   const phaseNow = useRef(RecorderPhase.IDLE);
   /** The one stop of the recording under way: the tap, the limit and an interruption share it. */
   const stopping = useRef<Promise<void> | null>(null);
+  /** The last start failed on its own (no answer, a refusal): a «busy» after it is not a previous audio being saved. */
+  const startFailed = useRef(false);
 
   const moveTo = (next: RecorderPhase) => {
     phaseNow.current = next;
@@ -206,17 +218,9 @@ export function useReport(input: {
     });
   };
 
+  // The whole recording, `unsettled` included: a file whose native stop never answered may still grow.
   const keepAudio = (audio: RecordedAudioFile, context: CaptureContext) =>
-    keep(
-      {
-        kind: MediaKind.AUDIO,
-        mediaId: audio.mediaId,
-        tmpPath: audio.tmpPath,
-        mime: audio.mime,
-        durationS: audio.durationS,
-      },
-      context,
-    );
+    keep({ ...audio, kind: MediaKind.AUDIO }, context);
 
   // Going away while recording: `useRecorder` stops it and hands the recording here, to be kept.
   const recorder = useRecorder(audio => {
@@ -230,6 +234,8 @@ export function useReport(input: {
     if (stopping.current) return stopping.current;
     const context = recordingContext.current;
     moveTo(RecorderPhase.STOPPING);
+    // What was said about the recording (leaving while it ran) is over with it.
+    if (mounted.current) setProblem(null);
     stopping.current = (async () => {
       try {
         const audio = await recorder.stop();
@@ -264,31 +270,44 @@ export function useReport(input: {
     [recorder],
   );
 
+  /** What a start that did not happen says: a «busy» right after a start that failed is not an audio being saved. */
+  const startProblemLine = (err: unknown): string => {
+    if (!(err instanceof RecorderError)) {
+      return CAPTURE_COPIED_TEXTS.microphoneFailed;
+    }
+    if (err.problem === RecorderProblem.BUSY && startFailed.current) {
+      return CAPTURE_COPIED_TEXTS.microphoneFailed;
+    }
+    return err.message;
+  };
+
   const startRecording = async () => {
     const tappedAt = Date.now();
     if (!acceptsStartTap(stoppedAt.current, tappedAt)) return;
-    setProblem(null);
-    setSentId(null);
-    recordingContext.current = {
+    // Fixed at the tap, but only the recording's once it really started.
+    const context: CaptureContext = {
       ownerId,
       projectId,
       location: null,
       startedAt: new Date(tappedAt),
     };
+    setProblem(null);
     moveTo(RecorderPhase.STARTING);
     try {
       await recorder.start();
+      recordingContext.current = context;
       recordingSince.current = Date.now();
+      startFailed.current = false;
       moveTo(RecorderPhase.RECORDING);
+      // A new report starts: the one just sent leaves the screen.
+      if (mounted.current) setSentId(null);
     } catch (err) {
       moveTo(RecorderPhase.IDLE);
-      if (mounted.current) {
-        setProblem(
-          err instanceof RecorderError
-            ? err.message
-            : CAPTURE_COPIED_TEXTS.microphoneFailed,
-        );
-      }
+      const line = startProblemLine(err);
+      startFailed.current = !(
+        err instanceof RecorderError && err.problem === RecorderProblem.BUSY
+      );
+      if (mounted.current) setProblem(line);
     }
   };
 
@@ -391,13 +410,27 @@ export function useReport(input: {
     }).catch(err => logger.error(LOG_SCOPE, err));
   };
 
+  /** The keeper's own discard, awaited: a capture a report already holds is said to be kept, not discarded. */
   const discardPending = () => {
     const held = pending;
     if (!held) return;
-    setPending(null);
-    setProblem(null);
-    // The keeper's own discard: it deletes the file wherever the keeper left it.
-    held.discard().catch(err => logger.error(LOG_SCOPE, err));
+    held
+      .discard()
+      .then(async outcome => {
+        if (!mounted.current) return;
+        setPending(current => (current === held ? null : current));
+        if (outcome === DiscardOutcome.ALREADY_KEPT) {
+          setProblem(CASA_TEXTS.alreadyKept);
+          await reload();
+        } else {
+          setProblem(null);
+        }
+      })
+      .catch(err => {
+        // Nothing was let go: the card stays, with why.
+        logger.error(LOG_SCOPE, err);
+        if (mounted.current) setProblem(CASA_TEXTS.discardFailed);
+      });
   };
 
   const sentEntry = sentId

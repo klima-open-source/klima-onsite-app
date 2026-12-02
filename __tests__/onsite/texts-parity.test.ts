@@ -83,6 +83,16 @@ const COPIED: ReadonlyArray<{ text: string; file: string }> = [
     text: CASA_COPIED_TEXTS.finishRecording,
     file: 'web/app/features/reports/report-screen.ts',
   },
+  {
+    text: CASA_COPIED_TEXTS.waitForAudio,
+    file: 'web/app/features/reports/report-screen.ts',
+  },
+  ...[CASA_COPIED_TEXTS.openingMicrophone, CASA_COPIED_TEXTS.savingAudio].map(
+    text => ({
+      text,
+      file: 'web/app/features/reports/components/RecordButton.vue',
+    }),
+  ),
   ...[
     CASA_COPIED_TEXTS.sent,
     CASA_COPIED_TEXTS.sending,

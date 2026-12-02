@@ -3,9 +3,11 @@
  */
 import { SyncStage } from '~/features/reports/outbox';
 import { MediaKind, ReportMoment } from '~/features/reports/types';
+import { PendingReason } from '../../../src/onsite/report/capture-keeper';
 import {
   avisosLine,
   capturedLine,
+  pendingChoices,
   guidePointsFor,
   jornadaLine,
   momentOnScreen,
@@ -172,5 +174,42 @@ describe('the report just sent', () => {
         true,
       ),
     ).toBe(SentState.ATTENTION);
+  });
+});
+
+describe('a capture the phone could not keep', () => {
+  it('offers what its reason allows', () => {
+    expect(pendingChoices(PendingReason.NOT_KEPT, false)).toEqual({
+      retry: true,
+      discard: true,
+      stillHere: true,
+    });
+    expect(pendingChoices(PendingReason.NO_SPACE, false)).toEqual({
+      retry: true,
+      discard: true,
+      stillHere: true,
+    });
+    expect(pendingChoices(PendingReason.REFUSED, true)).toEqual({
+      retry: false,
+      discard: true,
+      stillHere: true,
+    });
+    // Still growing: try again in a moment, nothing to throw away yet.
+    expect(pendingChoices(PendingReason.STILL_WRITING, false)).toEqual({
+      retry: true,
+      discard: false,
+      stillHere: true,
+    });
+    // Gone: only letting it go helps, and it is not «aquí».
+    expect(pendingChoices(PendingReason.FILE_MISSING, false)).toEqual({
+      retry: false,
+      discard: true,
+      stillHere: false,
+    });
+  });
+
+  it('one without a reason is read by its failure', () => {
+    expect(pendingChoices(undefined, true).retry).toBe(false);
+    expect(pendingChoices(undefined, false).retry).toBe(true);
   });
 });
