@@ -1,8 +1,10 @@
 /**
  * How the storekeeper's home looks (H5 of the approved prototype), with only
  * what has a real source today: «REPORTE DE AUDIO», the store's report by
- * voice one tap away, as the one filled action; after ENVIAR, how that report
- * stands and what the review heard; then «Jornada», «Avisos» and «Mi registro».
+ * voice one tap away, as the one filled action, with a capture the phone could
+ * not keep right under it («Reintentar», «Descartar»); after ENVIAR, how that
+ * report stands and what the review heard; then «Jornada», «Avisos» and «Mi
+ * registro».
  *
  * Layout for what comes next (no placeholder is drawn before it exists):
  * ENTRA / SALE material (TV.5) go above the report as a row of two, and
@@ -31,7 +33,7 @@ import { projectLabel } from '../home/casa';
 import type { AttendanceSummary } from '../home/casa';
 import { HomeCards } from '../home/HomeCards';
 import type { HomeProject } from '../home/my-project';
-import { ReportBands, SentCards } from '../home/ReportPanel';
+import { PendingCards, ReportBands, SentCards } from '../home/ReportPanel';
 import type { ReportView } from '../home/use-report';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
@@ -41,16 +43,20 @@ import { STORE_TEXTS } from './texts';
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
   content: { paddingHorizontal: SCREEN_GUTTER, paddingTop: JORNADA_SPACE.lg },
+  gap: { height: JORNADA_SPACE.md },
 });
 
 /**
- * The line under «REPORTE DE AUDIO»: a capture the phone could not keep, what
- * the report on the phone already holds, or what the report is for.
+ * The line under «REPORTE DE AUDIO»: what the last thing done ended in (a
+ * «Descartar» that could not, a capture already kept), what the report on the
+ * phone already holds, or what the report is for. A capture the phone could
+ * not keep says so in its own card, right under it.
  */
 function reportLine(report: ReportView): string {
-  const [pending] = report.pendings;
-  if (pending) return pending.message;
-  return savedLine(report.inProgress?.media ?? []) || STORE_TEXTS.reportHint;
+  return (
+    report.problem ??
+    (savedLine(report.inProgress?.media ?? []) || STORE_TEXTS.reportHint)
+  );
 }
 
 interface StoreHomeViewProps {
@@ -112,6 +118,12 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
           disabled={signingOut}
           onPress={props.onOpenReport}
         />
+        {report.pendings.length > 0 ? (
+          <>
+            <View style={styles.gap} />
+            <PendingCards report={report} signingOut={signingOut} />
+          </>
+        ) : null}
         <HomeCards
           attendance={props.attendance}
           jornada={props.jornada}

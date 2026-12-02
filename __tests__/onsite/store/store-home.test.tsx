@@ -5,6 +5,7 @@
  * voice one tap away, with its four points; sending returns home; only what
  * has a real source is drawn — no material in or out, no visitors, no counts.
  */
+import fs from 'fs';
 import React from 'react';
 import { BackHandler } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -21,6 +22,8 @@ import {
   useSignOutState,
 } from '../../../src/onsite/home/sign-out';
 import type { ReportDeps } from '../../../src/onsite/home/use-report';
+import { CaptureExtension } from '../../../src/onsite/outbox/files';
+import { createCaptureKeeper } from '../../../src/onsite/report/capture-keeper';
 import { HomeHold } from '../../../src/onsite/home/use-my-project';
 import { SENT_CARD_HOLD_MS } from '../../../src/onsite/home/use-report-home';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
@@ -120,11 +123,15 @@ const AFTERNOON = Date.parse('2026-12-01T22:20:00.000Z');
 
 let phone: Phone;
 let ids: number;
+let failOpen: boolean;
 let backHandlers: Array<() => boolean | null | undefined>;
 
 function deps(): ReportDeps {
   return {
-    open: () => ({ store: phone.unbound, files: phone.files }),
+    open: () => {
+      if (failOpen) throw new Error('disk I/O error');
+      return { store: phone.unbound, files: phone.files };
+    },
     freeBytes: async () => 1_000_000_000,
     recorder: {
       files: phone.files,
@@ -215,6 +222,7 @@ beforeEach(() => {
   });
   phone = newPhone();
   ids = 0;
+  failOpen = false;
   mockSnapshot = QUIET;
   mockOutboxListeners.clear();
   mockCamera.props = null;
@@ -512,5 +520,97 @@ describe('the store’s report', () => {
     await settle();
     expect(sound.__isRecording()).toBe(false);
     expect(order).toEqual(['signOut:1']);
+  });
+});
+
+describe('a capture the phone could not keep, seen from the store’s home (M4)', () => {
+  /** A voice note on the store's report that could not be kept; then back home. */
+  async function failedThenHome() {
+    const view = storeHome();
+    await settle();
+    press(view.renderer, 'REPORTE DE AUDIO');
+    await settle();
+    press(view.renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    failOpen = true;
+    press(view.renderer, '0:05');
+    await settle();
+    press(view.renderer, 'Volver');
+    await settle();
+    expect(textsOf(view.renderer)).toContain('Almacén · 0054');
+    return view;
+  }
+
+  it('the home shows it with «Reintentar» and «Descartar audio», and «Reintentar» works from there', async () => {
+    const { renderer } = await failedThenHome();
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'No se pudo guardar en el teléfono. Toca «Reintentar».',
+        'Tu audio de 0:05 sigue aquí.',
+      ]),
+    );
+    expect(hasButton(renderer, 'Reintentar')).toBe(true);
+    expect(hasButton(renderer, 'Descartar audio')).toBe(true);
+
+    failOpen = false;
+    press(renderer, 'Reintentar');
+    await settle();
+    expect(hasButton(renderer, 'Reintentar')).toBe(false);
+    expect(
+      hasButton(renderer, 'REPORTE DE AUDIO. Guardado: 1 audio (0:05)'),
+    ).toBe(true);
+    expect((await storedEntries())[0].media).toHaveLength(1);
+  });
+
+  it('«Descartar» from the home lets it go there', async () => {
+    const { renderer } = await failedThenHome();
+    failOpen = false;
+    const tmp = phone.files.tmpPathFor('m1', CaptureExtension.M4A);
+    press(renderer, 'Descartar audio');
+    await wait(1_500);
+    press(renderer, 'Sí, descartar');
+    await settle();
+    expect(hasButton(renderer, 'Reintentar')).toBe(false);
+    expect(hasButton(renderer, 'REPORTE DE AUDIO. Cómo va el almacén')).toBe(
+      true,
+    );
+    expect(fs.existsSync(tmp)).toBe(false);
+  });
+
+  it('what a «Descartar» from the home ended in is said on the home: a capture a report already holds was kept', async () => {
+    const { renderer } = await failedThenHome();
+    failOpen = false;
+    // Another try kept the same capture meanwhile.
+    await act(async () => {
+      await createCaptureKeeper({
+        open: () => ({ store: phone.unbound, files: phone.files }),
+        afterCapture: async () => undefined,
+        freeBytes: async () => 1_000_000_000,
+      }).keep(
+        {
+          kind: MediaKind.AUDIO,
+          mediaId: 'm1',
+          tmpPath: phone.files.tmpPathFor('m1', CaptureExtension.M4A),
+          mime: 'audio/mp4',
+          durationS: 5,
+        },
+        {
+          ownerId: OWNER,
+          projectId: 'p1',
+          location: null,
+          startedAt: new Date(AFTERNOON),
+        },
+      );
+    });
+    await settle();
+    press(renderer, 'Descartar audio');
+    await wait(1_500);
+    press(renderer, 'Sí, descartar');
+    await settle();
+    expect(
+      hasButton(renderer, 'REPORTE DE AUDIO. Ya estaba guardado en el reporte.'),
+    ).toBe(true);
+    expect(hasButton(renderer, 'Reintentar')).toBe(false);
   });
 });

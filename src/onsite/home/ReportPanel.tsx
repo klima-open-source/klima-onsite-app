@@ -171,6 +171,33 @@ function PendingCard(props: {
 }
 
 /**
+ * The captures of this person the phone could not keep, oldest first, each
+ * with what its reason allows: under AUDIO on the report, and on the store's
+ * home too, so «Reintentar» and «Descartar» are never a screen away.
+ */
+export function PendingCards(props: {
+  report: ReportView;
+  signingOut: boolean;
+}): React.JSX.Element {
+  const { report, signingOut } = props;
+  return (
+    <>
+      {report.pendings.map(pending => (
+        <View key={pending.capture.mediaId}>
+          <PendingCard
+            pending={pending}
+            busy={report.busy || signingOut}
+            onRetry={() => report.retryPending(pending)}
+            onDiscard={() => report.discardPending(pending)}
+          />
+          <View style={styles.gap} />
+        </View>
+      ))}
+    </>
+  );
+}
+
+/**
  * After ENVIAR: how the report stands and, once the review heard it, what it
  * heard and what it missed — with the titles of the list its points belong to.
  */
@@ -375,17 +402,7 @@ export function ReportPanel(props: {
               {statusLine}
             </JText>
           </View>
-          {report.pendings.map(pending => (
-            <View key={pending.capture.mediaId}>
-              <PendingCard
-                pending={pending}
-                busy={report.busy || signingOut}
-                onRetry={() => report.retryPending(pending)}
-                onDiscard={() => report.discardPending(pending)}
-              />
-              <View style={styles.gap} />
-            </View>
-          ))}
+          <PendingCards report={report} signingOut={signingOut} />
           <View style={styles.row}>
             <View style={styles.half}>
               <BigActionButton
