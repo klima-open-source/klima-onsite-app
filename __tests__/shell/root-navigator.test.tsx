@@ -718,10 +718,10 @@ describe('RootNavigator: the strip and the way in and out of attendance', () => 
     const renderer = await open(signedIn(UserRole.RESIDENT));
     press(renderer, 'MARCAR ASISTENCIA');
     await flush();
-    expect(hasButton(renderer, 'Volver a Hoy')).toBe(true);
+    expect(hasButton(renderer, 'Volver al inicio')).toBe(true);
 
     const emitted = jest.spyOn(DeviceEventEmitter, 'emit');
-    press(renderer, 'Volver a Hoy');
+    press(renderer, 'Volver al inicio');
     await flush();
 
     expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
@@ -743,7 +743,7 @@ describe('RootNavigator: the strip and the way in and out of attendance', () => 
     const renderer = await open(signedIn(UserRole.RESIDENT));
     press(renderer, 'MARCAR ASISTENCIA');
     await flush();
-    expect(mockGate.props).toMatchObject({ leaveLabel: 'Volver a Hoy' });
+    expect(mockGate.props).toMatchObject({ leaveLabel: 'Volver al inicio' });
     expect(typeof mockGate.props.onLeave).toBe('function');
   });
 
@@ -758,7 +758,7 @@ describe('RootNavigator: the strip and the way in and out of attendance', () => 
     const renderer = await open(signedIn(UserRole.RESIDENT));
     press(renderer, 'MARCAR ASISTENCIA');
     await flush();
-    press(renderer, 'Volver a Hoy');
+    press(renderer, 'Volver al inicio');
     await flush();
     skipGuard();
     press(renderer, 'MARCAR ASISTENCIA');
@@ -844,7 +844,7 @@ describe('RootNavigator: the session changes after the first frame', () => {
     setAuth(signedIn(UserRole.RESIDENT));
     await flush();
     expect(textsOf(renderer)).toContain('attendance:Login');
-    expect(hasButton(renderer, 'Volver a Hoy')).toBe(true);
+    expect(hasButton(renderer, 'Volver al inicio')).toBe(true);
   });
 
   it('a restore that finishes on Klima shows the home', async () => {

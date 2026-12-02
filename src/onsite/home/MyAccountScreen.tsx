@@ -19,7 +19,9 @@ import { MenuScreen } from '../menu/MenuScreen';
 import { useMenuSelect } from '../menu/use-menu-select';
 import { NATIVE_SCREENS } from '../navigation/native-screens';
 import { NATIVE_APP_VERSION } from '../version';
+import { projectLabel } from './casa';
 import type { AttendanceSummary } from './casa';
+import type { HomeProject } from './my-project';
 import type { KlimaActions } from './KlimaCasa';
 import {
   CASA_TEXTS,
@@ -44,10 +46,12 @@ const styles = StyleSheet.create({
 export function MyAccountScreen(props: {
   user: User;
   attendance: AttendanceSummary | null;
+  /** The person's project, when one is known. */
+  project: HomeProject | null;
   actions: KlimaActions;
   onBack: () => void;
 }): React.JSX.Element {
-  const { user, attendance, actions } = props;
+  const { user, attendance, project, actions } = props;
   const insets = useSafeAreaInsets();
   const signOut = useSignOutState(actions.signOut);
   const { select, webFailed } = useMenuSelect({
@@ -96,6 +100,19 @@ export function MyAccountScreen(props: {
           ) : null}
         </Card>
         <View style={styles.gap} />
+        {project ? (
+          <>
+            <Card variant={CardVariant.PLAIN} title={MY_RECORD_TEXTS.project}>
+              <JText
+                role={TextRole.BODY}
+                tone={CARD_TEXT[CardVariant.PLAIN].body}
+              >
+                {projectLabel(project)}
+              </JText>
+            </Card>
+            <View style={styles.gap} />
+          </>
+        ) : null}
         <MenuScreen
           items={items}
           signingOut={signOut.signingOut}

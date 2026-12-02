@@ -88,6 +88,7 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
             <MyAccountScreen
               user={props.user}
               attendance={props.attendance}
+              project={props.project}
               actions={props.actions}
               onBack={() => navigation.goBack()}
             />

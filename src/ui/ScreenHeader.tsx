@@ -12,6 +12,9 @@ import {
   TextTone,
 } from './tokens';
 
+/** What the tests (and the dev gallery) find the header by. */
+export const SCREEN_HEADER_TEST_ID = 'screen-header';
+
 const TARGET = 56;
 const RING = 40;
 const ICON_SIZE = 24;
@@ -60,7 +63,7 @@ export function ScreenHeader(props: {
   const { back } = props;
   return (
     <View
-      testID="screen-header"
+      testID={SCREEN_HEADER_TEST_ID}
       style={[
         styles.bar,
         {

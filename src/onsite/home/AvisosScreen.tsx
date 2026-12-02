@@ -18,7 +18,10 @@ import {
 import { OutboxProblemKind } from '../outbox/outbox-controller';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import { useOutbox } from '../outbox/useOutbox';
+import { logger } from '~/core/logger';
 import { CASA_COPIED_TEXTS, CASA_TEXTS } from './texts';
+
+const LOG_SCOPE = 'outbox';
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
@@ -139,7 +142,7 @@ export function AvisosScreen(props: { onBack: () => void }): React.JSX.Element {
             variant={ButtonVariant.OUTLINE}
             size={ButtonSize.XL}
             onPress={() => {
-              sendNow().catch(() => undefined);
+              sendNow().catch(err => logger.error(LOG_SCOPE, err));
             }}
           />
         ) : null}

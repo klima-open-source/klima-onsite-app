@@ -53,7 +53,7 @@ describe('shellStripFor', () => {
         }),
       ).toEqual({
         kind: ShellStripKind.BACK_TO_KLIMA,
-        label: STRIP_TEXTS.backToHoy,
+        label: STRIP_TEXTS.backToHome,
       });
       expect(
         shellStripFor({

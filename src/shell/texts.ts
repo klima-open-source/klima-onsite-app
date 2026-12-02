@@ -12,7 +12,7 @@ export const ENTRY_TEXTS = {
 
 export const STRIP_TEXTS = {
   signIn: '¿Residente u oficina? Entra con tu cuenta',
-  backToHoy: 'Volver a Hoy',
+  backToHome: 'Volver al inicio',
   backToBoard: 'Volver al tablero',
 } as const;
 

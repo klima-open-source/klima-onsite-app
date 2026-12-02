@@ -108,7 +108,7 @@ jest.mock('../../src/shell/DiagnosticsScreen', () => {
 });
 
 import RootNavigator from '../../src/shell/RootNavigator';
-import { ScreenHeader } from '../../src/ui/ScreenHeader';
+import { SCREEN_HEADER_TEST_ID, ScreenHeader } from '../../src/ui/ScreenHeader';
 import { AttendanceProvider } from '../../src/shell/use-attendance-snapshot';
 
 function resident(): AuthState {
@@ -174,7 +174,8 @@ function front(
 ): TestRenderer.ReactTestInstance {
   const headers = renderer.root.findAll(
     node =>
-      typeof node.type === 'string' && node.props.testID === 'screen-header',
+      typeof node.type === 'string' &&
+      node.props.testID === SCREEN_HEADER_TEST_ID,
   );
   // Up from the header's view to its ScreenHeader: the screen is what holds it.
   let at: TestRenderer.ReactTestInstance | null = headers[headers.length - 1];
@@ -367,7 +368,7 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     tap(renderer, 'Jornada');
     await flush();
     expect(textsOf(renderer)).toContain('attendance:Login');
-    press(renderer, 'Volver a Hoy');
+    press(renderer, 'Volver al inicio');
     await flush();
     expect(atHome(renderer)).toBe(true);
   });

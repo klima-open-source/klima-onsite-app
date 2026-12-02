@@ -102,6 +102,40 @@ const PIECES: ReadonlyArray<[string, React.ReactElement]> = [
       onPress={noop}
     />,
   ]),
+  // Compositions: what goes inside each card that holds actions (a quiet link, an outlined button,
+  // its body text). A navy card shows a value and holds no button: a dark quiet link on it would not read.
+  ...Object.values(CardVariant)
+    .filter(variant => variant !== CardVariant.NAVY)
+    .map((variant): [string, React.ReactElement] => [
+      `Card ${variant} with its buttons`,
+      <Card variant={variant} title="Título">
+        <JText role={TextRole.BODY} tone={CARD_TEXT[variant].body}>
+          Cuerpo
+        </JText>
+        <BigActionButton
+          label="Descartar"
+          variant={ButtonVariant.QUIET}
+          size={ButtonSize.L}
+          onPress={noop}
+        />
+        <BigActionButton
+          label="Reintentar"
+          variant={ButtonVariant.OUTLINE}
+          size={ButtonSize.L}
+          onPress={noop}
+        />
+      </Card>,
+    ]),
+  [
+    'RecordButton quiet',
+    <RecordButton
+      recording={false}
+      quiet
+      label="AUDIO"
+      sublabel="Grabar otro audio"
+      onPress={noop}
+    />,
+  ],
   [
     'RecordButton idle',
     <RecordButton

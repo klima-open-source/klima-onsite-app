@@ -148,6 +148,7 @@ export const MY_RECORD_TEXTS = {
   whatWeRecord: 'Qué registra la app',
   account: 'Mi cuenta',
   accountTitle: 'Mi cuenta',
+  project: 'Obra',
   diagnostics: 'Diagnóstico',
   version: (version: string) => `Klima Onsite ${version} · Una app de Solé`,
 } as const;

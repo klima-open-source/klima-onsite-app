@@ -17,8 +17,6 @@ export enum CardVariant {
   SKY = 'sky',
   /** Done, as the attendance's entry card. */
   LIME = 'lime',
-  /** Done the other way, as the attendance's exit card. */
-  INDIGO = 'indigo',
   /** Something to look at. */
   WARN = 'warn',
   /** The value of something, at a glance. */
@@ -33,7 +31,6 @@ export const CARD_TEXT: Record<
   [CardVariant.PLAIN]: { title: TextTone.DEFAULT, body: TextTone.SOFT },
   [CardVariant.SKY]: { title: TextTone.DEFAULT, body: TextTone.SOFT },
   [CardVariant.LIME]: { title: TextTone.DEFAULT, body: TextTone.SOFT },
-  [CardVariant.INDIGO]: { title: TextTone.DEFAULT, body: TextTone.DEFAULT },
   [CardVariant.WARN]: { title: TextTone.DEFAULT, body: TextTone.WARNING },
   [CardVariant.NAVY]: { title: TextTone.ON_BRAND, body: TextTone.ON_BRAND },
 };
@@ -51,10 +48,6 @@ export const CARD_STYLE = StyleSheet.create({
     backgroundColor: JORNADA_COLORS.exitoFondo,
     borderColor: JORNADA_COLORS.acentoBorde,
   },
-  [CardVariant.INDIGO]: {
-    backgroundColor: JORNADA_COLORS.marcaSuave,
-    borderColor: JORNADA_COLORS.foco,
-  },
   [CardVariant.WARN]: {
     backgroundColor: JORNADA_COLORS.aviso,
     borderColor: JORNADA_COLORS.avisoTinta,
@@ -64,6 +57,9 @@ export const CARD_STYLE = StyleSheet.create({
     borderColor: JORNADA_COLORS.marca,
   },
 });
+
+/** What the tests find a card by. */
+export const CARD_TEST_ID = 'card';
 
 export const CARD_BASE = StyleSheet.create({
   card: {
@@ -87,7 +83,7 @@ export function Card(props: {
 }): React.JSX.Element {
   const { variant, title } = props;
   return (
-    <View testID="card" style={[CARD_BASE, CARD_STYLE[variant]]}>
+    <View testID={CARD_TEST_ID} style={[CARD_BASE, CARD_STYLE[variant]]}>
       {title ? (
         <JText role={TextRole.LABEL} tone={CARD_TEXT[variant].title}>
           {title}

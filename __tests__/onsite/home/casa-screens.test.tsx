@@ -220,6 +220,7 @@ describe('«Mi cuenta»', () => {
       <MyAccountScreen
         user={USER}
         attendance={{ profiles: 1, ownerName: 'Ana', waiting: 0 }}
+        project={{ id: 'p1', code: '0054', name: 'Magangué Occidente' }}
         actions={given}
         onBack={jest.fn()}
       />,
@@ -234,6 +235,8 @@ describe('«Mi cuenta»', () => {
         'Mi cuenta',
         'Ana',
         'ana@example.com',
+        'Obra',
+        '0054 · Magangué Occidente',
         `Klima Onsite ${NATIVE_APP_VERSION} · Una app de Solé`,
       ]),
     );

@@ -3,9 +3,9 @@
  */
 import React from 'react';
 import { StyleSheet, Text } from 'react-native';
-import { Card, CARD_TEXT, CardVariant } from '../../src/ui/Card';
+import { Card, CARD_TEST_ID, CARD_TEXT, CardVariant } from '../../src/ui/Card';
 import { RecordButton } from '../../src/ui/RecordButton';
-import { ScreenHeader } from '../../src/ui/ScreenHeader';
+import { SCREEN_HEADER_TEST_ID, ScreenHeader } from '../../src/ui/ScreenHeader';
 import { StatusCard } from '../../src/ui/StatusCard';
 import {
   JORNADA_BORDER,
@@ -51,7 +51,7 @@ describe('ScreenHeader', () => {
         subtitle="Reporte del mediodía"
       />,
     );
-    const bar = byTestId(renderer, 'screen-header');
+    const bar = byTestId(renderer, SCREEN_HEADER_TEST_ID);
     expect(flat(bar).backgroundColor).toBe(C.marca);
     expect(flat(bar).paddingTop).toBeGreaterThanOrEqual(PHONE.insets.top);
     expect(textsOf(renderer)).toEqual([
@@ -103,7 +103,7 @@ describe('Card', () => {
           <Text>dentro</Text>
         </Card>,
       );
-      const card = byTestId(renderer, 'card');
+      const card = byTestId(renderer, CARD_TEST_ID);
       expect([variant, flat(card).borderWidth]).toEqual([
         variant,
         JORNADA_BORDER.tarjeta,
@@ -118,12 +118,11 @@ describe('Card', () => {
 
   it('the variants wear the colours of the design', () => {
     const background = (variant: CardVariant) =>
-      flat(byTestId(render(<Card variant={variant} />), 'card'))
+      flat(byTestId(render(<Card variant={variant} />), CARD_TEST_ID))
         .backgroundColor;
     expect(background(CardVariant.PLAIN)).toBe(C.fondo);
     expect(background(CardVariant.SKY)).toBe(C.fondoSuave);
     expect(background(CardVariant.LIME)).toBe(C.exitoFondo);
-    expect(background(CardVariant.INDIGO)).toBe(C.marcaSuave);
     expect(background(CardVariant.WARN)).toBe(C.aviso);
     expect(background(CardVariant.NAVY)).toBe(C.marca);
   });
@@ -131,7 +130,7 @@ describe('Card', () => {
   it('the title and the body of every variant reach 7:1 on its background', () => {
     const failing = Object.values(CardVariant).flatMap(variant => {
       const backgroundColor = String(
-        flat(byTestId(render(<Card variant={variant} />), 'card'))
+        flat(byTestId(render(<Card variant={variant} />), CARD_TEST_ID))
           .backgroundColor,
       );
       return (['title', 'body'] as const)

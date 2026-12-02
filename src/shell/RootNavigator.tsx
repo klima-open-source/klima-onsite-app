@@ -152,7 +152,7 @@ function AsistenciaRoute({
   const backLabel =
     home === OnsiteScreen.TABLERO
       ? STRIP_TEXTS.backToBoard
-      : STRIP_TEXTS.backToHoy;
+      : STRIP_TEXTS.backToHome;
 
   return (
     <View style={styles.fill}>
