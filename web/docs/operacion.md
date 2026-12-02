@@ -624,21 +624,44 @@ código de antes del rediseño, que necesita lo que borra.
 ### 10. Acceso por cédula (`20261203000000_cedula_accounts`)
 
 Va **después** del paso 5 y **antes** del paso 7 (depende de `has_app_role`, `terms_versions` y `project_assignments`
-de esa tanda), sola, en su propia transacción, como las demás. Solo agrega; reemplaza `jwt_role`, `author_display_name`
-y `can_report_in` conservando su firma y su respuesta para quien tiene rol en el token.
+de esa tanda), sola, en su propia transacción, como las demás y **fuera de hora pico** (sus llaves toman un bloqueo
+`SHARE ROW EXCLUSIVE` sobre `auth.users` y `projects` hasta el commit). Solo agrega; reemplaza `jwt_role`,
+`author_display_name`, `can_report_in` y los listados que leían el rol de `auth.users` (`assign_project`,
+`assignable_people`, `set_region_leader`, `assigned_residents`, los recordatorios, `notice_unread`, `usage_*`,
+`weekly_compliance`), conservando su firma y su respuesta para quien tiene rol en el token.
 
-1. **Antes de encender «Allow anonymous sign-ins»** (tarea S2): aplicar `20261130130000_drop_legacy`, o dejar que esta
-   migración retire el permiso de `reporting_ranking` (lo hace sola si la función sigue ahí). Hasta entonces esa función
-   le entregaba el nombre y los conteos de todos los residentes a cualquier sesión.
-2. **El rol de una persona aprobada vive en `people.role`**, no en `auth.users`: `jwt_role()` lee primero el rol del
-   token (el del operador) y, si no hay, el aprobado. Una persona aprobada tiene su rol al instante, sin esperar un
-   token nuevo. Lo que lee `auth.users` directamente (la lista de `/asignaciones`, los recordatorios, el ranking y la
-   tabla de la semana) **todavía no ve** a una persona aprobada por cédula; eso se cambia en S4/S5, no aquí.
-3. **No hay ningún texto de consentimiento publicado:** sin una fila en `account_consent_versions`, todo reclamo
-   responde `consentimiento_no_publicado` y no se guarda. Se publica en su propia migración cuando jurídica lo apruebe.
-4. **Prueba de la tarea (en el proyecto de pruebas, no en producción):** que una persona aprobada tenga rol sin
-   token nuevo y que quien pasó a otro teléfono quede sin rol y sin obra al instante. No hace falta que `postgres`
-   pueda escribir `auth.users`: esta ruta no lo hace.
+1. **El registro anónimo de Supabase se queda APAGADO** hasta que el CAPTCHA para registros anónimos esté encendido y
+   probado (Authentication › Attack Protection). GoTrue y PostgREST se llaman directo con la llave pública: ninguna
+   bandera de las rutas del servidor ni la regla del WAF lo acota. **No subir** «Rate limit for anonymous users» a 300 por
+   hora (el diseño original lo pedía): amplía lo que un atacante crea desde su propia IP. Corrige la fila 2 de
+   `docs/klima-onsite/2026-12-03-acceso-por-cedula.md`.
+2. **El interruptor vive en la base:** `claim_settings` nace con `claims_open = false` (todo reclamo responde
+   `reclamos_cerrados`) y `claim_requires_code = true`. Lo cambia un admin con `select public.set_claim_settings(true, true)`
+   (o el operador con un `update` en el editor SQL). Los topes con nombre (ventana del aprobador 25, 100 pendientes por obra,
+   40 solicitudes por obra y día, 3 por cédula y día, vencen a los 14 días, se borran el nombre y la huella a los 30,
+   los intentos de código a los 7) están en esa misma fila.
+3. **El código de la obra** lo pone o rota el residente de esa obra (o un admin) con `rotate_join_code()`: se guarda como
+   huella y se muestra **una sola vez**; si se pierde, se rota. El residente que se salta el código no puede reclamar.
+4. **El rol de una persona aprobada vive en `people.role`**, no en `auth.users`: `jwt_role()` lee primero el del token y,
+   si no hay, el aprobado; los listados leen `account_meta(id, raw_app_meta_data)`. No hace falta que `postgres` pueda
+   escribir `auth.users`: esta ruta no lo hace.
+5. **No hay texto de consentimiento publicado:** sin una fila en `account_consent_versions`, todo reclamo responde
+   `consentimiento_no_publicado`; el reclamo debe nombrar el texto **más reciente** publicado.
+6. **Retirar a una persona:** `select public.retire_person('<id de people>')` (admin; el residente solo al almacenista de su
+   obra). El rol deja de aplicar al instante, su obra termina y queda el evento en `people_events`. Un `update people set
+   status = 'retirado'` hace lo mismo para el rol y la obra pero no deja el evento.
+7. **Borrar los datos de un extraño** (Ley 1581): `erase_claim('<id>')` vacía nombre, empresa y huella de una solicitud
+   rechazada o vencida (queda que ocurrió y quién decidió); las rechazadas y vencidas se vacían solas a los 30 días. Para
+   **borrar una cuenta en el panel de Supabase**: primero `select public.erase_claims_of('<user id>')` (cierra lo pendiente y
+   vacía lo no aprobado) y luego «Delete user»: las llaves de estas tablas hacia `auth.users` pasan a nulo y no lo
+   impiden. Una cuenta con reportes o con historial de obra (`project_assignments`) sigue sin poder borrarse, como antes:
+   se retira a la persona y la cuenta queda suspendida.
+8. **Un residente puede fabricar almacenistas con cédulas inventadas** (no hay lista precargada): solo lo acotan 20
+   decisiones por minuto y la auditoría (`claim_decisions`, `people`). Es por diseño; el admin ve quién aprobó a cada uno.
+9. **Un reclamante pendiente no puede registrar notificaciones push** (un disparador exige rol): el teléfono se entera de
+   que lo aprobaron preguntando `my_account_status()`, no esperando un aviso.
+10. **Prueba de la tarea (en el proyecto de pruebas, no en producción):** que una persona aprobada tenga rol sin
+    token nuevo y que quien pasó a otro teléfono quede sin rol y sin obra al instante.
 
 ### Lo que no se puede cambiar después de aplicar por primera vez
 

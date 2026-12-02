@@ -421,8 +421,9 @@ el único lugar donde se lee: primero el del token, y si no hay, el aprobado par
 cuenta del teléfono es anónima y no tiene rol: no lee ni escribe nada (`record_location_pings`, `record_usage_events` y
 las suscripciones push piden rol por un disparador). La cédula solo existe como HMAC calculado por el servidor
 (`people.cedula_hmac`, `account_claims.cedula_hmac`): ningún rol de la API lee esa columna, ni la oficina. Quien aprueba
-lo hace con `approve_claim` (la oficina, los tres roles; el residente, almacenista en su obra); `claim_decisions` solo
-se agrega. Retirar o mover a una persona termina su asignación en la misma sentencia (`people_end_assignments`).
+lo hace con `approve_claim` (la oficina, los tres roles; el residente, almacenista en su obra, dentro de una ventana de 25
+pendientes por obra); `claim_decisions` solo se agrega. El interruptor y los topes están en `claim_settings` (los reclamos nacen
+cerrados y exigen el código de la obra, guardado como huella). Retirar o mover a una persona termina su asignación en la misma sentencia (`people_end_assignments`).
 
 El rol vive en `app_metadata.role` del usuario de Supabase Auth, que solo la `service_role` puede
 escribir. Una cuenta nueva no tiene rol y no puede hacer nada. Un solo rol por cuenta, y cuatro
