@@ -1,3 +1,4 @@
+import type { AccountStatus } from '~/features/people/types'
 import type { User } from '~/types/user'
 
 /**
@@ -23,6 +24,11 @@ export interface NativeClientConfig {
   reportScreen: boolean
   /** `x.y.z`; null when there is no minimum. Below it the app asks to update — and keeps sending. */
   minVersion: string | null
+  /**
+   * Where the account stands (`my_account_status()`); null when the database cannot say yet (the claims migration
+   * is not applied), which the phone reads as «no account flow here».
+   */
+  account: AccountStatus | null
 }
 
 export interface NativeSessionTokens {
@@ -39,4 +45,9 @@ export interface NativeSessionResponse {
   user: User
   session: NativeSessionTokens
   client: NativeClientConfig
+}
+
+/** What `GET /api/auth/native/claim-status` answers: only where the account stands. The role comes with the next refresh. */
+export interface ClaimStatusResponse {
+  account: AccountStatus | null
 }

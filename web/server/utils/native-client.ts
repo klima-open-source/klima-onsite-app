@@ -5,6 +5,7 @@
  */
 import type { H3Event } from 'h3'
 import type { NativeClientConfig } from '~/features/auth/types'
+import type { AccountStatus } from '~/features/people/types'
 import type { User } from '~/types/user'
 
 /** The refresh and the middleware say this when Supabase cannot be asked; the session stays. */
@@ -13,6 +14,7 @@ export const MESSAGE_SESSION_UNVERIFIED =
 export const MESSAGE_SESSION_EXPIRED = 'Tu sesión venció. Inicia sesión de nuevo.'
 export const MESSAGE_BAD_CREDENTIALS = 'Correo o contraseña incorrectos.'
 export const MESSAGE_SERVER_UNREACHABLE = 'No hay conexión con el servidor. Intenta otra vez.'
+export const MESSAGE_FEATURE_OFF = 'Esta función no está disponible.'
 
 /**
  * The environment reaches `runtimeConfig` through `destr`, so an empty
@@ -21,7 +23,11 @@ export const MESSAGE_SERVER_UNREACHABLE = 'No hay conexión con el servidor. Int
  * the switch is on only for a literal `true`, and a version is a non-empty
  * string (a number is written out as it is).
  */
-export function nativeClientConfig(event: H3Event, user: User): NativeClientConfig {
+export function nativeClientConfig(
+  event: H3Event,
+  user: User,
+  account: AccountStatus | null,
+): NativeClientConfig {
   const config = useRuntimeConfig(event)
   const enabled: unknown = config.nativeReportEnabled
   const minVersion: unknown = config.nativeMinVersion
@@ -33,6 +39,7 @@ export function nativeClientConfig(event: H3Event, user: User): NativeClientConf
         : typeof minVersion === 'string' && minVersion !== ''
           ? minVersion
           : null,
+    account,
   }
 }
 

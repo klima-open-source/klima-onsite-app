@@ -1,6 +1,7 @@
 import type { NativeSessionResponse } from '~/features/auth/types'
 import { logger } from '~/core/logger'
 import { LoginSchema } from '~/features/auth/schemas'
+import { loadAccountStatus, withAccountRole } from '~~/server/utils/account-repository'
 import { apiError } from '~~/server/utils/api-error'
 import { isRejectedRefresh, signIn } from '~~/server/utils/auth-api'
 import {
@@ -24,12 +25,15 @@ export default defineEventHandler(async (event): Promise<NativeSessionResponse> 
   const credentials = parseOrRefuse(LoginSchema, await readBody(event))
 
   try {
-    const { user, session } = await signIn(event, credentials)
+    const { user: signedIn, session } = await signIn(event, credentials)
+    // The token of an approved phone carries no role; the database does (once per request).
+    const user = await withAccountRole(event, signedIn, session.accessToken)
+    const account = await loadAccountStatus(event, user, session.accessToken)
     noStore(event)
     return {
       user,
       session,
-      client: nativeClientConfig(event, user),
+      client: nativeClientConfig(event, user, account),
     } satisfies NativeSessionResponse
   } catch (err) {
     logger.error('auth', err)

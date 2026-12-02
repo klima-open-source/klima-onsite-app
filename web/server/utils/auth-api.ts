@@ -16,7 +16,7 @@ import type { ErrorCode } from '~/core/errors'
 import type { SignInRequest } from '~/features/auth/types'
 import type { User, UserRole } from '~/types/user'
 import type { Session } from '~~/server/utils/session'
-import { normalizeError } from '~/core/errors'
+import { AppError, normalizeError } from '~/core/errors'
 
 // ─── The contract ────────────────────────────────────────────────────────────
 
@@ -25,6 +25,7 @@ const AUTH_ENDPOINTS = {
   me: '/auth/v1/user',
   recover: '/auth/v1/recover',
   logout: '/auth/v1/logout',
+  signup: '/auth/v1/signup',
 } as const
 
 enum GrantType {
@@ -67,6 +68,15 @@ interface ExternalTokens {
 
 interface ExternalSignInResponse extends ExternalTokens {
   user: ExternalUser
+}
+
+/**
+ * What `POST /auth/v1/signup` carries besides the data of the new account: the answer to the CAPTCHA the project
+ * asks for. Left out entirely when there is none, as the client library does.
+ */
+interface ExternalSignUpBody {
+  data: Record<string, never>
+  gotrue_meta_security?: { captcha_token: string }
 }
 
 // ─── The mapping ─────────────────────────────────────────────────────────────
@@ -142,6 +152,37 @@ export function signIn(event: H3Event, credentials: SignInRequest): Promise<Sign
     email: credentials.email,
     password: credentials.password,
   })
+}
+
+/**
+ * Creates an anonymous account — no email, no password, no role — and signs it in: the account of a phone that has
+ * not said who it is yet. The role is never in what comes back (`app_metadata` of a new account is empty), so the
+ * session can do nothing until a person is approved for it. A CAPTCHA answer, when the phone has one, is passed
+ * through for the project's own CAPTCHA to check.
+ *
+ * Nothing here is typed as the answer: a response that is not a token pair (a sign-up waiting for a confirmation)
+ * is refused instead of mapped into half a session.
+ */
+export async function signUpAnonymous(event: H3Event, captchaToken?: string): Promise<SignInResult> {
+  const { baseURL, headers } = supabase(event)
+  const body: ExternalSignUpBody = {
+    data: {},
+    ...(captchaToken ? { gotrue_meta_security: { captcha_token: captchaToken } } : {}),
+  }
+  const response = await $fetch<Partial<ExternalSignInResponse>>(AUTH_ENDPOINTS.signup, {
+    baseURL,
+    headers,
+    method: 'POST',
+    body,
+  })
+
+  if (!response.access_token || !response.refresh_token || !response.user) {
+    throw new AppError('SERVER_ERROR', 'The auth API did not answer a session.')
+  }
+  return {
+    user: toUser(response.user),
+    session: toSession({ access_token: response.access_token, refresh_token: response.refresh_token }),
+  }
 }
 
 /**

@@ -1,0 +1,83 @@
+/**
+ * What the database knows about an account that its token does not say: the role an approved person has (the token
+ * of a phone's anonymous account carries none) and where the account's claim stands. The only file that knows
+ * `my_role()` and `my_account_status()`.
+ *
+ * Every call carries the account's own token, never a service key, and is asked once per request: the answer is
+ * kept in `event.context`, which is per request by construction. A database that does not have the functions yet
+ * (the claims migration is not applied) answers «no role» and «no account flow»; an outage is never read that
+ * way — it fails as a connection problem, so a phone is not told it holds nothing because the server is down.
+ */
+import type { H3Event } from 'h3'
+import type { User } from '~/types/user'
+import { z } from 'zod'
+import { AccountStatus } from '~/features/people/types'
+import { UserRole } from '~/types/user'
+import { apiError } from '~~/server/utils/api-error'
+import { MESSAGE_SERVER_UNREACHABLE } from '~~/server/utils/native-client'
+import { isMissingFunction, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
+
+enum Rpc {
+  MY_ROLE = '/rpc/my_role',
+  MY_ACCOUNT_STATUS = '/rpc/my_account_status',
+}
+
+const APP_ROLES: readonly string[] = Object.values(UserRole)
+
+/** The answer of an RPC, parsed with `schema`; null when the function is not there yet. */
+async function ask<T>(
+  event: H3Event,
+  rpc: Rpc,
+  accessToken: string,
+  schema: z.ZodType<T>,
+): Promise<T | null> {
+  try {
+    const answer = await supabaseRequest(event, SupabaseApi.REST, rpc, {
+      method: 'POST',
+      body: {},
+      accessToken,
+      tolerate: isMissingFunction,
+    })
+    return answer === null ? null : schema.parse(answer)
+  } catch (err) {
+    throw apiError('NETWORK', MESSAGE_SERVER_UNREACHABLE, err)
+  }
+}
+
+/**
+ * The user with the role the database gives her when the token gives none (`my_role()`: the token's or the approved
+ * one). A token with a role is the answer and costs no call. An unknown role is kept verbatim, as `toUser` does:
+ * the permissions have no entry for it, so it holds nothing.
+ */
+export async function withAccountRole(
+  event: H3Event,
+  user: User,
+  accessToken: string,
+): Promise<User> {
+  if (user.role) return user
+
+  event.context.accountRole ??= (await ask(event, Rpc.MY_ROLE, accessToken, z.string())) ?? ''
+  return { ...user, role: event.context.accountRole as UserRole }
+}
+
+/**
+ * Where the account stands. An account that holds a role of the app is `activa`, which is what the database says
+ * for it too, so it costs no call; every other asks (`my_account_status()`). Null when the database cannot say yet.
+ */
+export async function loadAccountStatus(
+  event: H3Event,
+  user: User,
+  accessToken: string,
+): Promise<AccountStatus | null> {
+  if (APP_ROLES.includes(user.role)) return AccountStatus.ACTIVE
+
+  if (event.context.accountStatus === undefined) {
+    event.context.accountStatus = await ask(
+      event,
+      Rpc.MY_ACCOUNT_STATUS,
+      accessToken,
+      z.enum(AccountStatus),
+    )
+  }
+  return event.context.accountStatus
+}

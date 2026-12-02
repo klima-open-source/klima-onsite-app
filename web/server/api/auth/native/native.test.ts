@@ -4,6 +4,7 @@ import { inspect } from 'node:util'
 import { FetchError } from 'ofetch'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppError } from '~/core/errors'
+import { AccountStatus } from '~/features/people/types'
 import { isRejectedRefresh } from '~~/server/utils/auth-api'
 import { UserRole } from '~/types/user'
 import { nativeClientConfig } from '~~/server/utils/native-client'
@@ -24,6 +25,14 @@ vi.mock('~~/server/utils/auth-api', async (importActual) => ({
   ...(await importActual<typeof import('~~/server/utils/auth-api')>()),
   ...authApi,
 }))
+
+// What the database adds to a session (the role of an approved person and where the account stands) is the
+// repository's own test; here it is a stand-in that gives the user back as she is and an account that is active.
+const account = vi.hoisted(() => ({
+  withAccountRole: vi.fn(),
+  loadAccountStatus: vi.fn(),
+}))
+vi.mock('~~/server/utils/account-repository', () => account)
 
 const sessionCookies = vi.hoisted(() => ({
   setAuthSession: vi.fn(),
@@ -95,9 +104,16 @@ async function call(handler: (event: H3Event) => unknown) {
 }
 
 beforeEach(() => {
-  for (const mock of [...Object.values(authApi), ...Object.values(sessionCookies), logged.error]) {
+  for (const mock of [
+    ...Object.values(authApi),
+    ...Object.values(sessionCookies),
+    ...Object.values(account),
+    logged.error,
+  ]) {
     mock.mockReset()
   }
+  account.withAccountRole.mockImplementation(async (_event, user) => user)
+  account.loadAccountStatus.mockResolvedValue(AccountStatus.ACTIVE)
   body = null
   headers = { ...JSON_HEADERS }
   responseHeaders = {}
@@ -114,7 +130,7 @@ describe('POST /api/auth/native/login', () => {
     expect(result).toEqual({
       user: resident(true),
       session: TOKENS,
-      client: { reportScreen: true, minVersion: null },
+      client: { reportScreen: true, minVersion: null, account: AccountStatus.ACTIVE },
     })
     expect(authApi.signIn.mock.calls[0]?.[1]).toEqual(body)
     // A native client has no cookies: nothing may try to set any, and the
@@ -182,6 +198,50 @@ describe('POST /api/auth/native/login', () => {
   })
 })
 
+describe('the account the database adds to a session', () => {
+  const accountless = { ...resident(), role: '' as UserRole }
+  const approved = { ...accountless, role: UserRole.STOREKEEPER }
+
+  it('login and refresh answer the role the database gives and where the account stands', async () => {
+    for (const [handler, signIn] of [
+      [login, authApi.signIn],
+      [refresh, authApi.refreshSession],
+    ] as const) {
+      signIn.mockResolvedValue({ user: accountless, session: TOKENS })
+      account.withAccountRole.mockResolvedValue(approved)
+      account.loadAccountStatus.mockResolvedValue(AccountStatus.ACTIVE)
+      body = { email: 'a@example.com', password: 'secreto-1', refreshToken: 'refresh-old' }
+
+      const { result } = await call(handler)
+
+      expect(result).toMatchObject({
+        user: { role: UserRole.STOREKEEPER },
+        client: { account: AccountStatus.ACTIVE },
+      })
+    }
+    // The account's own token is what the database is asked with.
+    expect(account.withAccountRole.mock.calls[0]?.[2]).toBe(TOKENS.accessToken)
+    expect(account.loadAccountStatus.mock.calls[0]?.[2]).toBe(TOKENS.accessToken)
+    // The status is asked of the user the role was filled into.
+    expect(account.loadAccountStatus.mock.calls[0]?.[1]).toBe(approved)
+  })
+
+  it('an account that cannot be read at all is a connection problem, never a refused session', async () => {
+    authApi.refreshSession.mockResolvedValue({ user: accountless, session: TOKENS })
+    account.withAccountRole.mockRejectedValue(new AppError('NETWORK', 'down'))
+    body = { refreshToken: 'refresh-old' }
+
+    expect((await call(refresh)).status).toBe(503)
+
+    authApi.signIn.mockResolvedValue({ user: accountless, session: TOKENS })
+    account.withAccountRole.mockResolvedValue(accountless)
+    account.loadAccountStatus.mockRejectedValue(new AppError('NETWORK', 'down'))
+    body = { email: 'a@example.com', password: 'secreto-1' }
+
+    expect((await call(login)).status).toBe(503)
+  })
+})
+
 describe('POST /api/auth/native/refresh', () => {
   it('refresh returns a new pair', async () => {
     authApi.refreshSession.mockResolvedValue({ user: resident(), session: TOKENS })
@@ -193,7 +253,7 @@ describe('POST /api/auth/native/refresh', () => {
     expect(result).toEqual({
       user: resident(),
       session: TOKENS,
-      client: { reportScreen: false, minVersion: null },
+      client: { reportScreen: false, minVersion: null, account: AccountStatus.ACTIVE },
     })
     expect(authApi.refreshSession.mock.calls[0]?.[1]).toBe('refresh-old')
     expect(sessionCookies.setAuthSession).not.toHaveBeenCalled()
@@ -323,38 +383,38 @@ describe('nativeClientConfig', () => {
     for (const [global, person, expected] of cases) {
       config.nativeReportEnabled = global
       const user = { ...resident(), nativeReport: person }
-      expect(nativeClientConfig(event, user).reportScreen).toBe(expected)
+      expect(nativeClientConfig(event, user, null).reportScreen).toBe(expected)
     }
   })
 
   it('an empty switch from the environment is the boolean false, not ""', () => {
     config.nativeReportEnabled = '' as unknown as boolean
-    const result = nativeClientConfig(event, { ...resident(), nativeReport: true })
+    const result = nativeClientConfig(event, { ...resident(), nativeReport: true }, null)
 
     expect(result.reportScreen).toBe(false)
   })
 
   it('an unset switch is on for a flagged person; false is off', () => {
     config.nativeReportEnabled = true
-    expect(nativeClientConfig(event, { ...resident(), nativeReport: true }).reportScreen).toBe(true)
+    expect(nativeClientConfig(event, { ...resident(), nativeReport: true }, null).reportScreen).toBe(true)
     config.nativeReportEnabled = false
-    expect(nativeClientConfig(event, { ...resident(), nativeReport: true }).reportScreen).toBe(
+    expect(nativeClientConfig(event, { ...resident(), nativeReport: true }, null).reportScreen).toBe(
       false,
     )
   })
 
   it('a numeric minimum version from the environment becomes a string', () => {
     config.nativeMinVersion = 2 as unknown as string
-    expect(nativeClientConfig(event, resident()).minVersion).toBe('2')
+    expect(nativeClientConfig(event, resident(), null).minVersion).toBe('2')
   })
 
   it('minVersion is null when unset', () => {
     config.nativeMinVersion = ''
-    expect(nativeClientConfig(event, resident()).minVersion).toBeNull()
+    expect(nativeClientConfig(event, resident(), null).minVersion).toBeNull()
   })
 
   it('minVersion is the configured version when set', () => {
     config.nativeMinVersion = '1.4.0'
-    expect(nativeClientConfig(event, resident()).minVersion).toBe('1.4.0')
+    expect(nativeClientConfig(event, resident(), null).minVersion).toBe('1.4.0')
   })
 })

@@ -16,6 +16,9 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
   UNKNOWN: 500,
 }
 
+/** What these functions make: the error a handler throws, whatever its body says. */
+export type ApiError = ReturnType<typeof createError>
+
 /** `cause`, when given, is what went wrong underneath: for the server's own reading, never sent. */
 export function apiError(code: ErrorCode, message: string, cause?: unknown) {
   return createError({
@@ -36,5 +39,18 @@ export function unavailableError(message: string) {
     statusCode: 503,
     statusMessage: 'SERVER_ERROR',
     data: { status: 'SERVER_ERROR', message },
+  })
+}
+
+/**
+ * 429 for a limit the caller reached, with a message that says when to come back. `ErrorCode` has no code for it,
+ * so the body says `CONFLICT` — the caller's own doing, which retrying right away does not fix — and the status
+ * is the real one.
+ */
+export function tooManyRequestsError(message: string) {
+  return createError({
+    statusCode: 429,
+    statusMessage: 'CONFLICT',
+    data: { status: 'CONFLICT', message },
   })
 }

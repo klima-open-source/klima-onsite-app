@@ -4,7 +4,7 @@ import { ROLE_PERMISSIONS } from '~/config/permissions'
 import { hasPermission } from '~/core/permissions'
 import { UserRole } from '~/types/user'
 import { AppError } from '~/core/errors'
-import { isRejectedRefresh, revokeSession, toSession, toUser } from './auth-api'
+import { isRejectedRefresh, revokeSession, signUpAnonymous, toSession, toUser } from './auth-api'
 
 // The seam between Supabase's shape and the app's. These assertions are what
 // tells you the contract still holds — and the role cases are the ones whose
@@ -166,5 +166,79 @@ describe('isRejectedRefresh', () => {
     expect(isRejectedRefresh(new AppError('NETWORK', 'x'))).toBe(false)
     expect(isRejectedRefresh(new AppError('SERVER_ERROR', 'x'))).toBe(false)
     expect(isRejectedRefresh(new Error('boom'))).toBe(false)
+  })
+})
+
+describe('signUpAnonymous', () => {
+  // The wire shape of `POST /auth/v1/signup` with no email and no password: the same token pair a password sign-in
+  // answers, and a user flagged `is_anonymous` whose `app_metadata` carries no role. Read from the client library
+  // (`signInAnonymously`): body `{ data: {}, gotrue_meta_security: { captcha_token } }`.
+  const ANONYMOUS_RESPONSE = {
+    access_token: 'access-anon',
+    refresh_token: 'refresh-anon',
+    expires_in: 3600,
+    user: {
+      id: '5d1f0f0e-0c1b-4f0e-8d84-0e3a7b9a1c11',
+      email: '',
+      is_anonymous: true,
+      app_metadata: { provider: 'anonymous', providers: ['anonymous'] },
+      user_metadata: {},
+      created_at: '2026-12-03T10:00:00.000Z',
+    },
+  }
+
+  it('creates the account without credentials and maps it with no role', async () => {
+    const fetcher = vi.fn(async () => ANONYMOUS_RESPONSE)
+    vi.stubGlobal('$fetch', fetcher)
+
+    const { user, session } = await signUpAnonymous({} as H3Event)
+
+    expect(fetcher).toHaveBeenCalledWith(
+      '/auth/v1/signup',
+      expect.objectContaining({
+        method: 'POST',
+        baseURL: 'https://supabase.test',
+        headers: { apikey: 'publishable-test-key' },
+        body: { data: {} },
+      }),
+    )
+    expect(session).toEqual({ accessToken: 'access-anon', refreshToken: 'refresh-anon' })
+    expect(user.role).toBe('')
+    expect(user.id).toBe(ANONYMOUS_RESPONSE.user.id)
+  })
+
+  it('passes the CAPTCHA token through to the auth API when there is one', async () => {
+    const fetcher = vi.fn(async () => ANONYMOUS_RESPONSE)
+    vi.stubGlobal('$fetch', fetcher)
+
+    await signUpAnonymous({} as H3Event, 'captcha-solved')
+
+    expect(fetcher).toHaveBeenCalledWith(
+      '/auth/v1/signup',
+      expect.objectContaining({
+        body: { data: {}, gotrue_meta_security: { captcha_token: 'captcha-solved' } },
+      }),
+    )
+  })
+
+  it('never takes a role from what the account says about itself', async () => {
+    vi.stubGlobal(
+      '$fetch',
+      vi.fn(async () => ({
+        ...ANONYMOUS_RESPONSE,
+        user: { ...ANONYMOUS_RESPONSE.user, user_metadata: { role: 'admin' } },
+      })),
+    )
+
+    const { user } = await signUpAnonymous({} as H3Event)
+
+    expect(user.role).toBe('')
+  })
+
+  it('refuses a response that is not a token pair, so a half session never reaches the phone', async () => {
+    // Confirmation-pending sign-ups answer a user with no tokens.
+    vi.stubGlobal('$fetch', vi.fn(async () => ({ user: ANONYMOUS_RESPONSE.user })))
+
+    await expect(signUpAnonymous({} as H3Event)).rejects.toThrow()
   })
 })

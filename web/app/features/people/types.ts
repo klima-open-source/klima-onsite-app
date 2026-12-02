@@ -1,0 +1,99 @@
+import type { ProjectOption } from '~/features/assignments/types'
+
+/**
+ * Where an account stands, exactly as the database says it (`my_account_status()`): the phone reads it to know
+ * whether to ask for the identity, wait for the approval or open the house.
+ */
+export enum AccountStatus {
+  /** An account of a phone that has not claimed anyone yet. */
+  UNCLAIMED = 'sin_reclamar',
+  /** A claim waits for its approver. */
+  PENDING = 'pendiente',
+  /** It holds a role of the app. */
+  ACTIVE = 'activa',
+  /** The last claim was rejected or expired. */
+  REJECTED = 'rechazada',
+  /** Its person was retired, or moved to another phone. */
+  DEACTIVATED = 'desactivada',
+}
+
+/** The roles a claim may end in. The office's are put by the operator, never by a claim. */
+export enum ClaimableRole {
+  RESIDENT = 'residente',
+  SAFETY_OFFICER = 'sst',
+  STOREKEEPER = 'almacenista',
+}
+
+/** What `claim_account` answers: the phone is told a few of these and nothing more. */
+export enum ClaimOutcome {
+  RECEIVED = 'recibido',
+  UNKNOWN_PROJECT = 'obra_desconocida',
+  CONSENT_NOT_PUBLISHED = 'consentimiento_no_publicado',
+  CONSENT_OUTDATED = 'consentimiento_desactualizado',
+  ALREADY_PENDING = 'solicitud_pendiente',
+  TOO_MANY_CLAIMS = 'demasiadas_solicitudes',
+  TOO_MANY_CODES = 'demasiados_codigos',
+  CLAIMS_CLOSED = 'reclamos_cerrados',
+  QUEUE_FULL = 'cola_llena',
+}
+
+export enum ClaimKind {
+  NEW = 'nuevo',
+  PHONE_CHANGE = 'cambio_de_telefono',
+  TRANSFER = 'traslado',
+}
+
+/** Why an approver turns a claim down. The database keeps no reason; the answer only has to be one of these. */
+export enum RejectReason {
+  NOT_FROM_HERE = 'no_es_de_aqui',
+  WRONG_DATA = 'datos_incorrectos',
+  NOT_KNOWN = 'no_lo_conozco',
+}
+
+/**
+ * A card of «Personas por aprobar»: what `pending_claims()` returns and nothing else. Never the cédula or its
+ * digest; the last four digits are what the approver tells two people of one name apart with.
+ */
+export interface PendingClaim {
+  id: string
+  /** The name registered for the person when she already is one and the approver may see it; else the one typed. */
+  claimedName: string
+  /** The registered name is not the typed one. */
+  nameDiffers: boolean
+  cedulaLast4: string
+  company: string
+  project: ProjectOption
+  requestedRole: ClaimableRole
+  /** The role approving would give. */
+  effectiveRole: ClaimableRole
+  kind: ClaimKind
+  /** The cédula already has a phone. */
+  cedulaLinked: boolean
+  /** The person exists and her account is gone: the office reattaches her. */
+  personOrphaned: boolean
+  /** Another account of the approver's projects waits with the same cédula. */
+  duplicatePending: boolean
+  /** Beyond the approver's window: the office sees it, a resident does not. */
+  heldForOffice: boolean
+  canDecide: boolean
+  createdAt: string
+}
+
+/** The named limits of the queue, one row in the database (`claim_settings`). */
+export interface ClaimLimits {
+  approverWindow: number
+  maxPendingPerProject: number
+  maxClaimsPerProjectDay: number
+  maxClaimsPerAccountDay: number
+  maxClaimsPerDigestAccountDay: number
+  pendingDays: number
+  retentionDays: number
+}
+
+export interface ClaimSettings {
+  /** Closed until an office account opens it. */
+  claimsOpen: boolean
+  /** The project's code is required to claim. Never turned off in production. */
+  claimRequiresCode: boolean
+  limits: ClaimLimits
+}

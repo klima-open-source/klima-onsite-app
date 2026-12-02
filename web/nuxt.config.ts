@@ -69,6 +69,16 @@ export default defineNuxtConfig({
     // not asked to update — below it the app still sends what it has.
     nativeReportEnabled: true,
     nativeMinVersion: '',
+    // The account of a phone that has not said who it is (`POST /api/auth/native/device`, an anonymous Supabase
+    // account that can do nothing). OFF until the owner turns it on, after the CAPTCHA of Supabase's anonymous
+    // sign-ups is on (docs/operacion.md, «Acceso por cédula: encendido»). Only a literal `true` turns it on.
+    deviceAccountsEnabled: false,
+    // The route asks the phone for the answer to that CAPTCHA and refuses a request without one. It only passes the
+    // token through: the project's CAPTCHA is what checks it. Anything but a literal `false` keeps it required.
+    deviceCaptchaRequired: true,
+    // Secret that makes the digest of a cédula (`HMAC-SHA256`) unguessable from the cédula alone: at least 32
+    // characters, kept in the secrets manager. Lost, every person claims again; changed, the digests no longer match.
+    cedulaPepper: '',
     // The company bot's Discord token. Whoever holds it can act as the bot.
     discordBotToken: '',
     // Discord's API. Only overridden to point at a stand-in during local tests.
