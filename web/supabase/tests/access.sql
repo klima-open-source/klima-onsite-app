@@ -13160,7 +13160,7 @@ begin
   assert test.json_as('ana', 'select to_jsonb(public.join_code_status())') <> 'null'::jsonb, 'and she can tell it is set, though it cannot be read again';
   assert test.claim('nora', '1234567890', 'almacenista', 'AAAAAA') = 'obra_desconocida', 'a code of no project says so';
   assert (select count(*) from public.account_claims) = 0, 'and leaves no claim';
-  assert test.claim('nora', '1234567890', 'almacenista', lower(v_code)) = 'obra_desconocida', 'the code is the code, not something like it';
+  assert test.claim('nora', '1234567890', 'almacenista', replace(v_code, substr(v_code, 1, 1), 'Q') || 'Q') = 'obra_desconocida', 'a code that is not the code says so';
   assert test.claim('nora', '1234567890', 'almacenista', v_code) = 'recibido', 'the right one is received';
   assert (select count(*) from public.account_claims where status = 'pendiente' and kind = 'nuevo' and requested_role = 'almacenista'
             and project_id = '10000000-0000-0000-0000-000000000001'
@@ -13823,24 +13823,24 @@ begin
           where p.pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', p.oid, 'execute')
             and p.proname = any(array['claim_account', 'cancel_my_claim', 'my_account_status', 'my_role', 'pending_claims', 'approve_claim', 'reject_claim',
                                       'join_code_status', 'rotate_join_code', 'approved_role', 'approved_name', 'retire_person', 'erase_claim',
-                                      'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits']))
+                                      'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits', 'people_of_my_project']))
       = array['approve_claim', 'approved_name', 'approved_role', 'cancel_my_claim', 'claim_account', 'erase_claim', 'erase_claims_of', 'join_code_status',
-              'my_account_status', 'my_role', 'pending_claims', 'reinstate_person', 'reject_claim', 'retire_person', 'rotate_join_code',
+              'my_account_status', 'my_role', 'pending_claims', 'people_of_my_project', 'reinstate_person', 'reject_claim', 'retire_person', 'rotate_join_code',
               'set_claim_limits', 'set_claim_settings'],
     'the account''s functions are executable by a session';
   assert (select array_agg(p.proname::text order by p.proname) from pg_proc p
           where p.pronamespace = 'public'::regnamespace and has_function_privilege('anon', p.oid, 'execute')
             and p.proname = any(array['claim_account', 'cancel_my_claim', 'my_account_status', 'my_role', 'pending_claims', 'approve_claim', 'reject_claim',
                                       'join_code_status', 'rotate_join_code', 'approved_role', 'approved_name', 'retire_person', 'erase_claim',
-                                      'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits']))
+                                      'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits', 'people_of_my_project']))
       = array['approved_name', 'approved_role'], 'a visitor reaches only the two helpers the role helper needs, which answer null without a session';
   assert (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef
           and p.proname in ('claim_account', 'cancel_my_claim', 'my_account_status', 'pending_claims', 'approve_claim', 'reject_claim',
                             'join_code_status', 'rotate_join_code', 'approved_role', 'approved_name', 'new_join_code', 'check_decider_rate',
                             'retire_person', 'erase_claim', 'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits', 'claims_maintenance', 'account_role',
-                            'account_meta', 'reinstate_person', 'set_claim_limits')
-          and exists (select 1 from unnest(p.proconfig) c where c like 'search_path=%')) = 21,
-    'the twenty-one that read or write the tables run with the owner''s rights and fix their search path';
+                            'account_meta', 'reinstate_person', 'set_claim_limits', 'people_of_my_project')
+          and exists (select 1 from unnest(p.proconfig) c where c like 'search_path=%')) = 22,
+    'the twenty-two that read or write the tables run with the owner''s rights and fix their search path';
   assert not has_function_privilege('authenticated', 'public.new_join_code()', 'execute')
      and not has_function_privilege('authenticated', 'public.check_decider_rate()', 'execute')
      and not has_function_privilege('authenticated', 'public.claims_maintenance()', 'execute')
@@ -14445,28 +14445,119 @@ begin
 end $$;
 rollback;
 
-\echo '171. an error inside the queue''s upkeep is logged and never aborts the call that triggered it'
+\echo '171. an error inside the queue''s upkeep is logged, never aborts the call that triggered it, and does not lift the once-a-minute gate'
 begin;
 select test.cedula_setup();
+-- An old attempt for the upkeep to delete, and a trigger that makes the deletion fail.
+insert into public.claim_attempts (user_id, created_at) values ('00000000-0000-0000-0000-0000ce0000a2', now() - interval '8 days');
 update public.claim_settings set maintenance_at = '-infinity';
 create function test.break_upkeep() returns trigger language plpgsql as $$
 begin
   raise exception 'upkeep broke';
 end;
 $$;
-create trigger break_upkeep before update on public.claim_settings for each row execute function test.break_upkeep();
+create trigger break_upkeep before delete on public.claim_attempts for each row execute function test.break_upkeep();
 do $$
 declare
   v_code text := test.code_of('ana');
 begin
   assert test.claim('nora', '1710000001', 'almacenista', v_code) = 'recibido', 'a claim is received although the upkeep fails';
-  assert (select maintenance_at from public.claim_settings) = '-infinity', 'the failed upkeep changed nothing';
+  assert (select maintenance_at from public.claim_settings) > now() - interval '1 minute', 'the gate was stamped before the work, so a failing upkeep is not retried by every call';
+  assert (select count(*) from public.claim_attempts where created_at < now() - interval '7 days') = 1, 'the failed pass changed nothing else';
   assert jsonb_array_length(test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(10, 0) p$q$)) = 1,
     'the approver''s list answers';
   perform test.sign_in_as('ana');
   perform public.reject_claim(test.claim_of('nora'));
   reset role;
   assert (select status::text from public.account_claims where user_id = '00000000-0000-0000-0000-0000ce0000a1') = 'rechazada', 'and a decision goes through';
+end $$;
+rollback;
+
+\echo '172. a rejection keeps its reason, for the office to read; the claimant never reads it'
+begin;
+select test.cedula_setup();
+do $$
+declare
+  v_code text := test.code_of('ana');
+begin
+  assert test.claim('nora', '1720000001', 'almacenista', v_code) = 'recibido';
+  assert test.claim('omar', '1720000002', 'almacenista', v_code) = 'recibido';
+  assert test.claim('paco', '1720000003', 'almacenista', v_code) = 'recibido';
+  perform test.sign_in_as('ana');
+  perform public.reject_claim(test.claim_of('nora'), 'no_lo_conozco');
+  perform public.reject_claim(test.claim_of('omar'));
+  reset role;
+  assert (select reject_reason::text from public.claim_decisions d join public.account_claims c on c.id = d.claim_id
+          where c.user_id = '00000000-0000-0000-0000-0000ce0000a1') = 'no_lo_conozco', 'the reason is kept with the decision';
+  assert (select reject_reason from public.claim_decisions d join public.account_claims c on c.id = d.claim_id
+          where c.user_id = '00000000-0000-0000-0000-0000ce0000a2') is null, 'and it may be left out';
+  perform test.refuses('ana', format($q$select public.reject_claim(%L, 'porque sí')$q$, test.claim_of('paco')), '22P02');
+  assert test.count_as('dario', 'select count(*) from public.claim_decisions where reject_reason is not null') = 1, 'the office reads it';
+  assert test.count_as('ana', 'select count(*) from public.claim_decisions') = 0, 'a resident reads no decision';
+  assert test.count_as('nora', 'select count(*) from public.claim_decisions') = 0, 'the claimant neither';
+  assert test.json_as('nora', 'select to_jsonb(public.my_account_status())') = '"rechazada"', 'she is told only that it was not approved';
+  -- Only a rejection has a reason.
+  perform test.expect_error($q$insert into public.claim_decisions (claim_id, decision, decided_role, reject_reason)
+    select id, 'aprobada', 'almacenista', 'no_lo_conozco' from public.account_claims limit 1$q$, '23514');
+  perform test.sign_in_as('beto');
+  assert not has_function_privilege('anon', 'public.reject_claim(uuid, public.claim_reject_reason)', 'execute'), 'not for a visitor';
+  reset role;
+end $$;
+rollback;
+
+\echo '173. a resident lists the people of her own project; the office lists everyone; nobody else lists anyone'
+begin;
+select test.cedula_setup();
+do $$
+declare
+  v_code1 text := test.code_of('ana');
+  v_code2 text := test.code_of('beto');
+  v_list jsonb;
+begin
+  assert test.claim('nora', '1730000001', 'almacenista', v_code1) = 'recibido';
+  assert test.claim('omar', '1730000002', 'almacenista', v_code2) = 'recibido';
+  perform test.sign_in_as('ana');
+  perform public.approve_claim(test.claim_of('nora'), 'almacenista');
+  reset role;
+  perform test.sign_in_as('beto');
+  perform public.approve_claim(test.claim_of('omar'), 'almacenista');
+  reset role;
+  v_list := test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p) order by p.full_name), '[]') from public.people_of_my_project(10, 0) p$q$);
+  assert jsonb_array_length(v_list) = 1, 'Ana sees the one person of her project, not Beto''s';
+  assert v_list -> 0 ->> 'full_name' = 'Persona nora' and v_list -> 0 ->> 'role' = 'almacenista' and v_list -> 0 ->> 'status' = 'activo'
+     and v_list -> 0 ->> 'cedula_last4' = '0001' and (v_list -> 0 ->> 'can_retire')::boolean and v_list -> 0 ->> 'project_code' is not null
+     and v_list -> 0 ->> 'since' is not null and v_list -> 0 ->> 'id' is not null, 'the card: id, name, role, status, since when, and that she may retire her';
+  assert not (v_list -> 0 ? 'cedula_hmac'), 'never a digest';
+  assert (v_list -> 0 ->> 'id')::uuid = (select id from public.people where cedula_hmac = test.hmac('1730000001')), 'the id is what retire_person takes';
+  -- The id she gets is enough for her to retire her storekeeper, and not Beto's.
+  perform test.sign_in_as('ana');
+  perform public.retire_person((v_list -> 0 ->> 'id')::uuid);
+  reset role;
+  assert jsonb_array_length(test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(10, 0) p$q$)) = 0, 'once retired she leaves the resident''s list';
+  -- The office sees everyone, retired included.
+  v_list := test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p) order by p.full_name), '[]') from public.people_of_my_project(10, 0) p$q$);
+  assert jsonb_array_length(v_list) = 2 and (v_list -> 0 ->> 'status') = 'retirado', 'the office sees both, the retired one as such';
+  -- Pagination.
+  assert jsonb_array_length(test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(1, 1) p$q$)) = 1, 'a page is a page';
+  -- Nobody else.
+  perform test.refuses('nora', 'select * from public.people_of_my_project(10, 0)');
+  perform test.refuses('paco', 'select * from public.people_of_my_project(10, 0)');
+  perform test.refuses('anon', 'select * from public.people_of_my_project(10, 0)');
+  perform test.refuses('carla', 'select * from public.people_of_my_project(10, 0)');
+  perform test.refuses('omar', 'select * from public.people_of_my_project(10, 0)');
+end $$;
+rollback;
+
+\echo '174. a project code is read as it was meant: case, spaces and hyphens are not a wrong code'
+begin;
+select test.cedula_setup();
+do $$
+declare
+  v_code text := test.code_of('ana');
+begin
+  assert test.claim('nora', '1740000001', 'almacenista', lower(substr(v_code, 1, 3)) || ' - ' || substr(v_code, 4)) = 'recibido', 'lower case, a space and a hyphen are the same code';
+  assert (select count(*) from public.claim_attempts where user_id = '00000000-0000-0000-0000-0000ce0000a1') = 0, 'and no attempt is counted against her';
+  assert test.claim('omar', '1740000002', 'almacenista', substr(v_code, 1, 5) || 'Z') = 'obra_desconocida', 'a different code is still wrong';
 end $$;
 rollback;
 

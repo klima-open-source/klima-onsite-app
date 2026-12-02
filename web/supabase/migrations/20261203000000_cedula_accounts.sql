@@ -52,6 +52,8 @@ create type public.claim_outcome as enum (
 );
 create type public.account_status as enum ('sin_reclamar', 'pendiente', 'activa', 'rechazada', 'desactivada');
 create type public.person_event as enum ('retirada', 'reinstalada');
+-- Why an approver turned a claim down. Kept with the decision for the office; the claimant is told only «no aprobada».
+create type public.claim_reject_reason as enum ('no_es_de_aqui', 'datos_incorrectos', 'no_lo_conozco');
 
 -- ─── Tables ──────────────────────────────────────────────────────────────────
 -- Every foreign key to `auth.users` is `on delete set null` (the claim attempts, which are only a counter, cascade):
@@ -210,7 +212,10 @@ create table public.claim_decisions (
   -- In a phone change, the account that lost the link.
   previous_user_id uuid references auth.users (id) on delete set null,
   decided_at timestamptz not null default now(),
-  constraint claim_decisions_role_check check ((decision = 'aprobada') = (decided_role is not null))
+  -- Why a rejection was one; only the approver's rejection has it (an expiry or a withdrawal leaves it empty).
+  reject_reason public.claim_reject_reason,
+  constraint claim_decisions_role_check check ((decision = 'aprobada') = (decided_role is not null)),
+  constraint claim_decisions_reason_check check (reject_reason is null or decision = 'rechazada')
 );
 create index claim_decisions_claim_idx on public.claim_decisions (claim_id);
 -- Also the approver's rate: twenty decisions a minute.
@@ -683,17 +688,18 @@ as $$
 declare
   s public.claim_settings;
 begin
-  -- The upkeep is never worth the call that triggers it: whatever goes wrong inside it is logged and the caller goes
-  -- on (the failed pass rolls back whole, and the next call tries again).
-  begin
-    select * into s from public.claim_settings;
-    -- At most once a minute, by one caller (the others go on): the cost of a call is reading this one row. The work
-    -- is three statements over partial indexes, each limited to 300 rows, so a backlog is cleared over several minutes.
-    if s.maintenance_at > now() - interval '1 minute' or not pg_try_advisory_xact_lock(hashtextextended('claims_maintenance', 0)) then
-      return;
-    end if;
-    update public.claim_settings set maintenance_at = now();
+  select * into s from public.claim_settings;
+  -- At most once a minute, by one caller (the others go on): the cost of a call is reading this one row. The gate is
+  -- stamped BEFORE the work and outside the protected block, so an upkeep that fails is not tried again by every call.
+  if s.maintenance_at > now() - interval '1 minute' or not pg_try_advisory_xact_lock(hashtextextended('claims_maintenance', 0)) then
+    return;
+  end if;
+  update public.claim_settings set maintenance_at = now();
 
+  -- The work is three statements over partial indexes, each limited to 300 rows, so a backlog is cleared over several
+  -- minutes. It is never worth the call that triggers it: whatever goes wrong inside is logged and the caller goes on
+  -- (the failed pass rolls back whole, and the next minute tries again).
+  begin
     with expired as (
       update public.account_claims c
       set status = 'vencida', decided_at = now()
@@ -820,12 +826,12 @@ begin
     return 'demasiados_codigos';
   end if;
 
-  -- The project: by its code (a digest lookup) or, if the settings allow it, by the place's id. A wrong or missing
+  -- The project: by its code (a digest lookup; case, spaces and hyphens are not part of a code: the alphabet has none) or, if the settings allow it, by the place's id. A wrong or missing
   -- code, where it is required, answers like any wrong code and is counted.
   if p_code is not null or s.claim_requires_code then
     select j.project_id into v_project
     from public.project_join_codes j join public.projects p on p.id = j.project_id
-    where j.code_sha256 = public.join_code_digest(j.code_salt, coalesce(p_code, '')) and p.active;
+    where j.code_sha256 = public.join_code_digest(j.code_salt, upper(regexp_replace(coalesce(p_code, ''), '[\s-]', '', 'g'))) and p.active;
   else
     select p.id into v_project from public.projects p where p.solarverso_id = p_solarverso_id and p.active;
   end if;
@@ -1003,6 +1009,57 @@ $$;
 revoke execute on function public.pending_claims(integer, integer) from public, anon;
 grant execute on function public.pending_claims(integer, integer) to authenticated;
 
+-- ─── The people an approver can retire ───────────────────────────────────────
+
+-- The people of the caller's project, so that a resident has the id `retire_person` takes: those with a role and a
+-- place on her own project (exactly the one `retire_person` checks), not herself; the office, every person, retired
+-- and orphaned included. `can_retire` says whether she may retire that one (a resident only a storekeeper). Never the
+-- digest. Oldest names first, a page at a time.
+create function public.people_of_my_project(p_limit integer, p_offset integer)
+returns table (
+  id uuid,
+  full_name text,
+  cedula_last4 text,
+  company text,
+  role public.claimable_role,
+  status public.person_status,
+  project_id uuid,
+  project_code text,
+  project_name text,
+  since timestamptz,
+  can_retire boolean
+)
+language plpgsql stable
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+begin
+  if auth.uid() is null or public.jwt_role() not in ('admin', 'residente') then
+    raise exception 'Solo quien aprueba personas ve a las personas de la obra.' using errcode = '42501';
+  end if;
+
+  return query
+  select
+    x.id, x.full_name, x.cedula_last4, x.company, x.role, x.status, a.project_id, pr.code, pr.name,
+    coalesce(a.assigned_at, x.created_at),
+    case public.jwt_role() when 'admin' then x.status = 'activo' else x.role = 'almacenista' and x.status = 'activo' end
+  from public.people x
+  left join public.project_assignments a on a.user_id = x.user_id and a.ended_at is null
+  left join public.projects pr on pr.id = a.project_id
+  where public.jwt_role() = 'admin'
+     or (x.status = 'activo' and x.user_id is distinct from auth.uid()
+         and exists (select 1 from public.project_assignments mine
+                     where mine.user_id = auth.uid() and mine.ended_at is null and mine.project_id = a.project_id))
+  order by x.full_name, x.id
+  limit least(greatest(p_limit, 1), 200)
+  offset greatest(p_offset, 0);
+end;
+$$;
+
+revoke execute on function public.people_of_my_project(integer, integer) from public, anon;
+grant execute on function public.people_of_my_project(integer, integer) to authenticated;
+
 -- ─── Deciding ────────────────────────────────────────────────────────────────
 
 -- Approves: the person exists (or her phone moves), the role is hers from this commit on, and she works on the
@@ -1114,7 +1171,7 @@ grant execute on function public.approve_claim(uuid, public.claimable_role) to a
 
 -- «No es de aquí»: whoever sees a claim may reject it (the safe direction). It leaves the account as it was, free
 -- to ask again within its daily limit.
-create function public.reject_claim(p_claim_id uuid) returns void
+create function public.reject_claim(p_claim_id uuid, p_reason public.claim_reject_reason default null) returns void
 language plpgsql
 security definer
 set search_path = ''
@@ -1139,13 +1196,13 @@ begin
   perform public.check_decider_rate();
 
   update public.account_claims set status = 'rechazada', decided_by = v_uid, decided_at = now() where id = v_claim.id;
-  insert into public.claim_decisions (claim_id, decision, decided_by, decided_by_name)
-  values (v_claim.id, 'rechazada', v_uid, left(public.author_display_name(), 120));
+  insert into public.claim_decisions (claim_id, decision, decided_by, decided_by_name, reject_reason)
+  values (v_claim.id, 'rechazada', v_uid, left(public.author_display_name(), 120), p_reason);
 end;
 $$;
 
-revoke execute on function public.reject_claim(uuid) from public, anon;
-grant execute on function public.reject_claim(uuid) to authenticated;
+revoke execute on function public.reject_claim(uuid, public.claim_reject_reason) from public, anon;
+grant execute on function public.reject_claim(uuid, public.claim_reject_reason) to authenticated;
 
 -- ─── Revoking and erasing ────────────────────────────────────────────────────
 
