@@ -9,18 +9,13 @@
 import type { H3Event } from 'h3'
 import { createHmac } from 'node:crypto'
 import { logger } from '~/core/logger'
+import { normalizeCedula } from '~/features/auth/cedula'
 import { apiError } from '~~/server/utils/api-error'
 
 /** Shorter than this a pepper is a password, not a secret: the route refuses to work with it. */
 const MIN_CEDULA_PEPPER_LENGTH = 32
 
-const MIN_CEDULA_DIGITS = 5
-const MAX_CEDULA_DIGITS = 12
 const LAST_DIGITS_SHOWN = 4
-
-/** What people type between the groups of a cédula: `52.123.456`, `52 123 456`, `52-123-456`. */
-const SEPARATORS = /[\s.-]/g
-const DIGITS = new RegExp(`^\\d{${MIN_CEDULA_DIGITS},${MAX_CEDULA_DIGITS}}$`)
 
 const MESSAGE_INVALID = 'La cédula no es válida.'
 const MESSAGE_NOT_READY = 'El servidor no está listo para recibir solicitudes. Intenta más tarde.'
@@ -43,14 +38,13 @@ function pepperOf(event: H3Event): string {
 }
 
 /**
- * The digest of a cédula and its last four digits. The digits are exactly what was typed without its separators
- * (a leading zero is kept: no rule of ours says a cédula has none); five to twelve of them, or a 400 that names
- * none of what was sent.
+ * The digest of a cédula and its last four digits. The digits are what `normalizeCedula` says (the one rule, shared
+ * with the phone); anything that is no cédula is a 400 that names none of what was sent.
  */
 export function cedulaDigest(event: H3Event, typed: string): { digest: string; last4: string } {
   const pepper = pepperOf(event)
-  const digits = typed.replace(SEPARATORS, '')
-  if (!DIGITS.test(digits)) throw apiError('BAD_REQUEST', MESSAGE_INVALID)
+  const digits = normalizeCedula(typed)
+  if (digits === null) throw apiError('BAD_REQUEST', MESSAGE_INVALID)
 
   return {
     digest: createHmac('sha256', pepper).update(digits).digest('hex'),

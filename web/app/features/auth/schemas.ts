@@ -80,7 +80,13 @@ export const ClaimSchema = z
       .int('La obra no es válida.')
       .positive('La obra no es válida.')
       .optional(),
-    code: z.string().trim().min(1).max(MAX_CODE_LENGTH, 'El código no es válido.').optional(),
+    // Case, spaces and hyphens are no part of a project's code (its alphabet has none): a typo of that kind is not
+    // a wrong code, which the database counts against the account.
+    code: z
+      .string()
+      .transform((typed) => typed.toUpperCase().replace(/[\s-]/g, ''))
+      .pipe(z.string().min(1).max(MAX_CODE_LENGTH, 'El código no es válido.'))
+      .optional(),
     consentVersion: z
       .string('Falta aceptar la autorización.')
       .trim()

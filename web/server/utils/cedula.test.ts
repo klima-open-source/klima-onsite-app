@@ -52,9 +52,12 @@ describe('cedulaDigest', () => {
     }
   })
 
-  it('does not strip a leading zero: the digits are the digits', () => {
-    expect(cedulaDigest(event, '01234567').digest).not.toBe(cedulaDigest(event, '1234567').digest)
+  it('hashes what normalizeCedula says: a leading zero is not a different person', () => {
+    expect(cedulaDigest(event, '01234567')).toEqual(cedulaDigest(event, '1234567'))
     expect(cedulaDigest(event, '01234567').last4).toBe('4567')
+    expect(cedulaDigest(event, '1.234.567').digest).toBe(
+      createHmac('sha256', PEPPER).update('1234567').digest('hex'),
+    )
   })
 
   it('gives the same digest to the same cédula and another to another pepper', () => {
@@ -66,7 +69,7 @@ describe('cedulaDigest', () => {
   })
 
   it('takes five to twelve digits and refuses anything else with a 400, naming no digit', async () => {
-    for (const typed of ['1234', '1234567890123', 'abc', '12345a', '', '１２３４５６７８']) {
+    for (const typed of ['1234', '1234567890123', 'abc', '12345a', '', '00000', 'E1234567', '１２３４５６７８']) {
       const { status, data } = await refusal(() => cedulaDigest(event, typed))
       expect(status).toBe(400)
       expect(data).toEqual({ status: 'BAD_REQUEST', message: 'La cédula no es válida.' })

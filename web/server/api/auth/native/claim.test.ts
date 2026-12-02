@@ -123,11 +123,14 @@ describe('POST /api/auth/native/claim', () => {
     await call()
     body = { ...CLAIM, cedula: '52 123 456' }
     await call()
+    body = { ...CLAIM, cedula: '052.123.456' }
+    await call()
 
     const digests = fetcher.mock.calls.map(
       ([, options]) => (options as { body: { p_cedula_hmac: string } }).body.p_cedula_hmac,
     )
     expect(digests[1]).toBe(digests[0])
+    expect(digests[2]).toBe(digests[0])
   })
 
   it('answers 401 to a request with no session, before anything else', async () => {
@@ -150,6 +153,8 @@ describe('POST /api/auth/native/claim', () => {
       { ...CLAIM, name: 'A' },
       { ...CLAIM, cedula: '1234' },
       { ...CLAIM, cedula: 'abcdefgh' },
+      { ...CLAIM, cedula: 'E1234567' },
+      { ...CLAIM, cedula: '00000' },
       { ...CLAIM, consentVersion: '' },
       { ...CLAIM, code: undefined, solarversoId: undefined },
       { ...CLAIM, solarversoId: 1.5 },
