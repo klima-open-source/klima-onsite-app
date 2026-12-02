@@ -229,13 +229,31 @@ function SentCards(props: {
                 {`✓ ${title}`}
               </JText>
             ))}
+            {heard.complete ? (
+              <JText
+                role={TextRole.BODY}
+                tone={CARD_TEXT[CardVariant.PLAIN].body}
+              >
+                {CASA_TEXTS.toldAll}
+              </JText>
+            ) : null}
           </Card>
           <View style={styles.gap} />
         </>
       ) : null}
-      {heard?.missing ? (
+      {heard && heard.missing.length > 0 ? (
         <>
-          <Card variant={CardVariant.WARN} title={heard.missing} />
+          <Card variant={CardVariant.WARN} title={CASA_TEXTS.notTold}>
+            {heard.missing.map(title => (
+              <JText
+                key={title}
+                role={TextRole.BODY}
+                tone={CARD_TEXT[CardVariant.WARN].body}
+              >
+                {title}
+              </JText>
+            ))}
+          </Card>
           <View style={styles.gap} />
         </>
       ) : null}

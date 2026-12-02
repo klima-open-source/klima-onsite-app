@@ -948,9 +948,12 @@ describe('ReporterHome: what the review heard, after sending', () => {
         'Entendí',
         '✓ Qué se logró',
         '✓ Personal',
-        'Te faltó contar si falta material o equipo.',
+        'Te faltó contar',
+        'Materiales y equipos',
       ]),
     );
+    // After sending, nothing invites recording again: that would be a second report.
+    expect(textsOf(renderer).join(' ')).not.toMatch(/Graba otro audio/);
   });
 });
 

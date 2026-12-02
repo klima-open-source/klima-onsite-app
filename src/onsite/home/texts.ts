@@ -108,8 +108,10 @@ export const CASA_TEXTS = {
   sentTo: (project: string) => `a ${project}`,
   audios: (count: number) => (count === 1 ? '1 audio' : `${count} audios`),
   photos: (count: number) => (count === 1 ? '1 foto' : `${count} fotos`),
-  /** After sending, what the review heard: the points told. */
+  /** After sending, what the review heard: the points told, and what it missed (titles only). */
   told: 'Entendí',
+  toldAll: 'Contaste los cinco puntos.',
+  notTold: 'Te faltó contar',
   stillHereAudio: (clock: string) => `Tu audio de ${clock} sigue aquí.`,
   stillHerePhoto: 'Tu foto sigue aquí.',
   discardPhoto: 'Descartar foto',

@@ -10,13 +10,16 @@ import {
   CHECKLIST_TITLES,
   checklistHelp,
   checklistLabel,
-  missingLine,
 } from '~/features/reports/checklist';
 import { REPORT_MOMENT_NAMES } from '~/features/reports/labels';
 import { momentOf } from '~/features/reports/moments';
 import { isWaiting, SyncStage } from '~/features/reports/outbox';
 import type { OutboxEntry, OutboxMedia } from '~/features/reports/outbox';
-import { marksOnScreen } from '~/features/reports/report-screen';
+import {
+  marksOnScreen,
+  PointState,
+  pointState,
+} from '~/features/reports/report-screen';
 import { MediaKind } from '~/features/reports/types';
 import type { ReportMoment } from '~/features/reports/types';
 import { capitalize, joinedWithY } from '~/utils/string';
@@ -93,21 +96,28 @@ export function capturedLine(
 }
 
 /**
- * What the review of a report heard, only once it covers everything captured
- * (`marksOnScreen`): the points told, and the one sentence about what was
- * missing. Null with no review, one that could not be done, or one still due.
+ * What the review of a report heard, after ENVIAR — only once it covers
+ * everything captured (`marksOnScreen`), and by the web's own marks
+ * (`pointState`): the points told, the titles of what was missing, and
+ * whether nothing was. No sentence that asks to record again: after sending,
+ * a new audio is a new report. Null with no review, one that could not be
+ * done, one still due — and when nothing was heard (an inaudible note marks
+ * no point, as on the web).
  */
 export function heardOf(
-  entry: Pick<OutboxEntry, 'review' | 'needsReview' | 'submission'>,
-): { told: string[]; missing: string | null } | null {
-  const marks = marksOnScreen(entry.review, entry.needsReview === true);
-  if (!marks || entry.needsReview === true) return null;
-  return {
-    told: CHECKLIST.filter(item => marks.covered.includes(item)).map(
+  entry: Pick<OutboxEntry, 'review' | 'needsReview'>,
+): { told: string[]; missing: string[]; complete: boolean } | null {
+  if (entry.needsReview === true) return null;
+  const marks = marksOnScreen(entry.review, false);
+  if (!marks) return null;
+  const titled = (state: PointState) =>
+    CHECKLIST.filter(item => pointState(item, marks) === state).map(
       item => CHECKLIST_TITLES[item],
-    ),
-    missing: missingLine(marks.missing, momentOf(entry.submission.capturedAt)),
-  };
+    );
+  const told = titled(PointState.COVERED);
+  const missing = titled(PointState.MISSING);
+  if (told.length === 0 && missing.length === 0) return null;
+  return { told, missing, complete: told.length === CHECKLIST.length };
 }
 
 /**

@@ -107,11 +107,75 @@ describe('what the review heard, after sending', () => {
     unusablePhotoIds: [],
   };
 
-  it('the points told, in the list’s order, and the sentence about what was missing', () => {
+  it('heard with gaps: the points told and only the titles of what was missing — no sentence asking to record again', () => {
     expect(heardOf(entry('r', at, { review, needsReview: false }))).toEqual({
       told: ['Qué se logró', 'Personal'],
-      missing: 'Te faltó contar si falta material o equipo.',
+      missing: ['Materiales y equipos'],
+      complete: false,
     });
+    const many = heardOf(
+      entry('r', at, {
+        review: {
+          ...review,
+          missing: [ChecklistItem.PLAN, ChecklistItem.SUPPLIES],
+        },
+        needsReview: false,
+      }),
+    );
+    expect(many?.missing).toEqual(['Qué sigue', 'Materiales y equipos']);
+  });
+
+  it('heard complete: every point told, and it says so', () => {
+    expect(
+      heardOf(
+        entry('r', at, {
+          review: {
+            ...review,
+            covered: [
+              ChecklistItem.DONE,
+              ChecklistItem.PLAN,
+              ChecklistItem.PEOPLE,
+              ChecklistItem.SUPPLIES,
+              ChecklistItem.BLOCKERS,
+            ],
+            missing: [],
+          },
+          needsReview: false,
+        }),
+      ),
+    ).toEqual({
+      told: [
+        'Qué se logró',
+        'Qué sigue',
+        'Personal',
+        'Materiales y equipos',
+        'Qué los frena',
+      ],
+      missing: [],
+      complete: true,
+    });
+  });
+
+  it('nothing heard (an inaudible note with nothing covered): nothing at all, never «5 cosas»', () => {
+    expect(
+      heardOf(
+        entry('r', at, {
+          review: {
+            ...review,
+            covered: [],
+            missing: [
+              ChecklistItem.DONE,
+              ChecklistItem.PLAN,
+              ChecklistItem.PEOPLE,
+              ChecklistItem.SUPPLIES,
+              ChecklistItem.BLOCKERS,
+            ],
+            inaudible: true,
+          },
+          needsReview: false,
+        }),
+      ),
+    ).toBeNull();
   });
 
   it('nothing while no review covers what was captured, or none could be done', () => {
@@ -124,17 +188,6 @@ describe('what the review heard, after sending', () => {
           needsReview: false,
         }),
       ),
-    ).toBeNull();
-  });
-
-  it('with nothing missing, no sentence', () => {
-    expect(
-      heardOf(
-        entry('r', at, {
-          review: { ...review, missing: [] },
-          needsReview: false,
-        }),
-      )?.missing,
     ).toBeNull();
   });
 });
