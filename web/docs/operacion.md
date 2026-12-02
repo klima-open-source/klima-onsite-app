@@ -66,54 +66,8 @@ que ella misma lo cierre en un reporte. Cada reporte cuenta por el tipo con que 
 que mandó antes sigue contando como lo que era. Antes de cambiarle el rol a alguien que ya tenía obra, mira la nota de
 abajo: la asignación se mira aparte del rol.
 
-**Desplegar, en este orden exacto** (cada migración en su propia transacción: `begin; <archivo>; commit;` o
-`psql --single-transaction`, nunca dos juntas, nunca `apply_migration` sin su `lock_timeout`):
-
-1. Las migraciones de O&M `20261202000000` … `20261202050000`, cada una según sus propias instrucciones. Van antes
-   porque `20261202060000` reemplaza `has_app_role`, que crea `20261202000000`: al revés, la de O&M fallaría después
-   (la función ya existiría) y el historial quedaría fuera de orden.
-2. `20261202060000_reporting_roles` (solo funciones: lista de roles, asignar, la lista del admin y quién cuenta como
-   residente asignado en el cronograma).
-3. `20261202070000_safety_work_reason`, sola y **confirmada** (`commit`): agrega el motivo `seguridad_trabajo`, y un
-   valor nuevo de un enum no se puede usar en la transacción que lo agrega.
-4. `20261202080000_safety_store_reports`, **fuera de hora pico**: el tipo de reporte, la charla, las observaciones, la
-   regla de bloqueos por tipo, el tablero, la tabla de la semana y los recordatorios. Bloqueos que toma, hasta el
-   `commit`: `reports` en ACCESS EXCLUSIVE solo en el catálogo (las dos columnas no se escriben en ninguna fila y el
-   rango de asistentes entra NOT VALID, sin recorrer la tabla), y luego SHARE ROW EXCLUSIVE para su disparador y la
-   llave foránea de la tabla nueva; `blockers` en SHARE ROW EXCLUSIVE para su disparador. Mientras tanto los reportes
-   esperan; se leen.
-5. `20261202090000_validate_talk_attendees`: valida el rango de asistentes sobre las filas que había (todas vacías).
-   Toma SHARE UPDATE EXCLUSIVE sobre `reports`: recorre la tabla, pero los reportes se siguen leyendo y escribiendo.
-   Va aparte porque, dentro de la transacción de la 080000, recorrería la tabla con el bloqueo exclusivo puesto.
-
-Cada una pone `lock_timeout = '3s'`; si responde `canceling statement due to lock timeout`, no se aplicó nada: vuelve a
-enviarla.
-
-6. **Comprobar** (da `true`):
-
-   ```sql
-   select to_regprocedure('public.stamp_report_type()') is not null
-      and to_regprocedure('public.check_blocker_report_type()') is not null
-      and to_regprocedure('public.assigned_residents(public.projects)') is not null
-      and (select relrowsecurity from pg_class where oid = 'public.report_safety_observations'::regclass)
-      and (select convalidated from pg_constraint where conname = 'reports_talk_attendees_range')
-      and 'seguridad_trabajo' = any (enum_range(null::public.variance_reason)::text[]);
-   ```
-
-7. **Desplegar el código.** Si Vercel despliega `main` al fusionar, fusionar **es** desplegar: los pasos 1–6 van antes.
-   (Si el código llegara antes que las migraciones, `/cronograma` no se cae: lee el campo como antes de estos roles y lo
-   deja en el registro con el ámbito `cronograma`. Esa tolerancia es temporal y se quita cuando las migraciones estén en
-   producción.)
-8. **Solo entonces** se le da a alguien el rol `sst` o `almacenista` en `app_metadata` y su obra en `/asignaciones`.
-
-**Dos trampas que el código no puede evitar:**
-
-- **Nunca dar los roles nuevos mientras siga en línea una versión anterior del código.** Con la 060000 aplicada, la
-  lista de `/asignaciones` del código viejo se cae para **todos** los admins en cuanto exista una persona con rol `sst` o
-  `almacenista` (el código viejo no conoce esos roles), y esa persona no puede entrar a nada.
-- **Nunca devolver la web a una versión anterior a esta una vez exista un pendiente del SST** (un bloqueo
-  `seguridad_trabajo`). El código viejo no conoce ese motivo: a los residentes de esa obra les deja de cargar la obra
-  (`GET /api/projects`) y la publicación en Discord del terreno falla. Desde aquí, solo se corrige hacia adelante.
+**Cómo se despliega:** «Despliegue de diciembre de 2026» (las migraciones `060000`–`090000` en el paso 2, los roles en
+el paso 6, y las dos trampas que el código no puede evitar en los pasos 6 y 8).
 
 ## Técnicos de O&M (rol `tecnico_oym`)
 
@@ -295,7 +249,7 @@ con sesión abierta puede llamar `POST /api/projects/sync` desde la consola del 
 
 ## Las tareas programadas
 
-Cinco, en `vercel.json`, que Vercel corre solo en producción:
+Seis, en `vercel.json`, que Vercel corre solo en producción:
 
 | Tarea                      | Hora en Colombia                       | UTC              | Qué hace                                                         |
 | -------------------------- | -------------------------------------- | ---------------- | ---------------------------------------------------------------- |
@@ -304,6 +258,7 @@ Cinco, en `vercel.json`, que Vercel corre solo en producción:
 | `/cron/reminders/mediodia` | Lunes a sábado, 12:30 p. m.            | `30 17 * * 1-6`  | Lo mismo, el del mediodía                                        |
 | `/cron/reminders/tarde`    | Lunes a sábado, 5:00 p. m.             | `0 22 * * 1-6`   | Lo mismo, el de la tarde                                         |
 | `/cron/office-reminders`   | Lunes, miércoles y viernes, 3:00 p. m. | `0 20 * * 1,3,5` | Recuerda el reporte de oficina a `admin` y `lider_regional`      |
+| `/cron/oym-sweep`          | Todos los días, 5:30 a. m.             | `30 10 * * *`    | Barrido de O&M: cierra visitas, alertas por tiempo, lo no publicado |
 
 Se ven en Vercel, _Cron Jobs → View Logs_: cada corrida debe responder 200; un 401 es el secreto
 del cron desigual (ver abajo). En el plan Hobby cada una puede salir en cualquier minuto de su hora (ver
@@ -324,355 +279,299 @@ Detalle y razones en [`adr/0002-recordatorios-robot.md`](./adr/0002-recordatorio
   suscripciones: hay que borrar `push_subscriptions` y cada residente debe volver a activar los
   recordatorios; la app todavía no lo detecta sola, así que avísales.
 
-## Desplegar el rediseño: migrar → desplegar → `drop_legacy`
+## Despliegue de diciembre de 2026
 
-Producción tiene aplicadas las migraciones hasta `20261130030000_usage_events`. Este lanzamiento
-lleva de `20261130040000` a `20261130120000`; `20261130130000_drop_legacy` **no es parte del
-lanzamiento**: va días después, en otro paso (sección siguiente). El código nuevo **no funciona sin
-`040000`–`120000`**: el `submit_report` anterior a `070000` mete el `kind` del teléfono en una
-columna obligatoria, y el servidor nuevo no lo manda, así que rechazaría todos los reportes; además
-lee columnas y funciones que solo existen después. El código que corre hoy, en cambio, sigue
-funcionando con cada una de ellas, y el código nuevo funciona con y sin `drop_legacy`. Por eso el
-orden es este, sin saltos. Quien lo sigue de noche lo sigue al pie de la letra: si algo no sale como
-dice, para y revisa «Si algo falla».
+**El único instructivo** para llevar a producción la rama unificada, de principio a fin. Reemplaza los pasos de
+despliegue que antes estaban repartidos en esta guía (SST y almacenistas, granjas en operación, reporte de la visita,
+visitantes, registro de ingreso): esas secciones quedan solo para explicar qué hace cada pieza. Las de «el rediseño» y
+«los terrenos» son historia (ya están en producción).
 
-### Ventana
+Producción tiene aplicadas las migraciones hasta `20261201000000_site_groups`. Este despliegue lleva **14 migraciones**,
+de `20261202000000` a `20261202090000`, y el código del servidor de esta rama, que trae a la vez:
 
-- **No desplegar entre las 8:00 y las 8:59 ni entre las 17:00 y las 17:59 (Bogotá):** los
-  recordatorios viejos y los nuevos podrían dispararse ambos una vez. Tampoco llames ninguna ruta
-  `/cron` a mano el día del despliegue. De madrugada está bien.
-- La copia diaria de Solarverso corre entre las 4:00 y las 4:59. No estorba, pero si el despliegue
-  es antes de esa hora puede correr la misma madrugada: revisa lo de «Después de la primera copia
-  de Solarverso».
+- la sesión de la app nativa (T1.10);
+- los cinco puntos del audio (TR.1), **también para los residentes de la web**;
+- el SST y el almacenista (TS.1–TS.2);
+- «Lo que pediste» (`GET /api/blockers/mine`);
+- el registro de ingreso a las minigranjas;
+- el servidor de O&M (TOyM.0–7 y V1).
 
-### 0. Comprobar, antes de tocar nada (solo lectura)
+Quien lo sigue lo sigue al pie de la letra y en este orden, en **una sola ventana fuera de hora pico**, sin nada en
+medio. Si algo no sale como dice, para y avisa.
 
-1. Un admin con sesión en `/asignaciones` en producción: sin él no hay paso 7. Su cuenta necesita
-   contraseña **antes** de empezar (ver «Si un residente pierde la contraseña»).
-2. En el SQL de producción:
+### Las reglas, para todas las migraciones
+
+- **Cada migración sola, en su propia transacción.** En el editor SQL de Supabase, una llamada así:
+
+  ```sql
+  begin;
+  set local lock_timeout = '3s';
+  -- aquí, el archivo completo, tal cual
+  commit;
+  ```
+
+  Con `psql`: `psql --single-transaction -v ON_ERROR_STOP=1 -f <archivo>`. Cada archivo ya trae
+  `set local lock_timeout = '3s';` como primera sentencia. Nunca dos migraciones en una misma llamada.
+- **Nunca `supabase db push`, nunca `apply_migration`.** Ninguna de las dos pone el tiempo de espera. Una migración que
+  espera sin límite detrás de una transacción larga detiene detrás de sí, hasta que termina:
+  - toda lectura de `projects` (`010000`);
+  - o toda subida de fotos y audios, también las de los residentes (`029000`, `034000`).
+- **Un solo tiempo de espera: 3 s.**
+  - Si responde `canceling statement due to lock timeout`, **no se aplicó nada**: espera un momento y vuelve a enviar
+    el mismo archivo.
+  - Si falla por otra cosa, tampoco queda nada aplicado. Si el editor quedó en «current transaction is aborted»,
+    ejecuta `rollback;`. Para: no sigas con la siguiente ni despliegues, y avisa.
+- **Ventana:**
+  - no entre las 4:00 y las 4:59 (la copia de Solarverso), ni entre las 8:00–8:59, 12:00–12:59 y 17:00–17:59 (los
+    recordatorios y los reportes; hora de Bogotá);
+  - mejor de noche, con la vuelta atrás anotada;
+  - no llames ninguna ruta `/cron` a mano ese día.
+- **Para ver qué quedó aplicado,** esta consulta tiene una columna por migración. Cada una pasa a `true` cuando su
+  archivo entró; las siguientes siguen en `false` hasta su turno. Es la verdad sobre lo aplicado: el registro de
+  migraciones depende de la herramienta, y el editor no anota nada.
+
+  ```sql
+  select
+    to_regclass('public.terms_versions') is not null                              as m000000,
+    exists (select 1 from information_schema.columns
+            where table_schema = 'public' and table_name = 'projects'
+              and column_name = 'in_operation')                                   as m010000,
+    to_regclass('public.om_visits') is not null                                   as m020000,
+    to_regclass('public.om_catalog_fetches') is not null                          as m025000,
+    to_regprocedure('public.om_try_uuid(text)') is not null                       as m029000,
+    to_regclass('public.om_visit_media') is not null                              as m030000,
+    to_regprocedure('public.can_read_visitor_report(uuid)') is not null           as m034000,
+    to_regclass('public.om_visitor_reports') is not null                          as m035000,
+    to_regclass('public.om_alerts') is not null                                   as m040000,
+    to_regclass('public.site_presence_events') is not null                        as m050000,
+    to_regprocedure('public.has_app_role()') is not null
+      and position('almacenista' in pg_get_functiondef('public.has_app_role()'::regprocedure)) > 0
+                                                                                  as m060000,
+    exists (select 1 from pg_enum e join pg_type t on t.oid = e.enumtypid
+            where t.typname = 'variance_reason' and e.enumlabel = 'seguridad_trabajo') as m070000,
+    to_regclass('public.report_safety_observations') is not null                  as m080000,
+    coalesce((select convalidated from pg_constraint
+              where conname = 'reports_talk_attendees_range'), false)              as m090000;
+  ```
+
+### 1. Antes, sin tocar nada (solo lectura; con el dueño)
+
+1. **Las condiciones de los cinco puntos (TR.1).** Este despliegue los cambia también para los residentes de la web.
+   Antes:
+   - la línea base de TR.2, tomada (las medidas de antes del cambio);
+   - un ensayo con 10 audios reales en una obra de prueba;
+   - la pantalla del reporte mirada en 360×640 y en 320×568 (el punto 5 queda bajo el corte en teléfonos chicos);
+   - un aviso a los residentes y a la oficina de que cambian los puntos del audio.
+2. **El estado de producción.** Las tres deben dar `true`:
 
    ```sql
-   -- Debe salir vacío: quién se quedaría sin obra por no tener un rol que reporta
-   -- (ids, roles y nombres; no imprime correos). Quien deba seguir reportando necesita
-   -- `residente` antes de seguir; pon `admin` a quien vaya a asignar obras.
-   select u.id, u.raw_app_meta_data ->> 'role' as rol, u.raw_app_meta_data ->> 'name' as nombre,
-          count(*) as obras
-   from public.project_members m join auth.users u on u.id = m.user_id
-   where coalesce(u.raw_app_meta_data ->> 'role', '') not in ('residente', 'lider_regional', 'admin')
-   group by 1, 2, 3;
-   -- Debe dar 0: una membresía con fecha futura haría fallar 050000.
-   select count(*) from public.project_members where created_at > now();
-   -- Debe salir vacío: 060000 crea un índice único sobre el hilo.
-   select discord_thread_id, count(*) from public.projects
-   where discord_thread_id is not null group by 1 having count(*) > 1;
-   -- Debe salir solo `report-media`: 100000 crea el bucket `notice-media`.
-   select id, public from storage.buckets;
-   -- Debe dar 0: que nadie esté reportando ahora.
-   select count(*) from public.reports where created_at > now() - interval '30 minutes';
+   select to_regprocedure('public.site_projects(uuid)') is not null as hasta_20261201000000,
+          to_regclass('public.terms_versions') is null              as sin_om,
+          to_regclass('public.site_presence_events') is null        as sin_registro_de_ingreso;
    ```
 
-3. **Anota el despliegue de producción actual**, para poder volver: `vercel inspect
-klima-onsite.vercel.app` (o `vercel ls`) y copia su id `dpl_…`.
-4. En Supabase, _Database → Backups_: anota la fecha del último respaldo automático.
-5. Si quieres ensayar los rellenos de `070000` (momento y sello de los reportes que ya existen),
-   hazlo en una rama de Supabase o en una copia de producción: en una sola transacción, aplica en
-   orden las migraciones desde la primera que falte hasta `070000`, corre esto y termina con
-   `rollback;`:
+   Si alguna da `false`, para: producción no está donde este instructivo supone. Mira también
+   `select version, name from supabase_migrations.schema_migrations order by version desc limit 5;`; con el editor puede
+   no haber anotado nada.
+3. **`20261130130000_drop_legacy`.** `select to_regtype('public.report_kind') is null as drop_legacy_aplicada;`.
+   - Es independiente de este despliegue: si da `false`, **no** se aplica en esta ventana.
+   - Va aparte, días después, con su propio paso: «`drop_legacy`, aparte», más abajo.
+4. **Las cinco funciones que reemplaza `080000`.** `080000` las vuelve a escribir con el cuerpo del repositorio:
+   `apply_report_extraction`, `project_day_reports`, `project_day_board`, `weekly_compliance` y
+   `pending_moment_reminders`. Si producción tiene otro cuerpo en alguna, eso se perdería. Compara:
 
    ```sql
-   select kind, moment, count(*) from public.reports group by 1, 2;  -- 1 a 1, sin sorpresas
-   select site_status, count(*) from public.reports group by 1;
-   select count(*) from public.reports r join public.projects p on p.id = r.project_id
-   where r.latitude is not null
-     and (p.site_latitude is null or (p.site_latitude = 0 and p.site_longitude = 0));
-   ```
-
-### 1. Preparar el código, sin desplegar
-
-**Nunca despliegues desde la carpeta de trabajo.** La CLI de Vercel sube el directorio entero, y
-`.vercelignore` no cubre todo lo que puede haber ahí (carpetas locales de herramientas, informes
-con datos de personas). Despliega desde un worktree limpio en el commit del lanzamiento, con
-`.vercel/` copiado:
-
-```sh
-cd /Users/edospinas/Claude/klimaonsite
-git worktree add ../klimaonsite-release <commit-del-lanzamiento>
-cp -R .vercel ../klimaonsite-release/
-```
-
-### 2. Respaldo, justo antes de `050000`, en una sola ejecución
-
-Queda en un esquema fuera del alcance de la API. `kind` se copia **como texto** (`kind::text`): si
-la copia conservara el tipo `report_kind`, `drop_legacy` fallaría días después con «cannot drop
-type report_kind because other objects depend on it».
-
-```sql
-create schema backup_20261201;
-revoke all on schema backup_20261201 from public, anon, authenticated;
-create table backup_20261201.project_members as select * from public.project_members;
-create table backup_20261201.reports_kind as
-  select id, kind::text as kind, report_date from public.reports;
-create table backup_20261201.user_roles as select id, raw_app_meta_data from auth.users;
-revoke all on all tables in schema backup_20261201 from public, anon, authenticated;
-select (select count(*) from backup_20261201.project_members) as membresias,
-       (select count(*) from backup_20261201.reports_kind) as reportes,
-       (select count(*) from backup_20261201.user_roles) as cuentas;
-```
-
-El respaldo se borra **después** de aplicar `drop_legacy` y comprobarlo (ver el paso final), nunca
-antes:
-
-```sql
-drop schema backup_20261201 cascade;
-```
-
-### 3. Migraciones
-
-1. **`20261130040000_open_report_window`** se puede aplicar sola, en cualquier momento, antes del
-   resto: audios y fotos entran hasta 15 días después del reporte, y una revisión cambia lo guardado
-   libremente los 2 primeros días y después solo si llegó algo nuevo.
-2. **`050000` → `060000` → `070000` → `080000` → `090000` → `100000` → `110000` → `120000`**,
-   seguidas, en ese orden, y cada archivo en **una sola transacción**: en el editor SQL, el archivo
-   entero entre `begin;` y `commit;`; con `psql`, `--single-transaction -v ON_ERROR_STOP=1 -f
-<archivo>`; con la API `apply_migration`, el archivo tal cual (ya corre en una transacción: sin
-   `begin`/`commit` propios). **No apliques `130000`.**
-
-   Qué hacen, para que se sepa qué esperar: `050000` crea las asignaciones y las regionales, vuelve
-   a escribir las funciones `is_supervisor` e `is_project_member`, **altera las políticas** de
-   `projects`, `reports`, `blockers`, `project_members` y de `storage` de `report-media`, quita las
-   políticas de escritura de `project_members` y deja esa tabla como copia de la asignación vigente.
-   `060000` reemplaza `choosable_projects`. `070000` reemplaza `submit_report` y quita políticas de
-   escritura de `blockers` y `report_activities`. `080000` reemplaza `apply_report_extraction`.
-   `090000`, `110000` y `120000` solo agregan. `100000` **reemplaza** `notice_audience`,
-   `notice_push_targets`, `forget_push_subscription`, `notice_status` y `notice_unread` (misma firma y
-   forma, para que el código de hoy siga funcionando), **altera la política** `notices_select` y crea
-   el bucket `notice-media` con sus políticas de `storage`. El código de hoy funciona con todas.
-
-3. **Cómo comprobar que cada archivo quedó aplicado.** Después de cada uno, esta consulta tiene una
-   columna por migración y cada una pasa a `true` cuando su archivo se aplicó (las demás siguen
-   en `false` hasta su turno):
-
-   ```sql
-   select
-     to_regprocedure('public.extraction_is_open(uuid)') is not null           as a040,
-     to_regclass('public.project_assignments') is not null                    as a050,
-     exists (select 1 from information_schema.columns
-             where table_schema = 'public' and table_name = 'projects'
-               and column_name = 'under_construction')                        as a060,
-     to_regprocedure('public.moment_of(timestamptz)') is not null             as a070,
-     to_regprocedure('public.texts_fit(text[], integer)') is not null         as a080,
-     to_regclass('public.project_day_messages') is not null                   as a090,
-     exists (select 1 from storage.buckets where id = 'notice-media')         as a100,
-     to_regclass('public.reminder_claims') is not null                        as a110,
-     to_regprocedure('public.weekly_compliance(date)') is not null            as a120;
-   ```
-
-   - **Después de `070000`:** `select kind, moment, count(*) from public.reports group by 1, 2;`
-     debe dar inicio/mañana, mediodía/mediodía y cierre/tarde, uno a uno (en el ensayo: 3, 4 y 1,
-     más lo que haya llegado desde entonces).
-   - **Después de `100000`:** `select id, public from storage.buckets;` debe mostrar `notice-media`
-     con `false`.
-   - **El registro de migraciones depende de la herramienta.** La API `apply_migration` anota cada
-     migración con una versión por la hora en que se aplicó (algo como `20261201071437`), no con el
-     nombre del archivo; el editor SQL y `psql` no anotan nada. Mira cuál es el caso con
-     `select version, name from supabase_migrations.schema_migrations order by version desc limit 12;`
-     y anota en el registro del lanzamiento qué herramienta usaste. La consulta de arriba es la
-     verdad sobre lo aplicado, no el registro.
-
-4. **Si un archivo falla a la mitad.** En una sola transacción no queda nada aplicado. Si el editor
-   deja la sesión en estado de error («current transaction is aborted…»), ejecuta `rollback;`.
-   Corre la consulta de arriba: la columna de ese archivo debe seguir en `false`. **Para ahí:** no
-   sigas con el siguiente, no despliegues, y avisa. Con `apply_migration` basta con corregir y
-   reintentar el mismo archivo.
-
-5. **Al terminar `120000`**, antes de desplegar, estas consultas:
-
-   ```sql
-   select count(*) filter (where ended_at is null) as activas,
-          count(*) filter (where ended_at is not null) as terminadas
-   from public.project_assignments;
-   -- Quién queda sin obra vigente, por rol. Lo normal:
-   --   residente: los que tenían varias obras (eligen al entrar) y los que no tenían ninguna
-   --     real (necesitan que un admin se la asigne);
-   --   admin, lider_regional: sin obra van al tablero, y su obra la pone un admin si reportan;
-   --   cuentas de prueba.
-   select u.raw_app_meta_data ->> 'role' as rol, count(*) as personas,
-          string_agg(coalesce(u.raw_app_meta_data ->> 'name', u.email), ', ') as quienes
-   from auth.users u
-   where u.raw_app_meta_data ->> 'role' in ('residente', 'lider_regional', 'admin')
-     and not exists (select 1 from public.project_assignments a
-                     where a.user_id = u.id and a.ended_at is null)
-   group by 1 order by 1;
-   -- De esos residentes, los que podrán elegir su obra al entrar: tenían alguna que se ofrece.
-   select distinct coalesce(u.raw_app_meta_data ->> 'name', u.email) as puede_elegir
-   from public.project_assignments a
-   join public.projects p on p.id = a.project_id
-   join auth.users u on u.id = a.user_id
-   where u.raw_app_meta_data ->> 'role' = 'residente'
-     and a.assigned_by is null and a.ended_by is null and a.ended_at is not null
-     and p.active and not p.is_test and p.under_construction and p.discord_thread_id is not null
-     and not exists (select 1 from public.project_assignments x
-                     where x.user_id = a.user_id
-                       and (x.ended_at is null or x.assigned_by is not null or x.ended_by is not null))
+   select p.proname, md5(p.prosrc) as huella
+   from pg_proc p
+   where p.pronamespace = 'public'::regnamespace
+     and p.proname in ('apply_report_extraction', 'project_day_reports', 'project_day_board',
+                       'weekly_compliance', 'pending_moment_reminders')
    order by 1;
    ```
 
-   Los residentes de la segunda consulta que no salgan en la tercera necesitan que un admin les
-   asigne la obra en `/asignaciones` (o que su obra reciba hilo de Discord). En el ensayo con los
-   datos de producción del 2026-12-01 dieron 14 activas, 63 terminadas, 22 residentes y 7 admins
-   sin obra, y 13 que pueden elegir; los números de esa noche pueden diferir si hubo cambios desde
-   entonces.
+   - Lo que da el repositorio, con todas sus migraciones hasta `070000`:
 
-### 4. Desplegar
+     | Función | Huella | Su última definición antes de `080000` |
+     | --- | --- | --- |
+     | `apply_report_extraction` | `64e50802375d7c581d7c1b801a31c633` | `20261130080000_four_points` |
+     | `pending_moment_reminders` | `0471fe2320418d7dbaa510f0a89a19f1` | `20261130110000_moment_reminders` |
+     | `project_day_board` | `7a47a62d6de1b966eec4c1ec7650ad34` | `20261201000000_site_groups` |
+     | `project_day_reports` | `209484f1f2db5ec8ae4cc940480af0cb` | `20261201000000_site_groups` |
+     | `weekly_compliance` | `36800baf69e9856ef244c3f982bcaac6` | `20261130120000_weekly_compliance` |
 
-**Justo después de la última migración (`120000`), nunca antes.** Desde `050000` hasta el
-despliegue, quien tenía varias obras pierde sus membresías y la app de hoy no le muestra ninguna
-obra: no puede empezar un reporte. Lo que ya tenía en el teléfono sigue entrando, porque sus obras
-quedaron como terminadas en ese momento y valen 15 días. Quien tenía una sola obra real no nota
-nada. Después del despliegue, quien tenía varias ve «¿Cuál es tu obra?» con las que ya tenía
-(activas, no de prueba, en construcción y con hilo) y elige una vez; si ninguna cumple, ve «Pide tu
-obra a un administrador».
+   - Si una huella no coincide, compara su texto (`pg_get_functiondef`) con esa migración:
+     - diferencias de solo espacios: sigue;
+     - cualquier otra: para. Primero se lleva ese cambio al repositorio, como migración o dentro de `080000`, que aún
+       no está aplicada.
+5. **Los topes.**
+   - `select count(*) from public.projects;` (77 a la fecha) más N, las granjas de Solarverso en «Operación y
+     Mantenimiento» o fase «Operación» que todavía no están en `projects`, debe quedar **por debajo de 450**. Varias
+     lecturas topan en 500 filas. Si se acerca, no despliegues: primero se suben esos topes.
+   - En Supabase, Settings → API, **«Max rows» de al menos 1000**: el catálogo de granjas sirve hasta 1000.
+6. **El robot.**
+   - En Vercel (producción) deben estar `NUXT_REMINDER_BOT_EMAIL` y `NUXT_REMINDER_BOT_PASSWORD`. Sin ellos, las
+     revisiones de O&M responden «no disponible».
+   - Su cuenta debe tener el rol del robot. Esto debe dar `robot_recordatorios`:
+     `select raw_app_meta_data ->> 'role' from auth.users where email = '<el de NUXT_REMINDER_BOT_EMAIL>';`.
+   - `NUXT_DISCORD_SECURITY_CHANNEL_ID` (el canal privado de auditoría) es opcional. Sin él, las alertas de O&M se
+     guardan y quedan en el registro, sin publicarse.
+   - `NUXT_NATIVE_REPORT_ENABLED` no debe estar en `false`: es el interruptor general del piloto de la app.
+7. **Para volver:**
+   - anota el despliegue actual de producción (`vercel inspect klima-onsite.vercel.app`, su id `dpl_…`);
+   - anota la fecha del último respaldo automático (Supabase, _Database → Backups_);
+   - prepara un worktree limpio en el commit del despliegue: nunca despliegues desde la carpeta de trabajo.
 
-```sh
-cd ../klimaonsite-release
-vercel deploy --prod --build-env VERCEL_GIT_COMMIT_SHA=$(git rev-parse HEAD)   # si rechaza --build-env, sin él
-curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/login                 # 200
-curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/cron/reminders/manana  # 401
-curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/api/projects          # 401
-curl -s https://klima-onsite.vercel.app/login | grep -o 'appVersion[^,}]*'                     # idealmente el sha
-```
+### 2. Las migraciones, en cuatro grupos
 
-Sin el `--build-env`, `appVersion` sale `dev` en producción (los despliegues por CLI no traen
-`VERCEL_GIT_COMMIT_SHA`), y `/uso` no distingue la app vieja de la nueva. En Vercel → _Cron Jobs_
-deben aparecer los cinco de la tabla de arriba y ya no `inicio`/`cierre`.
+Cada una sola, con las reglas de arriba, y después de cada una la consulta de columnas.
 
-### 5. Volver atrás, según dónde vayas
-
-- **Antes de cualquier migración:** no hay nada que deshacer.
-- **Después de `040000` solo:** nada que deshacer; el código de hoy funciona con ella.
-- **Después de `050000` y antes de desplegar, si tienes que parar** (que no pase la mañana con la
-  app de hoy dejando sin obra a quien tenía varias): las membresías se restauran del respaldo. La
-  tabla `project_members` es desde `050000` una copia de las asignaciones vigentes, que un
-  disparador reescribe solo cuando cambia la asignación de esa persona; como nadie asigna nada
-  mientras el código nuevo no está desplegado, el disparador no corre y las filas restauradas se
-  quedan:
-
-  ```sql
-  insert into public.project_members select * from backup_20261201.project_members on conflict do nothing;
-  ```
-
-  `submit_report` sigue aceptando los reportes de la app de hoy (deriva `kind` del momento) y lo
-  que ya tenían en el teléfono vale 15 días (`can_report_in`). Si alguien llegara a cambiar una
-  asignación antes de restaurar, el disparador vuelve a dejar a esa persona con su asignación
-  vigente: comprueba con `select count(*) from public.project_members;` contra el respaldo. Aun
-  así, **lo recomendado es seguir hacia delante hasta el despliegue** si las migraciones ya
-  pasaron: el código de hoy funciona con todas las migraciones, y el nuevo es el que deja a los 13
-  elegir su obra.
-
-- **Roles cambiados por SQL** (paso 7): el respaldo `backup_20261201.user_roles` los devuelve.
-
-  ```sql
-  update auth.users u set raw_app_meta_data = b.raw_app_meta_data
-  from backup_20261201.user_roles b
-  where b.id = u.id and u.raw_app_meta_data is distinct from b.raw_app_meta_data;
-  ```
-
-- **Después de desplegar:** `vercel rollback <dpl_… anotado>` solo es seguro **los primeros
-  minutos**, mientras casi nadie haya abierto la app nueva (de madrugada). El servidor de antes
-  exige `kind` en el envío y la app nueva no lo manda: con un rollback después de que los teléfonos
-  se actualizaron, cada reporte nuevo sería rechazado y se quedaría en el teléfono esperando
-  «Reintentar». **Después de esos minutos se corrige hacia delante** (un despliegue nuevo con el
-  arreglo). Si aun así se volvió atrás, al redesplegar hay que pedir «Ver → Reintentar» a quien
-  tenga reportes rechazados. La base queda como está: el código de hoy funciona con las nueve
-  migraciones.
-
-### 6. Después del despliegue, en este orden
-
-Como admin en `/asignaciones`, salvo lo que diga SQL:
-
-1. **Cuentas de prueba → obra `PRUEBA`:** las de los ingenieros que prueban (por ejemplo Angie,
-   Camilo M., Camilo R., José, Nicolás, Paola) y «Residente de Prueba». Las cuentas con varias
-   obras perdieron las suyas, y sin esto la prueba de humo encuentra «Pide tu obra a un
-   administrador».
-2. **Prueba de humo**, con una de esas cuentas en un Android con Chrome:
-   - abre con señal, graba unos 10 s, toma una foto y toca ENVIAR: debe decir «Enviado»;
-   - en el hilo de Discord de la obra sale **un** mensaje del día y, aparte, el de los archivos;
-   - un segundo reporte del mismo día **edita** ese mismo mensaje, no crea otro;
-   - en modo avión, abre la app: debe abrir; graba; al volver la señal, sale;
-   - comprueba en SQL:
+1. **`000000` → `010000` → `020000` → `025000`.**
+   - `010000` toma un momento ACCESS EXCLUSIVE sobre `projects` (la columna nueva) y luego SHARE (su índice).
+   - Van mientras `terms_acceptances` y `om_farm_points` siguen vacías: nadie acepta términos ni corrige un punto
+     (`set_farm_point`) antes de que `020000` esté dentro.
+2. **El almacenamiento de las visitas: revisión de candados → `029000` → `030000` → prueba de foto.**
+   - `create policy` sobre `storage.objects` toma ACCESS EXCLUSIVE: espera a quien esté subiendo o leyendo archivos y
+     detiene detrás de sí todo Storage hasta que termina. Por eso `029000` es mínima y el candado dura milisegundos.
+   - Antes de `029000`, mira quién tiene o espera un candado sobre `storage.objects`:
 
      ```sql
-     select moment, site_status, discord_message_id is not null as en_discord
-     from public.reports order by created_at desc limit 3;
+     select l.pid, l.mode, l.granted, now() - a.xact_start as dura, a.state, left(a.query, 80) as consulta
+     from pg_locks l
+     join pg_stat_activity a on a.pid = l.pid
+     where l.relation = 'storage.objects'::regclass
+       and l.pid <> pg_backend_pid()
+     order by a.xact_start;
      ```
 
-   - `/tablero`, `/ranking` y `/avisos` cargan como admin y los registros de Vercel no muestran
-     errores.
-3. **Hilos de Discord, antes de asignar a nadie a esas obras.** Una obra sin hilo acepta la
-   asignación, el teléfono dice «Enviado» y el reporte nunca llega a Discord (solo sale en el
-   tablero). Pide al dueño los ids y dáselos (sentencia en «Darle a una obra su hilo de Discord»);
-   solo **después** asigna. Sin el id, avísale al dueño de que esos reportes no llegarán a Discord.
-4. **Roles por SQL** (el panel no siempre deja editar `app_metadata`):
+     Si hay una fila con `granted` en `t` y `dura` de más de unos segundos, espera a que termine. Las de `granted` en
+     `f` ya están esperando detrás de otra.
+   - Aplica `029000`; luego, en otra llamada, `030000` (solo toca `om_visits` y `projects`, con SHARE ROW EXCLUSIVE
+     por las llaves).
+   - **Prueba de foto:** con una cuenta de residente, envía un reporte con una foto y ábrelo en la oficina o en el hilo
+     de Discord. Si falla, para: `report-media` no se toca en estas migraciones, así que mira primero
+     `select polname from pg_policy where polrelid = 'storage.objects'::regclass;`.
+3. **El almacenamiento de los visitantes: revisión de candados → `034000` → `035000` enseguida → prueba de foto.**
+   - La misma consulta de `pg_locks`.
+   - `select count(*) from storage.objects where bucket_id = 'visitor-media';` debe dar **0**. Si no, para: alguien
+     creó ese bucket a mano y lo usó.
+   - Aplica `034000` y, enseguida, `035000`. Entre las dos, subir a ese bucket se niega; no falla.
+   - La prueba de foto otra vez.
+4. **`040000` → `050000` → `060000` → `070000` → `080000` → `090000`.**
+   - `050000` toma SHARE ROW EXCLUSIVE sobre `projects` y `auth.users` mientras crea sus llaves.
+   - `060000` va después de `000000` siempre: reemplaza `has_app_role`, que crea `000000`.
+   - `070000`, sola y **confirmada**: agrega el motivo `seguridad_trabajo`, y un valor nuevo de un enum no se puede usar
+     en la transacción que lo agrega.
+   - `080000` sobre todo fuera de hora pico. Toma `reports` en ACCESS EXCLUSIVE solo en el catálogo, luego SHARE ROW
+     EXCLUSIVE para su disparador y su llave, y `blockers` en SHARE ROW EXCLUSIVE. Mientras tanto los reportes
+     esperan; se leen.
+   - `090000` recorre `reports` con SHARE UPDATE EXCLUSIVE: los reportes se siguen leyendo y escribiendo.
+
+### 3. Comprobar, antes de desplegar
+
+```sql
+-- El SST y el almacenista (true):
+select to_regprocedure('public.stamp_report_type()') is not null
+   and to_regprocedure('public.check_blocker_report_type()') is not null
+   and to_regprocedure('public.assigned_residents(public.projects)') is not null
+   and (select relrowsecurity from pg_class where oid = 'public.report_safety_observations'::regclass)
+   and (select convalidated from pg_constraint where conname = 'reports_talk_attendees_range')
+   and 'seguridad_trabajo' = any (enum_range(null::public.variance_reason)::text[]);
+-- El registro de ingreso (true, true):
+select to_regprocedure('public.record_presence_events(jsonb)') is not null
+   and to_regprocedure('public.presence_farms()') is not null;
+select relrowsecurity from pg_class where oid = 'public.site_presence_events'::regclass;
+-- El registro de O&M empieza vacío (0, 0):
+select (select count(*) from public.om_ledger) as eslabones,
+       (select count(*) from public.terms_acceptances) as decisiones;
+-- La llave de servicio no escribe en ninguna tabla del registro (vacío):
+select c.relname, p.privilege
+from pg_class c
+cross join (values ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) p (privilege)
+where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+  and (c.relname like 'om\_%' or c.relname in ('terms_acceptances', 'terms_versions', 'site_presence_events'))
+  and has_table_privilege('service_role', c.oid, p.privilege)
+order by 1, 2;
+```
+
+### 4. Desplegar el servidor
+
+**Justo después de las migraciones, nunca antes.**
+- Si Vercel despliega `main` al fusionar, fusionar **es** desplegar: los pasos 1–3 van antes.
+- Desde un worktree limpio:
+
+```sh
+vercel deploy --prod --build-env VERCEL_GIT_COMMIT_SHA=$(git rev-parse HEAD)   # si rechaza --build-env, sin él
+curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/login              # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/api/blockers/mine  # 401: existe y pide sesión
+curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/api/presence/farms # 401
+```
+
+- Anota el instante en UTC (`select now();`): lo necesita «Volver atrás» de «Granjas en operación».
+- Desde aquí `/cron/oym-sweep` corre cada día a las 10:30 UTC (5:30 a. m.). Sin uso de O&M no hace nada; sin canal de
+  seguridad, lo que tenga lo guarda y lo deja en el registro.
+- **Volver atrás:**
+  - el código se puede devolver al despliegue anotado solo mientras nadie tenga el rol `sst` o `almacenista` y no
+    exista un pendiente del SST;
+  - las migraciones se quedan: son aditivas, y el código de antes funciona con ellas.
+
+### 5. Después del despliegue
+
+1. **Antes de las 9:00 UTC (4:00 a. m., la copia de Solarverso),** un admin con sesión abierta trae las granjas en
+   operación desde la consola del navegador: `fetch('/api/projects/sync', { method: 'POST' })`. Reciben su hilo de
+   Discord si no tienen y nadie más lo usa.
+2. En `/asignaciones` → Obras, a cada granja nueva su **región**. Mientras no la tenga, cuenta como «en mis zonas»
+   para todos los técnicos.
+3. **En los registros de Vercel:**
+   - el trabajo después de la respuesta (`waitUntil`) corre, sin errores con el ámbito `after-response`;
+   - los ámbitos `capacity`, `cronograma`, `presence`, `visits` y `report-review`.
+   - La prueba completa de `waitUntil`, una visita de prueba con una cuenta de demostración en una vista previa, es
+     condición antes de encender O&M (abajo).
+4. **Prueba de humo:**
+   - un residente en la web envía un reporte con audio y foto: sale en el hilo, con los cinco puntos;
+   - el tablero y `/asignaciones` cargan como admin.
+
+### 6. Solo entonces: los roles y la marca del piloto
+
+1. **El rol `sst` o `almacenista`** en `app_metadata`, y su obra en `/asignaciones`. Nunca mientras siga en línea una
+   versión anterior del código: con ella, la lista de `/asignaciones` se cae para todos los admins en cuanto exista una
+   persona con uno de esos roles. **Nunca** se le da obra a un operario ni a un vigilante.
+2. **La marca del piloto, por persona.** Sin ella, la app del teléfono le muestra «Usa la web»:
 
    ```sql
-   update auth.users set raw_app_meta_data = raw_app_meta_data || '{"role": "calidad"}'
+   update auth.users set raw_app_meta_data = raw_app_meta_data || '{"native_report": true}'
    where email in ('<correo>', '<correo>');
    ```
 
-   La base lee el rol del token de la sesión (`jwt_role()`), que tarda hasta una hora en
-   renovarse; la app, en cambio, lo lee fresco en cada petición. Durante esa hora la persona ve
-   pantallas de un rol y filas de otro: **pídele que cierre sesión y vuelva a entrar.**
-   `lider_regional` va solo **después** del paso siguiente: un líder regional sin regionales
-   asignadas ve el tablero vacío. Hasta entonces déjalo como `coordinador`.
+3. La base lee el rol del token, que tarda hasta una hora en renovarse. Pídele a cada persona que **cierre sesión y
+   vuelva a entrar**.
+4. A un técnico de O&M, todavía no (abajo).
 
-5. **Regionales, antes de pasar a nadie a `lider_regional`:** en `/asignaciones`, pestaña _Obras_,
-   la regional de cada obra; y en la de líderes, las regionales de cada líder (`Cesar, La Guajira y
-Magdalena`, `Santander y sur del Cesar`, `Sucre, Córdoba, Atlántico y Bolívar`). Ninguna obra
-   la tiene todavía.
-6. **Admins y líderes sin obra:** quien reporte se asigna su obra (un admin se la pone en
-   `/asignaciones`).
-7. **Primera corrida de cada tarea programada:** 200 en _Cron Jobs → View Logs_.
+### 7. Solo entonces: la app en los teléfonos del piloto
 
-**Después de la primera copia de Solarverso** (4:00–4:59 a. m.), mira qué obras marcó como fuera
-de construcción y tienen gente asignada. Una obra fuera de construcción deja de ofrecerse para
-elegir y sus residentes dejan de recibir recordatorios (estado «Operación y Mantenimiento», o fase
-«Operación»: ver «Obras que ya operan»):
+- La compilación release habla con `klima-onsite.vercel.app`. Antes del paso 4 ahí no existen la sesión nativa, el
+  registro de ingreso ni «Lo que pediste». **Primero el servidor, después la app; nunca al revés.**
+- Va con el registro de ingreso con la app cerrada **apagado**, que es lo que la compilación release hace sin
+  `-PklimaPresenceBackground`.
+- Va con el nombre y los textos de permisos de la versión 1.4.0 (T1.11). Hoy la app aún se llama «Solé Face ID», y el
+  texto de la cámara habla solo del reconocimiento facial: así no se entrega.
+- No se le entrega a técnicos de O&M: aún no tienen en la app cómo aceptar los términos ni hacer una visita.
 
-```sql
-select p.code, p.name, p.solarverso_snapshot ->> 'state' as estado, p.solarverso_synced_at
-from public.projects p
-where p.active and not p.is_test and not p.under_construction
-  and exists (select 1 from public.project_assignments a where a.project_id = p.id
-              and (a.ended_at is null or (a.assigned_by is null and a.ended_by is null)));
-```
+### 8. Días después
 
-Si sale alguna, un admin asigna la obra a mano a quien deba tenerla (asignar no exige que esté en
-construcción) y se avisa al dueño de que esas personas no recibirán recordatorios.
+- **Quitar la tolerancia temporal de `/cronograma`** (`LegacyFieldStatusRowSchema` y `tolerate: isMissingColumn` en
+  `server/utils/reports-repository.ts`), en un despliegue normal, una vez confirmadas las migraciones en producción.
+- **Nunca devolver la web a una versión anterior a esta una vez exista un pendiente del SST** (un bloqueo
+  `seguridad_trabajo`). El código viejo no conoce ese motivo: a los residentes de esa obra les deja de cargar la obra
+  (`GET /api/projects`) y la publicación en Discord del terreno falla. Desde ahí, solo se corrige hacia adelante.
+- **Nunca aplicar `20261202000000` desde una rama más vieja**: su versión anterior no trae `has_app_role()` ni la marca
+  `covers_site_presence`.
 
-### 7. Días después: `20261130130000_drop_legacy`
+#### `drop_legacy`, aparte
 
-Borra lo que el rediseño reemplazó (`kind` y su tipo, `project_members`, `reminders_sent`,
-`project_board`, `reporting_ranking`, los recordatorios por `kind`, `send_notice`) y deja
-`submit_report` sin `kind`. Los teléfonos con la app anterior guardada siguen enviando, también
-después de aplicarla: el servidor y la base ignoran el `kind` y la fecha que mandan.
+Solo si el paso 1.3 dijo que falta, y solo si ningún teléfono sigue en la app vieja y no hay intención de volver al
+código de antes del rediseño, que necesita lo que borra.
 
-**Cuándo:** solo si ningún teléfono sigue en la app vieja **y** no hay intención de volver al
-código viejo con un rollback (el código de antes necesita lo que esta migración borra). Para saber
-qué versión usa cada quien, `app_version` en `usage_events` sirve solo si el despliegue se hizo con
-`--build-env VERCEL_GIT_COMMIT_SHA` (si no, todo sale `dev`):
-
-```sql
-select app_version, count(distinct user_id) as personas, max(occurred_at) as ultimo
-from public.usage_events
-where occurred_at > now() - interval '14 days'
-group by 1 order by 3 desc;
-```
-
-**Antes de aplicarla:**
-
-1. Comprueba qué depende del tipo `report_kind`; solo deben salir objetos que la propia migración
-   borra (la columna `reports.kind`, la de `reminders_sent`, y las funciones
-   `pending_reminders`, `claim_reminders` y `release_reminders`). Si sale algo más, para:
+1. Lo que depende del tipo `report_kind`:
 
    ```sql
    select pg_describe_object(classid, objid, objsubid) as depende, deptype
@@ -680,173 +579,82 @@ group by 1 order by 3 desc;
    where refobjid = 'public.report_kind'::regtype and deptype = 'n';
    ```
 
-2. En una sola transacción, con un tiempo de espera para no quedarse colgada tras un bloqueo:
+   Solo deben salir objetos que la propia migración borra: la columna `reports.kind`, la de `reminders_sent`, y las
+   funciones `pending_reminders`, `claim_reminders` y `release_reminders`. Si sale algo más, para.
+2. Aplícala con las mismas reglas: sola, `begin; set local lock_timeout = '3s'; <archivo>; commit;`.
+3. Comprueba (`select to_regtype('public.report_kind') is null;` da `true`). Solo entonces borra el respaldo del
+   rediseño, si sigue ahí: `drop schema if exists backup_20261201 cascade;`.
 
-   ```sql
-   begin;
-   set local lock_timeout = '5s';
-   -- … el archivo entero …
-   commit;
-   ```
+### 9. Para encender después (no en este despliegue)
 
-   (con `psql`, `--single-transaction`, y el `set local lock_timeout` al principio del archivo.)
+- **O&M:**
+  1. jurídica aprueba el texto, y sus datos (`{NIT}`, `{CORREO_DATOS}`, `{URL_POLITICA}`) se ponen en
+     `app/features/terms/text.ts` y se despliegan;
+  2. se publica su fila. Su huella es el sha256 en hexadecimal del `TERMS_TEXT` desplegado, en UTF-8. Si no coincide,
+     `GET /api/terms` responde «no publicado» y deja en el registro `TERMS_TEXT differs from the published hash`:
 
-3. `./scripts/test-db.sh` la prueba con todas las migraciones, y `SKIP=20261130130000
-./scripts/test-db.sh` prueba la base sin ella, como queda entre el lanzamiento y este paso. Nada de
-   `20261201000000_site_groups` depende de lo que borra, así que se aplica igual después de ella.
+     ```sql
+     insert into public.terms_versions (version, text_sha256) values ('2026-12-01', '<sha256 del texto>');
+     ```
 
-**Después:** comprueba que funcionó y, solo entonces, borra el respaldo
-(`drop schema backup_20261201 cascade;`).
+     Sin esta fila ningún técnico puede aceptar los términos: toda visita se rechaza y todo ingreso responde
+     `sin_terminos`;
+  3. la prueba de `waitUntil` en una vista previa, el límite de inicios de sesión del robot (Supabase,
+     Authentication → Rate Limits) y el flujo de visitas en la app nativa;
+  4. solo entonces, los técnicos: primero se les termina la asignación de obra («Técnicos de O&M») y después se les
+     cambia el rol.
+- **El registro de ingreso para todos:**
+  - un texto de términos con `covers_site_presence = true` (ver «El registro de ingreso a las minigranjas»);
+  - `TERMS_REQUIRED_ROLES` para todos en la app nativa;
+  - lo pendiente para esa etapa (`docs/klima-onsite/2026-12-01-plan.md`, «Pendientes por etapa»).
+  - Hasta entonces, el catálogo de granjas no se le da a nadie que no registre.
+- **El registro con la app cerrada:**
+  - las pruebas B92–B110 en teléfonos (Apéndice B del plan);
+  - la decisión del dueño sobre el tope de 12 h;
+  - una compilación con `-PklimaPresenceBackground=true`.
 
-## Desplegar los terrenos: migrar `20261201000000_site_groups` → desplegar
+### Lo que no se puede cambiar después de aplicar por primera vez
 
-**El orden: migración → SQL del operador (paso 4) → despliegue, todo antes de la copia de
-Solarverso de las 4:00 a. m.** La razón:
+- **Las tablas encadenadas.** Cada fila entra a `om_ledger` con el hash de `to_jsonb(fila)`. Agregar, quitar,
+  renombrar o cambiar el tipo de **cualquier** columna rompe la verificación de todas las filas viejas: lo que haga
+  falta va en una tabla nueva. Son:
+  - `terms_acceptances` y `om_farm_points`;
+  - las de las visitas: `om_visits`, `om_visit_closings`, `om_visit_fixes`, `om_visit_media`, `om_media_transcripts`,
+    `om_visit_texts` y `om_visit_reviews`;
+  - las de los visitantes: `om_visitor_reports`, `om_visitor_departures`, `om_visitor_media`,
+    `om_visitor_transcripts`, `om_visitor_texts` y `om_visitor_reviews`;
+  - las de las alertas: `om_alerts` y `om_alert_reviews`;
+  - el propio `om_ledger`, y las fórmulas `om_chain_hash` y `om_row_hash` (zona horaria UTC,
+    `extra_float_digits = 1`).
+- **Las etiquetas de los enums que guardan esas filas.** Se pueden agregar valores, nunca renombrarlos ni quitarlos:
+  `client_platform`, `om_close_reason`, `om_fix_kind`, `om_fix_status`, `om_place_status`, `om_visit_point`,
+  `om_visitor_point`, `om_alert_rule`, `om_alert_severity`, `om_alert_verdict` y el de antes, `media_kind`.
+  Una actualización mayor de Postgres que cambie cómo `to_jsonb` escribe el texto también rompería la verificación:
+  pruébala antes.
+- **Las de solo agregar, sin cadena:** `site_presence_events`, `om_catalog_fetches`, las tablas `*_posts` y
+  `om_thread_refusals`.
+  - Se pueden agregar columnas.
+  - Ninguna fila se cambia ni se borra sin una migración que levante su disparador; la retención necesitará una.
+  - La etiqueta `presence_kind` queda congelada, también en los teléfonos.
+- **En los teléfonos (`onsite.db`, solo se agrega, para siempre):**
+  - de la v1, el CHECK de `outbox_entries.stage`;
+  - de la v2, las columnas y los CHECK de `presence_events` (`kind`, `radius_m` de 100 a 2000, `boot_count ≥ 0`) y
+    `presence_farms`.
+- **En la práctica, por los datos:**
+  - los valores de `report_type` (`obra`, `sst`, `almacen`) y el motivo `seguridad_trabajo`;
+  - en cuanto exista un pendiente del SST, la web solo va hacia adelante.
 
-- Si el despliegue se atrasa a después de las 4:00 a. m., la copia del código de hoy vuelve a poner
-  «en obra» las granjas que ya operan y agrega como nueva una obra que ya está en operación.
-- Si se salta el SQL del paso 4, la copia del código nuevo saca de obra las que apenas entran en
-  operación y todavía se reportan.
 
-Entre la migración y el despliegue, el código de hoy funciona con ella: publica en el hilo de la
-obra del reporte como siempre (el mensaje del día ya trae los reportes de todo el terreno), el
-tablero muestra una fila por terreno y los avisos llegan a la gente del terreno. Desde el
-despliegue, cada reporte sale en todos los hilos de su terreno. `drop_legacy` se puede aplicar antes
-o después de esta.
+## Historia: el rediseño y los terrenos (ya en producción)
 
-1. **Antes, solo lectura: qué obras se van a juntar.** La migración junta las obras activas, que no
-   son de prueba, cuyos sitios coinciden a dos decimales **y** que cubren las mismas personas (las
-   de la asignación vigente y las que se trajeron del sistema anterior). Una obra que no cubre nadie
-   se une solo si las demás de ese sitio las cubren las mismas personas; si en el sitio hay dos
-   grupos de personas distintos, cada grupo forma su terreno y la obra sin nadie queda sola. Esta
-   consulta muestra el resultado antes de aplicarla, para revisarlo con el dueño: por obra, quién la
-   cubre (nombre, inicial y rol; nunca correos), quién está «en gracia» (un admin la sacó hace menos
-   de 15 días y aún puede enviar reportes atrasados ahí), si está en construcción, si tiene hilo y en
-   qué terreno queda:
+Las migraciones del rediseño (`20261130040000` a `20261130120000`) y la de los terrenos (`20261201000000_site_groups`)
+ya están en producción, con su código. Sus instructivos se retiraron de esta guía: permitían `apply_migration` y otro
+tiempo de espera, y no deben seguirse para nada nuevo. Siguen en el historial de git
+(`git log -p -- web/docs/operacion.md`). Lo que de ellos queda pendiente, `20261130130000_drop_legacy`, está en
+«Despliegue de diciembre de 2026» («`drop_legacy`, aparte»). Un terreno mal juntado se separa en `/asignaciones`
+(«Terrenos: obras que comparten sitio»).
 
-   ```sql
-   with person as (
-     -- Nombre e inicial, y el rol: nunca el correo.
-     select u.id,
-       coalesce(nullif(split_part(trim(u.raw_app_meta_data ->> 'name'), ' ', 1), ''), 'sin nombre')
-         || coalesce(' ' || nullif(left(split_part(trim(u.raw_app_meta_data ->> 'name'), ' ', 2), 1), '') || '.', '')
-         || ' (' || coalesce(nullif(u.raw_app_meta_data ->> 'role', ''), 'sin rol') || ')' as label
-     from auth.users u
-   ),
-   placed as (
-     select p.id, p.code, p.name, p.under_construction, p.discord_thread_id,
-       round(p.site_latitude::numeric, 2) as latitude,
-       round(p.site_longitude::numeric, 2) as longitude,
-       coalesce((
-         select array_agg(distinct a.user_id order by a.user_id)
-         from public.project_assignments a
-         where a.project_id = p.id
-           and (a.ended_at is null or (a.assigned_by is null and a.ended_by is null))
-       ), '{}') as people
-     from public.projects p
-     where p.active and not p.is_test
-       and p.site_latitude is not null
-       and not (p.site_latitude = 0 and p.site_longitude = 0)
-   ),
-   land as (
-     select latitude, longitude, count(*) as projects,
-       count(distinct people) filter (where cardinality(people) > 0) as sets
-     from placed group by latitude, longitude
-   ),
-   keyed as (
-     select pl.*, case
-         when l.sets <= 1 then '{}'::uuid[]
-         when cardinality(pl.people) > 0 then pl.people
-         else array[pl.id]
-       end as key
-     from placed pl join land l using (latitude, longitude)
-     where l.projects > 1
-   )
-   select
-     k.latitude || ', ' || k.longitude as tierra,
-     k.code || ' · ' || k.name as obra,
-     coalesce((
-       select string_agg(pe.label, ', ' order by pe.label) from person pe where pe.id = any (k.people)
-     ), '(nadie)') as quien_la_cubre,
-     -- Quien un admin sacó de la obra hace menos de 15 días: aún puede enviar reportes atrasados ahí.
-     (
-       select 'en gracia: ' || string_agg(distinct pe.label, ', ' order by pe.label)
-       from public.project_assignments a join person pe on pe.id = a.user_id
-       where a.project_id = k.id and a.ended_by is not null and a.ended_at > now() - interval '15 days'
-     ) as en_gracia,
-     case when k.under_construction then 'sí' else 'no' end as en_obra,
-     case when k.discord_thread_id is not null then 'sí' else 'no' end as hilo,
-     case
-       when count(*) over terreno > 1
-         then 'terreno: ' || array_to_string(array_agg(k.code) over terreno, ', ')
-       else 'sola'
-     end as queda
-   from keyed k
-   window terreno as (
-     partition by k.latitude, k.longitude, k.key order by k.code
-     rows between unbounded preceding and unbounded following
-   )
-   order by k.latitude, k.longitude, k.code;
-   ```
-
-   **Obras que comparten sitio pero quedan aparte** (salen `sola`, o en terrenos distintos en el
-   mismo sitio): la regla solo junta lo que cubren las mismas personas. Si el dueño confirma que son
-   del mismo terreno, júntalas después en `/asignaciones` («Juntar en un terreno»).
-
-2. **Aplicar, en UNA sola llamada.** Con `execute_sql` (o el editor SQL), envía todo junto:
-
-   ```sql
-   begin;
-   set local lock_timeout = '5s';
-   -- aquí, el archivo 20261201000000_site_groups.sql tal cual, completo
-   commit;
-   ```
-
-   `apply_migration` recibe solo el archivo y **no** lleva el `lock_timeout`: sin él, si algo tiene
-   tomada la tabla `projects`, la migración espera sin límite. Con `psql`: `--single-transaction`
-   y el `set local lock_timeout = '5s';` al principio del archivo.
-
-   Si responde `canceling statement due to lock timeout`, **no se aplicó nada** (todo va en una
-   transacción): espera un momento y vuelve a enviar la misma llamada.
-
-3. **Comprobar:** `select to_regprocedure('public.site_projects(uuid)') is not null;` da `true`, y
-   esta consulta muestra los terrenos de varias obras, los mismos del paso 1:
-
-   ```sql
-   select string_agg(code || ' ' || name, ', ' order by code) as terreno
-   from public.projects
-   where active and not is_test
-   group by site_group having count(*) > 1
-   order by 1;
-   ```
-
-   Si algo quedó junto que no debía, sepáralo en `/asignaciones` («Separar del terreno»), o en el
-   editor SQL con `update public.projects set site_group = gen_random_uuid() where code = '<código>';`.
-
-4. **Obras que siguen en obra: justo después de la migración y ANTES del despliegue.** En el editor
-   SQL, marca las que el dueño quiere seguir reportando aunque Solarverso diga que ya operan (ver
-   «Obras que ya operan»): Mompox Norte 1 y 2, y San Luis de Sincé Occidente 1 (entrando en
-   operación) y 2 (en construcción):
-
-   ```sql
-   update public.projects set keeps_site_work = true, under_construction = true
-   where code in ('0044', '0045', '0091', '0092');
-   ```
-
-   Si una ya estaba fuera de obra, esto la vuelve a poner en obra, que es lo esperado. Va con la
-   sesión del editor, que es la dueña de la base; `set_keeps_site_work` es para la pantalla, que va
-   con la sesión de un admin.
-
-5. **Desplegar** como siempre.
-
-6. **Volver atrás.**
-   - **El agrupamiento, al instante y solo con datos:**
-     `update public.projects set site_group = gen_random_uuid();` deja cada obra sola otra vez (como
-     antes de la migración). Se puede volver a juntar en `/asignaciones`.
-   - **El código:** el despliegue anterior funciona con esta migración (comprobado con el código de
-     hoy), así que basta volver a él; la migración se queda.
-
-## Desplegar las granjas en operación (visitas de O&M, `20261202010000_oym_farms`)
+## Granjas en operación (visitas de O&M)
 
 Las granjas que Solarverso ya tiene en operación entran a `projects` en la primera copia después del
 despliegue (`in_operation = true`, `under_construction = false`; con el robot, sin hilo de Discord:
@@ -854,24 +662,8 @@ cuando un admin las trae de nuevo con `POST /api/projects/sync` desde la consola
 Los residentes no las ven: no se ofrecen en «¿Cuál es tu obra?», no reciben recordatorios y no salen
 en el tablero ni en los avisos si no tienen gente.
 
-**Antes de desplegar este código** (solo lectura):
-
-1. Cuenta las granjas de Solarverso en estado «Operación y Mantenimiento» o fase «Operación» que
-   todavía no están en `projects` (N), y las que hay hoy: `select count(*) from public.projects;`
-   (77 en producción hoy). Varias lecturas topan en 500 filas (estado de campo, copias de
-   Solarverso, tablero, destinos de avisos, granjas en operación). **Si 77 + N se acerca a 450, no
-   despliegues:** sube primero esos topes. Si algún tope se alcanza, el servidor lo dice en el
-   registro con el ámbito `capacity`.
-
-**Orden:** migración primero, código después (el código nuevo lee `projects.in_operation`).
-Esta migración y la de TOyM.3 (visitas) van **juntas** a producción: no se corrige ningún punto
-(`set_farm_point`) antes de que exista TOyM.3, porque TOyM.3 es quien engancha `om_farm_points` a la
-cadena del registro, y debe encadenar las filas que ya existan.
-
-**Cómo se aplican las tres migraciones de O&M** (`20261202000000_oym_role_terms`, `20261202010000_oym_farms`,
-`20261202020000_oym_visits`): en este orden, **cada una en su propia transacción** (tres llamadas), cada una con
-`set local lock_timeout = '5s';` al principio, y mientras `terms_acceptances` y `om_farm_points` siguen vacías
-(nadie ha aceptado términos ni corregido un punto). Nada de `set_farm_point` antes de que la tercera esté dentro.
+Cómo y cuándo se despliegan: «Despliegue de diciembre de 2026» (el tope de filas en el paso 1, las migraciones en el
+paso 2 y la copia con su región en el paso 5).
 
 **El registro encadenado:** las columnas de `terms_acceptances`, `om_farm_points`, `om_visits`,
 `om_visit_closings` y `om_visit_fixes` **no pueden cambiar nunca después del primer despliegue** (un campo nuevo
@@ -883,66 +675,32 @@ estas tablas: el teléfono manda solo si está dentro del radio de una granja.
 **La excepción a «nunca se bloquea una visita»:** una visita cuya hora de apertura corregida tenga más de 15 días
 se rechaza (ya no podría reportarse). Las negativas son exactamente: no ser técnico, términos sin aceptar, esa regla de 15 días, no ser el autor, ids obligatorios mal formados, una granja desconocida o de la otra clase (prueba/real) y más de 50 lecturas. Una granja desactivada después de que el teléfono bajó su catálogo sí recibe la visita. Un identificador del teléfono (`deviceId`) o una versión de la app ilegibles se guardan vacíos y la visita abre.
 
-## Desplegar el reporte de la visita (TOyM.5: `20261202029000_oym_visit_storage` y `20261202030000_oym_visit_report`)
+**Después de la primera copia:** entra como admin a `/asignaciones` → Obras y ponle **región** a cada
+granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los técnicos.
 
-**Orden de todas las migraciones de O&M**, cada una en su propia llamada, una a la vez y de menor a mayor número:
-`20261202000000_oym_role_terms`, `20261202010000_oym_farms`, `20261202020000_oym_visits`,
-`20261202025000_oym_catalog_fetches`, **`20261202029000_oym_visit_storage`**, **`20261202030000_oym_visit_report`**,
-**`20261202034000_oym_visitor_storage`**, **`20261202035000_oym_visitors`** (reutilizan `public.om_try_uuid`, que crea la
-029000; no la vuelven a crear), `20261202040000_oym_alerts`. Cada migración nueva se aplica **sola**: nunca dos en una
-misma llamada, y las de visitantes nunca junto con las del reporte.
+**El instante del despliegue** (`select now();`, en UTC, anotado en el paso 4 de «Despliegue de diciembre de 2026»):
+lo necesita la reversión de abajo, que solo debe tocar las granjas que creó ese despliegue.
 
-**Cómo se aplica cada una** (nunca con `apply_migration`, que no deja poner el tiempo de espera): una llamada
-`begin; set local lock_timeout = '3s'; <el archivo completo>; commit;`.
+**Volver atrás.** Si se revierte el código después de la primera copia, el tablero viejo, «Asignaciones»
+y los avisos muestran las granjas sin filtrar. Si hay que quitarlas (solo con autorización del dueño,
+nunca como rutina), desactívalas, sin borrar nada; son las que ya operan, no están en obra y no tienen
+reportes, personas, correcciones de punto ni visitas:
 
-**Por qué la 029000 va aparte y con cuidado.** `create policy` sobre `storage.objects` toma ACCESS EXCLUSIVE sobre
-esa tabla: espera a lo que esté leyendo o escribiendo archivos y detiene detrás de sí toda lectura y escritura de
-Storage, **también las fotos y audios de los residentes**, hasta que la transacción termina. Por eso esa migración es
-mínima (el bucket, `om_try_uuid` y dos políticas) y el bloqueo dura milisegundos. La 030000 no toca `storage.objects`
-(solo `om_visits` y `projects`, con SHARE ROW EXCLUSIVE por las llaves foráneas).
+```sql
+update public.projects p set active = false
+where p.in_operation and not p.under_construction
+  and p.created_at >= '<instante del despliegue>'
+  and not exists (select 1 from public.reports r where r.project_id = p.id)
+  and not exists (select 1 from public.project_assignments a where a.project_id = p.id)
+  and not exists (select 1 from public.om_farm_points f where f.project_id = p.id)
+  and not exists (select 1 from public.om_visits v where v.project_id = p.id);
+```
 
-1. **Fuera de hora pico** (no a las horas de los reportes de inicio, mediodía y cierre).
-2. **Antes de la 029000,** mira quién tiene o espera un candado sobre `storage.objects` (solo lectura). Es la consulta
-   que cuenta, porque `create policy` espera a todo el que toque esa tabla, aunque su consulta no la nombre:
+## El reporte de la visita (O&M)
 
-   ```sql
-   select l.pid, l.mode, l.granted, now() - a.xact_start as dura, a.state, left(a.query, 80) as consulta
-   from pg_locks l
-   join pg_stat_activity a on a.pid = l.pid
-   where l.relation = 'storage.objects'::regclass
-     and l.pid <> pg_backend_pid()
-   order by a.xact_start;
-   ```
-
-   Si hay alguna fila con `granted` en `t` y una `dura` de más de unos segundos, espera a que termine; las de `granted`
-   en `f` ya están esperando detrás de otra. Con `lock_timeout = '3s'` la migración falla sin dejar nada y se reintenta.
-3. Aplica la 029000; luego, en otra llamada, la 030000.
-4. **Después, comprueba que un residente sigue subiendo y viendo su foto:** con una cuenta de residente, envía un
-   reporte con una foto y ábrelo en la oficina (o desde el hilo de Discord). Si falla, no sigas: el bucket
-   `report-media` y sus políticas no se tocan en estas migraciones, así que mira primero
-   `select polname from pg_policy where polrelid = 'storage.objects'::regclass;`.
-
-## Desplegar los visitantes (TOyM.V1: `20261202034000_oym_visitor_storage` y `20261202035000_oym_visitors`)
-
-Dos migraciones, **cada una sola, en su propia transacción** (`begin; set local lock_timeout = '3s'; <el archivo>; commit;`),
-**la 034000 y la 035000 una justo después de la otra**, fuera de hora pico.
-
-1. **Antes de la 034000** (igual que la 029000: `create policy` sobre `storage.objects` toma ACCESS EXCLUSIVE):
-   - Mira quién tiene o espera un candado sobre `storage.objects` con la misma consulta de `pg_locks` de arriba; si hay
-     una `dura` de más de unos segundos, espera.
-   - Comprueba que el bucket no tiene archivos: `select count(*) from storage.objects where bucket_id = 'visitor-media';`
-     debe dar **0** (si no es 0, no sigas: alguien lo creó y lo usó a mano).
-2. **Aplica la 034000.** Entre ella y la 035000 las dos funciones de rutas (`can_read_visitor_report`,
-   `can_write_visitor_report`) responden `false` mientras la tabla no exista: subir a ese bucket se **niega**, no falla.
-   Aun así, aplica la 035000 enseguida.
-3. **Aplica la 035000** (toma SHARE ROW EXCLUSIVE sobre `projects`, `auth.users` y `om_visits` solo mientras crea las
-   llaves foráneas; no toca `storage.objects`).
-4. **Después, comprueba que un residente sigue subiendo y viendo su foto** (reporte con foto, ábrelo en la oficina o en el
-   hilo de Discord). Si falla, no sigas: mira `select polname from pg_policy where polrelid = 'storage.objects'::regclass;`.
-5. **Las columnas de las seis tablas encadenadas de visitantes no cambian nunca después del primer despliegue**
-   (`om_visitor_reports`, `om_visitor_departures`, `om_visitor_media`, `om_visitor_transcripts`, `om_visitor_texts`,
-   `om_visitor_reviews`); una prueba fija la lista exacta. El aviso de privacidad de la entrada de cada granja va
-   **antes** de encender el reporte de visitantes ahí.
+Lo escriben `20261202029000_oym_visit_storage` (el bucket de los archivos de las visitas) y
+`20261202030000_oym_visit_report`. Cómo se aplican, con la revisión de candados sobre `storage.objects` y la prueba
+de foto de un residente: «Despliegue de diciembre de 2026», paso 2.
 
 **Quién escribe qué.** La transcripción, la revisión (y su fallo) y el registro de lo publicado los escribe solo el
 robot de recordatorios (`NUXT_REMINDER_BOT_EMAIL` / `NUXT_REMINDER_BOT_PASSWORD` deben estar puestos en el
@@ -974,66 +732,29 @@ se le pone hilo a la granja:** el barrido diario del robot (TOyM.7, «Publicar l
 que abra la visita en la app. Una granja desactivada después de la visita publica en su hilo si lo tiene. El mensaje no
 nombra a terceros (solo rol y empresa). El mensaje nunca lleva lugar, lecturas, reloj ni alertas.
 
-**Después de la primera copia:** entra como admin a `/asignaciones` → Obras y ponle **región** a cada
-granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los técnicos.
+## Los visitantes (O&M)
 
-**Al desplegar, anota el instante** (`select now();`, en UTC): lo necesita la reversión de abajo, que solo debe tocar las granjas que creó este despliegue.
+Los escriben `20261202034000_oym_visitor_storage` y `20261202035000_oym_visitors`; cómo se aplican, en
+«Despliegue de diciembre de 2026», paso 2. Las columnas de sus seis tablas encadenadas no cambian nunca después del
+primer despliegue («Lo que no se puede cambiar después de aplicar por primera vez»). El aviso de privacidad de la
+entrada de cada granja va **antes** de encender el reporte de visitantes ahí.
 
-**Volver atrás.** Si se revierte el código después de la primera copia, el tablero viejo, «Asignaciones»
-y los avisos muestran las granjas sin filtrar. Si hay que quitarlas (solo con autorización del dueño,
-nunca como rutina), desactívalas, sin borrar nada; son las que ya operan, no están en obra y no tienen
-reportes, personas, correcciones de punto ni visitas:
-
-```sql
-update public.projects p set active = false
-where p.in_operation and not p.under_construction
-  and p.created_at >= '<instante del despliegue>'
-  and not exists (select 1 from public.reports r where r.project_id = p.id)
-  and not exists (select 1 from public.project_assignments a where a.project_id = p.id)
-  and not exists (select 1 from public.om_farm_points f where f.project_id = p.id)
-  and not exists (select 1 from public.om_visits v where v.project_id = p.id);
-```
-
-## Desplegar el registro de ingreso a las minigranjas (`20261202050000_site_presence`)
+## El registro de ingreso a las minigranjas
 
 El teléfono de cada cuenta avisa «entré / salí de la granja X a la hora T» (`POST /api/presence/events`) y baja el
 catálogo de granjas que vigila (`GET /api/presence/farms`). **Ninguna coordenada de una persona llega al servidor**: el
-teléfono decide adentro si está en el área de una granja y manda solo el hecho.
+teléfono decide adentro si está en el área de una granja y manda solo el hecho. Lo escribe
+`20261202050000_site_presence`; cómo se aplica, en «Despliegue de diciembre de 2026».
 
-**Va con las migraciones de O&M, no antes.** Usa objetos de `20261202000000_oym_role_terms` (`has_app_role`,
-`is_auditor`, `is_demo_account`, `is_om_technician`, `has_accepted_terms`, `terms_versions.covers_site_presence`),
-`20261202010000_oym_farms` (`projects.in_operation`, `om_effective_point`, `om_regions`) y `20261202020000_oym_visits`
-(`om_forbid_change`, `om_try_timestamptz`). Ninguna está en producción todavía; cuándo salen lo decide el dueño. No usa
-ni toca nada de 025000–040000.
-
-**Orden:** las de O&M como dice arriba (de menor a mayor, cada una sola), y esta **después de la 040000**, también
-sola. Aplicarla antes de 025000–040000 funciona, pero deja el historial de migraciones fuera de orden (la CLI pedirá
-`--include-all` para las saltadas).
-
-1. **Fuera de hora pico.** Una llamada `begin; <el archivo completo>; commit;` (o `psql --single-transaction`), nunca
-   `apply_migration`. La primera sentencia del archivo pone `lock_timeout = '3s'` para esa transacción. Toma SHARE ROW
-   EXCLUSIVE sobre `projects` y `auth.users` solo mientras crea las llaves foráneas (las lecturas siguen; las escrituras
-   esperan ese momento). Si responde `canceling statement due to lock timeout`, **no se aplicó nada**: espera un momento
-   y vuelve a enviar la misma llamada.
-2. **Comprobar** (las dos dan `true`):
-
-   ```sql
-   select to_regprocedure('public.record_presence_events(jsonb)') is not null
-      and to_regprocedure('public.presence_farms()') is not null;
-   select relrowsecurity from pg_class where oid = 'public.site_presence_events'::regclass;
-   ```
-
-3. **Después, desplegar el código.** Antes de la migración las rutas responden 404 y el teléfono guarda los ingresos
-   para reenviarlos, así que el orden contrario no pierde nada; aun así, este es el orden.
-4. **El «Max rows» de la API de Supabase** (Settings → API) debe ser al menos 1000: el catálogo sirve hasta 1000
-   granjas, y con un tope menor saldría cortado sin aviso. Si alguna vez llega a 1000, el servidor lo deja en el
-   registro con el ámbito `presence`.
+**El catálogo es solo para quien registra.** A quien el registro no le aplica todavía (sin términos que lo cubran) la
+base le responde una lista vacía, nunca el punto de una granja: hoy, a todos menos a los técnicos de O&M que aceptaron
+sus términos. Si algún día llega a 1000 granjas, el servidor lo deja en el registro con el ámbito `presence`.
 
 **Antes de encender el registro en el teléfono para cualquier rol que no sea técnico de O&M:** la base guarda los
 ingresos de esas cuentas **solo** si la persona aceptó un texto de términos marcado como que cubre el registro de
 ingreso de todas las cuentas (`terms_versions.covers_site_presence = true`); si no, cada ingreso responde
-`sin_terminos` y no se guarda nada. El texto vigente (`2026-12-01`) cubre solo al técnico (su cláusula de la sección 2),
-así que sus ingresos se guardan con lo que ya aceptó. Cuando jurídica apruebe el texto con la cláusula de registro de
+`sin_terminos` y no se guarda nada. El texto de O&M (`2026-12-01`, que se publica al encender O&M: paso 9 de «Despliegue de diciembre de 2026») cubre
+solo al técnico (su cláusula de la sección 2), así que sus ingresos se guardan con lo que ya aceptó. Cuando jurídica apruebe el texto con la cláusula de registro de
 ingreso (§R.6.4 del diseño), su migración lo publica con la marca, en el mismo despliegue que lo pone en
 `app/features/terms/text.ts` (`TERMS_VERSION`, `TERMS_TEXT`) y con `TERMS_REQUIRED_ROLES` para todos en la app nativa:
 

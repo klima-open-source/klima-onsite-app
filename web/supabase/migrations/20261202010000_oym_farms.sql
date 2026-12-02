@@ -16,6 +16,8 @@
 
 -- ─── Which farms operate ─────────────────────────────────────────────────────
 
+set local lock_timeout = '3s';
+
 alter table public.projects add column in_operation boolean not null default false;
 create index projects_in_operation_idx on public.projects (in_operation) where in_operation;
 

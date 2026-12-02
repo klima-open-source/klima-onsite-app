@@ -18,6 +18,8 @@
 
 -- A folder name that is not a uuid is not a visit (null), never an error: a policy that
 -- raised on someone else's object would break reading the whole table of objects.
+set local lock_timeout = '3s';
+
 create function public.om_try_uuid(p_text text) returns uuid
 language plpgsql immutable
 set search_path = ''

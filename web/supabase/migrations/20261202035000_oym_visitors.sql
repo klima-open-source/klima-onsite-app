@@ -66,6 +66,8 @@
 
 -- The five points the review checks (TypeScript: `VisitorPoint`, `features/visitors/points.ts`).
 -- Adding a label is safe; renaming or removing one breaks the chain (a test pins the labels).
+set local lock_timeout = '3s';
+
 create type public.om_visitor_point as enum ('entidad', 'motivo', 'cuantos', 'permiso', 'materiales');
 -- What went out to the farm's thread (TypeScript: `VisitorPostKind`).
 create type public.om_visitor_post_kind as enum ('aviso', 'reporte', 'salida');

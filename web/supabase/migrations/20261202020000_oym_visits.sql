@@ -49,6 +49,8 @@
 
 -- ─── Types ───────────────────────────────────────────────────────────────────
 
+set local lock_timeout = '3s';
+
 create type public.om_close_reason as enum ('tecnico', 'siguiente_visita', 'automatico');
 create type public.om_fix_kind as enum ('apertura', 'durante', 'cierre');
 create type public.om_fix_status as enum ('ok', 'sin_permiso', 'gps_apagado', 'sin_lectura');

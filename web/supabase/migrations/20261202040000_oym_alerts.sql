@@ -95,6 +95,8 @@
 
 -- The rules (TypeScript: `AlertRule`, `features/visits/alerts.ts`). Adding a label is safe (later migrations
 -- do); renaming or removing one breaks the chain (a test pins the labels).
+set local lock_timeout = '3s';
+
 create type public.om_alert_rule as enum (
   'sin_reporte', 'sin_cerrar', 'fuera_de_la_granja', 'en_otra_granja', 'sin_ubicacion', 'granja_sin_punto',
   'ubicacion_simulada', 'reloj_corrido', 'fuera_de_horario', 'enviada_tarde', 'visita_larga',

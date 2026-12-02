@@ -29,6 +29,8 @@
 
 -- Whether the report is the caller's own, or the caller reads every report. The folder of a file
 -- is a report id; a name that is not a uuid is no report (null), never an error.
+set local lock_timeout = '3s';
+
 create function public.can_read_visitor_report(p_report_id uuid) returns boolean
 language plpgsql stable
 security definer

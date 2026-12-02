@@ -43,6 +43,8 @@
 
 -- The five points the review checks (TypeScript: `VisitPoint`, `features/visits/points.ts`).
 -- Adding a label is safe; renaming or removing one breaks the chain (a test pins the labels).
+set local lock_timeout = '3s';
+
 create type public.om_visit_point as enum ('motivo', 'trabajo', 'novedades', 'equipos', 'personas');
 
 -- ─── What a file may be ──────────────────────────────────────────────────────

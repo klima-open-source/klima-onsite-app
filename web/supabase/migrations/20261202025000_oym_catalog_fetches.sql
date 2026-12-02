@@ -13,6 +13,8 @@
 -- Additive only: nothing that exists changes. It runs after `20261202020000_oym_visits`
 -- (it uses `om_forbid_change`) and before any later O&M migration.
 
+set local lock_timeout = '3s';
+
 create table public.om_catalog_fetches (
   id uuid primary key default gen_random_uuid(),
   technician_id uuid not null references auth.users (id) on delete restrict,

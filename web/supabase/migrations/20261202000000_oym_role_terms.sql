@@ -8,6 +8,8 @@
 
 -- ─── Types ───────────────────────────────────────────────────────────────────
 
+set local lock_timeout = '3s';
+
 create type public.client_platform as enum ('android', 'ios', 'web');
 
 -- ─── Who is asking ───────────────────────────────────────────────────────────

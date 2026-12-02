@@ -57,7 +57,7 @@
 --   PRESENCE_MAX_FARMS 1000              farms in the catalog (Supabase's API serves no more rows than that
 --                                        by default; the server logs a catalog that reaches it)
 --
--- DEPENDS ON (none of them is in production yet; they go together, see «Desplegar el registro de ingreso»
+-- DEPENDS ON (none of them is in production yet; they go together, see «Despliegue de diciembre de 2026»
 -- in docs/operacion.md):
 --   * `20261202000000_oym_role_terms`: `has_app_role`, `is_auditor`, `is_demo_account`, `is_om_technician`,
 --     `has_accepted_terms`, `terms_versions` (with `covers_site_presence`) and `terms_acceptances`.
