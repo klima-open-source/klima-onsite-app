@@ -1,0 +1,291 @@
+/**
+ * «Galería de pantallas», development builds only: the real screens of Klima
+ * for a signed-in reporter — which an emulator cannot reach without an
+ * account — each with fixed sample data and under a banner that says so.
+ * Opened from its row of the diagnostics (`GalleryRow`) on its own route
+ * (`GALLERY_ROUTE`): this file is the shell's only door, required only when
+ * `__DEV__`, so a release bundle carries none of it — not even its name. Its screens are the pure views: nothing
+ * here touches `onsite.db`, the recorder, the camera, the network or the
+ * Keychain, and every button does nothing.
+ */
+import React, { useEffect, useState } from 'react';
+import { BackHandler, ScrollView, StyleSheet, View } from 'react-native';
+import {
+  SafeAreaInsetsContext,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
+import { ReportMoment } from '~/features/reports/types';
+import {
+  BigActionButton,
+  ButtonSize,
+  ButtonVariant,
+} from '../../ui/BigActionButton';
+import { JText } from '../../ui/JText';
+import { MenuRow, MenuRowRole } from '../../ui/MenuRow';
+import { ScreenHeader } from '../../ui/ScreenHeader';
+import {
+  JORNADA_BORDER,
+  JORNADA_COLORS,
+  JORNADA_SPACE,
+  SCREEN_GUTTER,
+  TextRole,
+  TextTone,
+} from '../../ui/tokens';
+import { AvisosView } from '../home/AvisosScreen';
+import { GuideScreen } from '../home/GuideScreen';
+import { MyAccountView } from '../home/MyAccountScreen';
+import { MyRecordScreen } from '../home/MyRecordScreen';
+import { ProjectLoadingScreen } from '../home/ProjectLoadingScreen';
+import { ProjectProblem } from '../home/use-my-project';
+import { ReporterHomeView } from '../home/ReporterHomeView';
+import type { ReportView } from '../home/use-report';
+import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
+import { menuItems } from '../menu/menu';
+import { NATIVE_SCREENS } from '../navigation/native-screens';
+import type { OutboxSnapshot } from '../outbox/outbox-controller';
+import { PendingReason } from '../report/capture-keeper';
+import {
+  QUIET_OUTBOX,
+  REFUSED_OUTBOX,
+  reportWithPending,
+  SAMPLE_ATTENDANCE,
+  SAMPLE_PROJECT,
+  SAMPLE_REPORTS,
+  SAMPLE_USER,
+  STUCK_OUTBOX,
+  UNREAD_OUTBOX,
+} from './samples';
+import { GALLERY_TEXTS } from './texts';
+
+const noop = () => undefined;
+
+/** The gallery's route in the shell's stack (development builds only). */
+export const GALLERY_ROUTE = 'Galeria';
+export type GalleryRoute = typeof GALLERY_ROUTE;
+
+/** The row of the diagnostics that opens the gallery. */
+export function GalleryRow(props: { onPress: () => void }): React.JSX.Element {
+  return (
+    <MenuRow
+      icon="layout"
+      label={GALLERY_TEXTS.title}
+      detail={GALLERY_TEXTS.rowDetail}
+      role={MenuRowRole.BUTTON}
+      onPress={props.onPress}
+    />
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
+  list: { paddingHorizontal: SCREEN_GUTTER },
+  banner: {
+    backgroundColor: JORNADA_COLORS.aviso,
+    paddingHorizontal: SCREEN_GUTTER,
+    paddingBottom: JORNADA_SPACE.xs,
+    borderBottomWidth: JORNADA_BORDER.control,
+    borderBottomColor: JORNADA_COLORS.avisoTinta,
+  },
+  fill: { flex: 1 },
+});
+
+function home(
+  report: ReportView,
+  snapshot: OutboxSnapshot = QUIET_OUTBOX,
+  signingOut = false,
+): React.JSX.Element {
+  return (
+    <ReporterHomeView
+      project={SAMPLE_PROJECT}
+      attendance={SAMPLE_ATTENDANCE}
+      snapshot={snapshot}
+      report={report}
+      signingOut={signingOut}
+      onOpenCamera={noop}
+      onSendNow={noop}
+      onOpenAttendance={noop}
+      onOpenGuide={noop}
+      onOpenAvisos={noop}
+      onOpenRecord={noop}
+    />
+  );
+}
+
+/** Every state the gallery shows, by name. */
+const STATES: ReadonlyArray<{
+  title: string;
+  render: () => React.JSX.Element;
+}> = [
+  { title: 'Casa · en reposo', render: () => home(SAMPLE_REPORTS.idle) },
+  { title: 'Casa · grabando', render: () => home(SAMPLE_REPORTS.recording) },
+  {
+    title: 'Casa · guardando el audio',
+    render: () => home(SAMPLE_REPORTS.savingAudio),
+  },
+  {
+    title: 'Casa · capturado sin enviar',
+    render: () => home(SAMPLE_REPORTS.captured),
+  },
+  {
+    title: 'Casa · enviado, sin señal',
+    render: () => home(SAMPLE_REPORTS.sentWaiting, STUCK_OUTBOX),
+  },
+  {
+    title: 'Casa · enviado, con lo que oyó la revisión',
+    render: () => home(SAMPLE_REPORTS.sentHeard),
+  },
+  ...Object.values(PendingReason).map(reason => ({
+    title: `Casa · captura pendiente (${reason})`,
+    render: () => home(reportWithPending(reason)),
+  })),
+  {
+    title: 'Casa · un reporte no se pudo enviar',
+    render: () => home(SAMPLE_REPORTS.idle, REFUSED_OUTBOX),
+  },
+  {
+    title: 'Casa · cerrando sesión',
+    render: () => home(SAMPLE_REPORTS.idle, QUIET_OUTBOX, true),
+  },
+  {
+    title: 'Buscando tu obra (sin señal)',
+    render: () => (
+      <ProjectLoadingScreen
+        problem={ProjectProblem.NO_CONNECTION}
+        signingOut={false}
+        onMarkAttendance={noop}
+        onSignOut={noop}
+      />
+    ),
+  },
+  {
+    title: 'Qué contar · mediodía',
+    render: () => <GuideScreen moment={ReportMoment.MIDDAY} onBack={noop} />,
+  },
+  {
+    title: 'Qué contar · cierre',
+    render: () => <GuideScreen moment={ReportMoment.AFTERNOON} onBack={noop} />,
+  },
+  {
+    title: 'Avisos · por enviar',
+    render: () => (
+      <AvisosView snapshot={STUCK_OUTBOX} onSendNow={noop} onBack={noop} />
+    ),
+  },
+  {
+    title: 'Avisos · todo enviado',
+    render: () => (
+      <AvisosView snapshot={QUIET_OUTBOX} onSendNow={noop} onBack={noop} />
+    ),
+  },
+  {
+    title: 'Avisos · sin leer todavía',
+    render: () => (
+      <AvisosView snapshot={UNREAD_OUTBOX} onSendNow={noop} onBack={noop} />
+    ),
+  },
+  {
+    title: 'Mi registro',
+    render: () => (
+      <MyRecordScreen
+        onBack={noop}
+        onOpenWhatWeRecord={noop}
+        onOpenAccount={noop}
+      />
+    ),
+  },
+  {
+    title: 'Qué registra la app',
+    render: () => <WhatWeRecordScreen onBack={noop} />,
+  },
+  {
+    title: 'Mi cuenta',
+    render: () => (
+      <MyAccountView
+        user={SAMPLE_USER}
+        project={SAMPLE_PROJECT}
+        items={menuItems({
+          user: SAMPLE_USER,
+          nativeScreens: NATIVE_SCREENS,
+          attendance: SAMPLE_ATTENDANCE,
+        })}
+        signingOut={false}
+        webFailed={false}
+        onSelect={noop}
+        onOpenDiagnostics={noop}
+        onBack={noop}
+      />
+    ),
+  },
+];
+
+/** The banner over every sample screen; the screen under it starts below it. */
+function SampleFrame(props: {
+  onBack: () => void;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={styles.screen}>
+      <View
+        style={[styles.banner, { paddingTop: insets.top + JORNADA_SPACE.sm }]}
+      >
+        <JText role={TextRole.LABEL} tone={TextTone.WARNING}>
+          {GALLERY_TEXTS.banner}
+        </JText>
+        <BigActionButton
+          label={GALLERY_TEXTS.backToList}
+          variant={ButtonVariant.QUIET}
+          size={ButtonSize.L}
+          onPress={props.onBack}
+        />
+      </View>
+      <SafeAreaInsetsContext.Provider value={{ ...insets, top: 0 }}>
+        <View style={styles.fill}>{props.children}</View>
+      </SafeAreaInsetsContext.Provider>
+    </View>
+  );
+}
+
+export function GalleryScreen(props: {
+  onBack: () => void;
+}): React.JSX.Element {
+  const [shown, setShown] = useState<number | null>(null);
+
+  // A sample screen in front: the phone's back returns to the list first.
+  useEffect(() => {
+    if (shown === null) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setShown(null);
+      return true;
+    });
+    return () => sub.remove();
+  }, [shown]);
+
+  if (shown !== null) {
+    return (
+      <SampleFrame onBack={() => setShown(null)}>
+        {STATES[shown].render()}
+      </SampleFrame>
+    );
+  }
+  return (
+    <View style={styles.screen}>
+      <ScreenHeader
+        title={GALLERY_TEXTS.title}
+        subtitle={GALLERY_TEXTS.subtitle}
+        back={{ label: GALLERY_TEXTS.back, onPress: props.onBack }}
+      />
+      <ScrollView contentContainerStyle={styles.list}>
+        {STATES.map((state, index) => (
+          <MenuRow
+            key={state.title}
+            icon="eye"
+            label={state.title}
+            role={MenuRowRole.BUTTON}
+            onPress={() => setShown(index)}
+          />
+        ))}
+      </ScrollView>
+    </View>
+  );
+}

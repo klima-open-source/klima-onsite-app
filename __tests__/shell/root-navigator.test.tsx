@@ -3,7 +3,12 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React from 'react';
-import { AppState, BackHandler, DeviceEventEmitter } from 'react-native';
+import {
+  AppState,
+  BackHandler,
+  DeviceEventEmitter,
+  StatusBar,
+} from 'react-native';
 import type TestRenderer from 'react-test-renderer';
 import { act } from 'react-test-renderer';
 import { UserRole } from '~/types/user';
@@ -146,6 +151,13 @@ jest.mock('../../src/shell/EntryScreen', () => {
     },
   };
 });
+// onsite.db, counted: a phone without a session must never open (and so create) it.
+const mockOpenOutboxDb = jest.fn(() => {
+  throw new Error('onsite.db opened');
+});
+jest.mock('../../src/onsite/outbox/outbox-db', () => ({
+  openOutboxDb: () => mockOpenOutboxDb(),
+}));
 jest.mock('../../src/shell/DiagnosticsScreen', () => {
   const { Text } = jest.requireActual('react-native');
   const ReactMock = jest.requireActual('react');
@@ -155,6 +167,7 @@ jest.mock('../../src/shell/DiagnosticsScreen', () => {
 });
 
 import RootNavigator, {
+  BRAND_STATUS_BAR,
   RESTORE_AUTO_RETRY_MAX_TRIES,
 } from '../../src/shell/RootNavigator';
 import { LOGO_TEST_ID } from '../../src/shell/EntryScreen';
@@ -315,7 +328,7 @@ describe('RootNavigator: the first screen of every state', () => {
     );
     expect(buttonLabels(renderer).slice(0, 2)).toEqual([
       expect.stringMatching(/^MARCAR ASISTENCIA/),
-      expect.stringMatching(/^ENTRAR CON MI CUENTA/),
+      expect.stringMatching(/^Soy residente, almacenista o SST/),
     ]);
   });
 
@@ -349,7 +362,7 @@ describe('RootNavigator: the first screen of every state', () => {
     const renderer = render(app());
     await flush();
     expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
-    expect(hasButton(renderer, 'ENTRAR CON MI CUENTA')).toBe(true);
+    expect(hasButton(renderer, 'Soy residente, almacenista o SST')).toBe(true);
     expect(mockGate.mounts).toBe(0);
   });
 
@@ -496,7 +509,7 @@ describe('RootNavigator: the first screen of every state', () => {
 
     it('having opened something keeps the person where they are', async () => {
       const renderer = await unknownThenProfiles();
-      press(renderer, 'ENTRAR CON MI CUENTA');
+      press(renderer, 'Soy residente, almacenista o SST');
       await flush();
       act(() => {
         jest.advanceTimersByTime(ATTENDANCE_RETRY_MS + 10);
@@ -584,7 +597,7 @@ describe('RootNavigator: from every state attendance and signing in or out are v
       auth: SIGNED_OUT,
       snapshot: null,
       attendance: 'MARCAR ASISTENCIA',
-      account: 'ENTRAR CON MI CUENTA',
+      account: 'Soy residente, almacenista o SST',
     },
     {
       name: 'face profiles, signed out',
@@ -711,10 +724,10 @@ describe('RootNavigator: the strip and the way in and out of attendance', () => 
     const renderer = await open(signedIn(UserRole.RESIDENT));
     press(renderer, 'MARCAR ASISTENCIA');
     await flush();
-    expect(hasButton(renderer, 'Volver a Hoy')).toBe(true);
+    expect(hasButton(renderer, 'Volver al inicio')).toBe(true);
 
     const emitted = jest.spyOn(DeviceEventEmitter, 'emit');
-    press(renderer, 'Volver a Hoy');
+    press(renderer, 'Volver al inicio');
     await flush();
 
     expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
@@ -736,7 +749,7 @@ describe('RootNavigator: the strip and the way in and out of attendance', () => 
     const renderer = await open(signedIn(UserRole.RESIDENT));
     press(renderer, 'MARCAR ASISTENCIA');
     await flush();
-    expect(mockGate.props).toMatchObject({ leaveLabel: 'Volver a Hoy' });
+    expect(mockGate.props).toMatchObject({ leaveLabel: 'Volver al inicio' });
     expect(typeof mockGate.props.onLeave).toBe('function');
   });
 
@@ -751,7 +764,7 @@ describe('RootNavigator: the strip and the way in and out of attendance', () => 
     const renderer = await open(signedIn(UserRole.RESIDENT));
     press(renderer, 'MARCAR ASISTENCIA');
     await flush();
-    press(renderer, 'Volver a Hoy');
+    press(renderer, 'Volver al inicio');
     await flush();
     skipGuard();
     press(renderer, 'MARCAR ASISTENCIA');
@@ -773,7 +786,7 @@ describe('RootNavigator: Android back', () => {
     await flush();
     expect(pressBack()).toBe(true);
     await flush();
-    expect(hasButton(renderer, 'ENTRAR CON MI CUENTA')).toBe(true);
+    expect(hasButton(renderer, 'Soy residente, almacenista o SST')).toBe(true);
     expect(mockGate.unmounts).toBe(1);
   });
 
@@ -794,7 +807,7 @@ describe('RootNavigator: Android back', () => {
 
   it('from Entrar opened over Inicio it returns to Inicio', async () => {
     const renderer = await open(SIGNED_OUT);
-    press(renderer, 'ENTRAR CON MI CUENTA');
+    press(renderer, 'Soy residente, almacenista o SST');
     await flush();
     expect(pressBack()).toBe(true);
     await flush();
@@ -808,7 +821,7 @@ describe('RootNavigator: Android back', () => {
 
   it('after a sign-in Entrar is gone from the history: back leaves the app', async () => {
     const renderer = await open(SIGNED_OUT);
-    press(renderer, 'ENTRAR CON MI CUENTA');
+    press(renderer, 'Soy residente, almacenista o SST');
     await flush();
     setAuth(signedIn(UserRole.RESIDENT));
     await flush();
@@ -820,7 +833,7 @@ describe('RootNavigator: Android back', () => {
 describe('RootNavigator: the session changes after the first frame', () => {
   it('signing in on Entrar opens Klima', async () => {
     const renderer = await open(SIGNED_OUT);
-    press(renderer, 'ENTRAR CON MI CUENTA');
+    press(renderer, 'Soy residente, almacenista o SST');
     await flush();
     setAuth(signedIn(UserRole.ADMIN));
     await flush();
@@ -837,7 +850,7 @@ describe('RootNavigator: the session changes after the first frame', () => {
     setAuth(signedIn(UserRole.RESIDENT));
     await flush();
     expect(textsOf(renderer)).toContain('attendance:Login');
-    expect(hasButton(renderer, 'Volver a Hoy')).toBe(true);
+    expect(hasButton(renderer, 'Volver al inicio')).toBe(true);
   });
 
   it('a restore that finishes on Klima shows the home', async () => {
@@ -853,7 +866,7 @@ describe('RootNavigator: the session changes after the first frame', () => {
     await flush();
     setAuth(SIGNED_OUT);
     await flush();
-    expect(hasButton(empty, 'ENTRAR CON MI CUENTA')).toBe(true);
+    expect(hasButton(empty, 'Soy residente, almacenista o SST')).toBe(true);
     expect(mockSignOut).toHaveBeenCalledTimes(1);
     act(() => empty.unmount());
 
@@ -937,7 +950,7 @@ describe('RootNavigator: the session ends while attendance is open over Klima', 
     expect(pressBack()).toBe(true);
     await flush();
     expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
-    expect(hasButton(renderer, 'ENTRAR CON MI CUENTA')).toBe(true);
+    expect(hasButton(renderer, 'Soy residente, almacenista o SST')).toBe(true);
   });
 
   it('with face profiles on the phone it lands on attendance again, once', async () => {
@@ -1081,6 +1094,79 @@ describe('RootNavigator: the strip under the gate on a short screen', () => {
 function flatStyle(style: unknown): Record<string, unknown> {
   return Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
 }
+
+describe('RootNavigator: the status bar', () => {
+  function watchBar() {
+    const stack: unknown[] = [];
+    jest.spyOn(StatusBar, 'pushStackEntry').mockImplementation(props => {
+      stack.push(props);
+      return props;
+    });
+    jest.spyOn(StatusBar, 'popStackEntry').mockImplementation(entry => {
+      stack.splice(stack.indexOf(entry), 1);
+    });
+    return stack;
+  }
+
+  it('navy with light icons while a navy-header route is in front; over attendance the system bar, untouched', async () => {
+    const stack = watchBar();
+    const renderer = await open(SIGNED_OUT);
+    expect(stack).toEqual([BRAND_STATUS_BAR]);
+
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(stack).toEqual([]);
+    // Nothing of the app paints the bar over the frozen screens.
+    expect(renderer.root.findAllByType(StatusBar)).toEqual([]);
+
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(stack).toEqual([BRAND_STATUS_BAR]);
+  });
+
+  it('a phone with face profiles and no session opens on attendance and sees nothing new in the bar', async () => {
+    const stack = watchBar();
+    const renderer = await open(SIGNED_OUT, snapshotWith(2, 'Juan'));
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    expect(StatusBar.pushStackEntry).not.toHaveBeenCalled();
+    expect(stack).toEqual([]);
+  });
+
+  it('the neutral first moment paints nothing either', () => {
+    watchBar();
+    mockAuth = SIGNED_OUT;
+    mockSnapshot.mockReturnValue(new Promise(() => undefined));
+    const renderer = render(app());
+    expect(renderer.root.findAllByType(StatusBar)).toEqual([]);
+    expect(StatusBar.pushStackEntry).not.toHaveBeenCalled();
+  });
+});
+
+describe('RootNavigator: Inicio, the home of a phone that only marks attendance', () => {
+  it('without a session neither onsite.db nor the project is touched, whatever is opened', async () => {
+    const renderer = await open(SIGNED_OUT);
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Marca tu entrada y tu salida',
+        'Dos segundos, con tu cara. Funciona sin internet.',
+      ]),
+    );
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(mockOpenOutboxDb).not.toHaveBeenCalled();
+    expect(await AsyncStorage.getItem('klima-onsite:my-project')).toBeNull();
+  });
+
+  it('the way to report opens the sign-in form, and back returns to Inicio', async () => {
+    const renderer = await open(SIGNED_OUT);
+    press(renderer, 'Soy residente, almacenista o SST');
+    await flush();
+    expect(textsOf(renderer)).toContain('Correo');
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+  });
+});
 
 describe('RootNavigator: Usa la web', () => {
   it('opens the system browser at the web page', async () => {

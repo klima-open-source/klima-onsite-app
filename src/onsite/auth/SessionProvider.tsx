@@ -5,6 +5,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { logger } from '~/core/logger';
@@ -20,6 +21,13 @@ import { createKeychainVault } from './session-store';
 export interface SessionContextValue {
   /** The discriminated union: narrow on `state.status`. */
   state: AuthState;
+  /**
+   * The state shown is the best known while the stored session was still
+   * being read (`RESTORE_DEADLINE_MS` passed, or the restore failed): it can
+   * still turn into the service's own. A signed-out state that is provisional
+   * is not a sign-out — nothing tied to a person should be wiped on it.
+   */
+  provisional: boolean;
   api: OnsiteApi;
   signIn(email: string, password: string): Promise<void>;
   /** May take up to ~16 s on a bad connection (see `SIGN_OUT_REMOTE_TIMEOUT_MS`): show progress. */
@@ -55,6 +63,9 @@ export function SessionProvider(props: {
   children: React.ReactNode;
 }): React.JSX.Element {
   const [state, setState] = useState<AuthState | null>(null);
+  const [provisional, setProvisional] = useState(false);
+  /** The service has given its own state: the best known is not shown any more. */
+  const answered = useRef(false);
 
   const [{ service, profiles, storage, api }] = useState(() => {
     const cache = createProfileCache(AsyncStorage);
@@ -63,7 +74,11 @@ export function SessionProvider(props: {
       vault: createKeychainVault(),
       profiles: cache,
       storage: AsyncStorage,
-      onChange: setState,
+      onChange: next => {
+        answered.current = true;
+        setState(next);
+        setProvisional(false);
+      },
     });
     return {
       service: authService,
@@ -96,13 +111,19 @@ export function SessionProvider(props: {
       (known && !known.signedOut && known.cached
         ? { status: SessionStatus.SIGNED_IN, profile: known.cached }
         : { status: SessionStatus.SIGNED_OUT, profile: null });
+    /** The best known, only while the service has said nothing: then it is provisional. */
+    const showBestKnown = () => {
+      if (answered.current) return;
+      setState(bestKnown);
+      setProvisional(true);
+    };
     const deadline = setTimeout(() => {
-      if (!cancelled) setState(bestKnown);
+      if (!cancelled) showBestKnown();
     }, RESTORE_DEADLINE_MS);
     // The state arrives through `onChange`.
     service.restore().catch(err => {
       logger.error('auth', err);
-      if (!cancelled) setState(bestKnown);
+      if (!cancelled) showBestKnown();
     });
     return () => {
       cancelled = true;
@@ -123,8 +144,17 @@ export function SessionProvider(props: {
   const epoch = useCallback(() => service.epoch(), [service]);
 
   const value = useMemo<SessionContextValue | null>(
-    () => state && { state, api, signIn, signOut, retryRestore, epoch },
-    [state, api, signIn, signOut, retryRestore, epoch],
+    () =>
+      state && {
+        state,
+        provisional,
+        api,
+        signIn,
+        signOut,
+        retryRestore,
+        epoch,
+      },
+    [state, provisional, api, signIn, signOut, retryRestore, epoch],
   );
 
   return (

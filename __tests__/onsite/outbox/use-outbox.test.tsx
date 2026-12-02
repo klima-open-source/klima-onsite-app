@@ -19,7 +19,10 @@ import type { CachedProfile } from '../../../src/onsite/auth/profile-cache';
 import type { OnsiteApi } from '../../../src/onsite/net/api';
 import { createOnsiteApi } from '../../../src/onsite/net/api';
 import type { OutboxView } from '../../../src/onsite/outbox/useOutbox';
-import { OutboxProvider, useOutbox } from '../../../src/onsite/outbox/useOutbox';
+import {
+  OutboxProvider,
+  useOutbox,
+} from '../../../src/onsite/outbox/useOutbox';
 import type { SqlDb } from '../../../src/onsite/outbox/sql';
 import {
   fakeKlimaServer,
@@ -97,7 +100,10 @@ const signedIn = (p: CachedProfile): AuthState => ({
   status: SessionStatus.SIGNED_IN,
   profile: p,
 });
-const SIGNED_OUT: AuthState = { status: SessionStatus.SIGNED_OUT, profile: null };
+const SIGNED_OUT: AuthState = {
+  status: SessionStatus.SIGNED_OUT,
+  profile: null,
+};
 
 let seen: OutboxView | null = null;
 function Probe(): React.JSX.Element {
@@ -204,6 +210,7 @@ describe('OutboxProvider', () => {
     expect(seen?.snapshot).toEqual({
       pendingMine: 0,
       othersWaiting: 0,
+      countsKnown: false,
       sendingNow: false,
       lastError: null,
     });
@@ -261,6 +268,7 @@ describe('OutboxProvider', () => {
     expect(seen?.snapshot).toEqual({
       pendingMine: 0,
       othersWaiting: 0,
+      countsKnown: false,
       sendingNow: false,
       lastError: null,
     });

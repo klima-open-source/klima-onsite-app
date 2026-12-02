@@ -48,3 +48,118 @@ export const SESSION_TEXTS = {
   otherAccount: 'Entrar con otra cuenta',
   menu: 'Menú',
 } as const;
+
+/** Copied exact from Klima (`texts-parity` compares them with their source under `web/`). */
+export const CASA_COPIED_TEXTS = {
+  /** `RecordButton.vue`, `PhotoButton.vue` and `ReportScreen.vue`: the three actions and the recording. */
+  audio: 'AUDIO',
+  photo: 'FOTO',
+  send: 'ENVIAR',
+  recording: 'Grabando',
+  /** `report-screen.ts` (`leaveBlockReason`). */
+  finishRecording: 'Termina la grabación antes de salir.',
+  /** `TodayList.vue`: the report just sent. */
+  sent: 'Enviado',
+  sending: 'Enviando…',
+  waiting: 'Guardado. Se envía solo cuando haya señal.',
+  /** `report-screen.ts` (`leaveBlockReason`): leaving while the audio is being saved. */
+  waitForAudio: 'Espera a que se guarde el audio antes de salir.',
+  /** `RecordButton.vue`: the microphone opening, and a recording being closed. */
+  openingMicrophone: 'Abriendo el micrófono…',
+  savingAudio: 'Guardando el audio…',
+  /** `ReportScreen.vue`: the band and the capture the phone could not keep. */
+  reportFailed: 'Un reporte no se pudo enviar.',
+  sendNow: 'Enviar ahora',
+  see: 'Ver',
+  retry: 'Reintentar',
+  discardAudio: 'Descartar audio',
+  keepIt: 'No, quedármelo',
+  yesDiscard: 'Sí, descartar',
+} as const;
+
+/** The reporter's home and the screens it opens. PROPUESTOS. */
+export const CASA_TEXTS = {
+  back: 'Volver',
+  stopHint: 'Toca para parar',
+  tell: 'Cuenta',
+  keptWhileTalking: 'Se guarda en el teléfono mientras hablas.',
+  guideTitle: 'Qué contar',
+  guideLine: 'Logrado · Sigue · Personal · Materiales · Frenos',
+  jornadaTitle: 'Jornada',
+  jornadaNeutral: 'Marca tu entrada y tu salida',
+  marksWaiting: (count: number) =>
+    count === 1 ? '1 marca por enviar' : `${count} marcas por enviar`,
+  avisosTitle: 'Avisos',
+  allSent: 'Todo enviado',
+  /** The outbox has not been read yet (or does not answer): nothing is claimed. */
+  outboxUnknown: 'Mirando lo guardado en este teléfono…',
+  reportsKept: (count: number) =>
+    count === 1
+      ? '1 reporte guardado. Sale solo cuando haya señal.'
+      : `${count} reportes guardados. Salen solos cuando haya señal.`,
+  pendingTitle: 'Por enviar',
+  othersTitle: 'De otra cuenta',
+  othersWaiting: (count: number) =>
+    count === 1
+      ? '1 reporte de otra persona espera en este teléfono. Sale cuando ella entre.'
+      : `${count} reportes de otras personas esperan en este teléfono. Salen cuando ellas entren.`,
+  recordTitle: 'Mi registro',
+  recordLine: 'Lo que registra la app y tu cuenta',
+  sentTo: (project: string) => `a ${project}`,
+  /** FOTO and how many are in the report, on one line: «FOTO · 2». */
+  photoWithCount: (photo: string, count: number) => `${photo} · ${count}`,
+  audios: (count: number) => (count === 1 ? '1 audio' : `${count} audios`),
+  photos: (count: number) => (count === 1 ? '1 foto' : `${count} fotos`),
+  /** After sending, what the review heard: the points told, and what it missed (titles only). */
+  told: 'Entendí',
+  toldAll: 'Contaste los cinco puntos.',
+  notTold: 'Te faltó contar',
+  stillHereAudio: (clock: string) => `Tu audio de ${clock} sigue aquí.`,
+  stillHerePhoto: 'Tu foto sigue aquí.',
+  discardPhoto: 'Descartar foto',
+  confirmDiscardAudio: (clock: string) =>
+    `¿Descartar el audio de ${clock}? No se puede recuperar.`,
+  confirmDiscardPhoto: '¿Descartar la foto? No se puede recuperar.',
+  /** «Descartar» found the capture already in the report: nothing was deleted. */
+  alreadyKept: 'Ya estaba guardado en el reporte.',
+  discardFailed: 'No se pudo descartar. Intenta de nuevo.',
+} as const;
+
+/** «Qué registra la app» (identidad R.6.4), exact copy approved by the owner. */
+export const WHAT_WE_RECORD_TEXTS = {
+  title: 'Qué registra la app',
+  subtitle: 'Sin letra menuda',
+  yesTitle: 'Sí registra',
+  yes: [
+    'Tu entrada y tu salida',
+    'Los reportes que envías',
+    'Cuándo entras o sales de una minigranja de la empresa',
+  ],
+  noTitle: 'No registra',
+  no: [
+    'Dónde estás fuera de las minigranjas',
+    'Tus recorridos',
+    'Tus fotos, contactos o mensajes',
+    'Tu rostro: no sale del teléfono',
+  ],
+  whyTitle: 'Para qué',
+  why: 'Para recordarte marcar, contar bien tus horas y por la seguridad de las instalaciones.',
+} as const;
+
+/** «Mi registro» and «Mi cuenta». PROPUESTOS. */
+export const MY_RECORD_TEXTS = {
+  title: 'Mi registro',
+  whatWeRecord: 'Qué registra la app',
+  account: 'Mi cuenta',
+  accountTitle: 'Mi cuenta',
+  project: 'Obra',
+  diagnostics: 'Diagnóstico',
+  version: (version: string) => `Klima Onsite ${version} · Una app de Solé`,
+} as const;
+
+/** While the phone has no copy of the person's project and the server has not answered. PROPUESTOS. */
+export const PROJECT_TEXTS = {
+  looking: 'Buscando tu obra…',
+  noConnection: 'Sin conexión. Se intenta de nuevo solo.',
+  serverError: 'El servidor no respondió bien. Se intenta de nuevo solo.',
+} as const;

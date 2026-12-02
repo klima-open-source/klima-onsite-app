@@ -6,7 +6,8 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AppState, View, StyleSheet } from 'react-native';
+import { AppState, StatusBar, View, StyleSheet } from 'react-native';
+import type { StatusBarProps } from 'react-native';
 import {
   DefaultTheme,
   NavigationContainer,
@@ -27,6 +28,14 @@ import {
 } from '../onsite/auth/auth-service';
 import { useSession } from '../onsite/auth/SessionProvider';
 import { SignInScreen } from '../onsite/auth/SignInScreen';
+import { PendingCapturesProvider } from '../onsite/home/pending-captures';
+import { ProjectLoadingScreen } from '../onsite/home/ProjectLoadingScreen';
+import { useSignOut } from '../onsite/home/use-sign-out';
+import {
+  MyProjectProvider,
+  ProjectStatus,
+  useMyProject,
+} from '../onsite/home/use-my-project';
 import { MenuEntry } from '../onsite/menu/menu';
 import OnsiteNavigator from '../onsite/navigation/OnsiteNavigator';
 import { OnsiteScreen } from '../onsite/navigation/screens';
@@ -56,6 +65,26 @@ const styles = StyleSheet.create({
   neutral: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
 });
 
+/**
+ * Development builds only: the gallery of signed-in screens with sample data —
+ * its screen, its route name and its row. Required here, behind `__DEV__`,
+ * never imported: Metro folds `__DEV__` to false in a release bundle and drops
+ * the branch, and with it everything of the gallery.
+ */
+function devGallery():
+  | typeof import('../onsite/dev-gallery/GalleryScreen')
+  | null {
+  if (__DEV__) {
+    return require('../onsite/dev-gallery/GalleryScreen') as typeof import('../onsite/dev-gallery/GalleryScreen');
+  }
+  return null;
+}
+
+/** A blank screen in the app's own white, before the first screen is known. */
+function NeutralScreen(): React.JSX.Element {
+  return <View style={styles.neutral} />;
+}
+
 /** The restoring session is tried again this many times on its own (every `RESTORE_AUTO_RETRY_MS * 2`); after that only a foreground or the person do. */
 export const RESTORE_AUTO_RETRY_MAX_TRIES = 6;
 
@@ -71,9 +100,6 @@ type ShellProps<R extends ShellRoute> = NativeStackScreenProps<
   ShellStackParams,
   R
 >;
-
-/** Phase 1 has no project on the profile: nothing here depends on it until «Hoy» arrives (T2). */
-const HAS_PROJECT_UNKNOWN = false;
 
 /**
  * The attendance stack's active screen, read from the shell's own state: no
@@ -130,6 +156,7 @@ function AsistenciaRoute({
   route,
 }: ShellProps<ShellRoute.ASISTENCIA>) {
   const { state } = useSession();
+  const { project } = useMyProject();
   const facialRoute = useNavigationState(shellState =>
     activeFacialRoute(shellState, route.key),
   );
@@ -137,7 +164,7 @@ function AsistenciaRoute({
     state.status === SessionStatus.SIGNED_IN
       ? homeScreen({
           user: state.profile.user,
-          hasProject: HAS_PROJECT_UNKNOWN,
+          hasProject: project !== null,
           reportScreen: state.profile.client.reportScreen,
         })
       : null;
@@ -147,7 +174,7 @@ function AsistenciaRoute({
   const backLabel =
     home === OnsiteScreen.TABLERO
       ? STRIP_TEXTS.backToBoard
-      : STRIP_TEXTS.backToHoy;
+      : STRIP_TEXTS.backToHome;
 
   return (
     <View style={styles.fill}>
@@ -199,10 +226,14 @@ function EntrarRoute({ navigation, route }: ShellProps<ShellRoute.ENTRAR>) {
 function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
   const { state, signOut } = useSession();
   const attendance = useAttendance();
+  const projectView = useMyProject();
+  // «Buscando tu obra…» is outside Klima's own stack: its sign-out is its own, with progress.
+  const loadingSignOut = useSignOut(signOut);
+  const { project } = projectView;
   const decision = decideEntry({
     auth: state,
     faceProfiles: attendance.snapshot?.profiles.length ?? null,
-    hasProject: HAS_PROJECT_UNKNOWN,
+    hasProject: project !== null,
     appVersion: NATIVE_APP_VERSION,
   });
   // Signed out: there is no Klima to show. Whenever this route is in front — also when the
@@ -216,6 +247,28 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
     }, [gone, goneTo]),
   );
   if (!decision.klima) return null;
+  // The copy of the project on the phone decides between the report and «Usa la web»: one
+  // neutral moment (bounded) rather than one home drawn and replaced by another.
+  if (projectView.status === ProjectStatus.READING) {
+    return <NeutralScreen />;
+  }
+  // No copy: «Usa la web» only once the server said there is no single project.
+  if (projectView.status === ProjectStatus.LOOKING) {
+    return (
+      <ProjectLoadingScreen
+        problem={projectView.problem}
+        signingOut={loadingSignOut.signingOut}
+        onMarkAttendance={() =>
+          navigation.navigate(ShellRoute.ASISTENCIA, {
+            origin: AttendanceOrigin.MINE,
+          })
+        }
+        onSignOut={() => {
+          loadingSignOut.run().catch(() => undefined);
+        }}
+      />
+    );
+  }
   const snapshot = attendance.snapshot;
   const owner = snapshot?.profiles.find(
     profile => profile.personaId === snapshot.currentPersonaId,
@@ -225,11 +278,13 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
       start={decision.klima}
       user={state.profile?.user ?? null}
       outdated={decision.outdated}
+      project={project}
       attendance={
         snapshot
           ? {
               profiles: snapshot.profiles.length,
               ownerName: owner?.name ?? null,
+              waiting: snapshot.waiting,
             }
           : null
       }
@@ -244,6 +299,9 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
         signIn: email =>
           navigation.navigate(ShellRoute.ENTRAR, email ? { email } : undefined),
         signOut,
+        openDiagnostics: __DEV__
+          ? () => navigation.navigate(ShellRoute.DIAGNOSTICO)
+          : undefined,
       }}
     />
   );
@@ -269,13 +327,64 @@ export default function RootNavigator(): React.JSX.Element {
     if (ready) setEntered(true);
   }, [ready]);
   // Once the app is up it never goes back to waiting (a sign-out must not unmount the stack).
-  if (!ready) return <View style={styles.neutral} />;
-  return <Shell />;
+  if (!ready) return <NeutralScreen />;
+  return (
+    <PendingCapturesProvider>
+      <MyProjectProvider>
+        <Shell />
+      </MyProjectProvider>
+    </PendingCapturesProvider>
+  );
+}
+
+/**
+ * The shell routes whose screens wear the navy header: only while one of them
+ * is in front is the status bar navy with light icons. Over attendance (its
+ * own screens and cameras, frozen) nothing of the app's is in the bar's stack,
+ * so it is the system's own, exactly as before Klima had a look of its own.
+ */
+const NAVY_ROUTES: ReadonlySet<ShellRoute> = new Set([
+  ShellRoute.INICIO,
+  ShellRoute.ENTRAR,
+  ShellRoute.KLIMA,
+  ShellRoute.DIAGNOSTICO,
+]);
+
+export const BRAND_STATUS_BAR: StatusBarProps = {
+  barStyle: 'light-content',
+  backgroundColor: JORNADA_COLORS.marca,
+};
+
+/** Paints the status bar for the shell route in front: call it when the navigation is ready and on every change. */
+function useBrandStatusBar(): () => void {
+  const entry = useRef<StatusBarProps | null>(null);
+  useEffect(
+    () => () => {
+      if (entry.current) StatusBar.popStackEntry(entry.current);
+      entry.current = null;
+    },
+    [],
+  );
+  return useCallback(() => {
+    if (!navigationRef.isReady()) return;
+    const root = navigationRef.getRootState();
+    const name = root.routes[root.index].name;
+    const navy =
+      NAVY_ROUTES.has(name as ShellRoute) ||
+      name === devGallery()?.GALLERY_ROUTE;
+    if (navy && !entry.current) {
+      entry.current = StatusBar.pushStackEntry(BRAND_STATUS_BAR);
+    } else if (!navy && entry.current) {
+      StatusBar.popStackEntry(entry.current);
+      entry.current = null;
+    }
+  }, []);
 }
 
 function Shell(): React.JSX.Element {
   const { state, retryRestore } = useSession();
   const attendance = useAttendance();
+  const { project } = useMyProject();
   const faceProfiles = attendance.snapshot
     ? attendance.snapshot.profiles.length
     : null;
@@ -284,11 +393,13 @@ function Shell(): React.JSX.Element {
       decideEntry({
         auth: state,
         faceProfiles,
-        hasProject: HAS_PROJECT_UNKNOWN,
+        hasProject: project !== null,
         appVersion: NATIVE_APP_VERSION,
       }).route,
   );
   const signInEditing = useRef(false);
+  const paintStatusBar = useBrandStatusBar();
+  const gallery = devGallery();
   // Always the latest function, without being a reason to restart the retry timer below.
   const retry = useRef(retryRestore);
   retry.current = retryRestore;
@@ -370,7 +481,12 @@ function Shell(): React.JSX.Element {
           return false; // only watching: the touch goes on to whoever it was for
         }}
       >
-        <NavigationContainer ref={navigationRef} theme={THEME}>
+        <NavigationContainer
+          ref={navigationRef}
+          theme={THEME}
+          onReady={paintStatusBar}
+          onStateChange={paintStatusBar}
+        >
           <Stack.Navigator
             initialRouteName={initialRoute}
             screenOptions={{ headerShown: false }}
@@ -385,8 +501,28 @@ function Shell(): React.JSX.Element {
             <Stack.Screen name={ShellRoute.KLIMA} component={KlimaRoute} />
             {__DEV__ ? (
               <Stack.Screen name={ShellRoute.DIAGNOSTICO}>
+                {({ navigation }) => {
+                  return (
+                    <DiagnosticsScreen
+                      onBack={() => navigation.goBack()}
+                      tools={
+                        gallery ? (
+                          <gallery.GalleryRow
+                            onPress={() =>
+                              navigation.navigate(gallery.GALLERY_ROUTE)
+                            }
+                          />
+                        ) : null
+                      }
+                    />
+                  );
+                }}
+              </Stack.Screen>
+            ) : null}
+            {__DEV__ && gallery ? (
+              <Stack.Screen name={gallery.GALLERY_ROUTE}>
                 {({ navigation }) => (
-                  <DiagnosticsScreen onBack={() => navigation.goBack()} />
+                  <gallery.GalleryScreen onBack={() => navigation.goBack()} />
                 )}
               </Stack.Screen>
             ) : null}

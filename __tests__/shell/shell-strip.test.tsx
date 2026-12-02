@@ -63,7 +63,7 @@ const LONG = STRIP_TEXTS.signIn; // «¿Residente u oficina? Entra con tu cuenta
 describe('the strip under the attendance stack', () => {
   it.each([
     [ShellStripKind.SIGN_IN, LONG],
-    [ShellStripKind.BACK_TO_KLIMA, STRIP_TEXTS.backToHoy],
+    [ShellStripKind.BACK_TO_KLIMA, STRIP_TEXTS.backToHome],
     [ShellStripKind.BACK_TO_KLIMA, STRIP_TEXTS.backToBoard],
   ])(
     '%s: the text wraps in what is left and the chevron keeps its size',
@@ -117,7 +117,7 @@ describe('the strip under the attendance stack', () => {
     ]);
     const back = renderStrip(
       ShellStripKind.BACK_TO_KLIMA,
-      STRIP_TEXTS.backToHoy,
+      STRIP_TEXTS.backToHome,
     );
     expect(back.root.findAllByType(Feather).map(n => n.props.name)).toEqual([
       'chevron-left',

@@ -6,6 +6,7 @@ import { ScrollView } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import TestRenderer, { act } from 'react-test-renderer';
 import { EntryScreen, LOGO_TEST_ID } from '../../src/shell/EntryScreen';
+import { JORNADA_COLORS } from '../../src/ui/tokens';
 import { buttonLabels, textsOf } from '../../test-support/screen';
 
 function renderAt(width: number, height: number) {
@@ -52,7 +53,7 @@ describe('Inicio on a short, wide screen (760×360)', () => {
     );
     expect(inside.map(node => node.props.accessibilityLabel)).toEqual([
       expect.stringMatching(/^MARCAR ASISTENCIA/),
-      expect.stringMatching(/^ENTRAR CON MI CUENTA/),
+      'Soy residente, almacenista o SST: entrar a reportar',
     ]);
   });
 
@@ -76,6 +77,85 @@ describe('Inicio on a phone in portrait (360×760)', () => {
         flat(node.props.style).flexDirection === 'row' && doorsIn(node) >= 2,
     );
     expect(rows).toEqual([]);
+  });
+});
+
+describe('Inicio as the home of a phone that only marks attendance', () => {
+  function style(node: TestRenderer.ReactTestInstance) {
+    const { style: given } = node.props;
+    return flat(
+      typeof given === 'function' ? given({ pressed: false }) : given,
+    );
+  }
+  function button(renderer: TestRenderer.ReactTestRenderer, label: string) {
+    return renderer.root.find(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        typeof node.props.onPress === 'function' &&
+        String(node.props.accessibilityLabel).startsWith(label),
+    );
+  }
+
+  it('has the navy header of every home, with the app and what it is for', () => {
+    const renderer = renderAt(360, 760);
+    const header = renderer.root.find(
+      node =>
+        typeof node.type === 'string' && node.props.testID === 'screen-header',
+    );
+    expect(flat(header.props.style).backgroundColor).toBe(JORNADA_COLORS.marca);
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Klima Onsite',
+        'Asistencia y reportes de obra, con o sin señal.',
+      ]),
+    );
+  });
+
+  it('attendance is the main area: what it does, then the one filled button', () => {
+    const renderer = renderAt(360, 760);
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Marca tu entrada y tu salida',
+        'Dos segundos, con tu cara. Funciona sin internet.',
+      ]),
+    );
+    const mark = button(renderer, 'MARCAR ASISTENCIA');
+    expect(style(mark).backgroundColor).toBe(JORNADA_COLORS.marca);
+    expect(style(mark).minHeight).toBe(80);
+  });
+
+  it('signing in to report is there, clearly lighter: a quiet link, never filled', () => {
+    const renderer = renderAt(360, 760);
+    const account = button(renderer, 'Soy residente, almacenista o SST');
+    expect(style(account).backgroundColor).toBe('transparent');
+    expect(style(account).minHeight).toBeGreaterThanOrEqual(56);
+  });
+
+  it('shows no attendance times: on a phone with no profile there is none to show', () => {
+    const renderer = renderAt(360, 760);
+    expect(textsOf(renderer).join(' ')).not.toMatch(/\d{1,2}:\d{2}/);
+  });
+
+  it('each door does what it did', () => {
+    const onAttendance = jest.fn();
+    const onAccount = jest.fn();
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      renderer = TestRenderer.create(
+        <SafeAreaProvider
+          initialMetrics={{
+            frame: { x: 0, y: 0, width: 360, height: 760 },
+            insets: { top: 24, left: 0, right: 0, bottom: 0 },
+          }}
+        >
+          <EntryScreen onAttendance={onAttendance} onAccount={onAccount} />
+        </SafeAreaProvider>,
+      );
+    });
+    act(() => button(renderer, 'MARCAR ASISTENCIA').props.onPress());
+    act(() => button(renderer, 'Soy residente').props.onPress());
+    expect(onAttendance).toHaveBeenCalledTimes(1);
+    expect(onAccount).toHaveBeenCalledTimes(1);
   });
 });
 

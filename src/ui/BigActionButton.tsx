@@ -57,7 +57,7 @@ const VARIANT_STYLE = StyleSheet.create({
   },
   [ButtonVariant.OUTLINE]: {
     backgroundColor: JORNADA_COLORS.fondo,
-    borderColor: JORNADA_COLORS.tinta,
+    borderColor: JORNADA_COLORS.marca,
   },
   [ButtonVariant.DANGER]: {
     backgroundColor: JORNADA_COLORS.fondo,
@@ -111,11 +111,14 @@ export interface BigActionButtonProps {
   disabled?: boolean;
   onPress: () => void;
   accessibilityHint?: string;
+  /** The verb keeps to one line, shrinking rather than breaking a word (two buttons side by side). */
+  singleLine?: boolean;
 }
 
 /**
- * The button of the field screens: at least 56 dp tall, a 2 dp border instead
- * of a shadow, a focus ring, and a guard against the double tap — a second
+ * The button of the field screens: a pill as in the attendance app, at least
+ * 56 dp tall, a 2 dp border (in the sun a shadow does not show), a focus
+ * ring, a quiet variant that reads as a link, and a guard against the double tap — a second
  * press within `PRESS_SETTLE_MS` does nothing, so gloves cannot send twice.
  */
 export function BigActionButton(
@@ -170,7 +173,12 @@ export function BigActionButton(
         />
       ) : null}
       <View style={styles.texts}>
-        <JText role={LABEL_ROLE[size]} tone={tone}>
+        <JText
+          role={LABEL_ROLE[size]}
+          tone={tone}
+          underline={variant === ButtonVariant.QUIET}
+          fitLines={props.singleLine ? 1 : undefined}
+        >
           {label}
         </JText>
         {sublabel ? (

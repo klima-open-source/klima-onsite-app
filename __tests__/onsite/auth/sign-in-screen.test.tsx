@@ -6,6 +6,7 @@ import { TextInput } from 'react-native';
 import { act } from 'react-test-renderer';
 import { AppError } from '~/core/errors';
 import { SignInScreen } from '../../../src/onsite/auth/SignInScreen';
+import { SCREEN_HEADER_TEST_ID } from '../../../src/ui/ScreenHeader';
 import {
   buttonLabels,
   findButton,
@@ -260,16 +261,33 @@ describe('SignInScreen', () => {
     expect(fields(renderer).email.props.blurOnSubmit).toBeUndefined();
   });
 
-  it('the way back is a button, at the top left and at least 56 dp', () => {
+  it('the way back is a button of at least 56 dp in the navy header, with «Entrar» as the screen header', () => {
     const onBack = jest.fn();
     const renderer = render(<SignInScreen onBack={onBack} />);
-    const back = findButton(renderer, 'Volver');
+    const header = renderer.root.find(
+      node =>
+        typeof node.type === 'string' &&
+        node.props.testID === SCREEN_HEADER_TEST_ID,
+    );
+    const back = header.find(
+      node =>
+        node.props.accessibilityRole === 'button' &&
+        node.props.accessibilityLabel === 'Volver' &&
+        typeof node.props.onPress === 'function',
+    );
     const style = Object.assign(
       {},
       ...[back.props.style].flat(Infinity).filter(Boolean),
     );
-    expect(style.alignSelf).toBe('flex-start');
     expect(style.minHeight).toBeGreaterThanOrEqual(56);
+    expect(style.minWidth).toBeGreaterThanOrEqual(56);
+    expect(
+      header.find(
+        node =>
+          typeof node.type === 'string' &&
+          node.props.accessibilityRole === 'header',
+      ).props.children,
+    ).toBe('Entrar');
     expect(style.minWidth).toBeGreaterThanOrEqual(56);
     press(renderer, 'Volver');
     expect(onBack).toHaveBeenCalledTimes(1);

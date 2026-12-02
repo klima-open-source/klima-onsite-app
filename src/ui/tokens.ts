@@ -1,26 +1,43 @@
-/** Jornada, the design system of the field screens (UX §6.2–6.4). Light theme only. */
+/**
+ * Jornada, the design system of the field screens (UX §6.2–6.4), in the skin
+ * of the attendance app (identidad §1.3): its navy, lime and sky, its pills
+ * and cards — with text of at least 18 sp at 7:1 and targets of 56 dp. Five
+ * colours are the attendance's own tone darkened just enough to read at 7:1
+ * (`tintaSuave`, `grabando`, `exito`, `avisoTinta`, `peligro`). Light theme only.
+ */
 export const JORNADA_COLORS = {
   fondo: '#FFFFFF',
-  fondoSuave: '#F3F5F8',
-  tinta: '#0B1220',
-  tintaSuave: '#3A4556',
-  divisor: '#C7CDD6',
+  fondoSuave: '#EDF8FD',
+  tinta: '#111827',
+  tintaSuave: '#475467',
+  /** Decorative lines only: never text, never a border that carries state. */
+  divisor: '#E5E7EB',
   marca: '#152644',
   sobreMarca: '#FFFFFF',
+  /** Under navy text, or as a border: never a line or text on white. */
   acento: '#E2FF65',
-  grabando: '#A30D0D',
-  grabandoAnillo: '#FFC9C9',
-  exito: '#14532D',
-  exitoFondo: '#DCFCE7',
-  aviso: '#FFF0C2',
-  avisoTinta: '#7A2E00',
-  peligro: '#A11212',
-  peligroFondo: '#FDE2E2',
-  foco: '#1D3E8A',
-  velo: 'rgba(11, 18, 32, 0.5)',
+  grabando: '#9F1239',
+  grabandoAnillo: '#FECDD3',
+  exito: '#365314',
+  exitoFondo: '#F7FDDD',
+  aviso: '#FEF3C7',
+  avisoTinta: '#7C2D12',
+  peligro: '#991B1B',
+  peligroFondo: '#FEE2E2',
+  foco: '#1D3663',
+  velo: 'rgba(17, 24, 39, 0.5)',
   camaraFondo: '#000000',
   camaraTinta: '#FFFFFF',
   camaraAcento: '#8CC3E1',
+  /** The attendance's «Check-Out» done card. */
+  marcaSuave: '#E5EBF8',
+  /** The attendance's «Check-In» done border: decorative, the text says the state. */
+  acentoBorde: '#DCFF42',
+  /** The edge of a sky card (`fondoSuave`): decorative. */
+  cieloBorde: '#8CC3E1',
+  tarjetaVerde: '#E9F8E1',
+  tarjetaAzul: '#E5F1F8',
+  tarjetaLima: '#F8FFE9',
 } as const;
 
 export enum TextRole {
@@ -38,6 +55,8 @@ export enum TextTone {
   SOFT = 'soft',
   SUCCESS = 'success',
   DANGER = 'danger',
+  /** Something to look at, on white or on `aviso`. */
+  WARNING = 'warning',
   ON_BRAND = 'on_brand',
   ON_CAMERA = 'on_camera',
 }
@@ -45,13 +64,13 @@ export enum TextTone {
 export interface TypeStyle {
   fontSize: number;
   lineHeight: number;
-  fontWeight: '400' | '600' | '700';
+  fontWeight: '400' | '600' | '700' | '800' | '900';
 }
 
 export const JORNADA_TYPE: Record<TextRole, TypeStyle> = {
-  [TextRole.DISPLAY]: { fontSize: 48, lineHeight: 52, fontWeight: '700' },
-  [TextRole.TITLE_XL]: { fontSize: 28, lineHeight: 32, fontWeight: '700' },
-  [TextRole.TITLE]: { fontSize: 24, lineHeight: 30, fontWeight: '700' },
+  [TextRole.DISPLAY]: { fontSize: 48, lineHeight: 52, fontWeight: '900' },
+  [TextRole.TITLE_XL]: { fontSize: 28, lineHeight: 32, fontWeight: '800' },
+  [TextRole.TITLE]: { fontSize: 24, lineHeight: 30, fontWeight: '800' },
   [TextRole.HEADING]: { fontSize: 20, lineHeight: 26, fontWeight: '700' },
   [TextRole.BODY_LG]: { fontSize: 20, lineHeight: 26, fontWeight: '400' },
   [TextRole.BODY]: { fontSize: 18, lineHeight: 24, fontWeight: '400' },
@@ -63,6 +82,7 @@ export const TONE_COLOR: Record<TextTone, string> = {
   [TextTone.SOFT]: JORNADA_COLORS.tintaSuave,
   [TextTone.SUCCESS]: JORNADA_COLORS.exito,
   [TextTone.DANGER]: JORNADA_COLORS.peligro,
+  [TextTone.WARNING]: JORNADA_COLORS.avisoTinta,
   [TextTone.ON_BRAND]: JORNADA_COLORS.sobreMarca,
   [TextTone.ON_CAMERA]: JORNADA_COLORS.camaraTinta,
 };
@@ -76,8 +96,38 @@ export const JORNADA_SPACE = {
   xxl: 32,
 } as const;
 export const SCREEN_GUTTER = 16;
-export const JORNADA_RADIUS = { control: 12, sheet: 20 } as const;
-export const JORNADA_BORDER = { control: 2, focus: 3 } as const;
+/** Buttons are pills; a text field is not (a pill box reads as a button); cards and sheets are rounded. */
+export const JORNADA_RADIUS = {
+  control: 9999,
+  campo: 12,
+  tarjeta: 20,
+  sheet: 24,
+} as const;
+/** The grey 1.5 dp edge of the attendance does not show in the sun: controls keep 2 dp. */
+export const JORNADA_BORDER = { control: 2, focus: 3, tarjeta: 1 } as const;
+/** The attendance's soft shadows. A card keeps its 1 dp border too: in the sun the shadow does not show. */
+export const JORNADA_SHADOW = {
+  tarjeta: {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.07,
+    shadowRadius: 10,
+    elevation: 4,
+  },
+  hoja: {
+    shadowColor: JORNADA_COLORS.marca,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.25,
+    shadowRadius: 16,
+    elevation: 8,
+  },
+} as const;
 export const MAX_FONT_SCALE = 1.4;
+/**
+ * How far a text that must keep its lines (a button's verb, the round
+ * button's line) may shrink to fit on a narrow phone or at a large font scale:
+ * a 24 sp verb never goes under 18 sp.
+ */
+export const MIN_FIT_SCALE = 0.75;
 /** The web's SCREEN_SETTLE_MS (web/app/features/reports/recording.ts), copied: src/ui cannot import ~/. */
 export const PRESS_SETTLE_MS = 1000;

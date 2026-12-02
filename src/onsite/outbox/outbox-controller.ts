@@ -62,6 +62,8 @@ export interface OutboxSnapshot {
   lastError: OutboxProblem | null;
   /** Reports other people left waiting on this phone: only how many. */
   othersWaiting: number;
+  /** The counts were read for this person: until then (or while the store does not answer) a 0 is unknown, not none. */
+  countsKnown: boolean;
 }
 
 /** Where each pass is told, for `outbox_health` (T2.12). Nothing is sent from here today. */
@@ -113,6 +115,7 @@ const EMPTY: OutboxSnapshot = {
   sendingNow: false,
   lastError: null,
   othersWaiting: 0,
+  countsKnown: false,
 };
 
 const quietTelemetry: OutboxTelemetry = { runEnded: () => undefined };
@@ -147,6 +150,7 @@ export function createOutboxController(
     const next: OutboxSnapshot = {
       pendingMine: counts?.pendingMine ?? 0,
       othersWaiting: counts?.othersWaiting ?? 0,
+      countsKnown,
       sendingNow: sending,
       lastError: counts?.needsAttention
         ? {
@@ -158,6 +162,7 @@ export function createOutboxController(
     const same =
       next.pendingMine === current.pendingMine &&
       next.othersWaiting === current.othersWaiting &&
+      next.countsKnown === current.countsKnown &&
       next.sendingNow === current.sendingNow &&
       next.lastError?.kind === current.lastError?.kind &&
       next.lastError?.message === current.lastError?.message;

@@ -25,7 +25,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: JORNADA_COLORS.fondoSuave,
     borderTopWidth: JORNADA_BORDER.control,
-    borderTopColor: JORNADA_COLORS.divisor,
+    borderTopColor: JORNADA_COLORS.marca,
   },
   // The text takes what the chevron leaves and wraps there: it never pushes the chevron out.
   label: { flexGrow: 1, flexShrink: 1 },

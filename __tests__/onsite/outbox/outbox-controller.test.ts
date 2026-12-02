@@ -12,10 +12,7 @@ import {
 } from '../../../src/onsite/outbox/outbox-controller';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
 import { createOnsiteRunner } from '../../../src/onsite/outbox/runner';
-import type {
-  OutboxDb,
-  RunOutcome,
-} from '../../../src/onsite/outbox/runner';
+import type { OutboxDb, RunOutcome } from '../../../src/onsite/outbox/runner';
 import { OUTBOX_TEXTS } from '../../../src/onsite/outbox/texts';
 import { logger } from '~/core/logger';
 import {
@@ -392,6 +389,7 @@ describe('triggers', () => {
     expect(outbox.controller.snapshot()).toEqual({
       pendingMine: 0,
       othersWaiting: 0,
+      countsKnown: false,
       sendingNow: false,
       lastError: null,
     });
@@ -448,6 +446,7 @@ describe('what the screens see', () => {
       pendingMine: 1,
       sendingNow: false,
       othersWaiting: 0,
+      countsKnown: true,
       lastError: {
         kind: OutboxProblemKind.RETRY_LATER,
         message: OUTBOX_TEXTS.retryLater,
@@ -510,10 +509,11 @@ describe('what the screens see', () => {
     outbox.session.signOut();
     outbox.session.signIn(BETO);
     outbox.controller.sessionChanged();
-    // At once, before anything is read again: nothing of Ana's is on Beto's screen.
+    // At once, before anything is read again: nothing of Ana's is on Beto's screen — and a 0 not read yet is unknown.
     expect(outbox.controller.snapshot()).toEqual({
       pendingMine: 0,
       othersWaiting: 0,
+      countsKnown: false,
       sendingNow: false,
       lastError: null,
     });
@@ -522,13 +522,13 @@ describe('what the screens see', () => {
     expect(outbox.controller.snapshot()).toEqual({
       pendingMine: 0,
       othersWaiting: 2,
+      countsKnown: true,
       sendingNow: false,
       lastError: null,
     });
     expect(
       outbox.seen.every(
-        snapshot =>
-          snapshot.othersWaiting === 0 || snapshot.lastError === null,
+        snapshot => snapshot.othersWaiting === 0 || snapshot.lastError === null,
       ),
     ).toBe(true);
   });

@@ -1,0 +1,308 @@
+/**
+ * The signed-in person's project, for whoever's home it decides: someone who
+ * reports, with the native report on.
+ *
+ * - **With a copy on the phone**, the home opens with it at once and the server
+ *   is asked in the background. If the server names another project (or none),
+ *   the home switches at the next safe moment: never while a recording, a
+ *   capture or a report with captures not sent is on screen (`useProjectHold`).
+ * - **Without a copy**, the home waits on «Buscando tu obra…» — never «Usa la
+ *   web» — until the server has answered whether there is a single project.
+ *   A failed ask is tried again by itself (5 s, doubling to 2 min), when the
+ *   network comes back and when the app comes to the front.
+ * - **The copy is its owner's**: removed on a real sign-out (a person signed
+ *   in, then signed out — never the provisional signed-out of a slow cold
+ *   start, nor the restore's own «try later»), and a copy of someone else is
+ *   removed when it is read.
+ *
+ * Nothing is read or asked for anyone else.
+ */
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
+import { AppState } from 'react-native';
+import { normalizeError } from '~/core/errors';
+import { logger } from '~/core/logger';
+import { onConnectivityRegained } from '../../platform/net-state';
+import { canOpen } from '../auth/access';
+import { SessionStatus } from '../auth/auth-service';
+import { useSession } from '../auth/SessionProvider';
+import { OnsiteScreen } from '../navigation/screens';
+import { createMyProjectCache, fetchMyProject } from './my-project';
+import type { HomeProject } from './my-project';
+
+const LOG_SCOPE = 'my-project';
+
+/** The copy on the phone never holds the home longer than this: past it, the home looks for the project as if there were none. */
+export const PROJECT_READ_DEADLINE_MS = 1_000;
+/** The first wait after a failed ask; it doubles up to `PROJECT_RETRY_MAX_MS`. */
+export const PROJECT_RETRY_FIRST_MS = 5_000;
+export const PROJECT_RETRY_MAX_MS = 120_000;
+
+/** Why the last ask did not get through: said differently, tried again the same way. */
+export enum ProjectProblem {
+  NO_CONNECTION = 'no_connection',
+  SERVER = 'server',
+}
+
+export enum ProjectStatus {
+  /** Nobody here needs a project: the home does not depend on one. */
+  NOT_NEEDED = 'not_needed',
+  /** The copy on the phone is being read (bounded): one neutral moment. */
+  READING = 'reading',
+  /** No copy: waiting for the server to say. */
+  LOOKING = 'looking',
+  /** From a copy, or from the server. */
+  KNOWN = 'known',
+}
+
+interface MyProjectView {
+  project: HomeProject | null;
+  status: ProjectStatus;
+  /** Why the last ask did not get through; null when it did (or none was made). It is tried again by itself. */
+  problem: ProjectProblem | null;
+}
+
+interface MyProjectShared extends MyProjectView {
+  hold(held: boolean): void;
+}
+
+const NOT_NEEDED: MyProjectShared = {
+  project: null,
+  status: ProjectStatus.NOT_NEEDED,
+  problem: null,
+  hold: () => undefined,
+};
+
+const MyProjectContext = createContext<MyProjectShared>(NOT_NEEDED);
+
+interface State {
+  userId: string | null;
+  project: HomeProject | null;
+  status: ProjectStatus;
+  problem: ProjectProblem | null;
+  /** What the server said while the home was held: applied once it is safe. */
+  next: { project: HomeProject | null } | null;
+}
+
+export function MyProjectProvider(props: {
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const { state, api, provisional } = useSession();
+  const [cache] = useState(() => createMyProjectCache(AsyncStorage));
+  // The latest client, without being a reason to ask again: only the person is.
+  const client = useRef(api);
+  client.current = api;
+  const userId =
+    state.status === SessionStatus.SIGNED_IN &&
+    state.profile.client.reportScreen &&
+    canOpen(state.profile.user, OnsiteScreen.HOY)
+      ? state.profile.user.id
+      : null;
+  const [view, setView] = useState<State>({
+    userId: null,
+    project: null,
+    status: ProjectStatus.NOT_NEEDED,
+    problem: null,
+    next: null,
+  });
+  const [held, setHeld] = useState(false);
+  /** Read by a late answer: set at once by `hold`, not a render later. */
+  const heldNow = useRef(false);
+  const hold = useCallback((value: boolean) => {
+    heldNow.current = value;
+    setHeld(value);
+  }, []);
+
+  // The copy is its owner's: it goes with a real sign-out — a person the service
+  // itself had signed in, then signed out. A cold start that shows signed out
+  // while storage is slow is not one.
+  const signedInSeen = useRef(false);
+  useEffect(() => {
+    if (state.status === SessionStatus.SIGNED_IN && !provisional) {
+      signedInSeen.current = true;
+      return;
+    }
+    if (state.status !== SessionStatus.SIGNED_OUT || !signedInSeen.current) {
+      return;
+    }
+    signedInSeen.current = false;
+    cache.clear().catch(err => logger.error(LOG_SCOPE, err));
+  }, [state.status, provisional, cache]);
+
+  useEffect(() => {
+    if (userId === null) {
+      setView({
+        userId: null,
+        project: null,
+        status: ProjectStatus.NOT_NEEDED,
+        problem: null,
+        next: null,
+      });
+      return undefined;
+    }
+    let cancelled = false;
+    let answered = false;
+    let asking = false;
+    let wait = PROJECT_RETRY_FIRST_MS;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    setView({
+      userId,
+      project: null,
+      status: ProjectStatus.READING,
+      problem: null,
+      next: null,
+    });
+
+    const noCopy = () =>
+      setView(current =>
+        current.userId === userId && current.status === ProjectStatus.READING
+          ? { ...current, status: ProjectStatus.LOOKING }
+          : current,
+      );
+    const deadline = setTimeout(() => {
+      if (!cancelled) noCopy();
+    }, PROJECT_READ_DEADLINE_MS);
+
+    cache
+      .read(userId)
+      .then(copy => {
+        // The server answered first: its word stands.
+        if (cancelled || answered) return;
+        if (copy === undefined) {
+          noCopy();
+          return;
+        }
+        setView(current =>
+          current.userId === userId
+            ? { ...current, project: copy, status: ProjectStatus.KNOWN }
+            : current,
+        );
+      })
+      .catch(err => {
+        logger.error(LOG_SCOPE, err);
+        if (!cancelled) noCopy();
+      });
+
+    const ask = () => {
+      if (cancelled || answered || asking) return;
+      asking = true;
+      clearTimeout(retry);
+      fetchMyProject(client.current, userId)
+        .then(project => {
+          if (cancelled) return;
+          answered = true;
+          setView(current => {
+            if (current.userId !== userId) return current;
+            const changes =
+              current.status === ProjectStatus.KNOWN &&
+              current.project?.id !== project?.id;
+            // A different project while the home holds a report: later.
+            if (changes && heldNow.current) {
+              return { ...current, problem: null, next: { project } };
+            }
+            return {
+              userId,
+              project,
+              status: ProjectStatus.KNOWN,
+              problem: null,
+              next: null,
+            };
+          });
+          return cache.write(userId, project);
+        })
+        .catch(err => {
+          logger.error(LOG_SCOPE, err);
+          if (cancelled || answered) return;
+          const problem =
+            normalizeError(err).code === 'NETWORK'
+              ? ProjectProblem.NO_CONNECTION
+              : ProjectProblem.SERVER;
+          setView(current =>
+            current.userId === userId ? { ...current, problem } : current,
+          );
+          retry = setTimeout(ask, wait);
+          wait = Math.min(PROJECT_RETRY_MAX_MS, wait * 2);
+        })
+        .finally(() => {
+          asking = false;
+        });
+    };
+    ask();
+
+    // Until the server answers once: the network back, or the app in front, asks again at once.
+    const again = () => {
+      wait = PROJECT_RETRY_FIRST_MS;
+      ask();
+    };
+    const stopWatchingNetwork = onConnectivityRegained(again);
+    const appState = AppState.addEventListener('change', next => {
+      if (next === 'active') again();
+    });
+    return () => {
+      cancelled = true;
+      clearTimeout(deadline);
+      clearTimeout(retry);
+      stopWatchingNetwork();
+      appState.remove();
+    };
+  }, [userId, cache]);
+
+  // Safe again: what the server said meanwhile is applied now.
+  useEffect(() => {
+    if (held || heldNow.current || view.next === null) return;
+    const { project } = view.next;
+    setView(current =>
+      current.next === null
+        ? current
+        : { ...current, project, status: ProjectStatus.KNOWN, next: null },
+    );
+  }, [held, view.next]);
+
+  const value: MyProjectShared =
+    view.userId === userId
+      ? {
+          project: view.project,
+          status: view.status,
+          problem: view.problem,
+          hold,
+        }
+      : {
+          ...NOT_NEEDED,
+          status:
+            userId === null ? ProjectStatus.NOT_NEEDED : ProjectStatus.READING,
+          hold,
+        };
+  return (
+    <MyProjectContext.Provider value={value}>
+      {props.children}
+    </MyProjectContext.Provider>
+  );
+}
+
+/** The signed-in person's project, as the provider above knows it. */
+export function useMyProject(): MyProjectView {
+  const { project, status, problem } = useContext(MyProjectContext);
+  return { project, status, problem };
+}
+
+/**
+ * While `held`, a project the server changed is not applied: the home has a
+ * report on screen. The returned `holdNow` holds at once, from the tap that
+ * starts a capture, before the render that would say so.
+ */
+export function useProjectHold(held: boolean): () => void {
+  const { hold } = useContext(MyProjectContext);
+  // Every render says what is true now: a tap that held at once and started nothing lets go here.
+  useEffect(() => {
+    hold(held);
+  });
+  useEffect(() => () => hold(false), [hold]);
+  return useCallback(() => hold(true), [hold]);
+}
