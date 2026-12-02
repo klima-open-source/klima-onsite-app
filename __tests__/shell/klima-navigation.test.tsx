@@ -524,8 +524,20 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
       expect.arrayContaining([
         'Jornada de Ana. Entrada 7:00 a. m. · salida 5:30 p. m.',
         expect.stringMatching(
-          /^Mi registro\. Tiempo extra estimado de Ana en [a-z]+: 2 h 30 min\. Con las marcas de este teléfono\. Lo aprueba tu líder\.$/,
+          /^Mi registro\. Tiempo extra estimado de Ana en [a-z]+: 2 h 30 min\.$/,
         ),
+      ]),
+    );
+    // «Mi registro» shows the same number, with where it comes from and who approves it (M-R1-3).
+    tap(renderer, 'Mi registro');
+    await flush();
+    expect(frontTexts(renderer)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /^Tiempo extra estimado de Ana en [a-z]+: 2 h 30 min\.$/,
+        ),
+        'Con las marcas de este teléfono.',
+        'Lo aprueba tu líder.',
       ]),
     );
   });

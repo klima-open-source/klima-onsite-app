@@ -253,6 +253,7 @@ describe('«Mi registro»', () => {
     const onOpenAccount = jest.fn();
     const renderer = render(
       <MyRecordScreen
+        record={null}
         onBack={jest.fn()}
         onOpenWhatWeRecord={onOpenWhatWeRecord}
         onOpenAccount={onOpenAccount}
@@ -264,10 +265,27 @@ describe('«Mi registro»', () => {
       'Mi cuenta',
     ]);
     expect(textsOf(renderer).join(' ')).not.toMatch(/\d/);
+    expect(textsOf(renderer)).not.toContain('Lo aprueba tu líder.');
     press(renderer, 'Qué registra la app');
     press(renderer, 'Mi cuenta');
     expect(onOpenWhatWeRecord).toHaveBeenCalledTimes(1);
     expect(onOpenAccount).toHaveBeenCalledTimes(1);
+  });
+
+  it('with the month’s number, the same line as the home’s card, then where it comes from and who approves it (M-R1-3)', () => {
+    const renderer = render(
+      <MyRecordScreen
+        record="Tiempo extra estimado de Ana en diciembre: 2 h 30 min."
+        onBack={jest.fn()}
+        onOpenWhatWeRecord={jest.fn()}
+        onOpenAccount={jest.fn()}
+      />,
+    );
+    expect(textsOf(renderer).slice(1, 4)).toEqual([
+      'Tiempo extra estimado de Ana en diciembre: 2 h 30 min.',
+      'Con las marcas de este teléfono.',
+      'Lo aprueba tu líder.',
+    ]);
   });
 });
 

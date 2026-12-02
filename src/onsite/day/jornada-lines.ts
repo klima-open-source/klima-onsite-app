@@ -21,7 +21,7 @@ function timeOf(at: string): string {
   return timeOfDay(at, APP_TIME_ZONE);
 }
 
-/** «Entrada 7:02 a. m. · llevas 5 h 10 min», «… · salida 5:10 p. m.», «Salida 5:10 p. m.»; null with no mark today. */
+/** «Entrada 7:02 a. m. · lleva 5 h 10 min», «… · salida 5:10 p. m.», «Salida 5:10 p. m.»; null with no mark today. */
 export function cardLine(today: WorkDay): string | null {
   if (today.entryAt === null) {
     return today.exitAt === null
@@ -49,11 +49,12 @@ export function monthExtraTitle(jornada: Jornada, name: string): string {
 
 /**
  * «Mi registro»'s one number: «Tiempo extra estimado de Juan Pérez en
- * diciembre: 14 h 30 min. Con las marcas de este teléfono. Lo aprueba tu
- * líder.» — only with at least one day of entry and exit this month, and
- * only when the phone has exactly one attendance profile: with more, the
- * current profile may be anyone's (until T2.16 links the account to one),
- * and the place for hours is «Jornada», where they are named.
+ * diciembre: 14 h 30 min.» — on the home's card, and on the «Mi registro»
+ * screen with where it comes from and who approves it. Only with at least one
+ * day of entry and exit this month, and only when the phone has exactly one
+ * attendance profile: with more, the current profile may be anyone's (until
+ * T2.16 links the account to one), and the place for hours is «Jornada»,
+ * where they are named.
  */
 export function recordLine(
   jornada: Jornada,
@@ -61,15 +62,11 @@ export function recordLine(
 ): string | null {
   if (jornada.month.completeDays === 0) return null;
   if (attendance?.profiles !== 1 || !attendance.ownerName) return null;
-  return [
-    JORNADA_TEXTS.recordExtra(
-      attendance.ownerName,
-      monthName(jornada.today.date),
-      formatDuration(jornada.month.extraMinutes),
-    ),
-    JORNADA_TEXTS.fromThisPhone,
-    JORNADA_TEXTS.approves,
-  ].join(' ');
+  return JORNADA_TEXTS.recordExtra(
+    attendance.ownerName,
+    monthName(jornada.today.date),
+    formatDuration(jornada.month.extraMinutes),
+  );
 }
 
 /** The hours of today (running or closed), named for whose they are, and, past the reference, the estimated extra. */

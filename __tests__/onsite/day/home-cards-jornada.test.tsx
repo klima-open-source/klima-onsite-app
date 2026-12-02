@@ -64,13 +64,13 @@ const COMPLETE = [
   mark(MarkKind.SALIDA, '2026-12-01', '17:30'),
 ];
 const NAMED_NUMBER =
-  'Mi registro. Tiempo extra estimado de Ana en diciembre: 2 h 30 min. Con las marcas de este teléfono. Lo aprueba tu líder.';
+  'Mi registro. Tiempo extra estimado de Ana en diciembre: 2 h 30 min.';
 const PLAIN_RECORD = 'Mi registro. Lo que registra la app y tu cuenta';
 
 describe('the home cards, with the hours of this phone — always whose', () => {
   it('the Jornada card names whose hours they are: the entry and how long so far', () => {
     expect(labels(jornada([mark(MarkKind.ENTRADA, WED, '07:02')]))).toContain(
-      'Jornada de Ana. Entrada 7:02 a. m. · llevas 8 h 08 min',
+      'Jornada de Ana. Entrada 7:02 a. m. · lleva 8 h 08 min',
     );
   });
 
@@ -80,7 +80,7 @@ describe('the home cards, with the hours of this phone — always whose', () => 
         ...ANA,
         ownerName: 'Juan Pérez',
       }),
-    ).toContain('Jornada de Juan Pérez. Entrada 7:02 a. m. · llevas 8 h 08 min');
+    ).toContain('Jornada de Juan Pérez. Entrada 7:02 a. m. · lleva 8 h 08 min');
   });
 
   it('hours nobody can be named for are not shown', () => {

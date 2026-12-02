@@ -2,11 +2,13 @@ import React, { useEffect, useRef } from 'react';
 import { BackHandler } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { JornadaScreen } from '../day/JornadaScreen';
-import { JornadaProvider } from '../day/use-jornada';
+import { recordLine } from '../day/jornada-lines';
+import { JornadaProvider, useJornada } from '../day/use-jornada';
 import { canOpen, LandingKind } from '../auth/access';
 import { AvisosScreen } from '../home/AvisosScreen';
 import { GuideScreen } from '../home/GuideScreen';
 import { KlimaCasa } from '../home/KlimaCasa';
+import type { AttendanceSummary } from '../home/casa';
 import type { KlimaCasaProps } from '../home/KlimaCasa';
 import { MyAccountScreen } from '../home/MyAccountScreen';
 import { SignOutProvider, useSignOutState } from '../home/sign-out';
@@ -109,7 +111,8 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
       </Stack.Screen>
       <Stack.Screen name={OnsiteRoute.REGISTRO}>
         {({ navigation }) => (
-          <MyRecordScreen
+          <MyRecordRoute
+            attendance={props.attendance}
             onBack={() => navigation.goBack()}
             onOpenWhatWeRecord={() =>
               navigation.navigate(OnsiteRoute.QUE_REGISTRA)
@@ -137,6 +140,24 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
         }
       </Stack.Screen>
     </Stack.Navigator>
+  );
+}
+
+/** «Mi registro», with the month's number as the home's card shows it (the stack's hours). */
+function MyRecordRoute(props: {
+  attendance: AttendanceSummary | null;
+  onBack: () => void;
+  onOpenWhatWeRecord: () => void;
+  onOpenAccount: () => void;
+}): React.JSX.Element {
+  const { jornada } = useJornada();
+  return (
+    <MyRecordScreen
+      record={jornada ? recordLine(jornada, props.attendance) : null}
+      onBack={props.onBack}
+      onOpenWhatWeRecord={props.onOpenWhatWeRecord}
+      onOpenAccount={props.onOpenAccount}
+    />
   );
 }
 

@@ -35,9 +35,9 @@ export const JORNADA_TEXTS = {
   fromThisPhone: 'Con las marcas de este teléfono.',
   /** What the estimate leaves out (it does not over-promise). */
   notCounted: 'No cuenta turnos que terminan al día siguiente ni festivos.',
-  /** The card, from the prototype: «Entrada 7:02 a. m. · llevas 5 h 10 min». */
+  /** The card, from the prototype, in the third person of its title («Jornada de …»): «Entrada 7:02 a. m. · lleva 5 h 10 min». */
   cardEntry: (time: string) => `Entrada ${time}`,
-  cardRunning: (duration: string) => `llevas ${duration}`,
+  cardRunning: (duration: string) => `lleva ${duration}`,
   cardExit: (time: string) => `salida ${time}`,
   cardExitOnly: (time: string) => `Salida ${time}`,
   /** «Mi registro»'s one number (identidad §R.4.1): whose, and named as the estimate it is. */

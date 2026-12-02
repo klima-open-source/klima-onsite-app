@@ -187,8 +187,8 @@ describe('the development gallery', () => {
       shown('Casa · Jornada corriendo, con el tiempo extra del mes').buttons,
     ).toEqual(
       expect.arrayContaining([
-        'Jornada de Residente de prueba. Entrada 7:02 a. m. · llevas 9 h 12 min',
-        'Mi registro. Tiempo extra estimado de Residente de prueba en diciembre: 5 h 42 min. Con las marcas de este teléfono. Lo aprueba tu líder.',
+        'Jornada de Residente de prueba. Entrada 7:02 a. m. · lleva 9 h 12 min',
+        'Mi registro. Tiempo extra estimado de Residente de prueba en diciembre: 5 h 42 min.',
       ]),
     );
     expect(shown('Casa del almacenista · Jornada cerrada').buttons).toContain(
@@ -212,7 +212,7 @@ describe('the development gallery', () => {
       shown('Casa · Jornada con dos perfiles en el teléfono').buttons,
     ).toEqual(
       expect.arrayContaining([
-        'Jornada de Residente de prueba. Entrada 7:02 a. m. · llevas 9 h 12 min',
+        'Jornada de Residente de prueba. Entrada 7:02 a. m. · lleva 9 h 12 min',
         'Mi registro. Lo que registra la app y tu cuenta',
       ]),
     );
@@ -222,6 +222,14 @@ describe('the development gallery', () => {
     expect(shown('Jornada · sin marcas').buttons).toContain('MARCAR ENTRADA');
     expect(shown('Jornada · sin cara inscrita').buttons).toContain(
       'INSCRIBIR MI CARA. Para marcar tu entrada y tu salida',
+    );
+    expect(shown('Mi registro · con el tiempo extra del mes').texts).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Tiempo extra estimado de Residente de prueba en diciembre: 5 h 42 min.',
+        'Con las marcas de este teléfono.',
+        'Lo aprueba tu líder.',
+      ]),
     );
     expect(mockTouched).not.toHaveBeenCalled();
   });

@@ -34,6 +34,7 @@ import {
 } from '../../ui/tokens';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
+import { recordLine } from '../day/jornada-lines';
 import { JornadaView } from '../day/JornadaScreen';
 import { AvisosView } from '../home/AvisosScreen';
 import { GuideScreen } from '../home/GuideScreen';
@@ -473,6 +474,18 @@ const STATES: ReadonlyArray<{
     title: 'Mi registro',
     render: () => (
       <MyRecordScreen
+        record={null}
+        onBack={noop}
+        onOpenWhatWeRecord={noop}
+        onOpenAccount={noop}
+      />
+    ),
+  },
+  {
+    title: 'Mi registro · con el tiempo extra del mes',
+    render: () => (
+      <MyRecordScreen
+        record={recordLine(SAMPLE_JORNADAS.running, SAMPLE_ATTENDANCE)}
         onBack={noop}
         onOpenWhatWeRecord={noop}
         onOpenAccount={noop}

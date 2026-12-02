@@ -37,7 +37,7 @@ describe('the Jornada card', () => {
     [
       'an entry: when, and how long so far',
       [entry('07:02')],
-      'Entrada 7:02 a. m. · llevas 8 h 08 min',
+      'Entrada 7:02 a. m. · lleva 8 h 08 min',
     ],
     [
       'the day closed: the entry and the exit',
@@ -63,18 +63,16 @@ describe('«Mi registro»: one real number, only when it exists, and always whos
     expect(recordLine(jornada([entry('07:00')]), ONE)).toBeNull();
   });
 
-  it('a complete day: the month’s estimated overtime, of whom, from this phone, and who approves it', () => {
+  it('a complete day: the month’s estimated overtime and of whom, in one sentence (the screen says the rest)', () => {
     expect(
       recordLine(jornada([entry('07:00'), exit('17:30')], '18:00'), ONE),
-    ).toBe(
-      'Tiempo extra estimado de Juan Pérez en diciembre: 2 h 30 min. Con las marcas de este teléfono. Lo aprueba tu líder.',
-    );
+    ).toBe('Tiempo extra estimado de Juan Pérez en diciembre: 2 h 30 min.');
   });
 
   it('complete days without overtime still say so: 0 min', () => {
     expect(
       recordLine(jornada([entry('07:00'), exit('12:00')], '18:00'), ONE),
-    ).toMatch(/^Tiempo extra estimado de Juan Pérez en diciembre: 0 min\./);
+    ).toBe('Tiempo extra estimado de Juan Pérez en diciembre: 0 min.');
   });
 
   it('more than one profile on the phone, or nobody named: no number at all', () => {
