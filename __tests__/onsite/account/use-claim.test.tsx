@@ -47,6 +47,8 @@ function setup(
       hasDeviceSession: false,
       activateDevice: jest.fn(async () => undefined),
       noteAccount: jest.fn(async () => undefined),
+      noteClaimant: jest.fn(async () => undefined),
+      claimantPersonaId: null,
       ...sessionOverrides,
     },
     captcha: null,
@@ -210,24 +212,109 @@ describe('useClaim', () => {
     expect(t.ctl().form.consent).toBe(false);
   });
 
-  it('«Ya tienes una solicitud» after a first send counts as received', async () => {
-    const t = setup({
-      gateway: {
-        submit: jest.fn(async () => ({
-          received: false as const,
-          refusal: ClaimRefusal.ALREADY_PENDING,
-        })),
-        cancel: jest.fn(),
-        status: jest.fn(),
+  const alreadyPending = {
+    submit: jest.fn(async () => ({
+      received: false as const,
+      refusal: ClaimRefusal.ALREADY_PENDING,
+    })),
+    cancel: jest.fn(),
+    status: jest.fn(),
+  };
+
+  it('«Ya tienes una solicitud» counts as received only for the profile that sent it', async () => {
+    const mine = setup(
+      { gateway: alreadyPending },
+      { hasDeviceSession: true, claimantPersonaId: 7 },
+    );
+    await flush();
+    await fill(mine);
+    await send(mine);
+    expect(mine.deps.session.noteAccount).toHaveBeenCalledWith(
+      AccountStatus.PENDING,
+    );
+    expect(mine.onSent).toHaveBeenCalled();
+  });
+
+  it('...and for another profile, or none known, it is not: the phone is told the request is someone else’s and keeps its owner', async () => {
+    for (const claimant of [null, 3]) {
+      const other = setup(
+        { gateway: alreadyPending },
+        { hasDeviceSession: true, claimantPersonaId: claimant },
+      );
+      await flush();
+      await fill(other);
+      await send(other);
+      expect(other.deps.session.noteAccount).not.toHaveBeenCalled();
+      expect(other.onSent).not.toHaveBeenCalled();
+      expect(other.ctl().notice).toContain('de otra persona');
+      // It never keeps itself as the owner of a request that is not its own.
+      expect(other.deps.session.noteClaimant).toHaveBeenLastCalledWith(
+        claimant,
+      );
+    }
+  });
+
+  it('binds the account to the profile that claims before the claim leaves, and unbinds on a refusal that settles it', async () => {
+    const order: string[] = [];
+    const t = setup(
+      {
+        gateway: {
+          submit: jest.fn(async () => {
+            order.push('submit');
+            return {
+              received: false as const,
+              refusal: ClaimRefusal.UNKNOWN_CODE,
+            };
+          }),
+          cancel: jest.fn(),
+          status: jest.fn(),
+        },
       },
+      {
+        hasDeviceSession: true,
+        noteClaimant: jest.fn(async (id: number | null) => {
+          order.push(`claimant:${id}`);
+        }),
+      },
+    );
+    await flush();
+    await fill(t);
+    await send(t);
+    expect(order).toEqual(['claimant:7', 'submit', 'claimant:null']);
+  });
+
+  it('keeps the binding when the answer may have been lost (no signal, a failure): a second try finds the same profile', async () => {
+    for (const refusal of [ClaimRefusal.OFFLINE, ClaimRefusal.OTHER]) {
+      const t = setup(
+        {
+          gateway: {
+            submit: jest.fn(async () => ({
+              received: false as const,
+              refusal,
+            })),
+            cancel: jest.fn(),
+            status: jest.fn(),
+          },
+        },
+        { hasDeviceSession: true },
+      );
+      await flush();
+      await fill(t);
+      await send(t);
+      expect(t.deps.session.noteClaimant).toHaveBeenCalledTimes(1);
+      expect(t.deps.session.noteClaimant).toHaveBeenCalledWith(7);
+    }
+  });
+
+  it('nothing is sent on an authorization that is not finished, whatever the view did', async () => {
+    const t = setup({
+      consent: { version: '2026-12-03', text: 'Escríbenos a {CORREO_DATOS}.' },
     });
     await flush();
     await fill(t);
     await send(t);
-    expect(t.deps.session.noteAccount).toHaveBeenCalledWith(
-      AccountStatus.PENDING,
-    );
-    expect(t.onSent).toHaveBeenCalled();
+    expect(t.deps.session.activateDevice).not.toHaveBeenCalled();
+    expect(t.deps.gateway.submit).not.toHaveBeenCalled();
   });
 
   it('a CAPTCHA that fails says «más tarde» once: no second call, no loop', async () => {

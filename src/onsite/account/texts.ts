@@ -72,6 +72,8 @@ export const CLAIM_REFUSAL_TEXTS = {
   consentMissing:
     'La autorización de datos aún no está lista. Intenta más adelante.',
   alreadyPending: 'Ya tienes una solicitud esperando aprobación.',
+  pendingOfAnother:
+    'Este teléfono ya tiene una solicitud esperando aprobación de otra persona. Quien la envió debe entrar con su cara o salir de esa cuenta.',
   tooManyToday: 'Ya enviaste varias solicitudes hoy. Intenta mañana.',
   tooManyCodes: 'Escribiste varios códigos incorrectos hoy. Intenta mañana.',
   queueFull:
@@ -129,4 +131,33 @@ export const INVITE_TEXTS = {
   body: 'Activa tu cuenta para enviar reportes. Marcar asistencia sigue igual.',
   activate: 'Activar mi cuenta',
   notNow: 'Ahora no',
+} as const;
+
+/** The phone's own account is one person's: anyone else sees this instead of it. */
+export const LOCKED_TEXTS = {
+  title: 'Cuenta de otra persona',
+  ofAnother: (name: string) =>
+    `Esta cuenta es de ${name}. Para abrirla, esa persona debe marcar con su cara.`,
+  unreadable:
+    'No pudimos comprobar quién eres. Abre la asistencia e inténtalo de nuevo.',
+  gone: 'La persona que activó esta cuenta ya no está en este teléfono.',
+  enterWithFace: 'ENTRAR CON SU CARA',
+  markAttendance: 'MARCAR ASISTENCIA',
+  leave: 'Salir de esta cuenta',
+} as const;
+
+/** Leaving a phone's own account cannot be undone from the phone. */
+export const DEVICE_SIGN_OUT_TEXTS = {
+  title: 'Salir de esta cuenta',
+  body: 'No se puede deshacer desde este teléfono: para volver tendrías que activar tu cuenta otra vez y esperar otra aprobación.',
+  none: 'No tienes reportes sin enviar.',
+  unknown: 'No pudimos contar tus reportes sin enviar.',
+  waiting: (count: number) =>
+    count === 1
+      ? 'Tienes 1 reporte sin enviar. Si sales, no saldrá desde este teléfono.'
+      : `Tienes ${count} reportes sin enviar. Si sales, no saldrán desde este teléfono.`,
+  sendFirst: 'ENVIAR PRIMERO',
+  confirm: 'SALIR DE ESTA CUENTA',
+  keep: 'No salir',
+  signingOut: 'Saliendo…',
 } as const;

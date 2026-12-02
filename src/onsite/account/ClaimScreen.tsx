@@ -28,7 +28,8 @@ export function ClaimScreen(props: {
   /** The claim was received: the shell moves the person to «Esperando aprobación». */
   onSent: () => void;
 }): React.JSX.Element {
-  const { state, api, activateDevice, noteAccount } = useSession();
+  const { state, api, activateDevice, noteAccount, noteClaimant } =
+    useSession();
   const captcha = useCaptchaProvider();
   const gateway = useMemo(() => createClaimGateway(api), [api]);
   const backoff = useMemo(() => createDeviceBackoff(AsyncStorage), []);
@@ -41,7 +42,15 @@ export function ClaimScreen(props: {
       today: bogotaDay,
       consent: CLAIM_CONSENT,
       gateway,
-      session: { hasDeviceSession, activateDevice, noteAccount },
+      session: {
+        hasDeviceSession,
+        activateDevice,
+        noteAccount,
+        noteClaimant,
+        claimantPersonaId:
+          (hasDeviceSession ? state.profile?.claimantPersonaId : undefined) ??
+          null,
+      },
       captcha,
       backoff,
       isConnected,

@@ -294,3 +294,86 @@ describe('what an update leaves of a session saved by the version before', () =>
     expect(t.storage.items[OnsiteStorageKey.SIGNED_OUT]).toBeUndefined();
   });
 });
+
+describe('what a renewal and the claimant do to the account state', () => {
+  it('a renewal that answers «null» keeps the state the phone knew: only an explicit state changes it', async () => {
+    const t = setup([
+      json(200, sessionOf(DEVICE_USER, AccountStatus.PENDING)),
+      json(200, sessionOf(DEVICE_USER, null, 2)),
+      json(200, sessionOf(DEVICE_USER, AccountStatus.REJECTED, 3)),
+    ]);
+    await t.service.activateDevice();
+    await t.service.refresh();
+    expect(accountOf(t.changes.at(-1)!.profile!)).toBe(AccountStatus.PENDING);
+    expect(accountOf((await t.profiles.read())!)).toBe(AccountStatus.PENDING);
+    await t.service.refresh();
+    expect(accountOf(t.changes.at(-1)!.profile!)).toBe(AccountStatus.REJECTED);
+  });
+
+  it('an account nobody knew anything of stays unknown after a silent renewal, and an email session is not touched', async () => {
+    const t = setup([
+      json(200, sessionOf(EMAIL_USER, null)),
+      json(200, sessionOf(EMAIL_USER, null, 2)),
+    ]);
+    await t.service.signIn('ana@example.com', 'secreto-1');
+    await t.service.refresh();
+    expect(accountOf(t.changes.at(-1)!.profile!)).toBeNull();
+  });
+
+  it('the claimant is saved with the profile, survives renewals, and goes with a withdrawn claim or a sign-out', async () => {
+    const t = setup([
+      json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED)),
+      json(200, sessionOf(DEVICE_USER, AccountStatus.PENDING, 2)),
+      json(200, sessionOf(DEVICE_USER, AccountStatus.PENDING, 3)),
+      json(204, null),
+    ]);
+    await t.service.activateDevice();
+    expect(t.changes.at(-1)!.profile!.claimantPersonaId).toBeUndefined();
+    await t.service.noteClaimant(7);
+    expect((await t.profiles.read())!.claimantPersonaId).toBe(7);
+    await t.service.noteAccount(AccountStatus.PENDING);
+    await t.service.refresh();
+    expect(t.changes.at(-1)!.profile!.claimantPersonaId).toBe(7);
+    expect((await t.profiles.read())!.claimantPersonaId).toBe(7);
+
+    await t.service.noteAccount(AccountStatus.UNCLAIMED);
+    expect((await t.profiles.read())!.claimantPersonaId).toBeUndefined();
+
+    await t.service.noteClaimant(8);
+    await t.service.noteClaimant(null);
+    expect((await t.profiles.read())!.claimantPersonaId).toBeUndefined();
+
+    await t.service.noteClaimant(9);
+    await t.service.signOut();
+    expect(await t.profiles.read()).toBeNull();
+  });
+
+  it('the claimant of a phone with no session is nobody’s: nothing is written', async () => {
+    const t = setup([]);
+    await t.service.noteClaimant(7);
+    expect(await t.profiles.read()).toBeNull();
+  });
+});
+
+describe('an expired email session', () => {
+  it('is re-entered, never overwritten by the phone’s own account', async () => {
+    const t = setup([
+      json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED)),
+    ]);
+    await t.storage.setItem(
+      OnsiteStorageKey.PROFILE,
+      JSON.stringify({
+        user: EMAIL_USER,
+        client: { reportScreen: true, minVersion: null, account: null },
+        savedAt: '2026-11-30T12:00:00.000Z',
+      }),
+    );
+    const state = await t.service.restore();
+    expect(state.status).toBe(SessionStatus.EXPIRED);
+    await expect(t.service.activateDevice()).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect(t.seen).toEqual([]);
+    expect((await t.profiles.read())!.user.email).toBe('ana@example.com');
+  });
+});

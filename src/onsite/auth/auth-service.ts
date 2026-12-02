@@ -2,7 +2,6 @@ import { createFetch } from 'ofetch';
 import { AppError } from '~/core/errors';
 import { logger } from '~/core/logger';
 import type { NativeClientConfig } from '~/features/auth/types';
-import type { AccountStatus } from '~/features/people/types';
 import { SUBMIT_REQUEST_TIMEOUT_MS } from '~/features/reports/outbox-timeouts';
 import type { User } from '~/types/user';
 import { scrubError, withDeadline } from '../net/api';
@@ -14,6 +13,7 @@ import type {
   KeyValueStore,
   ProfileCache,
 } from './profile-cache';
+import { AccountStatus } from '~/features/people/types';
 import { readAccount, SessionKind, sessionKind } from './session-kind';
 import type { StoredTokens, TokenVault } from './session-store';
 
@@ -45,6 +45,11 @@ export interface AuthService extends TokenSource {
   activateDevice(captchaToken?: string): Promise<CachedProfile>;
   /** Writes down where the account stands (a claim sent, an answer read) without spending the refresh token. */
   noteAccount(account: AccountStatus | null): Promise<void>;
+  /**
+   * Binds the phone's own account to the attendance profile that claims it (its persona id: opaque, not the
+   * cédula), or unbinds it with null. It lives and dies with the saved profile of the session.
+   */
+  noteClaimant(personaId: number | null): Promise<void>;
   /** What the app opens with: the cached profile, with or without signal. Never waits for the network. */
   restore(): Promise<AuthState>;
   /** Tries again to bring the profile back while RESTORING; the shell calls it on foreground and when the signal returns. */
@@ -100,6 +105,12 @@ const EXPIRY_SKEW_MS = 30_000;
 const MESSAGE_SESSION_OPEN = 'Ya hay una sesión abierta en este teléfono.';
 /** The only HTTP status that ends a session. */
 const HTTP_UNAUTHORIZED = 401;
+
+function unbound(profile: CachedProfile): CachedProfile {
+  const copy = { ...profile };
+  delete copy.claimantPersonaId;
+  return copy;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -526,10 +537,24 @@ export function createAuthService(deps: {
     }
     try {
       const { user, client: config } = parseProfile(raw);
-      const profile = {
+      const before = state.profile;
+      const ownAccount =
+        before !== null && sessionKind(before) === SessionKind.DEVICE;
+      const profile: CachedProfile = {
         user,
-        client: config,
+        // The server answers `null` when the database cannot say: only an explicit state changes what a
+        // phone's own account is known to be, so the flow never steps back to «sin reclamar» on a silence.
+        client: {
+          ...config,
+          account:
+            config.account ??
+            (ownAccount ? readAccount(before.client.account) : null),
+        },
         savedAt: new Date().toISOString(),
+        // Whose claim it is belongs to the session, not to the answer of a renewal.
+        ...(ownAccount && before.claimantPersonaId !== undefined
+          ? { claimantPersonaId: before.claimantPersonaId }
+          : {}),
       };
       profileTruth = profile;
       await profiles
@@ -795,6 +820,14 @@ export function createAuthService(deps: {
     if (state.status === SessionStatus.RESTORING) {
       throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
     }
+    // An expired email session is still someone's (and their outbox's): it is re-entered, never overwritten.
+    if (
+      state.status === SessionStatus.EXPIRED &&
+      state.profile !== null &&
+      sessionKind(state.profile) === SessionKind.EMAIL
+    ) {
+      throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
+    }
     return establish(AuthEndpoint.DEVICE, captchaToken ? { captchaToken } : {});
   }
 
@@ -804,10 +837,20 @@ export function createAuthService(deps: {
     if (state.status !== SessionStatus.SIGNED_IN) return;
     const current = state.profile;
     if (readAccount(current.client.account) === account) return;
+    await writeProfile({
+      // A claim withdrawn is nobody's any more.
+      ...(account === AccountStatus.UNCLAIMED ? unbound(current) : current),
+      client: { ...current.client, account },
+    });
+  }
+
+  /** Saves the profile the session stands behind and shows it, unless a sign-in or sign-out got in first. */
+  async function writeProfile(
+    next: Omit<CachedProfile, 'savedAt'>,
+  ): Promise<void> {
     const asked = generation;
     const profile: CachedProfile = {
-      ...current,
-      client: { ...current.client, account },
+      ...next,
       savedAt: new Date().toISOString(),
     };
     profileTruth = profile;
@@ -815,6 +858,17 @@ export function createAuthService(deps: {
       .write(profile, asked)
       .catch(err => logger.error('auth', err));
     if (asked === generation) emit(signedIn(profile));
+  }
+
+  async function performNoteClaimant(personaId: number | null): Promise<void> {
+    if (state.status !== SessionStatus.SIGNED_IN) return;
+    const current = state.profile;
+    if ((current.claimantPersonaId ?? null) === personaId) return;
+    await writeProfile(
+      personaId === null
+        ? unbound(current)
+        : { ...current, claimantPersonaId: personaId },
+    );
   }
 
   async function performSignOut(): Promise<void> {
@@ -874,6 +928,8 @@ export function createAuthService(deps: {
     activateDevice: performActivateDevice,
 
     noteAccount: performNoteAccount,
+
+    noteClaimant: performNoteClaimant,
 
     restore: () => restoreNow(),
 

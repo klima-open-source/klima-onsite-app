@@ -35,6 +35,8 @@ export interface SessionContextValue {
   activateDevice(captchaToken?: string): Promise<void>;
   /** Writes down where the account stands, with no call (`AuthService.noteAccount`). */
   noteAccount(account: AccountStatus | null): Promise<void>;
+  /** Binds the phone's own account to the attendance profile that claims it, or unbinds it with null. */
+  noteClaimant(personaId: number | null): Promise<void>;
   /** Renews the session now, to bring the role of an account that was just approved. */
   renewSession(): Promise<void>;
   /** May take up to ~16 s on a bad connection (see `SIGN_OUT_REMOTE_TIMEOUT_MS`): show progress. */
@@ -156,6 +158,10 @@ export function SessionProvider(props: {
     (account: AccountStatus | null) => service.noteAccount(account),
     [service],
   );
+  const noteClaimant = useCallback(
+    (personaId: number | null) => service.noteClaimant(personaId),
+    [service],
+  );
   const renewSession = useCallback(async () => {
     await service.refresh();
   }, [service]);
@@ -172,6 +178,7 @@ export function SessionProvider(props: {
         signIn,
         activateDevice,
         noteAccount,
+        noteClaimant,
         renewSession,
         signOut,
         retryRestore,
@@ -184,6 +191,7 @@ export function SessionProvider(props: {
       signIn,
       activateDevice,
       noteAccount,
+      noteClaimant,
       renewSession,
       signOut,
       retryRestore,

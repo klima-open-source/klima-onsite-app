@@ -22,6 +22,11 @@ export interface CachedProfile {
   user: User;
   client: NativeClientConfig;
   savedAt: string;
+  /**
+   * Only for the phone's own account: the persona id (as the attendance module numbers its profiles; never the
+   * cédula) of the profile that sent the claim. Klima opens only for that profile. It is cleared with the profile.
+   */
+  claimantPersonaId?: number;
 }
 
 export interface KeyValueStore {

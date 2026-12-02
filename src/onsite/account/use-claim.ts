@@ -22,6 +22,7 @@ import { consentIsReady } from './consent';
 import type { ClaimConsent } from './consent';
 import type { DeviceBackoff } from './device-backoff';
 import type { ReadLinkIdentity } from './link-identity';
+import { CLAIM_REFUSAL_TEXTS } from './texts';
 
 /** What the claim needs from the rest of the app, so that it can be tried without a phone. */
 export interface ClaimDeps {
@@ -35,6 +36,9 @@ export interface ClaimDeps {
     hasDeviceSession: boolean;
     activateDevice(captchaToken?: string): Promise<void>;
     noteAccount(account: AccountStatus | null): Promise<void>;
+    /** The attendance profile this phone's account is bound to; null when it is bound to none. */
+    claimantPersonaId: number | null;
+    noteClaimant(personaId: number | null): Promise<void>;
   };
   captcha: CaptchaTokenProvider | null;
   backoff: DeviceBackoff;
@@ -123,12 +127,15 @@ export function useClaim(deps: ClaimDeps, onSent: () => void): ClaimController {
   const submit = useCallback(async () => {
     if (sending.current) return;
     const { deps: current, profile: shown, form: typed } = latest.current;
+    // The gate is also here, not only in the view: nothing is sent on a text that is not finished.
+    if (!consentIsReady(current.consent)) return;
     const found = claimProblems(typed);
     setProblems(found);
     if (hasProblems(found) || !shown) return;
     sending.current = true;
     setBusy(true);
     setNotice(null);
+    const previousClaimant = current.session.claimantPersonaId;
     try {
       if (!current.session.hasDeviceSession) {
         const wait = await current.backoff.remainingSeconds();
@@ -159,11 +166,32 @@ export function useClaim(deps: ClaimDeps, onSent: () => void): ClaimController {
         reload();
         return;
       }
+      // The account is this profile's from the moment its claim leaves: if the answer is lost, a second try
+      // finds the same profile asking (and a different one does not).
+      await current.session.noteClaimant(shown.personaId);
       const answer = await current.gateway.submit(request);
-      if (answer.received || answer.refusal === ClaimRefusal.ALREADY_PENDING) {
+      if (answer.received) {
         await current.session.noteAccount(AccountStatus.PENDING);
         if (mounted.current) latest.current.onSent();
         return;
+      }
+      if (answer.refusal === ClaimRefusal.ALREADY_PENDING) {
+        // «Ya tienes una solicitud» is «received» only for the profile that sent it.
+        if (previousClaimant === shown.personaId) {
+          await current.session.noteAccount(AccountStatus.PENDING);
+          if (mounted.current) latest.current.onSent();
+          return;
+        }
+        await current.session.noteClaimant(previousClaimant);
+        setNotice(CLAIM_REFUSAL_TEXTS.pendingOfAnother);
+        return;
+      }
+      // A refusal that settles it leaves the account as it was; no signal or a failure may have been received.
+      if (
+        answer.refusal !== ClaimRefusal.OFFLINE &&
+        answer.refusal !== ClaimRefusal.OTHER
+      ) {
+        await current.session.noteClaimant(previousClaimant);
       }
       if (answer.refusal === ClaimRefusal.CONSENT_OUTDATED) {
         setForm(prev => ({ ...prev, consent: false }));
