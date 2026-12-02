@@ -18,6 +18,8 @@ import { logger } from '~/core/logger';
 import { PresenceKind } from '~/features/presence/types';
 import type { PresenceFarm } from '~/features/visits/presence';
 import type { SqlDb, SqlRow } from '../outbox/sql';
+import { EMPTY_BURST_LOG } from './burst';
+import type { BurstLog } from './burst';
 import type { FactEvidence, PresenceFact } from './evidence';
 import { EMPTY_TRACKER, FarmPhase } from './tracker';
 import type {
@@ -67,8 +69,11 @@ export interface PresenceOwnerStore {
    */
   track(step: TrackStep, newId: () => string): number;
   tracker(): TrackerState;
-  /** Forgets what the tracker remembers (a sign-out); the queue stays for when the person is back. */
+  /** Forgets what the tracker remembers, and when the bursts ran (a sign-out); the queue stays for when the person is back. */
   forgetTracker(): void;
+  /** When the arrival bursts ran, per farm (`burst.ts`); none when nothing readable is kept. */
+  bursts(): BurstLog;
+  saveBursts(log: BurstLog): void;
   /** The oldest `limit` facts waiting. */
   pending(limit: number): QueuedPresenceEvent[];
   remove(ids: readonly string[]): void;
@@ -106,6 +111,7 @@ enum PresenceKvPrefix {
   CATALOG = 'presence_catalog:',
   CONSENT = 'presence_consent:',
   PAUSED = 'presence_paused:',
+  BURSTS = 'presence_bursts:',
 }
 
 const MESSAGE_TRACKER_UNREADABLE =
@@ -188,6 +194,17 @@ function asMemory(value: unknown): FarmMemory | null {
     watchEpoch,
     exited,
   };
+}
+
+/** The kept burst log, or none when it is not one. */
+function asBurstLog(value: unknown): BurstLog {
+  if (!isRecord(value)) return EMPTY_BURST_LOG;
+  const log: Record<string, readonly number[]> = {};
+  for (const [farmId, times] of Object.entries(value)) {
+    if (!Array.isArray(times) || !times.every(isTime)) return EMPTY_BURST_LOG;
+    log[farmId] = times;
+  }
+  return log;
 }
 
 /** The kept state, or null when it is not one. */
@@ -305,6 +322,7 @@ export function createPresenceStore(db: SqlDb): PresenceStore {
     const catalogKey = `${PresenceKvPrefix.CATALOG}${ownerId}`;
     const consentKey = `${PresenceKvPrefix.CONSENT}${ownerId}`;
     const pausedKey = `${PresenceKvPrefix.PAUSED}${ownerId}`;
+    const burstsKey = `${PresenceKvPrefix.BURSTS}${ownerId}`;
 
     function tracker(): TrackerState {
       const raw = readKv(trackerKey);
@@ -359,7 +377,16 @@ export function createPresenceStore(db: SqlDb): PresenceStore {
       tracker,
 
       forgetTracker() {
-        db.execute('DELETE FROM onsite_kv WHERE key = ?', [trackerKey]);
+        db.transaction(() => {
+          db.execute('DELETE FROM onsite_kv WHERE key = ?', [trackerKey]);
+          db.execute('DELETE FROM onsite_kv WHERE key = ?', [burstsKey]);
+        });
+      },
+
+      bursts: () => asBurstLog(parseJson(readKv(burstsKey))),
+
+      saveBursts(log) {
+        writeKv(burstsKey, JSON.stringify(log));
       },
 
       pending(limit) {

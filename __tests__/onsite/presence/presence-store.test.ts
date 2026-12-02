@@ -514,3 +514,29 @@ describe('the presence store: the phone’s id', () => {
     expect(made).toBe(1);
   });
 });
+
+describe('the presence store: when the arrival bursts ran', () => {
+  it('keeps farm ids and times only, per person, forgets them with the tracker, and reads anything else as none', () => {
+    const db = freshDb();
+    const store = createPresenceStore(db);
+    const ana = store.forOwner(ANA);
+    expect(ana.bursts()).toEqual({});
+    ana.saveBursts({ a: [T0, T0 + 60_000] });
+    expect(ana.bursts()).toEqual({ a: [T0, T0 + 60_000] });
+    expect(store.forOwner(BETO).bursts()).toEqual({});
+
+    const rows = db
+      .execute("SELECT key, value FROM onsite_kv WHERE key LIKE 'presence_bursts:%'")
+      .rows.map(row => `${String(row.key)}=${String(row.value)}`);
+    expect(rows).toEqual([`presence_bursts:${ANA}={"a":[${T0},${T0 + 60_000}]}`]);
+
+    db.execute("UPDATE onsite_kv SET value = '{\"a\":[\"x\"]}' WHERE key = ?", [
+      `presence_bursts:${ANA}`,
+    ]);
+    expect(ana.bursts()).toEqual({});
+
+    ana.saveBursts({ a: [T0] });
+    ana.forgetTracker();
+    expect(ana.bursts()).toEqual({});
+  });
+});

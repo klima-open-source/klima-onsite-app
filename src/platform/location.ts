@@ -178,8 +178,34 @@ function readingOf(position: GeoPosition, arrivedAt: number): LocationReading {
   };
 }
 
-/** One reading, or null when there is none (no access, location off, no fix in time). */
-export function currentReading(): Promise<LocationReading | null> {
+/** How long past a request's own timeout its answer is still waited for. */
+const READING_GRACE_MS = 1_000;
+
+/** What one request may wait, and how old a reading the system already has may be. */
+export interface ReadingRequest {
+  timeoutMs: number;
+  maximumAgeMs: number;
+}
+
+const ON_SCREEN_REQUEST: ReadingRequest = {
+  timeoutMs: READING_TIMEOUT_MS,
+  maximumAgeMs: FRESH_FIX_MAX_AGE_MS,
+};
+
+/**
+ * One reading, or null when there is none (no access, location off, no fix in
+ * time). On screen by default; an arrival burst asks with its own request
+ * (fresh, shorter). From a background job Android computes a new position for
+ * the app only a few times an hour: there, more often than on screen, the
+ * answer is null.
+ */
+export function currentReading(
+  request: ReadingRequest = ON_SCREEN_REQUEST,
+): Promise<LocationReading | null> {
+  const deadlineMs =
+    request === ON_SCREEN_REQUEST
+      ? READING_DEADLINE_MS
+      : request.timeoutMs + READING_GRACE_MS;
   return new Promise(resolve => {
     let settled = false;
     const settle = (reading: LocationReading | null) => {
@@ -189,15 +215,15 @@ export function currentReading(): Promise<LocationReading | null> {
       resolve(reading);
     };
     // The platform may never call back: the deadline answers for it.
-    const deadline = setTimeout(() => settle(null), READING_DEADLINE_MS);
+    const deadline = setTimeout(() => settle(null), deadlineMs);
     try {
       Geolocation.getCurrentPosition(
         position => settle(readingOf(position, Date.now())),
         () => settle(null),
         {
           enableHighAccuracy: true,
-          timeout: READING_TIMEOUT_MS,
-          maximumAge: FRESH_FIX_MAX_AGE_MS,
+          timeout: request.timeoutMs,
+          maximumAge: request.maximumAgeMs,
           showLocationDialog: false,
           forceRequestLocation: false,
         },

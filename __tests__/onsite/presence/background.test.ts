@@ -74,7 +74,12 @@ function reading(at: number, point = FARM_POINT) {
 
 interface Harness {
   handle: (payload: unknown) => Promise<void>;
+  db: SqlDb;
   store: PresenceStore;
+  /** The burst's requests: each answers with what `readings` gives next, or nothing fresh. */
+  read: jest.Mock;
+  canWatch: jest.Mock;
+  setHeld(held: boolean): void;
   owner: jest.Mock;
   opened: jest.Mock;
   replace: jest.Mock;
@@ -99,18 +104,34 @@ function harness(options: { consent?: PresenceConsent | null; catalog?: boolean 
   const replace = jest.fn(async (): Promise<number | null> => 1);
   const clear = jest.fn(async () => true);
   const sync = jest.fn(async (): Promise<PresenceSyncOutcome> => QUIET);
+  const read = jest.fn(async (): Promise<unknown> => null);
+  const canWatch = jest.fn(async () => true);
+  let held = false;
   let n = 0;
   const deps: TransitionDeps = {
     owner,
     open: opened,
-    geofences: { slots: 90, replace, clear },
+    geofences: { slots: 90, replace, clear, canWatch, epoch: async () => 1 },
     sync,
+    read: read as TransitionDeps['read'],
+    clock: async () => ({
+      anchor: { wallMs: now, elapsedMs: 9_000_000 },
+      bootCount: 4,
+      autoTime: true,
+    }),
+    held: () => held,
     newId: () => `e${(n += 1)}`,
     now: () => now,
   };
   return {
     handle: createTransitionHandler(deps),
+    db,
     store,
+    read,
+    canWatch,
+    setHeld: next => {
+      held = next;
+    },
     owner,
     opened,
     replace,
@@ -431,5 +452,115 @@ describe('the real task: who it is for, from what the phone keeps', () => {
       [expect.objectContaining({ farmId: 'a', watch: GeofenceWatch.ARRIVAL })],
       ARRIVAL_DWELL_MS,
     );
+  });
+});
+
+describe('the arrival burst, after the system says the phone came to a farm', () => {
+  /** Inside farm a's radius, sharp, at a point that is nobody's farm: it must never be kept anywhere. */
+  const BURST_POINT = { latitude: 9.2400123, longitude: -74.7500456 };
+  /** On farm a, but a network fix: too vague to say it is inside. */
+  const vague = (at: number) => ({ ...FARM_POINT, accuracyM: 400, at });
+  const enter = (at: number) => ({ ...vague(at), transition: 'enter', circleIds: ['arrival:a'] });
+  const dwell = (at: number) => ({ ...vague(at), transition: 'dwell', circleIds: ['arrival:a'] });
+  const sharpReading = (at: number) => ({ ...BURST_POINT, accuracyM: 8, at, mocked: false });
+  const vagueReading = (at: number) => ({ ...FARM_POINT, accuracyM: 350, at, mocked: false });
+
+  function everythingKept(h: Harness): string {
+    const kv = h.db.execute('SELECT key, value FROM onsite_kv').rows;
+    const facts = h.db.execute('SELECT * FROM presence_events').rows;
+    return JSON.stringify({ kv, facts, replaced: h.replace.mock.calls });
+  }
+
+  it('ENTER with a vague reading: a fresh precise one starts the arrival; the DWELL’s burst confirms it, dated at the first sighting', async () => {
+    const h = harness();
+    /** A reading that lands at `at`: the clock has moved on to it. */
+    const lands = (make: (at: number) => unknown, at: number) => async () => {
+      h.setNow(at);
+      return make(at);
+    };
+    h.read
+      .mockImplementationOnce(lands(vagueReading, T0 + 63_000))
+      .mockImplementationOnce(lands(sharpReading, T0 + 65_000));
+    await h.handle(enter(T0 + 60_000));
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(h.read.mock.calls[0][0]).toMatchObject({ maximumAgeMs: 0 });
+    expect(h.store.forOwner('tec').tracker().farms.a).toMatchObject({
+      phase: FarmPhase.ARRIVING,
+      since: { at: T0 + 65_000, signals: { mocked: false, bootCount: 4, autoTime: true } },
+    });
+
+    const dwellAt = T0 + 65_000 + ARRIVAL_DWELL_MS;
+    h.setNow(dwellAt);
+    h.read.mockImplementationOnce(lands(sharpReading, dwellAt + 2_000));
+    await h.handle(dwell(dwellAt));
+    expect(
+      h.store.forOwner('tec').pending(10).map(fact => [fact.kind, fact.occurredAt]),
+    ).toEqual([[PresenceKind.ARRIVAL, new Date(T0 + 65_000).toISOString()]]);
+    // Registered right after that sighting: watched from it.
+    expect(h.store.forOwner('tec').tracker().farms.a?.watchEpoch).toBe(1);
+
+    // The readings were judged and dropped: no coordinate of them anywhere — kept, or handed to the system.
+    const kept = everythingKept(h);
+    expect(kept).not.toContain('9.2400123');
+    expect(kept).not.toContain('74.7500456');
+    const stored = JSON.stringify({
+      kv: h.db.execute('SELECT key, value FROM onsite_kv').rows,
+      facts: h.db.execute('SELECT * FROM presence_events').rows,
+    });
+    expect(stored).not.toMatch(/latitude|longitude|accuracy/);
+    // The system gets the farm's own point only.
+    const circles = h.replace.mock.calls.flatMap(call => call[0] as Array<{ latitude: number; longitude: number }>);
+    expect(circles.map(circle => [circle.latitude, circle.longitude])).toEqual(
+      circles.map(() => [FARM_POINT.latitude, FARM_POINT.longitude]),
+    );
+  });
+
+  it('nothing fresh in time: one request, and the transition’s own reading is all there is', async () => {
+    const h = harness();
+    await h.handle(enter(T0 + 60_000));
+    expect(h.read).toHaveBeenCalledTimes(1);
+    expect(h.store.forOwner('tec').tracker().farms).toEqual({});
+  });
+
+  it.each([
+    ['an EXIT', { ...vague(T0 + 60_000), transition: 'exit', circleIds: ['arrival:a'] }],
+    ['an ENTER whose own reading is a sighting', { ...reading(T0 + 60_000), transition: 'enter', circleIds: ['arrival:a'] }],
+    ['no transition at all', vague(T0 + 60_000)],
+  ])('%s: no burst', async (_, payload) => {
+    const h = harness();
+    await h.handle(payload);
+    expect(h.read).not.toHaveBeenCalled();
+  });
+
+  it('no burst without the precise «all the time», during a capture, without the «sí», or without the person', async () => {
+    const noPermission = harness();
+    noPermission.canWatch.mockResolvedValue(false);
+    await noPermission.handle(enter(T0 + 60_000));
+    expect(noPermission.read).not.toHaveBeenCalled();
+
+    const capturing = harness();
+    capturing.setHeld(true);
+    await capturing.handle(enter(T0 + 60_000));
+    expect(capturing.read).not.toHaveBeenCalled();
+
+    const declined = harness({ consent: PresenceConsent.DECLINED });
+    await declined.handle(enter(T0 + 60_000));
+    expect(declined.read).not.toHaveBeenCalled();
+
+    const nobody = harness();
+    nobody.owner.mockResolvedValue(null);
+    await nobody.handle(enter(T0 + 60_000));
+    expect(nobody.read).not.toHaveBeenCalled();
+    expect(nobody.opened).not.toHaveBeenCalled();
+  });
+
+  it('an edge crossed again and again: at most the hourly bursts for that farm', async () => {
+    const h = harness();
+    for (let i = 0; i < 6; i += 1) {
+      const at = T0 + 60_000 + i * 5 * 60_000;
+      h.setNow(at);
+      await h.handle(enter(at));
+    }
+    expect(h.read).toHaveBeenCalledTimes(3);
   });
 });

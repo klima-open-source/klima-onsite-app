@@ -44,6 +44,11 @@
  *   person who said yes) stops the readings, closes their stays at what is
  *   known, forgets the tracker and removes the geofences. Facts already queued
  *   are still sent.
+ * - **The arrival burst** (`burst.ts`): a reading on screen that lands on or
+ *   near a farm not entered, too vague to say the phone is inside, is followed
+ *   right then by a few sharper ones — within the burst's caps, stopped by a
+ *   capture or a change of person, and without checking the permission again
+ *   (it was granted for the reading just taken: no dialog, on iOS either).
  * - **Never over a capture** (`hold`): while a home records an audio (from
  *   the microphone opening until the audio is kept) or has the camera open,
  *   nothing that can show a system dialog runs — no permission check (on iOS
@@ -60,6 +65,8 @@
 import { logger } from '~/core/logger';
 import { createCoalescingRunner } from '~/features/reports/sync-lock';
 import { retryWaitMs, RETRY_MAX_TRIES } from '../outbox/outbox-controller';
+import type { ReadingRequest } from '../../platform/location';
+import { BURST_FIX_MAX_AGE_MS, burstAfter } from './burst';
 import { usableFarms } from './catalog';
 import { factsOf } from './evidence';
 import { geofencePlan, watchedFarmIds } from './geofence-plan';
@@ -102,7 +109,7 @@ export interface PresenceLocation {
   /** The system's dialog. Only right after «ENTENDIDO, CONTINUAR». */
   ask(): Promise<boolean>;
   /** One reading, or null. */
-  fix(): Promise<PresenceReading | null>;
+  fix(request?: ReadingRequest): Promise<PresenceReading | null>;
 }
 
 /** The system's geofences, as the controller needs them (`src/platform/geofences.ts`). */
@@ -136,7 +143,7 @@ export type PresenceClock = () => Promise<{
  * reading's own time (the snapshot is taken seconds after it), the boot
  * counter, the automatic time and whether the position was simulated.
  */
-async function signalsAt(
+export async function signalsAt(
   reading: PresenceReading,
   clock: PresenceClock,
 ): Promise<ReadingSignals> {
@@ -498,6 +505,22 @@ export function createPresenceController(
     }
   }
 
+  /** A reading as the tracker takes it: its signals, and the watch epoch when there is one. */
+  function fixOf(
+    reading: PresenceReading,
+    signals: ReadingSignals,
+    epoch: number | null,
+  ): Fix {
+    return {
+      latitude: reading.latitude,
+      longitude: reading.longitude,
+      accuracyM: reading.accuracyM,
+      at: reading.at,
+      signals,
+      ...(epoch === null ? {} : { watchEpoch: epoch }),
+    };
+  }
+
   /**
    * Judges one reading and keeps its facts; then the geofences follow the new
    * state. Asked under `asked`: once the person changed or turned the record
@@ -514,17 +537,32 @@ export function createPresenceController(
       canWatch(),
     ]);
     const geofences = deps.geofences;
-    const epoch = watching && geofences ? await geofences.epoch() : null;
+    const epochNow = async (): Promise<number | null> =>
+      watching && geofences ? geofences.epoch() : null;
+    const epoch = await epochNow();
     if (asked !== generation) return;
-    const fix: Fix = {
-      latitude: reading.latitude,
-      longitude: reading.longitude,
-      accuracyM: reading.accuracyM,
-      at: reading.at,
-      signals,
-      ...(epoch === null ? {} : { watchEpoch: epoch }),
-    };
-    keep(store, farms, state => trackFix(state, fix, farms));
+    const first = fixOf(reading, signals, epoch);
+    keep(store, farms, state => trackFix(state, first, farms));
+    // Too vague on a farm not entered: a few sharper readings, never over a capture (`burst.ts`).
+    const burst = await burstAfter(first, farms, store, {
+      read: async timeoutMs => {
+        const next = await deps.location.fix({
+          timeoutMs,
+          maximumAgeMs: BURST_FIX_MAX_AGE_MS,
+        });
+        if (!next) return null;
+        const [nextSignals, nextEpoch] = await Promise.all([
+          signalsAt(next, deps.clock),
+          epochNow(),
+        ]);
+        return fixOf(next, nextSignals, nextEpoch);
+      },
+      judge: next => keep(store, farms, state => trackFix(state, next, farms)),
+      stopped: () => held || asked !== generation,
+      now,
+    });
+    const fix = burst?.last ?? first;
+    if (asked !== generation) return;
     if (!geofences?.available) return;
     if (!watching) {
       // Without the precise position or «all the time», a geofence fails or fires on screen only.

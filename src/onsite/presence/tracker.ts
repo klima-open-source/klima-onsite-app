@@ -237,21 +237,35 @@ function placeOf(fix: Fix, farm: PresenceFarm, accuracyM: number | null) {
   ).place;
 }
 
+/** Sharp enough to be a sighting (`ARRIVAL_MAX_ACCURACY_M` or better). */
+export function isSharp(fix: Fix): boolean {
+  return (fix.accuracyM ?? Infinity) <= ARRIVAL_MAX_ACCURACY_M;
+}
+
 function nearnessOf(fix: Fix, farm: PresenceFarm): Nearness {
   const place = placeOf(fix, farm, fix.accuracyM);
   switch (place) {
     case PlaceStatus.ON_FARM:
     case PlaceStatus.NEAR: {
-      const sharp = (fix.accuracyM ?? Infinity) <= ARRIVAL_MAX_ACCURACY_M;
       // Inside the radius itself: the same rule with no accuracy added.
       const insideRadius = placeOf(fix, farm, 0) === PlaceStatus.ON_FARM;
-      return sharp && insideRadius ? Nearness.SEEN : Nearness.BAND;
+      return isSharp(fix) && insideRadius ? Nearness.SEEN : Nearness.BAND;
     }
     case PlaceStatus.FAR:
       return Nearness.FAR;
     default:
       return Nearness.UNKNOWN;
   }
+}
+
+/** `fix` is a sighting of `farm`: sharp, and inside its radius — what starts, confirms or extends. */
+export function sightedBy(fix: Fix, farm: PresenceFarm): boolean {
+  return nearnessOf(fix, farm) === Nearness.SEEN;
+}
+
+/** `fix` puts the phone on or near `farm`, too vaguely to say it is inside: a sharper reading could. */
+export function vaguelyNear(fix: Fix, farm: PresenceFarm): boolean {
+  return nearnessOf(fix, farm) === Nearness.BAND && !isSharp(fix);
 }
 
 function signalsOf(fix: Fix): ReadingSignals {
@@ -475,8 +489,7 @@ function inside(memory: FarmMemory, nearness: Nearness, farmId: string, fix: Fix
   }
   if (nearness !== Nearness.FAR) return { memory, events: [] };
   if (continuous && at - memory.since.at < FLAP_WINDOW_MS) return { memory, events: [] };
-  const sharp = (fix.accuracyM ?? Infinity) <= ARRIVAL_MAX_ACCURACY_M;
-  return departure(farmId, memory.lastSeen, sharp && gap <= FOREGROUND_EXIT_WINDOW_MS, signalsOf(fix));
+  return departure(farmId, memory.lastSeen, isSharp(fix) && gap <= FOREGROUND_EXIT_WINDOW_MS, signalsOf(fix));
 }
 
 function leftStep(memory: FarmMemory, nearness: Nearness, fix: Fix): Step {

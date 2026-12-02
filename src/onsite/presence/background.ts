@@ -13,10 +13,20 @@
  * twice. An access token that expired leaves the facts in the queue for the
  * app's next pass. Without the person, their «yes», or with the terms pause,
  * the geofences are removed and nothing is kept.
+ *
+ * When the system says the phone came to a farm (ENTER or DWELL) with a
+ * reading too vague to say it is inside, the arrival burst (`burst.ts`) asks
+ * for a few fresh precise readings first — only with the precise «all the
+ * time» (`canWatch`), never during a capture, within its caps. Android gives a
+ * background job a new position only a few times an hour: when none comes in
+ * time, the transition's own reading is all there is, as before.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { logger } from '~/core/logger';
+import { clockSignals } from '../../platform/clock';
 import { circleOf } from '../../platform/geofences';
+import { currentReading } from '../../platform/location';
+import type { ReadingRequest } from '../../platform/location';
 import { isConnected } from '../../platform/net-state';
 import { secureRandomUuid } from '../../platform/polyfills';
 import { SessionStatus } from '../auth/auth-service';
@@ -27,12 +37,18 @@ import { createOnsiteApi } from '../net/api';
 import { jwtClaims } from '../net/jwt';
 import { usableFarms } from './catalog';
 import { geofencePlan, watchedFarmIds } from './geofence-plan';
+import { BURST_FIX_MAX_AGE_MS, burstAfter } from './burst';
+import { captureUnderWay } from './capture-hold';
 import { platformGeofences } from './platform-geofences';
-import { termsPauseHolds } from './presence-controller';
-import type { PresenceGeofences } from './presence-controller';
+import { signalsAt, termsPauseHolds } from './presence-controller';
+import type {
+  PresenceClock,
+  PresenceGeofences,
+  PresenceReading,
+} from './presence-controller';
 import { openPresenceStore } from './presence-db';
 import { PresenceConsent } from './presence-store';
-import type { PresenceStore } from './presence-store';
+import type { PresenceOwnerStore, PresenceStore } from './presence-store';
 import { createPresenceSync } from './presence-sync';
 import type { PresenceSyncOutcome } from './presence-sync';
 import { factsOf } from './evidence';
@@ -57,9 +73,17 @@ export interface TransitionDeps {
   /** The signed-in person the record is for, from what the phone keeps; null for anyone else. */
   owner(): Promise<string | null>;
   open(): PresenceStore;
-  geofences: Pick<PresenceGeofences, 'replace' | 'clear' | 'slots'>;
+  geofences: Pick<
+    PresenceGeofences,
+    'replace' | 'clear' | 'slots' | 'canWatch' | 'epoch'
+  >;
   /** One server pass for this person. Never rejects. */
   sync(ownerId: string): Promise<PresenceSyncOutcome>;
+  /** One fresh reading for the arrival burst (`src/platform/location.ts`), or null. */
+  read(request: ReadingRequest): Promise<PresenceReading | null>;
+  clock: PresenceClock;
+  /** A capture is under way in this runtime (`capture-hold.ts`): no burst. */
+  held(): boolean;
   newId(): string;
   now(): number;
 }
@@ -122,6 +146,49 @@ function transitionOf(payload: unknown, arrivedAt: number): Fix | null {
   };
 }
 
+/**
+ * The arrival burst after the transition's reading, when it calls for one and
+ * the precise «all the time» is there; the last reading it judged, if any.
+ */
+async function arrivalBurst(
+  deps: TransitionDeps,
+  store: PresenceOwnerStore,
+  farms: ReturnType<typeof usableFarms>,
+  fix: Fix,
+  keep: (step: (state: TrackerState) => { state: TrackerState; events: PresenceEvent[] }) => void,
+): Promise<Fix | null> {
+  // Only a transition of the system's own calls for one (`burstFarmOf` reads which).
+  if (!fix.trigger || deps.held() || !(await deps.geofences.canWatch())) {
+    return null;
+  }
+  const result = await burstAfter(fix, farms, store, {
+    read: async timeoutMs => {
+      const reading = await deps.read({
+        timeoutMs,
+        maximumAgeMs: BURST_FIX_MAX_AGE_MS,
+      });
+      if (!reading) return null;
+      const [signals, epoch] = await Promise.all([
+        signalsAt(reading, deps.clock),
+        deps.geofences.epoch(),
+      ]);
+      return {
+        latitude: reading.latitude,
+        longitude: reading.longitude,
+        accuracyM: reading.accuracyM,
+        // Never later than it arrived: a clock that runs ahead cannot date it later.
+        at: Math.min(reading.at, deps.now()),
+        signals,
+        ...(epoch === null ? {} : { watchEpoch: epoch }),
+      };
+    },
+    judge: burstFix => keep(state => trackFix(state, burstFix, farms)),
+    stopped: deps.held,
+    now: deps.now,
+  });
+  return result?.last ?? null;
+}
+
 async function handle(deps: TransitionDeps, payload: unknown): Promise<void> {
   const fix = transitionOf(payload, deps.now());
   if (!fix) return;
@@ -149,11 +216,13 @@ async function handle(deps: TransitionDeps, payload: unknown): Promise<void> {
     return;
   }
   keep(state => trackFix(state, fix, farms));
-  const plan = geofencePlan(farms, store.tracker(), fix, deps.geofences.slots);
+  const latest = (await arrivalBurst(deps, store, farms, fix, keep)) ?? fix;
+  // The latest reading chooses the farms (rounded), and is dropped with this call.
+  const plan = geofencePlan(farms, store.tracker(), latest, deps.geofences.slots);
   const registered = await deps.geofences.replace(plan);
   if (registered !== null) {
     keep(state => ({
-      state: confirmWatch(state, watchedFarmIds(plan), registered, fix.at),
+      state: confirmWatch(state, watchedFarmIds(plan), registered, latest.at),
       events: [],
     }));
   }
@@ -226,6 +295,9 @@ export const handlePresenceTransition = createTransitionHandler({
       newId: secureRandomUuid,
     }).run();
   },
+  read: currentReading,
+  clock: clockSignals,
+  held: captureUnderWay,
   newId: secureRandomUuid,
   now: Date.now,
 });

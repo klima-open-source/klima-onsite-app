@@ -18,6 +18,7 @@ import { SessionStatus } from '../../../src/onsite/auth/auth-service';
 import type { OnsiteApi } from '../../../src/onsite/net/api';
 import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
 import type { SqlDb } from '../../../src/onsite/outbox/sql';
+import { captureUnderWay } from '../../../src/onsite/presence/capture-hold';
 import { PresenceIntroStep } from '../../../src/onsite/presence/presence-controller';
 import { PresenceConsent } from '../../../src/onsite/presence/presence-store';
 import { createPresenceStore } from '../../../src/onsite/presence/presence-store';
@@ -235,5 +236,17 @@ describe('a capture under way on a home (M6 / L1)', () => {
     rerender(renderer, heldApp(false));
     await flush();
     expect(asked).toHaveBeenCalledTimes(1);
+  });
+
+  it('a transition’s job in this runtime sees the capture too, so its arrival burst waits; let go on unmount', async () => {
+    const renderer = render(heldApp(true));
+    await flush();
+    expect(captureUnderWay()).toBe(true);
+    rerender(renderer, heldApp(false));
+    expect(captureUnderWay()).toBe(false);
+    rerender(renderer, heldApp(true));
+    expect(captureUnderWay()).toBe(true);
+    act(() => renderer.unmount());
+    expect(captureUnderWay()).toBe(false);
   });
 });

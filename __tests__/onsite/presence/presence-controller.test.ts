@@ -1451,3 +1451,71 @@ describe('a person the record is not for gets an empty catalog (I-2): quiet', ()
     expect(mockLogError).not.toHaveBeenCalled();
   });
 });
+
+describe('the arrival burst on screen: a vague reading on a farm asks for a few sharper ones', () => {
+  /** On the farm, but a network fix: too vague to say the phone is inside. */
+  const vague = () => ({ ...FARM_POINT, accuracyM: 400, at: Date.now(), mocked: false });
+  /** Inside the farm, sharp, at a point that is nobody's farm: it must never be kept. */
+  const sharp = () => ({ latitude: 9.5000123, longitude: -74.5000456, accuracyM: 8, at: Date.now(), mocked: false });
+
+  function accepted(): Harness {
+    const h = harness();
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    return h;
+  }
+
+  it('a sharp one starts the arrival, at its own time; the permission is not asked again', async () => {
+    const h = accepted();
+    h.location.fix.mockImplementationOnce(async () => vague());
+    h.location.fix.mockImplementationOnce(async () => {
+      jest.setSystemTime(Date.now() + 3_000);
+      return sharp();
+    });
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.location.fix).toHaveBeenCalledTimes(2);
+    expect(h.location.fix.mock.calls[1][0]).toMatchObject({ maximumAgeMs: 0 });
+    expect(h.location.granted).toHaveBeenCalledTimes(1);
+    expect(h.store.forOwner('ana').tracker().farms.a).toMatchObject({
+      phase: FarmPhase.ARRIVING,
+      since: { at: T0 + 63_000 },
+    });
+    // Judged and dropped: what the record keeps holds no coordinate of it.
+    const ana = h.store.forOwner('ana');
+    const kept = JSON.stringify([ana.tracker(), ana.pending(50), ana.bursts()]);
+    expect(kept).not.toMatch(/9\.5000123|74\.5000456|latitude|longitude|accuracy/);
+    expect(ana.bursts()).toEqual({ a: [T0 + 60_000] });
+  });
+
+  it('a sharp reading on screen needs none', async () => {
+    const h = accepted();
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.location.fix).toHaveBeenCalledTimes(1);
+  });
+
+  it('a capture that starts while it runs stops it, and what lands then is not judged', async () => {
+    const h = accepted();
+    h.location.fix.mockImplementationOnce(async () => vague());
+    h.location.fix.mockImplementationOnce(async () => {
+      h.controller.hold(true);
+      return sharp();
+    });
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.location.fix).toHaveBeenCalledTimes(2);
+    expect(h.store.forOwner('ana').tracker().farms).toEqual({});
+  });
+
+  it('on screen too, a farm gets at most its hourly bursts', async () => {
+    const h = accepted();
+    h.location.fix.mockImplementation(async () => vague());
+    h.controller.sessionChanged();
+    await h.settle();
+    for (let i = 0; i < 5; i += 1) {
+      await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS);
+    }
+    // Six checks in the hour: six readings of their own, plus three bursts of three.
+    expect(h.location.fix).toHaveBeenCalledTimes(6 + 3 * 3);
+  });
+});

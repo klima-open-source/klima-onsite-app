@@ -34,6 +34,7 @@ import { secureRandomUuid } from '../../platform/polyfills';
 import { SessionStatus } from '../auth/auth-service';
 import type { AuthState } from '../auth/auth-service';
 import { useSession } from '../auth/SessionProvider';
+import { setCaptureUnderWay } from './capture-hold';
 import { platformGeofences } from './platform-geofences';
 import {
   createPresenceController,
@@ -187,8 +188,16 @@ export function usePresenceHold(held: boolean): void {
   const { controller } = usePresenceContext('usePresenceHold');
   useEffect(() => {
     controller.hold(held);
+    // A transition's job in this runtime reads it too: its burst waits as well.
+    setCaptureUnderWay(held);
   }, [controller, held]);
-  useEffect(() => () => controller.hold(false), [controller]);
+  useEffect(
+    () => () => {
+      controller.hold(false);
+      setCaptureUnderWay(false);
+    },
+    [controller],
+  );
 }
 
 export function usePresenceChoice(): PresenceChoiceState {

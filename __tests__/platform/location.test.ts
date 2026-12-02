@@ -220,6 +220,22 @@ describe('one reading', () => {
     expect(options.timeout).toBeLessThan(READING_DEADLINE_MS);
   });
 
+  it('a burst’s request: precise, fresh (no older than it says), its own timeout, and its deadline right after', async () => {
+    getCurrentPosition.mockImplementation(() => undefined);
+    const pending = currentReading({ timeoutMs: 8_000, maximumAgeMs: 0 });
+    const options = getCurrentPosition.mock.calls[0][2];
+    expect(options).toMatchObject({
+      enableHighAccuracy: true,
+      timeout: 8_000,
+      maximumAge: 0,
+      showLocationDialog: false,
+      forceRequestLocation: false,
+    });
+    // The platform never answers: nothing past the request's own time plus a second.
+    await jest.advanceTimersByTimeAsync(9_000);
+    expect(await pending).toBeNull();
+  });
+
   it('a reading dated after it arrived is dated when it arrived (a clock that runs ahead)', async () => {
     getCurrentPosition.mockImplementation(success =>
       success({
