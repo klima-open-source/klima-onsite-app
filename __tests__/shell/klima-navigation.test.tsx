@@ -6,6 +6,7 @@ import React from 'react';
 import { AppState, BackHandler } from 'react-native';
 import { act } from 'react-test-renderer';
 import type TestRenderer from 'react-test-renderer';
+import { AppError } from '~/core/errors';
 import { UserRole } from '~/types/user';
 import { SessionStatus } from '../../src/onsite/auth/auth-service';
 import type { AuthState } from '../../src/onsite/auth/auth-service';
@@ -418,7 +419,7 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
   });
 
   it('with no copy of the project and no signal: «Buscando tu obra…» with attendance at hand — never «Usa la web»', async () => {
-    mockRequest.mockRejectedValue(new Error('sin señal'));
+    mockRequest.mockRejectedValue(new AppError('NETWORK'));
     const renderer = render(
       <AttendanceProvider>
         <RootNavigator />
@@ -436,6 +437,34 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     press(renderer, 'MARCAR ASISTENCIA');
     await flush();
     expect(textsOf(renderer)).toContain('attendance:Login');
+  });
+
+  it('«Buscando tu obra…» has its way out: «Cerrar sesión», with its progress', async () => {
+    mockRequest.mockRejectedValue(new AppError('SERVER_ERROR'));
+    let finish: () => void = () => undefined;
+    mockSignOut.mockReturnValue(
+      new Promise<void>(resolve => {
+        finish = resolve;
+      }),
+    );
+    const renderer = render(
+      <AttendanceProvider>
+        <RootNavigator />
+      </AttendanceProvider>,
+    );
+    await settle();
+    await flush();
+    expect(textsOf(renderer)).toContain(
+      'El servidor no respondió bien. Se intenta de nuevo solo.',
+    );
+    press(renderer, 'Cerrar sesión');
+    await flush();
+    expect(mockSignOut).toHaveBeenCalledTimes(1);
+    expect(textsOf(renderer)).toContain('Cerrando sesión…');
+    await act(async () => {
+      finish();
+      await Promise.resolve();
+    });
   });
 
   it('without the pilot the same person opens on «Usa la web», and the project is never asked', async () => {

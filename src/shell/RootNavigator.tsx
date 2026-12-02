@@ -30,6 +30,7 @@ import { useSession } from '../onsite/auth/SessionProvider';
 import { SignInScreen } from '../onsite/auth/SignInScreen';
 import { PendingCapturesProvider } from '../onsite/home/pending-captures';
 import { ProjectLoadingScreen } from '../onsite/home/ProjectLoadingScreen';
+import { useSignOut } from '../onsite/home/use-sign-out';
 import {
   MyProjectProvider,
   ProjectStatus,
@@ -225,6 +226,8 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
   const { state, signOut } = useSession();
   const attendance = useAttendance();
   const projectView = useMyProject();
+  // «Buscando tu obra…» is outside Klima's own stack: its sign-out is its own, with progress.
+  const loadingSignOut = useSignOut(signOut);
   const { project } = projectView;
   const decision = decideEntry({
     auth: state,
@@ -252,12 +255,16 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
   if (projectView.status === ProjectStatus.LOOKING) {
     return (
       <ProjectLoadingScreen
-        offline={projectView.offline}
+        problem={projectView.problem}
+        signingOut={loadingSignOut.signingOut}
         onMarkAttendance={() =>
           navigation.navigate(ShellRoute.ASISTENCIA, {
             origin: AttendanceOrigin.MINE,
           })
         }
+        onSignOut={() => {
+          loadingSignOut.run().catch(() => undefined);
+        }}
       />
     );
   }

@@ -27,6 +27,7 @@ import React, {
   useState,
 } from 'react';
 import { AppState } from 'react-native';
+import { normalizeError } from '~/core/errors';
 import { logger } from '~/core/logger';
 import { onConnectivityRegained } from '../../platform/net-state';
 import { canOpen } from '../auth/access';
@@ -44,6 +45,12 @@ export const PROJECT_READ_DEADLINE_MS = 1_000;
 export const PROJECT_RETRY_FIRST_MS = 5_000;
 export const PROJECT_RETRY_MAX_MS = 120_000;
 
+/** Why the last ask did not get through: said differently, tried again the same way. */
+export enum ProjectProblem {
+  NO_CONNECTION = 'no_connection',
+  SERVER = 'server',
+}
+
 export enum ProjectStatus {
   /** Nobody here needs a project: the home does not depend on one. */
   NOT_NEEDED = 'not_needed',
@@ -58,8 +65,8 @@ export enum ProjectStatus {
 interface MyProjectView {
   project: HomeProject | null;
   status: ProjectStatus;
-  /** The last ask did not get through (no signal): it is tried again by itself. */
-  offline: boolean;
+  /** Why the last ask did not get through; null when it did (or none was made). It is tried again by itself. */
+  problem: ProjectProblem | null;
 }
 
 interface MyProjectShared extends MyProjectView {
@@ -69,7 +76,7 @@ interface MyProjectShared extends MyProjectView {
 const NOT_NEEDED: MyProjectShared = {
   project: null,
   status: ProjectStatus.NOT_NEEDED,
-  offline: false,
+  problem: null,
   hold: () => undefined,
 };
 
@@ -79,7 +86,7 @@ interface State {
   userId: string | null;
   project: HomeProject | null;
   status: ProjectStatus;
-  offline: boolean;
+  problem: ProjectProblem | null;
   /** What the server said while the home was held: applied once it is safe. */
   next: { project: HomeProject | null } | null;
 }
@@ -102,7 +109,7 @@ export function MyProjectProvider(props: {
     userId: null,
     project: null,
     status: ProjectStatus.NOT_NEEDED,
-    offline: false,
+    problem: null,
     next: null,
   });
   const [held, setHeld] = useState(false);
@@ -135,7 +142,7 @@ export function MyProjectProvider(props: {
         userId: null,
         project: null,
         status: ProjectStatus.NOT_NEEDED,
-        offline: false,
+        problem: null,
         next: null,
       });
       return undefined;
@@ -149,7 +156,7 @@ export function MyProjectProvider(props: {
       userId,
       project: null,
       status: ProjectStatus.READING,
-      offline: false,
+      problem: null,
       next: null,
     });
 
@@ -198,13 +205,13 @@ export function MyProjectProvider(props: {
               current.project?.id !== project?.id;
             // A different project while the home holds a report: later.
             if (changes && heldNow.current) {
-              return { ...current, offline: false, next: { project } };
+              return { ...current, problem: null, next: { project } };
             }
             return {
               userId,
               project,
               status: ProjectStatus.KNOWN,
-              offline: false,
+              problem: null,
               next: null,
             };
           });
@@ -213,8 +220,12 @@ export function MyProjectProvider(props: {
         .catch(err => {
           logger.error(LOG_SCOPE, err);
           if (cancelled || answered) return;
+          const problem =
+            normalizeError(err).code === 'NETWORK'
+              ? ProjectProblem.NO_CONNECTION
+              : ProjectProblem.SERVER;
           setView(current =>
-            current.userId === userId ? { ...current, offline: true } : current,
+            current.userId === userId ? { ...current, problem } : current,
           );
           retry = setTimeout(ask, wait);
           wait = Math.min(PROJECT_RETRY_MAX_MS, wait * 2);
@@ -259,7 +270,7 @@ export function MyProjectProvider(props: {
       ? {
           project: view.project,
           status: view.status,
-          offline: view.offline,
+          problem: view.problem,
           hold,
         }
       : {
@@ -277,8 +288,8 @@ export function MyProjectProvider(props: {
 
 /** The signed-in person's project, as the provider above knows it. */
 export function useMyProject(): MyProjectView {
-  const { project, status, offline } = useContext(MyProjectContext);
-  return { project, status, offline };
+  const { project, status, problem } = useContext(MyProjectContext);
+  return { project, status, problem };
 }
 
 /**

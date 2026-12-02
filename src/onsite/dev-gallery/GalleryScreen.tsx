@@ -35,6 +35,7 @@ import { GuideScreen } from '../home/GuideScreen';
 import { MyAccountView } from '../home/MyAccountScreen';
 import { MyRecordScreen } from '../home/MyRecordScreen';
 import { ProjectLoadingScreen } from '../home/ProjectLoadingScreen';
+import { ProjectProblem } from '../home/use-my-project';
 import { ReporterHomeView } from '../home/ReporterHomeView';
 import type { ReportView } from '../home/use-report';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
@@ -129,7 +130,14 @@ const STATES: ReadonlyArray<{
   },
   {
     title: 'Buscando tu obra (sin señal)',
-    render: () => <ProjectLoadingScreen offline onMarkAttendance={noop} />,
+    render: () => (
+      <ProjectLoadingScreen
+        problem={ProjectProblem.NO_CONNECTION}
+        signingOut={false}
+        onMarkAttendance={noop}
+        onSignOut={noop}
+      />
+    ),
   },
   {
     title: 'Qué contar · mediodía',

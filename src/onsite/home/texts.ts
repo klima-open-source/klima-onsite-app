@@ -158,5 +158,6 @@ export const MY_RECORD_TEXTS = {
 /** While the phone has no copy of the person's project and the server has not answered. PROPUESTOS. */
 export const PROJECT_TEXTS = {
   looking: 'Buscando tu obra…',
-  offline: 'Sin conexión. Se intenta de nuevo solo.',
+  noConnection: 'Sin conexión. Se intenta de nuevo solo.',
+  serverError: 'El servidor no respondió bien. Se intenta de nuevo solo.',
 } as const;

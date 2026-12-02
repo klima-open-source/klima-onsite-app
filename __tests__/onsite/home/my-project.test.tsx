@@ -77,11 +77,11 @@ function signedIn(role: UserRole, reportScreen: boolean, id = 'u1'): AuthState {
 const tapped: { holdNow: () => void } = { holdNow: () => undefined };
 
 function Probe(props: { held?: boolean }): React.JSX.Element {
-  const { project, status, offline } = useMyProject();
+  const { project, status, problem } = useMyProject();
   tapped.holdNow = useProjectHold(props.held === true);
   return (
     <Text>{`${status}:${project?.code ?? 'none'}${
-      offline ? ':offline' : ''
+      problem ? `:${problem}` : ''
     }`}</Text>
   );
 }
@@ -301,7 +301,7 @@ describe('MyProjectProvider', () => {
     mockRequest.mockRejectedValue(new AppError('NETWORK'));
     const renderer = open(signedIn(UserRole.RESIDENT, true));
     await flush();
-    expect(textsOf(renderer)).toEqual(['looking:none:offline']);
+    expect(textsOf(renderer)).toEqual(['looking:none:no_connection']);
     expect(mockRequest).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -324,12 +324,19 @@ describe('MyProjectProvider', () => {
     expect(textsOf(renderer)).toEqual(['known:0054']);
   });
 
+  it('a server that answers wrong is not «no connection»', async () => {
+    mockRequest.mockRejectedValue(new AppError('SERVER_ERROR'));
+    const renderer = open(signedIn(UserRole.RESIDENT, true));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['looking:none:server']);
+  });
+
   it('a copy and no signal: the copy stays', async () => {
     await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
     mockRequest.mockRejectedValue(new AppError('NETWORK'));
     const renderer = open(signedIn(UserRole.RESIDENT, true));
     await flush();
-    expect(textsOf(renderer)).toEqual(['known:0054:offline']);
+    expect(textsOf(renderer)).toEqual(['known:0054:no_connection']);
   });
 
   it('the server saying «none» ends a stale copy', async () => {
@@ -360,7 +367,7 @@ describe('MyProjectProvider', () => {
     mockRequest.mockRejectedValue(new AppError('NETWORK'));
     rerender(renderer, tree(signedIn(UserRole.RESIDENT, true)));
     await flush();
-    expect(textsOf(renderer)).toEqual(['known:0054:offline']);
+    expect(textsOf(renderer)).toEqual(['known:0054:no_connection']);
   });
 
   it('signing out removes the copy', async () => {
