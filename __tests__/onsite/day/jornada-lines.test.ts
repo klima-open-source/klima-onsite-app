@@ -7,7 +7,9 @@ import { jornadaOf } from '../../../src/day/month-overtime';
 import {
   cardLine,
   dateTitle,
+  jornadaTitle,
   markLabel,
+  monthExtraTitle,
   recordLine,
   todayLines,
 } from '../../../src/onsite/day/jornada-lines';
@@ -54,39 +56,62 @@ describe('the Jornada card', () => {
   });
 });
 
-describe('«Mi registro»: one real number, only when it exists', () => {
+describe('«Mi registro»: one real number, only when it exists, and always whose', () => {
+  const ONE = { profiles: 1, ownerName: 'Juan Pérez' };
+
   it('no day with entry and exit this month: nothing', () => {
-    expect(recordLine(jornada([entry('07:00')]))).toBeNull();
+    expect(recordLine(jornada([entry('07:00')]), ONE)).toBeNull();
   });
 
-  it('a complete day: the month’s estimated overtime, named as an estimate', () => {
+  it('a complete day: the month’s estimated overtime, of whom, from this phone, and who approves it', () => {
     expect(
-      recordLine(jornada([entry('07:00'), exit('17:30')], '18:00')),
-    ).toBe('Tiempo extra estimado en diciembre: 2 h 30 min');
+      recordLine(jornada([entry('07:00'), exit('17:30')], '18:00'), ONE),
+    ).toBe(
+      'Tiempo extra estimado de Juan Pérez en diciembre: 2 h 30 min. Con las marcas de este teléfono. Lo aprueba tu líder.',
+    );
   });
 
   it('complete days without overtime still say so: 0 min', () => {
     expect(
-      recordLine(jornada([entry('07:00'), exit('12:00')], '18:00')),
-    ).toBe('Tiempo extra estimado en diciembre: 0 min');
+      recordLine(jornada([entry('07:00'), exit('12:00')], '18:00'), ONE),
+    ).toMatch(/^Tiempo extra estimado de Juan Pérez en diciembre: 0 min\./);
+  });
+
+  it('more than one profile on the phone, or nobody named: no number at all', () => {
+    const complete = jornada([entry('07:00'), exit('17:30')], '18:00');
+    expect(recordLine(complete, { profiles: 2, ownerName: 'Juan Pérez' })).toBeNull();
+    expect(recordLine(complete, { profiles: 1, ownerName: null })).toBeNull();
+    expect(recordLine(complete, null)).toBeNull();
   });
 });
 
-describe('today on the Jornada screen', () => {
+describe('whose hours', () => {
+  it('«Jornada de Juan Pérez»', () => {
+    expect(jornadaTitle('Juan Pérez')).toBe('Jornada de Juan Pérez');
+  });
+
+  it('the month on the screen: «Tiempo extra estimado de Juan Pérez en diciembre»', () => {
+    expect(monthExtraTitle(jornada([]), 'Juan Pérez')).toBe(
+      'Tiempo extra estimado de Juan Pérez en diciembre',
+    );
+  });
+});
+
+describe('today on the Jornada screen, named for whose hours they are', () => {
   it.each([
     ['no marks', [], '12:00', { hours: null, extra: null }],
     [
       'running, below eight hours',
       [entry('07:00')],
       '12:10',
-      { hours: 'Llevas 5 h 10 min desde tu entrada.', extra: null },
+      { hours: 'Ana lleva 5 h 10 min desde su entrada.', extra: null },
     ],
     [
       'running, past eight hours',
       [entry('07:00')],
       '16:12',
       {
-        hours: 'Llevas 9 h 12 min desde tu entrada.',
+        hours: 'Ana lleva 9 h 12 min desde su entrada.',
         extra: 'Tiempo extra estimado: 1 h 12 min.',
       },
     ],
@@ -95,12 +120,12 @@ describe('today on the Jornada screen', () => {
       [entry('07:00'), exit('17:28')],
       '18:00',
       {
-        hours: 'Tu jornada de hoy: 10 h 28 min.',
+        hours: 'Jornada de hoy de Ana: 10 h 28 min.',
         extra: 'Tiempo extra estimado: 2 h 28 min.',
       },
     ],
   ])('%s', (_name, marks, now, lines) => {
-    expect(todayLines(jornada(marks, now).today)).toEqual(lines);
+    expect(todayLines(jornada(marks, now).today, 'Ana')).toEqual(lines);
   });
 });
 

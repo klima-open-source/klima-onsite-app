@@ -504,9 +504,9 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     expect(mockMarks).toHaveBeenCalledWith(1, from, to);
     expect(frontLabels(renderer)).toEqual(
       expect.arrayContaining([
-        'Jornada. Entrada 7:00 a. m. · salida 5:30 p. m.',
+        'Jornada de Ana. Entrada 7:00 a. m. · salida 5:30 p. m.',
         expect.stringMatching(
-          /^Mi registro\. Tiempo extra estimado en [a-z]+: 2 h 30 min$/,
+          /^Mi registro\. Tiempo extra estimado de Ana en [a-z]+: 2 h 30 min\. Con las marcas de este teléfono\. Lo aprueba tu líder\.$/,
         ),
       ]),
     );
@@ -692,7 +692,9 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     await settle();
     tap(renderer, 'Jornada');
     await settle();
-    expect(frontTexts(renderer)).toContain('Inscribe tu cara para marcar');
+    expect(frontLabels(renderer)).toContain(
+      'INSCRIBIR MI CARA. Para marcar tu entrada y tu salida',
+    );
     expect(mockMarks).not.toHaveBeenCalled();
   });
 });

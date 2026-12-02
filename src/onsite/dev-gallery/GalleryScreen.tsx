@@ -356,6 +356,27 @@ const STATES: ReadonlyArray<{
       ),
   },
   {
+    title: 'Casa · Jornada con dos perfiles en el teléfono',
+    render: () => (
+      <ReporterHomeView
+        type={ReportType.SITE}
+        project={SAMPLE_PROJECT}
+        attendance={{ ...SAMPLE_ATTENDANCE, profiles: 2 }}
+        jornada={SAMPLE_JORNADAS.running}
+        snapshot={QUIET_OUTBOX}
+        resolved={[]}
+        report={SAMPLE_REPORTS.idle}
+        signingOut={false}
+        onOpenCamera={noop}
+        onSendNow={noop}
+        onOpenJornada={noop}
+        onOpenGuide={noop}
+        onOpenAvisos={noop}
+        onOpenRecord={noop}
+      />
+    ),
+  },
+  {
     title: 'Casa del almacenista · Jornada cerrada',
     render: () => storeHome(SAMPLE_REPORTS.idle, SAMPLE_JORNADAS.closed),
   },

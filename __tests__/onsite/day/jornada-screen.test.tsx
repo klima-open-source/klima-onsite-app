@@ -67,17 +67,17 @@ describe('«Jornada»', () => {
     expect(screen([]).texts).toContain('Con las marcas de este teléfono.');
   });
 
-  it('today: the entry, the exit to come, the hours so far and the estimated extra with who approves it', () => {
+  it('today: whose day, the entry, the exit to come, the hours so far and the estimated extra with who approves it', () => {
     const { texts, renderer } = screen(RUNNING);
     expect(texts).toEqual(
       expect.arrayContaining([
-        'Jornada',
+        'Jornada de Ana',
         'Miércoles 2 de diciembre',
         'Entrada',
         '7:00 a. m.',
         'Salida',
         'Pendiente',
-        'Llevas 9 h 12 min desde tu entrada.',
+        'Ana lleva 9 h 12 min desde su entrada.',
         'Tiempo extra estimado: 1 h 12 min.',
         'Lo aprueba tu líder.',
       ]),
@@ -85,12 +85,12 @@ describe('«Jornada»', () => {
     expect(buttonLabels(renderer)).toContain('MARCAR SALIDA');
   });
 
-  it('the month’s estimated overtime, from the days with entry and exit, with who approves it', () => {
+  it('the month’s estimated overtime, of whom, from the days with entry and exit, with who approves it', () => {
     const { texts } = screen(RUNNING);
-    const at = texts.indexOf('Tiempo extra estimado este mes');
+    const at = texts.indexOf('Tiempo extra estimado de Ana en diciembre');
     expect(at).toBeGreaterThan(-1);
     expect(texts.slice(at, at + 3)).toEqual([
-      'Tiempo extra estimado este mes',
+      'Tiempo extra estimado de Ana en diciembre',
       '2 h 30 min',
       'Lo aprueba tu líder.',
     ]);
@@ -98,14 +98,22 @@ describe('«Jornada»', () => {
 
   it('no day with entry and exit this month: no month figure at all', () => {
     const { texts } = screen([mark(MarkKind.ENTRADA, WED, '07:00')]);
-    expect(texts).not.toContain('Tiempo extra estimado este mes');
+    expect(texts.some(text => text.startsWith('Tiempo extra estimado de'))).toBe(
+      false,
+    );
+  });
+
+  it('says what the estimate leaves out: shifts past midnight and holidays', () => {
+    expect(screen(RUNNING).texts).toContain(
+      'No cuenta turnos que terminan al día siguiente ni festivos.',
+    );
   });
 
   it('below eight hours there is no extra, and no «Lo aprueba tu líder.» without a figure', () => {
     const { texts } = screen([mark(MarkKind.ENTRADA, WED, '07:00')], {
       now: '12:10',
     });
-    expect(texts).toContain('Llevas 5 h 10 min desde tu entrada.');
+    expect(texts).toContain('Ana lleva 5 h 10 min desde su entrada.');
     expect(texts.some(text => text.startsWith('Tiempo extra'))).toBe(false);
     expect(texts).not.toContain('Lo aprueba tu líder.');
   });
@@ -142,7 +150,7 @@ describe('«Jornada»', () => {
       expect.arrayContaining([
         '7:00 a. m.',
         '5:28 p. m.',
-        'Tu jornada de hoy: 10 h 28 min.',
+        'Jornada de hoy de Ana: 10 h 28 min.',
         'Tiempo extra estimado: 2 h 28 min.',
       ]),
     );
@@ -164,21 +172,74 @@ describe('«Jornada»', () => {
     expect(buttonLabels(renderer)).toContain('MARCAR');
   });
 
-  it('no face enrolled yet: it says so, and MARCAR is where to start', () => {
-    const { texts, renderer } = screen(null, {
+  it('no face enrolled yet: the button leads to enrolment and says so, never a mark', () => {
+    const { renderer, onMark } = screen(null, {
       attendance: { ...ANA, profiles: 0, ownerPersonaId: null, ownerName: null },
     });
-    expect(texts).toContain('Inscribe tu cara para marcar');
-    expect(buttonLabels(renderer)).toContain('MARCAR');
+    const labels = buttonLabels(renderer);
+    expect(labels).toContain(
+      'INSCRIBIR MI CARA. Para marcar tu entrada y tu salida',
+    );
+    expect(labels.some(label => label.startsWith('MARCAR'))).toBe(false);
+    press(renderer, 'INSCRIBIR MI CARA');
+    expect(onMark).toHaveBeenCalledTimes(1);
   });
 
-  it('marks waiting to go out, and whose profile it is on a shared phone', () => {
+  it('the week strip says in words what its marks mean, and a screen reader hears words, not symbols', () => {
+    const { renderer, texts } = screen(RUNNING);
+    const legend = '✓ entrada y salida · ● sin completar · ○ sin marcas';
+    expect(texts).toContain(legend);
+    // The legend is for the eyes: each day already tells a screen reader its state in words.
+    const hidden = renderer.root.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        node.props.importantForAccessibility === 'no-hide-descendants' &&
+        node.props.accessibilityElementsHidden === true,
+    );
+    expect(
+      hidden.some(node =>
+        node
+          .findAll(child => child.props.children === legend)
+          .some(Boolean),
+      ),
+    ).toBe(true);
+    const days = renderer.root.findAll(
+      node =>
+        typeof node.type === 'string' &&
+        node.props.accessible === true &&
+        /^[a-záéíóú]+: /.test(String(node.props.accessibilityLabel)),
+    );
+    expect(days).toHaveLength(7);
+    for (const day of days) {
+      expect(String(day.props.accessibilityLabel)).not.toMatch(/[✓●○]/);
+    }
+  });
+
+  it('marks waiting to go out', () => {
+    expect(
+      screen(RUNNING, { attendance: { ...ANA, waiting: 1 } }).texts,
+    ).toContain('1 marca por enviar');
+  });
+
+  it('two profiles on the phone: the hours are there, named for the current profile', () => {
     const { texts } = screen(RUNNING, {
-      attendance: { ...ANA, profiles: 2, waiting: 1 },
+      attendance: { ...ANA, profiles: 2, ownerName: 'Juan Pérez' },
     });
     expect(texts).toEqual(
-      expect.arrayContaining(['1 marca por enviar', 'Perfil: Ana']),
+      expect.arrayContaining([
+        'Jornada de Juan Pérez',
+        'Juan Pérez lleva 9 h 12 min desde su entrada.',
+        'Tiempo extra estimado de Juan Pérez en diciembre',
+        '2 h 30 min',
+      ]),
     );
-    expect(screen(RUNNING).texts).not.toContain('Perfil: Ana');
+  });
+
+  it('hours nobody can be named for are not shown', () => {
+    const { texts } = screen(RUNNING, {
+      attendance: { ...ANA, ownerName: null },
+    });
+    expect(texts).toContain('Jornada');
+    expect(texts.some(text => /\d+ (h|min)/.test(text))).toBe(false);
   });
 });

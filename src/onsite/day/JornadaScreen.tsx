@@ -1,9 +1,12 @@
 /**
- * «Jornada» (identidad H9): today's marks, MARCAR, the hours so far and the
- * estimated extra with who approves it, the week from Monday to Sunday, and
- * the estimated overtime of the month — all from the marks of this phone,
- * which the screen says. Every overtime figure is «estimado»; a figure
- * without marks to come from is not drawn.
+ * «Jornada» (identidad H9): whose day it is, today's marks, MARCAR, the hours
+ * so far and the estimated extra with who approves it, the week from Monday
+ * to Sunday, and the estimated overtime of the month — all from the marks of
+ * this phone, which the screen says, with what the estimate leaves out. The
+ * hours are the attendance's current profile's, which may not be the
+ * signed-in person: they are always named, and never shown for nobody. Every
+ * overtime figure is «estimado»; a figure without marks to come from is not
+ * drawn.
  *
  * MARCAR opens attendance as the home's card did (origin MINE), and coming
  * back from it lands on the home.
@@ -32,8 +35,14 @@ import { formatDuration } from '../../day/month-overtime';
 import type { Jornada, WorkDay } from '../../day/month-overtime';
 import type { AttendanceSummary } from '../home/casa';
 import { CASA_TEXTS } from '../home/texts';
-import { MENU_TEXTS } from '../menu/texts';
-import { dateTitle, markLabel, todayLines } from './jornada-lines';
+import {
+  dateTitle,
+  jornadaTitle,
+  markLabel,
+  monthExtraTitle,
+  todayLines,
+  weekLegend,
+} from './jornada-lines';
 import { APP_TIME_ZONE } from '~/config/app';
 import { timeOfDay } from '~/utils/date';
 import { JORNADA_TEXTS } from './texts';
@@ -125,12 +134,17 @@ export interface JornadaViewProps {
 /** How «Jornada» looks for given hours. */
 export function JornadaView(props: JornadaViewProps): React.JSX.Element {
   const insets = useSafeAreaInsets();
-  const { jornada, attendance } = props;
-  const lines = jornada ? todayLines(jornada.today) : null;
+  const { attendance } = props;
+  const owner = attendance?.ownerName ?? null;
+  // Hours are shown only with the name of whose they are.
+  const jornada = owner ? props.jornada : null;
+  const lines = owner && jornada ? todayLines(jornada.today, owner) : null;
+  // No face on this phone yet: the button leads to enrolment, and says so.
+  const enroll = attendance?.profiles === 0;
   return (
     <View style={styles.screen}>
       <ScreenHeader
-        title={JORNADA_TEXTS.title}
+        title={owner && jornada ? jornadaTitle(owner) : JORNADA_TEXTS.title}
         subtitle={dateTitle(props.today)}
         back={{ label: CASA_TEXTS.back, onPress: props.onBack }}
       />
@@ -140,12 +154,6 @@ export function JornadaView(props: JornadaViewProps): React.JSX.Element {
           { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
         ]}
       >
-        {attendance?.profiles === 0 ? (
-          <>
-            <JText role={TextRole.BODY_LG}>{MENU_TEXTS.enrollFace}</JText>
-            <View style={styles.gap} />
-          </>
-        ) : null}
         {jornada ? (
           <>
             <View style={styles.row}>
@@ -163,13 +171,24 @@ export function JornadaView(props: JornadaViewProps): React.JSX.Element {
             <View style={styles.gap} />
           </>
         ) : null}
-        <BigActionButton
-          label={markLabel(jornada?.today ?? null)}
-          icon="log-in"
-          variant={ButtonVariant.FILLED}
-          size={ButtonSize.XL}
-          onPress={props.onMark}
-        />
+        {enroll ? (
+          <BigActionButton
+            label={JORNADA_TEXTS.enroll}
+            sublabel={JORNADA_TEXTS.enrollHint}
+            icon="user-plus"
+            variant={ButtonVariant.FILLED}
+            size={ButtonSize.XL}
+            onPress={props.onMark}
+          />
+        ) : (
+          <BigActionButton
+            label={markLabel(jornada?.today ?? null)}
+            icon="log-in"
+            variant={ButtonVariant.FILLED}
+            size={ButtonSize.XL}
+            onPress={props.onMark}
+          />
+        )}
         {lines?.hours ? (
           <View style={styles.section}>
             <JText role={TextRole.BODY_LG}>{lines.hours}</JText>
@@ -185,11 +204,11 @@ export function JornadaView(props: JornadaViewProps): React.JSX.Element {
             ) : null}
           </View>
         ) : null}
-        {jornada && jornada.month.completeDays > 0 ? (
+        {owner && jornada && jornada.month.completeDays > 0 ? (
           <View style={styles.section}>
             <Card variant={CardVariant.PLAIN}>
               <JText role={TextRole.BODY} tone={TextTone.SOFT}>
-                {JORNADA_TEXTS.monthExtra}
+                {monthExtraTitle(jornada, owner)}
               </JText>
               <JText role={TextRole.TITLE_XL}>
                 {formatDuration(jornada.month.extraMinutes)}
@@ -204,20 +223,28 @@ export function JornadaView(props: JornadaViewProps): React.JSX.Element {
               {JORNADA_TEXTS.week}
             </JText>
             <WeekRow week={jornada.week} today={props.today} />
+            {/* For the eyes: each day already tells a screen reader its state in words. */}
+            <View
+              style={styles.line}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              <JText role={TextRole.BODY} tone={TextTone.SOFT}>
+                {weekLegend()}
+              </JText>
+            </View>
           </View>
         ) : null}
         <View style={styles.section}>
           <JText role={TextRole.BODY} tone={TextTone.SOFT}>
             {JORNADA_TEXTS.fromThisPhone}
           </JText>
+          <JText role={TextRole.BODY} tone={TextTone.SOFT}>
+            {JORNADA_TEXTS.notCounted}
+          </JText>
           {attendance && attendance.waiting > 0 ? (
             <JText role={TextRole.BODY} tone={TextTone.SOFT}>
               {CASA_TEXTS.marksWaiting(attendance.waiting)}
-            </JText>
-          ) : null}
-          {attendance && attendance.profiles > 1 && attendance.ownerName ? (
-            <JText role={TextRole.BODY} tone={TextTone.SOFT}>
-              {MENU_TEXTS.profileOf(attendance.ownerName)}
             </JText>
           ) : null}
         </View>

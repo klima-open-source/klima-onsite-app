@@ -7,8 +7,9 @@
 import { APP_TIME_ZONE } from '~/config/app';
 import { timeOfDay } from '~/utils/date';
 import { capitalize } from '~/utils/string';
-import { formatDuration } from '../../day/month-overtime';
+import { DayStatus, formatDuration } from '../../day/month-overtime';
 import type { Jornada, WorkDay } from '../../day/month-overtime';
+import type { AttendanceSummary } from '../home/casa';
 import { JORNADA_TEXTS } from './texts';
 
 const CARD_SEPARATOR = ' · ';
@@ -36,17 +37,46 @@ export function cardLine(today: WorkDay): string | null {
   return parts.join(CARD_SEPARATOR);
 }
 
-/** «Tiempo extra estimado en diciembre: 14 h 30 min» — only with at least one day of entry and exit this month. */
-export function recordLine(jornada: Jornada): string | null {
-  if (jornada.month.completeDays === 0) return null;
-  return JORNADA_TEXTS.recordExtra(
-    monthName(jornada.today.date),
-    formatDuration(jornada.month.extraMinutes),
-  );
+/** Whose hours: «Jornada de Juan Pérez». */
+export function jornadaTitle(name: string): string {
+  return JORNADA_TEXTS.titleOf(name);
 }
 
-/** The hours of today (running or closed) and, past the reference, the estimated extra. */
-export function todayLines(today: WorkDay): {
+/** The month's figure on «Jornada»: «Tiempo extra estimado de Juan Pérez en diciembre». */
+export function monthExtraTitle(jornada: Jornada, name: string): string {
+  return JORNADA_TEXTS.monthExtraOf(name, monthName(jornada.today.date));
+}
+
+/**
+ * «Mi registro»'s one number: «Tiempo extra estimado de Juan Pérez en
+ * diciembre: 14 h 30 min. Con las marcas de este teléfono. Lo aprueba tu
+ * líder.» — only with at least one day of entry and exit this month, and
+ * only when the phone has exactly one attendance profile: with more, the
+ * current profile may be anyone's (until T2.16 links the account to one),
+ * and the place for hours is «Jornada», where they are named.
+ */
+export function recordLine(
+  jornada: Jornada,
+  attendance: Pick<AttendanceSummary, 'profiles' | 'ownerName'> | null,
+): string | null {
+  if (jornada.month.completeDays === 0) return null;
+  if (attendance?.profiles !== 1 || !attendance.ownerName) return null;
+  return [
+    JORNADA_TEXTS.recordExtra(
+      attendance.ownerName,
+      monthName(jornada.today.date),
+      formatDuration(jornada.month.extraMinutes),
+    ),
+    JORNADA_TEXTS.fromThisPhone,
+    JORNADA_TEXTS.approves,
+  ].join(' ');
+}
+
+/** The hours of today (running or closed), named for whose they are, and, past the reference, the estimated extra. */
+export function todayLines(
+  today: WorkDay,
+  name: string,
+): {
   hours: string | null;
   extra: string | null;
 } {
@@ -54,8 +84,8 @@ export function todayLines(today: WorkDay): {
   const duration = formatDuration(today.minutes);
   return {
     hours: today.running
-      ? JORNADA_TEXTS.running(duration)
-      : JORNADA_TEXTS.closed(duration),
+      ? JORNADA_TEXTS.running(name, duration)
+      : JORNADA_TEXTS.closed(name, duration),
     extra:
       today.extraMinutes > 0
         ? JORNADA_TEXTS.extra(formatDuration(today.extraMinutes))
@@ -70,6 +100,18 @@ export function markLabel(today: WorkDay | null): string {
     return today.exitAt === null ? JORNADA_TEXTS.markEntry : JORNADA_TEXTS.mark;
   }
   return today.exitAt === null ? JORNADA_TEXTS.markExit : JORNADA_TEXTS.mark;
+}
+
+/** What the week strip's marks mean, in words: «✓ entrada y salida · ● sin completar · ○ sin marcas». */
+export function weekLegend(): string {
+  return Object.values(DayStatus)
+    .map(status =>
+      JORNADA_TEXTS.legendItem(
+        JORNADA_TEXTS.dayGlyphs[status],
+        JORNADA_TEXTS.dayStates[status],
+      ),
+    )
+    .join(JORNADA_TEXTS.legendSeparator);
 }
 
 /** «diciembre», from `YYYY-MM-DD`. */

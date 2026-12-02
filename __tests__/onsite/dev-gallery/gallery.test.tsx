@@ -187,31 +187,41 @@ describe('the development gallery', () => {
       shown('Casa · Jornada corriendo, con el tiempo extra del mes').buttons,
     ).toEqual(
       expect.arrayContaining([
-        'Jornada. Entrada 7:02 a. m. · llevas 9 h 12 min',
-        'Mi registro. Tiempo extra estimado en diciembre: 5 h 42 min',
+        'Jornada de Residente de prueba. Entrada 7:02 a. m. · llevas 9 h 12 min',
+        'Mi registro. Tiempo extra estimado de Residente de prueba en diciembre: 5 h 42 min. Con las marcas de este teléfono. Lo aprueba tu líder.',
       ]),
     );
     expect(shown('Casa del almacenista · Jornada cerrada').buttons).toContain(
-      'Jornada. Entrada 6:58 a. m. · salida 5:26 p. m.',
+      'Jornada de Residente de prueba. Entrada 6:58 a. m. · salida 5:26 p. m.',
     );
     expect(shown('Jornada · corriendo').texts).toEqual(
       expect.arrayContaining([
         BANNER,
         'Jueves 10 de diciembre',
-        'Llevas 9 h 12 min desde tu entrada.',
+        'Residente de prueba lleva 9 h 12 min desde su entrada.',
         'Tiempo extra estimado: 1 h 12 min.',
         'Lo aprueba tu líder.',
-        'Tiempo extra estimado este mes',
+        'Jornada de Residente de prueba',
+        'Tiempo extra estimado de Residente de prueba en diciembre',
         '5 h 42 min',
         'Con las marcas de este teléfono.',
+        'No cuenta turnos que terminan al día siguiente ni festivos.',
+      ]),
+    );
+    expect(
+      shown('Casa · Jornada con dos perfiles en el teléfono').buttons,
+    ).toEqual(
+      expect.arrayContaining([
+        'Jornada de Residente de prueba. Entrada 7:02 a. m. · llevas 9 h 12 min',
+        'Mi registro. Lo que registra la app y tu cuenta',
       ]),
     );
     expect(shown('Jornada · día cerrado').texts).toContain(
-      'Tu jornada de hoy: 10 h 28 min.',
+      'Jornada de hoy de Residente de prueba: 10 h 28 min.',
     );
     expect(shown('Jornada · sin marcas').buttons).toContain('MARCAR ENTRADA');
-    expect(shown('Jornada · sin cara inscrita').texts).toContain(
-      'Inscribe tu cara para marcar',
+    expect(shown('Jornada · sin cara inscrita').buttons).toContain(
+      'INSCRIBIR MI CARA. Para marcar tu entrada y tu salida',
     );
     expect(mockTouched).not.toHaveBeenCalled();
   });

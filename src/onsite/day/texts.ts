@@ -1,35 +1,48 @@
 /**
  * «Jornada»: its card on the home and its screen (identidad H9, UX §3.7).
- * Exact where the documents give the words — «Llevas … desde tu entrada.»,
- * «Tu jornada de hoy: ….», «Tiempo extra estimado: ….», «Lo aprueba tu
- * líder.», «Tiempo extra estimado este mes», «Con las marcas de este
- * teléfono.»; PROPUESTOS the rest. Every overtime figure says «estimado».
+ * Exact where the documents give the words — «Tiempo extra estimado: ….»,
+ * «Lo aprueba tu líder.», «Con las marcas de este teléfono.»; PROPUESTOS the
+ * rest. Every overtime figure says «estimado», and every hour says whose: the
+ * attendance's current profile may not be the signed-in person, so UX §3.7's
+ * «Llevas … desde tu entrada.» and «Tu jornada de hoy: ….» name the profile
+ * here instead of speaking to the reader.
  */
 import { DayStatus } from '../../day/month-overtime';
 
 export const JORNADA_TEXTS = {
   title: 'Jornada',
+  /** Whose hours: «Jornada de Juan Pérez». */
+  titleOf: (name: string) => `Jornada de ${name}`,
   entry: 'Entrada',
   exit: 'Salida',
   pending: 'Pendiente',
   markEntry: 'MARCAR ENTRADA',
   markExit: 'MARCAR SALIDA',
   mark: 'MARCAR',
-  running: (duration: string) => `Llevas ${duration} desde tu entrada.`,
-  closed: (duration: string) => `Tu jornada de hoy: ${duration}.`,
+  /** No face on this phone yet: the button opens attendance, whose first screen starts the enrolment. */
+  enroll: 'INSCRIBIR MI CARA',
+  enrollHint: 'Para marcar tu entrada y tu salida',
+  running: (name: string, duration: string) =>
+    `${name} lleva ${duration} desde su entrada.`,
+  closed: (name: string, duration: string) =>
+    `Jornada de hoy de ${name}: ${duration}.`,
   extra: (duration: string) => `Tiempo extra estimado: ${duration}.`,
   approves: 'Lo aprueba tu líder.',
   week: 'Esta semana',
-  monthExtra: 'Tiempo extra estimado este mes',
+  /** «Tiempo extra estimado de Juan Pérez en diciembre». */
+  monthExtraOf: (name: string, month: string) =>
+    `Tiempo extra estimado de ${name} en ${month}`,
   fromThisPhone: 'Con las marcas de este teléfono.',
+  /** What the estimate leaves out (it does not over-promise). */
+  notCounted: 'No cuenta turnos que terminan al día siguiente ni festivos.',
   /** The card, from the prototype: «Entrada 7:02 a. m. · llevas 5 h 10 min». */
   cardEntry: (time: string) => `Entrada ${time}`,
   cardRunning: (duration: string) => `llevas ${duration}`,
   cardExit: (time: string) => `salida ${time}`,
   cardExitOnly: (time: string) => `Salida ${time}`,
-  /** «Mi registro»'s one number (identidad §R.4.1), named as the estimate it is. */
-  recordExtra: (month: string, duration: string) =>
-    `Tiempo extra estimado en ${month}: ${duration}`,
+  /** «Mi registro»'s one number (identidad §R.4.1): whose, and named as the estimate it is. */
+  recordExtra: (name: string, month: string, duration: string) =>
+    `Tiempo extra estimado de ${name} en ${month}: ${duration}.`,
   /** Monday first, as the week strip runs. */
   weekdays: [
     'lunes',
@@ -71,4 +84,7 @@ export const JORNADA_TEXTS = {
     [DayStatus.PARTIAL]: '●',
     [DayStatus.NONE]: '○',
   },
+  /** One mark of the strip's legend: «✓ entrada y salida». */
+  legendItem: (glyph: string, state: string) => `${glyph} ${state}`,
+  legendSeparator: ' · ',
 } as const;

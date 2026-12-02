@@ -9,7 +9,7 @@ import type { Jornada } from '../../../src/day/month-overtime';
 import { HomeCards } from '../../../src/onsite/home/HomeCards';
 import type { AttendanceSummary } from '../../../src/onsite/home/casa';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
-import { buttonLabels, render } from '../../../test-support/screen';
+import { buttonLabels, render, rerender } from '../../../test-support/screen';
 
 jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
 
@@ -33,10 +33,10 @@ const ANA: AttendanceSummary = {
   waiting: 0,
 };
 
-function labels(hours: Jornada | null): string[] {
-  const renderer = render(
+function cards(hours: Jornada | null, attendance: AttendanceSummary = ANA) {
+  return (
     <HomeCards
-      attendance={ANA}
+      attendance={attendance}
       jornada={hours}
       snapshot={QUIET}
       resolved={[]}
@@ -44,20 +44,52 @@ function labels(hours: Jornada | null): string[] {
       onOpenJornada={jest.fn()}
       onOpenAvisos={jest.fn()}
       onOpenRecord={jest.fn()}
-    />,
+    />
   );
-  return buttonLabels(renderer);
+}
+
+function labels(
+  hours: Jornada | null,
+  attendance: AttendanceSummary = ANA,
+): string[] {
+  return buttonLabels(render(cards(hours, attendance)));
 }
 
 function jornada(marks: DayMark[], now = '15:10'): Jornada {
   return jornadaOf({ marks, today: WED, now: new Date(`${WED}T${now}:00-05:00`) });
 }
 
-describe('the home cards, with the hours of this phone', () => {
-  it('the Jornada card: the entry and how long so far', () => {
+const COMPLETE = [
+  mark(MarkKind.ENTRADA, '2026-12-01', '07:00'),
+  mark(MarkKind.SALIDA, '2026-12-01', '17:30'),
+];
+const NAMED_NUMBER =
+  'Mi registro. Tiempo extra estimado de Ana en diciembre: 2 h 30 min. Con las marcas de este teléfono. Lo aprueba tu líder.';
+const PLAIN_RECORD = 'Mi registro. Lo que registra la app y tu cuenta';
+
+describe('the home cards, with the hours of this phone — always whose', () => {
+  it('the Jornada card names whose hours they are: the entry and how long so far', () => {
     expect(labels(jornada([mark(MarkKind.ENTRADA, WED, '07:02')]))).toContain(
-      'Jornada. Entrada 7:02 a. m. · llevas 8 h 08 min',
+      'Jornada de Ana. Entrada 7:02 a. m. · llevas 8 h 08 min',
     );
+  });
+
+  it('the current profile is not the signed-in person: the card says it is Juan’s day', () => {
+    expect(
+      labels(jornada([mark(MarkKind.ENTRADA, WED, '07:02')]), {
+        ...ANA,
+        ownerName: 'Juan Pérez',
+      }),
+    ).toContain('Jornada de Juan Pérez. Entrada 7:02 a. m. · llevas 8 h 08 min');
+  });
+
+  it('hours nobody can be named for are not shown', () => {
+    expect(
+      labels(jornada([mark(MarkKind.ENTRADA, WED, '07:02')]), {
+        ...ANA,
+        ownerName: null,
+      }),
+    ).toContain('Jornada. Marca tu entrada y tu salida');
   });
 
   it('no marks today: the card keeps the line it had', () => {
@@ -65,20 +97,27 @@ describe('the home cards, with the hours of this phone', () => {
     expect(labels(null)).toContain('Jornada. Perfil: Ana');
   });
 
-  it('«Mi registro» shows the month’s estimated overtime only once a day has entry and exit', () => {
-    expect(
-      labels(
-        jornada([
-          mark(MarkKind.ENTRADA, '2026-12-01', '07:00'),
-          mark(MarkKind.SALIDA, '2026-12-01', '17:30'),
-        ]),
-      ),
-    ).toContain('Mi registro. Tiempo extra estimado en diciembre: 2 h 30 min');
+  it('one profile: «Mi registro» shows the month’s estimated overtime, named, once a day has entry and exit', () => {
+    expect(labels(jornada(COMPLETE))).toContain(NAMED_NUMBER);
     expect(labels(jornada([mark(MarkKind.ENTRADA, WED, '07:00')]))).toContain(
-      'Mi registro. Lo que registra la app y tu cuenta',
+      PLAIN_RECORD,
     );
-    expect(labels(null)).toContain(
-      'Mi registro. Lo que registra la app y tu cuenta',
+    expect(labels(null)).toContain(PLAIN_RECORD);
+  });
+
+  it('two profiles on the phone: no number on «Mi registro»', () => {
+    const shown = labels(jornada(COMPLETE), { ...ANA, profiles: 2 });
+    expect(shown).toContain(PLAIN_RECORD);
+    expect(shown.some(label => /\d+ (h|min)/.test(label) && label.startsWith('Mi registro'))).toBe(
+      false,
     );
+  });
+
+  it('after enrolling a second person, the home stops showing the number', () => {
+    const renderer = render(cards(jornada(COMPLETE)));
+    expect(buttonLabels(renderer)).toContain(NAMED_NUMBER);
+    rerender(renderer, cards(jornada(COMPLETE), { ...ANA, profiles: 2 }));
+    expect(buttonLabels(renderer)).not.toContain(NAMED_NUMBER);
+    expect(buttonLabels(renderer)).toContain(PLAIN_RECORD);
   });
 });

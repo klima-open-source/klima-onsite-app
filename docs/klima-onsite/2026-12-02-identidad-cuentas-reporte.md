@@ -1098,6 +1098,20 @@ pruebas. **Pruebas**: `overtime of the month adds only days with entry and exit`
 this phone`; `MARCAR opens attendance with origin MINE and comes back home`.
 **Commit**: `feat(onsite): la jornada con sus horas y el tiempo extra del mes`
 
+**Ronda 1 (revisión de TN.2):**
+
+- **De quién son las horas, hasta T2.16.** Son las del perfil actual de la asistencia, que puede no ser la persona con
+  sesión. Toda hora o tiempo extra lleva el nombre del perfil («Jornada de Juan Pérez», «Juan Pérez lleva … desde su
+  entrada.», «Tiempo extra estimado de Juan Pérez en diciembre»), y la tarjeta «Mi registro» da su número solo si el
+  teléfono tiene un único perfil de asistencia; con más, no da número y las horas se ven, con el nombre, en Jornada.
+  El enlace cuenta↔perfil de T2.16 reemplaza esta regla.
+- **Pendientes del cálculo** (hoy no se cuentan, y la pantalla lo dice: «No cuenta turnos que terminan al día siguiente
+  ni festivos.» — sin «medianoche»: la regla de textos no nombra la noche):
+  - **Turnos que pasan la medianoche:** la entrada de un día y la salida del siguiente no forman un día completo, así
+    que ninguno de los dos suma. Hace falta parear entrada y salida a través de la medianoche, con un tope.
+  - **Festivos nacionales:** hoy se estiman como día común. Para nómina son dominicales: se tratarán como el domingo
+    (sin estimado) con la lista de festivos que también necesita R.5.
+
 ## TN.3 — Avisos y «lo que pediste»
 
 **Archivos**: `web/server/api/blockers/mine.get.ts` (permiso `reports:create`; los bloqueos que abrió quien llama, con

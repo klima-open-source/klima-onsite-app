@@ -850,6 +850,11 @@ export function useAttendanceDay(): AttendanceDay
   `navigate(KLIMA, { screen: HOY })`, 2 s después de que aparece `ResultadoReconocimiento` o al llegar a
   `Dashboard`, lo que pase primero.
 - `origin: OTHER` nunca enlaza ni vuelve; `ENTRY` tampoco.
+- **Reemplaza la regla provisional de TN.2 (identidad, ronda 1).** Hasta este enlace, Jornada y «Mi registro»
+  muestran las horas del perfil actual de la asistencia, que puede no ser la persona con sesión («Asistencia de otra
+  persona» lo cambia): siempre con su nombre («Jornada de Juan Pérez»), y la tarjeta «Mi registro» da su número solo
+  si el teléfono tiene un único perfil. Con el enlace, las horas son las del perfil enlazado a la cuenta y esa regla
+  se quita (con sus pruebas: `home-cards-jornada.test.tsx`, `jornada-lines.test.ts`).
 - `useAttendanceDay` relee al enfocar «Hoy» y cada minuto con la pantalla a la vista; si el puente devuelve
   `null`, `available = false` y «Hoy» es exactamente el de la web (UX R14–R15).
 - Domingo se calcula con la hora de Bogotá (`APP_TIME_ZONE`).

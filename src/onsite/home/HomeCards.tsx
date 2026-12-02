@@ -4,9 +4,9 @@
  * then «Jornada», «Avisos» and «Mi registro» on every home. Every line comes
  * from something real (`casa.ts`, this phone's marks, «Lo que pediste»);
  * none carries a number without a source — «Mi registro» shows the month's
- * estimated overtime only once a day of the month has an entry and an exit,
- * and «Avisos» counts only the requests resolved since the person last
- * looked.
+ * estimated overtime, named, only once a day of the month has an entry and an
+ * exit and the phone has a single attendance profile, and «Avisos» counts
+ * only the requests resolved since the person last looked.
  */
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -89,7 +89,8 @@ export function HomeCards(props: {
         variant={CardVariant.NAVY}
         title={CASA_TEXTS.recordTitle}
         line={
-          (props.jornada && recordLine(props.jornada)) ?? CASA_TEXTS.recordLine
+          (props.jornada && recordLine(props.jornada, props.attendance)) ??
+          CASA_TEXTS.recordLine
         }
         disabled={disabled}
         onPress={props.onOpenRecord}
