@@ -226,6 +226,12 @@ export function ClaimView(props: {
           body: CLAIM_STAGE_TEXTS.offlineBody,
           action: CLAIM_TEXTS.markAttendance,
         };
+      case ClaimStage.CLOSED:
+        return {
+          title: CLAIM_STAGE_TEXTS.closedTitle,
+          body: CLAIM_STAGE_TEXTS.closedBody,
+          action: CLAIM_TEXTS.markAttendance,
+        };
       case ClaimStage.READING:
       case ClaimStage.FORM:
         return null;

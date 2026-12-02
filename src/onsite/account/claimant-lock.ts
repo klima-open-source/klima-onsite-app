@@ -1,6 +1,12 @@
 import { SessionStatus } from '../auth/auth-service';
 import type { AuthState } from '../auth/auth-service';
-import { SessionKind, sessionKind } from '../auth/session-kind';
+import { AccountStatus } from '~/features/people/types';
+import {
+  accountOf,
+  hasNoRole,
+  SessionKind,
+  sessionKind,
+} from '../auth/session-kind';
 
 /** What Klima's side may show to whoever has the phone in her hand. */
 export enum ClaimantLock {
@@ -12,6 +18,11 @@ export enum ClaimantLock {
   OTHER = 'other',
   /** Attendance could not be read: nothing of the account is shown (it fails closed). */
   UNREADABLE = 'unreadable',
+  /**
+   * The account is past «sin reclamar» but nothing says whose it is (the cached profile was lost with a reinstall or
+   * a cleared storage while the Keychain kept the session): it is shut for everyone until it is left and activated again.
+   */
+  UNBOUND = 'unbound',
   /** The profile that activated the account is no longer on this phone. */
   GONE = 'gone',
 }
@@ -54,7 +65,14 @@ export function claimantLockOf(input: {
     return OPEN;
   }
   const claimant = auth.profile.claimantPersonaId;
-  if (claimant === undefined) return OPEN;
+  if (claimant === undefined) {
+    // An account that has claimed no one has no owner to speak of; any other state without one is an owner we lost.
+    const claimed =
+      !hasNoRole(auth.profile) ||
+      (accountOf(auth.profile) !== null &&
+        accountOf(auth.profile) !== AccountStatus.UNCLAIMED);
+    return claimed ? { lock: ClaimantLock.UNBOUND, ownerName: null } : OPEN;
+  }
   if (!input.settled) return { lock: ClaimantLock.CHECKING, ownerName: null };
   const { snapshot } = input;
   if (snapshot === null)

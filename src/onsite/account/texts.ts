@@ -57,6 +57,9 @@ export const CLAIM_STAGE_TEXTS = {
   offlineTitle: 'Necesitas señal',
   offlineBody:
     'Necesitas señal para activar tu cuenta. Sin señal puedes marcar asistencia, como siempre.',
+  closedTitle: 'Todavía no se reciben solicitudes',
+  closedBody:
+    'Intenta más adelante. Mientras tanto, marca tu asistencia como siempre.',
   unavailableTitle: 'Se abre pronto',
   unavailableBody:
     'Activar tu cuenta todavía no está disponible. Mientras tanto, marca tu asistencia como siempre.',
@@ -80,6 +83,7 @@ export const CLAIM_REFUSAL_TEXTS = {
     'Hay muchas solicitudes en esa obra. Avisa a tu residente e intenta más tarde.',
   closed: 'Todavía no se reciben solicitudes. Intenta más adelante.',
   notAllowed: 'Esta cuenta no puede pedir acceso.',
+  needsSignal: 'Para este paso necesitas señal. Lo que escribiste sigue aquí.',
   offline:
     'Sin señal. Lo que escribiste sigue aquí: intenta otra vez cuando vuelva.',
   other: 'No pudimos enviar tu solicitud. Intenta de nuevo.',
@@ -91,6 +95,7 @@ export const DEVICE_FAILURE_TEXTS = {
   rateLimited: 'Hay muchos teléfonos activándose. Intenta en unos minutos.',
   unavailable:
     'La activación de cuentas no está disponible por ahora. Intenta más tarde.',
+  closed: CLAIM_REFUSAL_TEXTS.closed,
   offline: CLAIM_REFUSAL_TEXTS.offline,
   other: 'No pudimos activar tu cuenta ahora. Intenta más tarde.',
 } as const;
@@ -98,7 +103,7 @@ export const DEVICE_FAILURE_TEXTS = {
 export const WAITING_TEXTS = {
   pendingTitle: 'Esperando aprobación',
   pendingBody:
-    'Tu solicitud llegó. Tu residente o la oficina la aprueba con un toque. Mientras tanto, marca como siempre.',
+    'Tu solicitud llegó. Alguien de tu obra o de la oficina debe aprobarte. Mientras tanto, marca como siempre.',
   askAgain: 'PREGUNTAR OTRA VEZ',
   notYet: 'Todavía no la aprueban.',
   offline: 'Sin señal. Preguntamos cuando vuelva.',
@@ -140,6 +145,8 @@ export const LOCKED_TEXTS = {
     `Esta cuenta es de ${name}. Para abrirla, esa persona debe marcar con su cara.`,
   unreadable:
     'No pudimos comprobar quién eres. Abre la asistencia e inténtalo de nuevo.',
+  unbound:
+    'No sabemos quién activó esta cuenta en este teléfono. Para usarla, sal de ella y actívala otra vez.',
   gone: 'La persona que activó esta cuenta ya no está en este teléfono.',
   enterWithFace: 'ENTRAR CON SU CARA',
   markAttendance: 'MARCAR ASISTENCIA',

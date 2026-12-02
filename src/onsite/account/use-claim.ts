@@ -20,6 +20,8 @@ import { ClaimRefusal } from './claim-gateway';
 import type { ClaimGateway } from './claim-gateway';
 import { consentIsReady } from './consent';
 import type { ClaimConsent } from './consent';
+import { claimsCanBeMade } from './claim-availability';
+import type { ClaimAvailabilityReader } from './claim-availability';
 import type { DeviceBackoff } from './device-backoff';
 import type { ReadLinkIdentity } from './link-identity';
 import { CLAIM_REFUSAL_TEXTS } from './texts';
@@ -42,6 +44,8 @@ export interface ClaimDeps {
   };
   captcha: CaptchaTokenProvider | null;
   backoff: DeviceBackoff;
+  /** Asked before the phone's own account is created: nothing is created for claims that cannot be made. */
+  availability: ClaimAvailabilityReader;
   isConnected(): Promise<boolean | null>;
   onConnectivityRegained(onRegained: () => void): () => void;
 }
@@ -77,6 +81,8 @@ export function useClaim(deps: ClaimDeps, onSent: () => void): ClaimController {
     undefined,
   );
   const [online, setOnline] = useState<boolean | null>(null);
+  /** What the server says of claims; undefined while unknown (or when it could not be asked: the server then decides). */
+  const [canBeMade, setCanBeMade] = useState<boolean | undefined>(undefined);
   const [form, setForm] = useState<ClaimForm>(EMPTY_CLAIM_FORM);
   const [problems, setProblems] = useState<ClaimProblems>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -89,11 +95,22 @@ export function useClaim(deps: ClaimDeps, onSent: () => void): ClaimController {
 
   const reload = useCallback(() => {
     const { deps: current } = latest.current;
-    Promise.all([current.readIdentity(current.today()), current.isConnected()])
-      .then(([identity, connected]) => {
+    Promise.all([
+      current.readIdentity(current.today()),
+      current.isConnected(),
+      // Only for a phone that has no account yet: with one, the claim is the only thing left to ask.
+      current.session.hasDeviceSession
+        ? Promise.resolve(undefined)
+        : current.availability
+            .read()
+            .then(claimsCanBeMade)
+            .catch(() => undefined),
+    ])
+      .then(([identity, connected, available]) => {
         if (!mounted.current) return;
         setProfile(identity === null ? null : profileOf(identity));
         setOnline(connected);
+        setCanBeMade(available);
       })
       .catch(() => {
         if (!mounted.current) return;
@@ -138,6 +155,19 @@ export function useClaim(deps: ClaimDeps, onSent: () => void): ClaimController {
     const previousClaimant = current.session.claimantPersonaId;
     try {
       if (!current.session.hasDeviceSession) {
+        try {
+          if (!claimsCanBeMade(await current.availability.read())) {
+            setCanBeMade(false);
+            setNotice(deviceFailureLine(DeviceFailure.CLOSED));
+            return;
+          }
+        } catch (err) {
+          // No signal for this one step is said so; any other failure leaves the decision to the server.
+          if (deviceProblemOf(err).failure === DeviceFailure.OFFLINE) {
+            setNotice(CLAIM_REFUSAL_TEXTS.needsSignal);
+            return;
+          }
+        }
         const wait = await current.backoff.remainingSeconds();
         if (wait > 0) {
           setNotice(deviceFailureLine(DeviceFailure.RATE_LIMITED));
@@ -147,6 +177,7 @@ export function useClaim(deps: ClaimDeps, onSent: () => void): ClaimController {
           await current.session.activateDevice(await current.captcha?.token());
         } catch (err) {
           const problem = deviceProblemOf(err);
+          if (problem.failure === DeviceFailure.CLOSED) setCanBeMade(false);
           if (problem.retryAfterSeconds !== null) {
             await current.backoff.hold(problem.retryAfterSeconds);
           }
@@ -208,6 +239,7 @@ export function useClaim(deps: ClaimDeps, onSent: () => void): ClaimController {
       consentReady: consentIsReady(deps.consent),
       profile,
       online,
+      claimsCanBeMade: canBeMade,
     }),
     profile: profile ?? null,
     consent: deps.consent,

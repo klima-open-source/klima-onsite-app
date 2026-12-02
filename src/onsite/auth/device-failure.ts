@@ -6,6 +6,8 @@ export enum DeviceFailure {
   CAPTCHA = 'captcha',
   /** Too many phones, or too many tries: wait the time the server said. */
   RATE_LIMITED = 'rate_limited',
+  /** The server is not receiving claims yet (it says so, and creates nothing). */
+  CLOSED = 'closed',
   /** The feature is off, or the server cannot do it now. */
   UNAVAILABLE = 'unavailable',
   /** No signal, or the server could not be reached. */
@@ -24,6 +26,8 @@ const HTTP_BAD_REQUEST = 400;
 const HTTP_NOT_FOUND = 404;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_SERVICE_UNAVAILABLE = 503;
+/** The sentence of `device.post.ts` for claims that are closed; a test reads that file and fails if it changes. */
+export const DEVICE_CLOSED_PHRASE = 'Todavía no se reciben solicitudes';
 
 /** When the server gave no wait (or an odd one), the phone waits this long: never a retry storm. */
 export const DEFAULT_RETRY_AFTER_SECONDS = 60;
@@ -51,6 +55,12 @@ export function deviceProblemOf(err: unknown): DeviceProblem {
       failure: DeviceFailure.RATE_LIMITED,
       retryAfterSeconds: waitOf(error),
     };
+  }
+  if (
+    status === HTTP_SERVICE_UNAVAILABLE &&
+    error.message.includes(DEVICE_CLOSED_PHRASE)
+  ) {
+    return { failure: DeviceFailure.CLOSED, retryAfterSeconds: null };
   }
   if (error.code === 'NETWORK') {
     return { failure: DeviceFailure.OFFLINE, retryAfterSeconds: null };

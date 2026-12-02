@@ -533,3 +533,63 @@ describe('the phone’s own account in the entry decision', () => {
     }
   });
 });
+
+describe('the home of an approved account that reports', () => {
+  function approved(
+    account: AccountStatus,
+    role: UserRole | '',
+    reportScreen: boolean,
+  ): AuthState {
+    return {
+      status: SessionStatus.SIGNED_IN,
+      profile: {
+        user: { ...userWith(role), email: '' },
+        client: { reportScreen, minVersion: null, account },
+        savedAt: '2026-12-04T12:00:00.000Z',
+        claimantPersonaId: 1,
+      },
+    };
+  }
+  const decide = (auth: AuthState) =>
+    decideEntry({
+      auth,
+      faceProfiles: 1,
+      hasProject: true,
+      appVersion: APP_VERSION,
+    });
+
+  it('an active account with a reporting role (the server now says reportScreen) lands on its report, not on «Usa la web»', () => {
+    for (const role of [
+      UserRole.RESIDENT,
+      UserRole.SAFETY_OFFICER,
+      UserRole.STOREKEEPER,
+    ]) {
+      const decision = decide(approved(AccountStatus.ACTIVE, role, true));
+      expect(decision.route).toBe(ShellRoute.KLIMA);
+      expect(decision.klima).toMatchObject({ kind: LandingKind.SCREEN });
+      expect(JSON.stringify(decision.klima)).not.toContain(
+        OnsiteScreen.USA_LA_WEB,
+      );
+    }
+  });
+
+  it('without the server’s switch the same account is sent to the web: the phone follows what the server says', () => {
+    const decision = decide(
+      approved(AccountStatus.ACTIVE, UserRole.STOREKEEPER, false),
+    );
+    expect(JSON.stringify(decision.klima)).toContain(OnsiteScreen.USA_LA_WEB);
+  });
+
+  it('pending, unclaimed, refused and deactivated accounts have no home: the server gives them no role, and they do not land on one', () => {
+    for (const account of [
+      AccountStatus.PENDING,
+      AccountStatus.UNCLAIMED,
+      AccountStatus.REJECTED,
+      AccountStatus.DEACTIVATED,
+    ]) {
+      const decision = decide(approved(account, '', false));
+      expect(decision.klima).toBeNull();
+      expect(decision.route).not.toBe(ShellRoute.KLIMA);
+    }
+  });
+});

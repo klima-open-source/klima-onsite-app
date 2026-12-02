@@ -67,6 +67,9 @@ beforeEach(async () => {
       body: init?.body ? JSON.parse(String(init.body)) : null,
       auth: new Headers(init?.headers).get('authorization'),
     });
+    if (path === '/api/auth/native/config') {
+      return json(200, { claimsOpen: true, consentPublished: true });
+    }
     if (path === '/api/auth/native/device') {
       return json(200, {
         user: {
@@ -158,7 +161,9 @@ describe('the whole link, from the profile of attendance to «Esperando aprobaci
   it('asks for nothing before ENVIAR: no account, no call, nothing stored', async () => {
     const { renderer } = await openForm();
     expect(textsOf(renderer)).toContain('Código de la obra');
-    expect(calls).toEqual([]);
+    // Only the open question of whether claims can be made: no account, no claim, no token.
+    expect(calls.map(call => call.path)).toEqual(['/api/auth/native/config']);
+    expect(calls[0].auth).toBeNull();
     expect(await AsyncStorage.getItem('klima-onsite:profile')).toBeNull();
     expect(
       (Keychain as unknown as { __slot(s: string): unknown }).__slot(
@@ -172,11 +177,12 @@ describe('the whole link, from the profile of attendance to «Esperando aprobaci
     await fillAndSend(renderer);
 
     expect(calls.map(call => call.path)).toEqual([
+      '/api/auth/native/config',
       '/api/auth/native/device',
       '/api/auth/native/claim',
     ]);
-    expect(calls[1].auth).toMatch(/^Bearer /);
-    expect(calls[1].body).toEqual({
+    expect(calls[2].auth).toMatch(/^Bearer /);
+    expect(calls[2].body).toEqual({
       cedula: CEDULA_DIGITS,
       name: 'Juan Pérez',
       company: 'Solé',

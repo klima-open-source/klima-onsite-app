@@ -121,6 +121,7 @@ export enum ClaimStage {
   BAD_CEDULA = 'bad_cedula',
   NEEDS_MARK = 'needs_mark',
   OFFLINE = 'offline',
+  CLOSED = 'closed',
   FORM = 'form',
 }
 
@@ -130,6 +131,8 @@ export function claimStageOf(state: {
   profile: ClaimProfile | null | undefined;
   /** False only when the phone says it has no network. */
   online: boolean | null;
+  /** False when the server says claims are closed or no consent text is published; true or unknown otherwise. */
+  claimsCanBeMade?: boolean;
 }): ClaimStage {
   const { profile } = state;
   if (!state.consentReady) return ClaimStage.UNAVAILABLE;
@@ -138,6 +141,7 @@ export function claimStageOf(state: {
   if (profile.cedulaLast4 === null) return ClaimStage.BAD_CEDULA;
   if (!profile.markedToday) return ClaimStage.NEEDS_MARK;
   if (state.online === false) return ClaimStage.OFFLINE;
+  if (state.claimsCanBeMade === false) return ClaimStage.CLOSED;
   return ClaimStage.FORM;
 }
 
@@ -163,6 +167,7 @@ export function refusalLine(refusal: ClaimRefusal): string {
 const DEVICE_LINE: Record<DeviceFailure, string> = {
   [DeviceFailure.CAPTCHA]: DEVICE_FAILURE_TEXTS.captcha,
   [DeviceFailure.RATE_LIMITED]: DEVICE_FAILURE_TEXTS.rateLimited,
+  [DeviceFailure.CLOSED]: DEVICE_FAILURE_TEXTS.closed,
   [DeviceFailure.UNAVAILABLE]: DEVICE_FAILURE_TEXTS.unavailable,
   [DeviceFailure.OFFLINE]: DEVICE_FAILURE_TEXTS.offline,
   [DeviceFailure.OTHER]: DEVICE_FAILURE_TEXTS.other,

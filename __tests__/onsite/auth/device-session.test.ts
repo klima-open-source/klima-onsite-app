@@ -3,6 +3,10 @@
  */
 import * as Keychain from 'react-native-keychain';
 import { AccountStatus } from '~/features/people/types';
+import {
+  ClaimantLock,
+  claimantLockOf,
+} from '../../../src/onsite/account/claimant-lock';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
 import {
@@ -375,5 +379,57 @@ describe('an expired email session', () => {
     });
     expect(t.seen).toEqual([]);
     expect((await t.profiles.read())!.user.email).toBe('ana@example.com');
+  });
+});
+
+describe('a reinstall or cleared storage that left the Keychain alone', () => {
+  it('brings the account back with no owner, so the Klima side is shut for everyone until it is left and activated again', async () => {
+    const t = setup([
+      json(
+        200,
+        sessionOf(
+          { ...DEVICE_USER, role: UserRole.STOREKEEPER },
+          AccountStatus.ACTIVE,
+          2,
+        ),
+      ),
+    ]);
+    // The install mark says this is not a first start; the cached profile (and its claimant) is gone, the tokens are not.
+    await createKeychainVault().write({
+      accessToken: [
+        Buffer.from('{"alg":"HS256"}').toString('base64url'),
+        Buffer.from(
+          JSON.stringify({ sub: 'd1', exp: Math.floor(NOW / 1000) + 3600 }),
+        ).toString('base64url'),
+        'sig',
+      ].join('.'),
+      refreshToken: 'r',
+    });
+    expect(await t.profiles.read()).toBeNull();
+    const first = await t.service.restore();
+    expect(first.status).toBe(SessionStatus.RESTORING);
+    await t.service.refresh();
+
+    const state = t.changes.at(-1)!;
+    expect(state.status).toBe(SessionStatus.SIGNED_IN);
+    expect(state.profile!.claimantPersonaId).toBeUndefined();
+    // Not even the profile that happens to be current can open it: nothing says it is hers. The way out is to leave
+    // the account and claim again as a change of phone (approved by a person); the owner's face cannot re-bind it,
+    // because with no record of the owner anyone's face would do.
+    for (const current of [1, 2, null]) {
+      expect(
+        claimantLockOf({
+          auth: state,
+          settled: true,
+          snapshot: {
+            profiles: [
+              { personaId: 1, name: 'Ana' },
+              { personaId: 2, name: 'Luis' },
+            ],
+            currentPersonaId: current,
+          },
+        }).lock,
+      ).toBe(ClaimantLock.UNBOUND);
+    }
   });
 });

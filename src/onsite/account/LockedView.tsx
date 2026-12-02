@@ -55,7 +55,7 @@ export function LockedView(props: {
   lock: Exclude<ClaimantLock, ClaimantLock.OPEN | ClaimantLock.CHECKING>;
   ownerName: string | null;
   onOpenAttendance: () => void;
-  /** Only when the owner's profile is gone: leaving the account (it asks first). */
+  /** Only when nobody can be the owner (her profile is gone, or it is not known): leaving the account (it asks first). */
   onLeave: () => void;
 }): React.JSX.Element {
   const insets = useSafeAreaInsets();
@@ -64,6 +64,8 @@ export function LockedView(props: {
       ? LOCKED_TEXTS.ofAnother(props.ownerName ?? '')
       : props.lock === ClaimantLock.GONE
       ? LOCKED_TEXTS.gone
+      : props.lock === ClaimantLock.UNBOUND
+      ? LOCKED_TEXTS.unbound
       : LOCKED_TEXTS.unreadable;
   return (
     <View style={styles.screen}>
@@ -119,7 +121,8 @@ export function LockedView(props: {
             onPress={props.onOpenAttendance}
           />
         )}
-        {props.lock === ClaimantLock.GONE ? (
+        {props.lock === ClaimantLock.GONE ||
+        props.lock === ClaimantLock.UNBOUND ? (
           <>
             <View style={styles.gap} />
             <BigActionButton

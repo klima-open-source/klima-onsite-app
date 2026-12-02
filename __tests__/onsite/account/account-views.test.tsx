@@ -200,6 +200,11 @@ describe('«Activar mi cuenta»', () => {
       'MARCAR ASISTENCIA',
     ],
     [ClaimStage.UNAVAILABLE, 'Se abre pronto', 'MARCAR ASISTENCIA'],
+    [
+      ClaimStage.CLOSED,
+      'Todavía no se reciben solicitudes',
+      'MARCAR ASISTENCIA',
+    ],
   ])(
     'with nothing to link yet (%s) it says why and the one thing to do is attendance',
     (stage, title, action) => {
@@ -285,6 +290,16 @@ describe('the account that waits', () => {
     expect(onMarkAttendance).toHaveBeenCalledTimes(1);
     press(renderer, 'PREGUNTAR OTRA VEZ');
     expect(c.askAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not promise that «tu residente» approves: it may be the site or the office', () => {
+    const { renderer } = waitingView(WaitingKind.PENDING);
+    const text = textsOf(renderer).join(' ');
+    expect(text).toContain(
+      'Alguien de tu obra o de la oficina debe aprobarte.',
+    );
+    expect(text.toLowerCase()).not.toContain('tu residente o');
+    expect(text.toLowerCase()).not.toContain('con un toque');
   });
 
   it('cancelling asks first, and keeping the request is one tap', () => {

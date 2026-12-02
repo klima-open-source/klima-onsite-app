@@ -56,6 +56,9 @@ function setup(
       remainingSeconds: jest.fn(async () => 0),
       hold: jest.fn(async () => undefined),
     },
+    availability: {
+      read: jest.fn(async () => ({ claimsOpen: true, consentPublished: true })),
+    },
     isConnected: jest.fn(async () => true),
     onConnectivityRegained: jest.fn(() => () => undefined),
     ...overrides,
@@ -428,5 +431,110 @@ describe('useClaim', () => {
     const held = JSON.stringify({ ...t.ctl(), consent: undefined });
     expect(held).not.toContain('1234567890');
     expect(held).not.toContain('1.234.567.890');
+  });
+
+  describe('before any account is made', () => {
+    const closed = { claimsOpen: false, consentPublished: true };
+
+    it('claims that are closed (or a text not published) show the honest state, and ENVIAR creates nothing', async () => {
+      for (const config of [
+        closed,
+        { claimsOpen: true, consentPublished: false },
+      ]) {
+        const t = setup({
+          availability: { read: jest.fn(async () => config) },
+        });
+        await flush();
+        expect(t.ctl().stage).toBe(ClaimStage.CLOSED);
+        await fill(t);
+        await send(t);
+        expect(t.deps.session.activateDevice).not.toHaveBeenCalled();
+        expect(t.deps.gateway.submit).not.toHaveBeenCalled();
+        expect(t.ctl().notice).toBe(
+          'Todavía no se reciben solicitudes. Intenta más adelante.',
+        );
+      }
+    });
+
+    it('is asked again at ENVIAR: claims that closed after the screen opened create nothing', async () => {
+      const read = jest
+        .fn()
+        .mockResolvedValueOnce({ claimsOpen: true, consentPublished: true })
+        .mockResolvedValue(closed);
+      const t = setup({ availability: { read } });
+      await flush();
+      expect(t.ctl().stage).toBe(ClaimStage.FORM);
+      await fill(t);
+      await send(t);
+      expect(t.deps.session.activateDevice).not.toHaveBeenCalled();
+      expect(t.ctl().stage).toBe(ClaimStage.CLOSED);
+    });
+
+    it('without signal for this step it says so, keeps what was typed, and creates nothing', async () => {
+      const t = setup({
+        availability: {
+          read: jest.fn(async () => {
+            throw new AppError('NETWORK');
+          }),
+        },
+      });
+      await flush();
+      expect(t.ctl().stage).toBe(ClaimStage.FORM);
+      await fill(t);
+      await send(t);
+      expect(t.ctl().notice).toBe(
+        'Para este paso necesitas señal. Lo que escribiste sigue aquí.',
+      );
+      expect(t.ctl().form.company).toBe('Solé');
+      expect(t.deps.session.activateDevice).not.toHaveBeenCalled();
+    });
+
+    it('a config that cannot be read for another reason leaves the decision to the server', async () => {
+      const t = setup({
+        availability: {
+          read: jest.fn(async () => {
+            throw new AppError('SERVER_ERROR');
+          }),
+        },
+      });
+      await flush();
+      expect(t.ctl().stage).toBe(ClaimStage.FORM);
+      await fill(t);
+      await send(t);
+      expect(t.deps.session.activateDevice).toHaveBeenCalledTimes(1);
+    });
+
+    it('a phone that already has its account does not ask', async () => {
+      const t = setup({}, { hasDeviceSession: true });
+      await flush();
+      expect(t.deps.availability.read).not.toHaveBeenCalled();
+    });
+
+    it('/device answering «Todavía no se reciben solicitudes» (503) closes the screen, once, with no retry', async () => {
+      const refusal = new AppError(
+        'SERVER_ERROR',
+        'Todavía no se reciben solicitudes. Intenta más adelante.',
+        {
+          context: { method: 'POST', url: '/device', httpStatus: 503 },
+        },
+      );
+      const t = setup(
+        {},
+        {
+          activateDevice: jest.fn(async () => {
+            throw refusal;
+          }),
+        },
+      );
+      await flush();
+      await fill(t);
+      await send(t);
+      expect(t.ctl().notice).toBe(
+        'Todavía no se reciben solicitudes. Intenta más adelante.',
+      );
+      expect(t.ctl().stage).toBe(ClaimStage.CLOSED);
+      expect(t.deps.session.activateDevice).toHaveBeenCalledTimes(1);
+      expect(t.deps.gateway.submit).not.toHaveBeenCalled();
+    });
   });
 });

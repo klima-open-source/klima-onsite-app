@@ -28,6 +28,7 @@ function device(
   claimant: number | undefined,
   status = SessionStatus.SIGNED_IN,
   role: UserRole | '' = '',
+  account = AccountStatus.PENDING,
 ): AuthState {
   return {
     status,
@@ -36,7 +37,7 @@ function device(
       client: {
         reportScreen: true,
         minVersion: null,
-        account: AccountStatus.PENDING,
+        account,
       },
       savedAt: '2026-12-04T00:00:00.000Z',
       ...(claimant === undefined ? {} : { claimantPersonaId: claimant }),
@@ -96,11 +97,41 @@ describe('whose account it is', () => {
     ).toBe(ClaimantLock.OTHER);
   });
 
+  it('shuts an account nobody can be the owner of, for everyone: past «sin reclamar» (or with a role) but no claimant saved', () => {
+    for (const account of [
+      AccountStatus.PENDING,
+      AccountStatus.ACTIVE,
+      AccountStatus.REJECTED,
+      AccountStatus.DEACTIVATED,
+    ]) {
+      const auth = device(undefined) as {
+        profile: { client: { account: AccountStatus } };
+      };
+      auth.profile.client.account = account;
+      for (const current of [1, 2, null]) {
+        expect(
+          lock(auth as unknown as AuthState, phone(current, ANA, LUIS), true)
+            .lock,
+        ).toBe(ClaimantLock.UNBOUND);
+      }
+      // It does not wait for attendance to be read, and does not need it.
+      expect(lock(auth as unknown as AuthState, null, false).lock).toBe(
+        ClaimantLock.UNBOUND,
+      );
+    }
+    expect(
+      lock(
+        device(undefined, SessionStatus.SIGNED_IN, UserRole.STOREKEEPER),
+        phone(1, ANA),
+      ).lock,
+    ).toBe(ClaimantLock.UNBOUND);
+  });
+
   it('binds nothing that has no owner: an account that claimed no one, no session, and the office’s email sessions', () => {
-    expect(lock(device(undefined), phone(2, ANA, LUIS)).lock).toBe(
-      ClaimantLock.OPEN,
-    );
-    expect(lock(device(undefined), null).lock).toBe(ClaimantLock.OPEN);
+    const idle = () =>
+      device(undefined, SessionStatus.SIGNED_IN, '', AccountStatus.UNCLAIMED);
+    expect(lock(idle(), phone(2, ANA, LUIS)).lock).toBe(ClaimantLock.OPEN);
+    expect(lock(idle(), null).lock).toBe(ClaimantLock.OPEN);
     expect(
       lock({ status: SessionStatus.SIGNED_OUT, profile: null }, null).lock,
     ).toBe(ClaimantLock.OPEN);

@@ -6,8 +6,10 @@ import { SessionStatus } from '../auth/auth-service';
 import { useSession } from '../auth/SessionProvider';
 import { SessionKind, sessionKind } from '../auth/session-kind';
 import { bogotaDay } from '../version';
+import { ONSITE_API_BASE_URLS, ONSITE_ENVIRONMENT } from '../config/api';
 import { useCaptchaProvider } from './captcha';
 import { ClaimView } from './ClaimView';
+import { createClaimAvailability } from './claim-availability';
 import { createClaimGateway } from './claim-gateway';
 import { CLAIM_CONSENT } from './consent';
 import { createDeviceBackoff } from './device-backoff';
@@ -32,6 +34,13 @@ export function ClaimScreen(props: {
     useSession();
   const captcha = useCaptchaProvider();
   const gateway = useMemo(() => createClaimGateway(api), [api]);
+  const availability = useMemo(
+    () =>
+      createClaimAvailability({
+        baseUrl: ONSITE_API_BASE_URLS[ONSITE_ENVIRONMENT],
+      }),
+    [],
+  );
   const backoff = useMemo(() => createDeviceBackoff(AsyncStorage), []);
   const hasDeviceSession =
     state.status === SessionStatus.SIGNED_IN &&
@@ -53,6 +62,7 @@ export function ClaimScreen(props: {
       },
       captcha,
       backoff,
+      availability,
       isConnected,
       onConnectivityRegained,
     },

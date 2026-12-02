@@ -120,6 +120,21 @@ describe('what the claim screen shows first', () => {
     expect(stage({})).toBe(ClaimStage.FORM);
   });
 
+  it('claims the server says cannot be made come after everything the phone can check itself', () => {
+    expect(stage({ claimsCanBeMade: false })).toBe(ClaimStage.CLOSED);
+    expect(stage({ claimsCanBeMade: false, online: false })).toBe(
+      ClaimStage.OFFLINE,
+    );
+    expect(
+      stage({
+        claimsCanBeMade: false,
+        profile: { ...ready, markedToday: false },
+      }),
+    ).toBe(ClaimStage.NEEDS_MARK);
+    expect(stage({ claimsCanBeMade: true })).toBe(ClaimStage.FORM);
+    expect(stage({ claimsCanBeMade: undefined })).toBe(ClaimStage.FORM);
+  });
+
   it('a phone that cannot tell whether it has signal tries, as the rest of the app does', () => {
     expect(stage({ online: null })).toBe(ClaimStage.FORM);
   });
