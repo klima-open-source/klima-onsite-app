@@ -553,6 +553,15 @@ curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/api/pre
   `-PklimaPresenceBackground`.
 - Va en la 1.4.0 o después: el lanzador dice «Klima Onsite» y quien ya marcaba con la app ve una vez el aviso del
   nombre nuevo (TI.5). Una compilación anterior todavía dice «Solé Face ID»: esa no se entrega a gente de campo.
+- **Lo hace el dueño, en la misma entrega de la 1.4.0:**
+  - **Las fichas de las tiendas también dicen «Klima Onsite».** En App Store Connect hay que cambiar el nombre de la
+    app; en Play, el título de la ficha. Apple espera que el nombre bajo el ícono y el de la tienda se parezcan (pauta
+    2.3.8), y las dos tiendas muestran el título junto al ícono.
+  - **La primera compilación de iOS en Xcode confirma la pantalla de arranque.** Esta rama no se compiló para iOS (no
+    había Xcode). Hay que comprobar que el logo `SoleLogo` aparece y repetir B116 en un iPhone, también la caché de la
+    pantalla de arranque después de actualizar.
+  - **Ya se sabe y se deja así: el aviso del nombre espera sobre el Login de la asistencia.** Una residente con
+    perfil facial que entra directo a Klima lo ve la próxima vez que abra la asistencia, aunque sea meses después.
 - No se le entrega a técnicos de O&M: aún no tienen en la app cómo aceptar los términos ni hacer una visita.
 
 ### 8. Días después
