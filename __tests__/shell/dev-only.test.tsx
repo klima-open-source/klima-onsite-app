@@ -41,21 +41,21 @@ jest.mock('../../src/facial/bridge', () => ({
 const mockGalleryLoads = jest.fn();
 jest.mock('../../src/onsite/dev-gallery/GalleryScreen', () => {
   mockGalleryLoads();
-  const { Pressable, Text } = jest.requireActual('react-native');
+  const RN = jest.requireActual('react-native');
   const ReactMock = jest.requireActual('react');
   return {
     GALLERY_ROUTE: 'Galeria',
     GalleryRow: (props: { onPress: () => void }) =>
       ReactMock.createElement(
-        Pressable,
+        RN.Pressable,
         {
           accessibilityRole: 'button',
           accessibilityLabel: 'Galería de pantallas',
           onPress: props.onPress,
         },
-        ReactMock.createElement(Text, null, 'Galería de pantallas'),
+        ReactMock.createElement(RN.Text, null, 'Galería de pantallas'),
       ),
-    GalleryScreen: () => ReactMock.createElement(Text, null, 'GALERIA'),
+    GalleryScreen: () => ReactMock.createElement(RN.Text, null, 'GALERIA'),
   };
 });
 
