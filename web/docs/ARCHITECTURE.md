@@ -4,8 +4,8 @@
 
 Una app web instalable en el teléfono (PWA) para que los residentes de obra reporten **por voz**,
 tres veces al día —**mañana, mediodía y tarde**—, con o sin señal. Una sola pantalla: la obra
-arriba («0054 · Magangué Occidente»), los cuatro renglones de qué contar («Qué van a hacer y qué
-hicieron», «Problemas y logros», «Quién vino y quién faltó», «Horas extra»), un botón grande de
+arriba («0054 · Magangué Occidente»), los cinco puntos de qué contar («Qué se logró», «Qué sigue»,
+«Personal», «Materiales y equipos», «Qué los frena»), un botón grande de
 **AUDIO**, **FOTO** y **ENVIAR**. Claude lee lo dicho, guarda los datos del reporte y marca cada
 renglón como dicho o faltante; corregir es grabar otro audio.
 
@@ -138,14 +138,21 @@ nunca con la `service_role`, así que las políticas RLS deciden qué filas alca
 **Qué extrae**, en una sola llamada y como JSON validado con zod: actividades (estado, avance %,
 motivo), personal por empresa y cargo, problemas (bloqueos nuevos y resueltos), logros, ausencias,
 horas extra y notas. El clima, la charla de seguridad, el plan de mañana y los incumplimientos de
-contratistas dejaron de extraerse: sus columnas conservan lo ya guardado. Lo que no cabe en un
+contratistas dejaron de extraerse con los cuatro renglones; hoy la revisión vuelve a leer el clima,
+la charla de seguridad y el plan de mañana (la tarde), pero el mensaje de Discord aún no los muestra
+(la función que lo arma no los devuelve). Los incumplimientos de contratistas siguen sin extraerse. Lo que no cabe en un
 límite se descarta fila por fila: una fila mala no cuesta las demás.
 
-**Los cuatro renglones.** Son los mismos a cualquier hora («Qué van a hacer y qué hicieron»,
-«Problemas y logros», «Quién vino y quién faltó», «Horas extra»). Claude marca los que oyó cubiertos
-y los datos solo pueden sumar: una lista con filas prueba su renglón. La pantalla marca cada
-renglón como dicho o faltante en el mismo sitio; no hay frase aparte, ni resumen de «lo que
-entendimos», ni pregunta por responsable y fecha. La app no habla: solo el residente envía audio.
+**Los cinco puntos.** Siempre en el mismo orden y con el mismo título corto («Qué se logró», «Qué
+sigue», «Personal», «Materiales y equipos», «Qué los frena»); lo que cambia con el momento del día
+es la frase que dice qué contar (`checklistLabel`, en `checklist.ts`). Los valores en el cable son
+`trabajo`, `plan`, `asistencia`, `materiales` y `problemas_logros`: tres de ellos ya existían, y la
+app guardada en los teléfonos ignora los que no conoce. Claude marca los que oyó cubiertos y los
+datos solo pueden sumar: una lista con filas prueba su punto (`coverageOf`, según el momento).
+Además lee el plan de mañana, el clima y la charla de seguridad a sus columnas, que ya existían. La
+pantalla marca cada punto como dicho o faltante en el mismo sitio y, al terminar la revisión, la
+línea de estado dice en una frase qué falta; un punto faltante nunca bloquea ENVIAR. No hay resumen
+de «lo que entendimos», ni pregunta por responsable y fecha. La app no habla: solo el residente envía audio.
 La respuesta conserva vacías las llaves que lee la app vieja guardada en los teléfonos (`prompt`,
 `summary`, `plan`, `tomorrowPlan`, `unusablePhotoIds`).
 
@@ -615,12 +622,12 @@ reglas también viven allí:
 | Asignación                 | `project_assignments`                                      | La obra de una persona, con quién la asignó, cuándo y cuándo terminó; a lo sumo una en curso                       |
 | Terreno                    | `projects.site_group`, `site_projects`                     | Las obras que comparten sitio; quien tiene una las cubre todas y su reporte sale en el hilo de cada una            |
 | Regional                   | `Region` (`cesar_guajira`, `santander`, `sabana_costa`)    | Grupo de obras que sigue un líder regional; cada obra lleva la suya, nula hasta que un admin la pone               |
-| Renglones                  | `ChecklistItem`, `CHECKLIST`                               | Los cuatro puntos de qué contar, que la revisión marca como dichos o faltantes                                     |
+| Puntos                     | `ChecklistItem`, `CHECKLIST`                               | Los cinco puntos de qué contar, que la revisión marca como dichos o faltantes                                      |
 | Revisión                   | `reviewReport`, `ReviewOutcome`                            | Lectura que hace Claude de lo dicho: guarda los datos y marca los renglones                                        |
 | Personal                   | `crew`                                                     | Cantidad de personas por empresa y cargo                                                                           |
 | Ausencia                   | `Absence`, `reports.absences`                              | Personas de Solé o de un contratista que no llegaron                                                               |
 | Horas extra                | `Overtime`, `reports.overtime`                             | Quiénes trabajaron fuera de horario, cuántas personas y cuántas horas                                              |
-| Logro                      | `reports.achievements`                                     | La segunda mitad de «Problemas y logros»                                                                           |
+| Logro                      | `reports.achievements`                                     | Va bajo «Qué se logró» en Discord                                                                                  |
 | Motivo                     | `VarianceReason`                                           | Por qué no se cumplió algo; misma lista para actividades y bloqueos                                                |
 | Bloqueo / problema         | `Blocker`                                                  | Algo que frena la obra, abierto hasta que un reporte lo cierre                                                     |
 | Cola / bandeja de salida   | `outbox`, `OutboxEntry`, `SyncStage`                       | Reportes guardados en el teléfono y su estado de envío                                                             |
