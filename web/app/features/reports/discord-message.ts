@@ -18,10 +18,13 @@
  * and the board shows the same text whole (`limit` without end).
  */
 import type { Absence, CrewEntry, Overtime, SafetyObservation } from '~/features/reports/schemas'
+import type { VarianceReason } from '~/features/reports/types'
 import { APP_TIME_ZONE, APP_UTC_OFFSET } from '~/config/app'
 import {
   CHECKLIST_TITLES,
   ChecklistItem,
+  NoteMarker,
+  notesSay,
   pointOfBlocker,
   pointOfObservation,
   SafetyPoint,
@@ -35,13 +38,7 @@ import {
   VARIANCE_REASON_SHORT_LABELS,
 } from '~/features/reports/labels'
 import { startedMoments } from '~/features/reports/moments'
-import {
-  ActivityStatus,
-  ReportMoment,
-  ReportType,
-  SiteStatus,
-  VarianceReason,
-} from '~/features/reports/types'
+import { ActivityStatus, ReportMoment, ReportType, SiteStatus } from '~/features/reports/types'
 import { dayAndMonth, timeOfDay, weekdayName } from '~/utils/date'
 import { joinedWithY } from '~/utils/string'
 
@@ -113,10 +110,19 @@ export interface DayMessage {
 }
 
 /** A piece of the message: a report, or a moment nobody reported. */
+/** How a report's block is cut down to its first line when the day does not fit. */
+interface Shortening {
+  line: string
+  /** When the report was captured: the oldest give way first, whoever wrote them. */
+  capturedAt: string
+  /** It tells of an accident or a near miss (a note «Seguridad: …»): it gives way last of all. */
+  incident: boolean
+}
+
 interface Block {
   lines: string[]
-  /** The report cut down to its first line; null for what cannot be cut. */
-  shortened: string | null
+  /** Null for what cannot be cut: a moment nobody reported. */
+  shortening: Shortening | null
 }
 
 /**
@@ -286,12 +292,8 @@ function safetyLines(report: DayReport): string[] {
     ...section(CHECKLIST_TITLES[SafetyPoint.TALK], talkLines(report)),
     ...section(CHECKLIST_TITLES[SafetyPoint.PROTECTION], observed(SafetyPoint.PROTECTION)),
     ...section(CHECKLIST_TITLES[SafetyPoint.HAZARDS], observed(SafetyPoint.HAZARDS)),
-    ...section(
-      CHECKLIST_TITLES[SafetyPoint.PENDING],
-      report.problems
-        .filter((problem) => problem.category === VarianceReason.SAFETY_WORK)
-        .map(pendingLine),
-    ),
+    // Every blocker a safety report opened is a pending item of safety: the database opens it no other.
+    ...section(CHECKLIST_TITLES[SafetyPoint.PENDING], report.problems.map(pendingLine)),
     ...noteLines(report.notes),
   ]
 }
@@ -319,7 +321,10 @@ function siteLines(report: DayReport): string[] {
       ...report.activities.filter((activity) => !planned(activity)).map(activityLine),
       ...report.achievements.map((achievement) => `• 🏆 ${capitalized(plain(achievement))}`),
     ]),
-    ...section(CHECKLIST_TITLES[ChecklistItem.PLAN], report.activities.filter(planned).map(activityLine)),
+    ...section(
+      CHECKLIST_TITLES[ChecklistItem.PLAN],
+      report.activities.filter(planned).map(activityLine),
+    ),
     ...section(CHECKLIST_TITLES[ChecklistItem.PEOPLE], [
       ...crewLine(report.crew),
       ...absencesLine(report.absences),
@@ -358,7 +363,11 @@ function reportBlock(report: DayReport): Block {
   const read = READ_LINES[report.type](report)
   return {
     lines: [header(report), ...(read.length > 0 ? read : saidLines(report))],
-    shortened: `${header(report)}${SHORTENED}`,
+    shortening: {
+      line: `${header(report)}${SHORTENED}`,
+      capturedAt: report.capturedAt,
+      incident: notesSay(report.notes, NoteMarker.SAFETY),
+    },
   }
 }
 
@@ -374,19 +383,28 @@ function render(title: string, blocks: Block[]): string {
 }
 
 /**
- * The message within `limit`: when the day does not fit, the oldest reports are
- * cut down to their first line, one by one, until it does. All their first
+ * The message within `limit`: when the day does not fit, reports are cut down
+ * to their first line, one by one, until it does — the oldest first by when
+ * they were captured, whatever their kind (the site's, the SST's or the
+ * store's), wherever the message shows them; and a report that tells of an
+ * accident or a near miss only once every other has been cut. All their first
  * lines stay, so the thread still shows who reported and when; the board has
  * the rest. Only a day of first lines alone too long for Discord is cut short.
  */
 function fitDayMessage(title: string, blocks: Block[], limit: number): string {
   const fitted = [...blocks]
   let content = render(title, fitted)
+  const order = blocks
+    .flatMap((block, index) => (block.shortening ? [{ index, ...block.shortening }] : []))
+    .sort(
+      (a, b) =>
+        Number(a.incident) - Number(b.incident) ||
+        Date.parse(a.capturedAt) - Date.parse(b.capturedAt),
+    )
 
-  for (let index = 0; index < fitted.length && content.length > limit; index++) {
-    const shortened = fitted[index]?.shortened
-    if (!shortened) continue
-    fitted[index] = { lines: [shortened], shortened: null }
+  for (const { index, line } of order) {
+    if (content.length <= limit) break
+    fitted[index] = { lines: [line], shortening: null }
     content = render(title, fitted)
   }
 
@@ -412,7 +430,7 @@ export function formatDayMessage(day: DayMessage, limit = DISCORD_CONTENT_LIMIT)
     const reports = byTime.filter((report) => isSite(report) && report.moment === moment)
     if (reports.length > 0) return reports.map(reportBlock)
     if (!started.includes(moment)) return []
-    return [{ lines: [`**${REPORT_MOMENT_LABELS[moment]}** · sin reporte`], shortened: null }]
+    return [{ lines: [`**${REPORT_MOMENT_LABELS[moment]}** · sin reporte`], shortening: null }]
   })
   const otherBlocks = byTime.filter((report) => !isSite(report)).map(reportBlock)
 

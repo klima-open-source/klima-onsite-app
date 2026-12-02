@@ -15,6 +15,7 @@ import {
   ChecklistItem,
   missingLine,
   NoteMarker,
+  notesSay,
   pointOfBlocker,
   pointOfObservation,
   SafetyPoint,
@@ -89,16 +90,6 @@ const OVERNIGHT_CATEGORIES: readonly VarianceReason[] = [
   VarianceReason.SECURITY,
   VarianceReason.LAND,
 ]
-
-/**
- * Whether a note starts with the marker: at the start of the notes or of a
- * sentence, never inside another one («la interventoría llegó: a las 9»).
- */
-function notesSay(notes: string | null, marker: NoteMarker): boolean {
-  return (notes ?? '')
-    .split(/[.;\n]+/)
-    .some((note) => note.trim().toLowerCase().startsWith(marker.toLowerCase()))
-}
 
 /** What each point of the site report holds, as the data proves it at this moment of the day. */
 function siteProofs(extraction: Extraction, moment: ReportMoment): Record<ChecklistItem, boolean> {

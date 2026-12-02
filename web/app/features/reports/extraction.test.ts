@@ -1,14 +1,15 @@
 import type { ExtractionInput } from '~/features/reports/extraction'
 import { describe, expect, it } from 'vitest'
 import { ChecklistItem } from '~/features/reports/checklist'
-import {
-  EXTRACTION_SYSTEM_PROMPT,
-  extractionPrompt,
-  parseExtraction,
-  ReplyFault,
-  replyFault,
-} from '~/features/reports/extraction'
+import { ReplyFault, replyFault, SITE_READER } from '~/features/reports/extraction'
 import { ActivityStatus, ReportMoment, VarianceReason, Weather } from '~/features/reports/types'
+
+// The site report's reader, under the names its parts had when they were exported one by one.
+const {
+  systemPrompt: EXTRACTION_SYSTEM_PROMPT,
+  prompt: extractionPrompt,
+  parse: parseExtraction,
+} = SITE_READER
 
 const OPEN_BLOCKER_ID = '6f1c2a7e-0d7b-4d8e-9a51-3c2f1b0e4a11'
 const NEW_BLOCKER_ID = '0b9f3c1d-7e2a-4c5b-8d6e-1f2a3b4c5d6e'

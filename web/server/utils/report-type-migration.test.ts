@@ -34,14 +34,23 @@ function enumValues(name: string): string[] {
 }
 
 describe('the database and the code agree on whose report it is', () => {
-  it("the trigger stamps each role's report with the type the screen asks for (`reportTypeOf`)", () => {
+  it('the trigger stamps the type through that one mapping', () => {
     const sql =
       files.map(sqlOf).findLast((text) => text.includes('function public.stamp_report_type()')) ??
       ''
+    expect(sql).toContain('new.report_type := public.report_type_of_role(public.jwt_role());')
+  })
+
+  it("the database gives each role's report the type the screen asks for (`reportTypeOf`)", () => {
+    const sql =
+      files.map(sqlOf).findLast((text) => text.includes('function public.report_type_of_role(')) ??
+      ''
+    // The function's own body: the trigger and the reminders ask it.
+    const body = /function public\.report_type_of_role\([^]*?\$\$([^]*?)\$\$/.exec(sql)?.[1] ?? ''
     const mapped = new Map(
-      [...sql.matchAll(/when '([^']+)' then '([^']+)'/g)].map((match) => [match[1], match[2]]),
+      [...body.matchAll(/when '([^']+)' then '([^']+)'/g)].map((match) => [match[1], match[2]]),
     )
-    const fallback = /else '([^']+)'\s*end::public\.report_type/.exec(sql)?.[1]
+    const fallback = /else '([^']+)'\s*end::public\.report_type/.exec(body)?.[1]
 
     expect(mapped.size).toBeGreaterThan(0)
     for (const role of [...Object.values(UserRole), 'trabajador', 'inventado']) {

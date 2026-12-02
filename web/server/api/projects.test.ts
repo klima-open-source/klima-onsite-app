@@ -2,6 +2,9 @@ import type { H3Event } from 'h3'
 import type { Project } from '~/features/reports/types'
 import type * as ReportsRepository from '~~/server/utils/reports-repository'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { SITE_REASONS } from '~/features/reports/checklist'
+import { VarianceReason } from '~/features/reports/types'
+import { UserRole } from '~/types/user'
 import projects from './projects.get'
 
 // What a resident sees when the app asks for their projects. Solarverso is a
@@ -29,11 +32,11 @@ const MAGANGUE: Project = {
   site: { latitude: 9.24, longitude: -74.75 },
 }
 
-function eventAsResident() {
+function eventAsResident(role = UserRole.RESIDENT) {
   return {
     context: {
       requirePermission: vi.fn(),
-      user: { id: 'ana-id' },
+      user: { id: 'ana-id', role },
       accessToken: 'token',
       params: {},
     },
@@ -51,5 +54,17 @@ describe('GET /api/projects', () => {
 
     expect(answer).toEqual([MAGANGUE])
     expect(answer[0]).not.toHaveProperty('schedule')
+  })
+
+  it('offers each person only the open blockers their report may close', async () => {
+    await projects(eventAsResident())
+    await projects(eventAsResident(UserRole.SAFETY_OFFICER))
+    await projects(eventAsResident(UserRole.STOREKEEPER))
+
+    expect(repository.listAssignedProjects.mock.calls.map(([, , reasons]) => reasons)).toEqual([
+      SITE_REASONS,
+      [VarianceReason.SAFETY_WORK],
+      [],
+    ])
   })
 })

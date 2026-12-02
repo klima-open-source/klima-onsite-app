@@ -9,7 +9,7 @@ import type * as Transcription from '~~/server/utils/transcription'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { logger } from '~/core/logger'
 import { ChecklistItem, SafetyPoint, SITE_REASONS, StorePoint } from '~/features/reports/checklist'
-import { EXTRACTION_SYSTEM_PROMPT } from '~/features/reports/extraction'
+import { SITE_READER } from '~/features/reports/extraction'
 import { ReviewStatus } from '~/features/reports/review'
 import { ActivityStatus, MediaKind, ReportMoment, ReportType, VarianceReason } from '~/features/reports/types'
 import { ensureExtracted, reviewReport } from '~~/server/utils/report-review'
@@ -675,7 +675,7 @@ describe('the SST\'s and the storekeeper\'s reports', () => {
     const outcome = await reviewReport(event, AFTERNOON_ID, USER_ID)
 
     const [site, safety] = create.mock.calls.map(([body]) => body)
-    expect(site?.system).toBe(EXTRACTION_SYSTEM_PROMPT)
+    expect(site?.system).toBe(SITE_READER.systemPrompt)
     expect(safety?.system).toContain('reporte de seguridad')
     expect(JSON.stringify(safety?.messages)).toContain('- charla (Charla): La charla de hoy')
     expect(settings(1)).toEqual(settings(0))

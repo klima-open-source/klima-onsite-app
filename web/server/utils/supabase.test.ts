@@ -1,7 +1,7 @@
 import type { H3Event } from 'h3'
 import { createFetch } from 'ofetch'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
+import { isMissingColumn, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
 
 // A call to Supabase that never answers must end on its own, and end as "try
 // again later": the phone keeps the report queued, and the post is retried.
@@ -55,4 +55,25 @@ describe('supabaseRequest', () => {
       expect(budgets[0]).toBeLessThanOrEqual(30_000)
     },
   )
+})
+
+describe('isMissingColumn', () => {
+  it('tells a column the database does not have yet from any other refusal', async () => {
+    const answering = (status: number, body: unknown) =>
+      createFetch({ fetch: async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }) })
+    const refusal = async (status: number, body: unknown) => {
+      try {
+        await answering(status, body)('https://supabase.test/rest/v1/projects')
+      } catch (err) {
+        return err
+      }
+      return null
+    }
+
+    expect(isMissingColumn(await refusal(400, { code: '42703', message: 'column reports.report_type does not exist' }))).toBe(true)
+    expect(isMissingColumn(await refusal(400, { code: 'PGRST204', message: 'Could not find the column' }))).toBe(true)
+    expect(isMissingColumn(await refusal(400, { code: '22P02', message: 'invalid input value for enum' }))).toBe(false)
+    expect(isMissingColumn(await refusal(403, { code: '42501', message: 'permission denied' }))).toBe(false)
+    expect(isMissingColumn(new Error('42703'))).toBe(false)
+  })
 })

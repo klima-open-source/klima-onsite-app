@@ -127,10 +127,10 @@ describe('the safety report, read', () => {
   })
 
   it("incidents go in the notes with their marker; nothing of the resident's lists is filled", () => {
-    const parsed = parse({ notas: 'Seguridad: sin incidentes.', cubiertos: ['incidentes'] })
+    const parsed = parse({ notas: 'Seguridad: casi accidente con la retro, sin lesión.', cubiertos: ['incidentes'] })
 
     expect(parsed?.extraction).toMatchObject({
-      notes: 'Seguridad: sin incidentes.',
+      notes: 'Seguridad: casi accidente con la retro, sin lesión.',
       activities: [],
       crew: [],
       absences: [],
@@ -188,8 +188,10 @@ describe('what Claude is told of a safety report', () => {
     expect(SAFETY_READER.systemPrompt).not.toMatch(/problemas_logros|"actividades"|novedades/)
   })
 
-  it('puts incidents in the notes with the marker the review looks for', () => {
+  it('puts incidents in the notes with the marker the review looks for, and never «no incidents»', () => {
     expect(SAFETY_READER.systemPrompt).toContain('empieza por "Seguridad:"')
+    // The marker means an accident or a near miss: the day's message keeps such a report longest.
+    expect(SAFETY_READER.systemPrompt).toContain('Que no hubo ninguno no se escribe en "notas"')
   })
 
   it("the prompt lists the points with the moment's words and the open pending items to close", () => {

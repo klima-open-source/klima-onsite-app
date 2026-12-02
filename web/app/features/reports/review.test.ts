@@ -386,7 +386,7 @@ describe('the safety and store reports: their own points, proven by their own da
   it('incidents by a note that starts with «Seguridad:»; pending items by one to correct, or one corrected', () => {
     const covered = (data: Partial<Extraction>) =>
       coverageOf([], extraction(data), AFTERNOON, ReportType.SAFETY).covered
-    expect(covered({ notes: 'Seguridad: sin incidentes.' })).toEqual([SafetyPoint.INCIDENTS])
+    expect(covered({ notes: 'Seguridad: casi accidente con la retro.' })).toEqual([SafetyPoint.INCIDENTS])
     expect(covered({ newBlockers: [blocker(VarianceReason.SAFETY_WORK)] })).toEqual([SafetyPoint.PENDING])
     expect(covered({ closedBlockerIds: ['x'] })).toEqual([SafetyPoint.PENDING])
     expect(covered({ newBlockers: [blocker(VarianceReason.MATERIALS)] })).toEqual([])

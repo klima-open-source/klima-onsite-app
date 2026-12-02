@@ -64,6 +64,16 @@ export enum NoteMarker {
 }
 
 /**
+ * Whether a note starts with the marker: at the start of the notes or of a
+ * sentence, never inside another one («la interventoría llegó: a las 9»).
+ */
+export function notesSay(notes: string | null, marker: NoteMarker): boolean {
+  return (notes ?? '')
+    .split(/[.;\n]+/)
+    .some((note) => note.trim().toLowerCase().startsWith(marker.toLowerCase()))
+}
+
+/**
  * The reasons a site report gives a blocker or a missed activity: every one but
  * the SST's, which is never offered to a resident's review.
  */
@@ -74,14 +84,30 @@ export const SITE_REASONS: readonly VarianceReason[] = Object.values(VarianceRea
 const SAFETY_REASONS: readonly VarianceReason[] = [VarianceReason.SAFETY_WORK]
 
 /**
- * The open blockers a review of each type may close, and so the ones it is
+ * The blockers a report of each type may open: a site report any reason but
+ * the SST's, an SST's only its pending items of safety, a store report only
+ * what does not add up (public order). The database holds the same rule
+ * (`report_may_open`, on every path): a report that opens another is refused.
+ */
+const OPENABLE_REASONS: Record<ReportType, readonly VarianceReason[]> = {
+  [ReportType.SITE]: SITE_REASONS,
+  [ReportType.SAFETY]: SAFETY_REASONS,
+  [ReportType.STORE]: [VarianceReason.SECURITY],
+}
+
+/**
+ * The open blockers a report of each type may close, and so the ones it is
  * shown: a site report the site's, an SST's its pending items of safety, a
- * store report none. The database holds the same rule (`apply_report_extraction`).
+ * store report none. The database holds the same rule (`report_may_close`).
  */
 const CLOSABLE_REASONS: Record<ReportType, readonly VarianceReason[]> = {
   [ReportType.SITE]: SITE_REASONS,
   [ReportType.SAFETY]: SAFETY_REASONS,
   [ReportType.STORE]: [],
+}
+
+export function reasonsOpenedBy(type: ReportType): readonly VarianceReason[] {
+  return OPENABLE_REASONS[type]
 }
 
 export function reasonsClosedBy(type: ReportType): readonly VarianceReason[] {

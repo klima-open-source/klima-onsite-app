@@ -148,6 +148,11 @@ export interface BoardRow {
   openBlockers: string[]
   /** The code of every project of the terrain, in order; just its own for a project alone. */
   siteCodes: string[]
+  /**
+   * The SST's pending items of safety still open, up to three, the oldest first:
+   * on the board until they are closed, whatever day it shows.
+   */
+  safetyPendings: string[]
 }
 
 /**
@@ -167,6 +172,7 @@ export interface BoardMomentRow {
   lastSiteStatus: SiteStatus | null
   openBlockers: string[]
   siteCodes: string[]
+  safetyPendings: string[]
 }
 
 /** A terrain's day as the Discord message tells it, whole, for the board. */

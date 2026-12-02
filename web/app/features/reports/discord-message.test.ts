@@ -426,7 +426,7 @@ describe('the SST\'s and the storekeeper\'s reports in the day\'s message', () =
     problems: [
       { description: 'señalizar la zanja', category: VarianceReason.SAFETY_WORK, owner: 'Construyendo', dueDate: '2026-12-01' },
     ],
-    notes: 'Seguridad: sin incidentes.',
+    notes: 'Seguridad: casi accidente con la retro, sin lesión.',
   })
   const STORE = report(ReportMoment.AFTERNOON, '2026-11-30T22:20:00.000Z', {
     type: ReportType.STORE,
@@ -450,7 +450,7 @@ describe('the SST\'s and the storekeeper\'s reports in the day\'s message', () =
         '• ⚠️ Zanja de media tensión sin señalizar (condición insegura) — bloque 3',
         '**Pendientes**',
         '• 🔧 Señalizar la zanja — Construyendo, para el 1 de diciembre',
-        '📝 Seguridad: sin incidentes.',
+        '📝 Seguridad: casi accidente con la retro, sin lesión.',
         '',
         '📦 **Almacén** · Luis Sánchez · 5:20 p. m.',
         '**Novedades**',
@@ -486,5 +486,89 @@ describe('the SST\'s and the storekeeper\'s reports in the day\'s message', () =
   it('an unread one shows what was said, under its own label', () => {
     const unread = { ...SAFETY, safetyTopic: null, talkAttendees: null, safetyObservations: [], problems: [], notes: null, transcripts: ['Todo en orden'] }
     expect(formatDayMessage(day([unread]))).toContain('🦺 **Seguridad** · Laura Gómez · 7:10 a. m. · 📍 En obra\n🎙️ Todo en orden')
+  })
+})
+
+describe('a long day with the SST\'s and the storekeeper\'s blocks: who gives way first', () => {
+  const long = (who: string) =>
+    Array.from({ length: 6 }, (_, item) => ({
+      description: `Actividad ${who}.${item} con una descripción larga de la obra en curso`,
+      status: ActivityStatus.DONE,
+      progressPct: null,
+      varianceReason: null,
+    }))
+  const notes = (who: string) => `Novedad ${who}: `.concat('una nota larga sobre lo que pasó en la obra; '.repeat(4))
+  // In the order of the day: 6:30 SST, 6:52 resident, 12:10 resident, 5:20 p. m. store, 5:30 p. m. resident.
+  const SST = report(ReportMoment.MORNING, '2026-11-30T11:30:00.000Z', {
+    type: ReportType.SAFETY,
+    authorName: 'Laura Gómez',
+    safetyTopic: 'Trabajo en alturas',
+    notes: notes('SST'),
+  })
+  const RESIDENT_MORNING = report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', { activities: long('M') })
+  const RESIDENT_MIDDAY = report(ReportMoment.MIDDAY, '2026-11-30T17:10:00.000Z', { activities: long('D') })
+  const STORE = report(ReportMoment.AFTERNOON, '2026-11-30T22:20:00.000Z', {
+    type: ReportType.STORE,
+    authorName: 'Luis Sánchez',
+    notes: notes('almacén'),
+  })
+  const RESIDENT_AFTERNOON = report(ReportMoment.AFTERNOON, '2026-11-30T22:30:00.000Z', { activities: long('T') })
+
+  /** The headers cut down to their first line, in the order the message shows them. */
+  function cut(message: string): string[] {
+    return message
+      .split('\n')
+      .filter((line) => line.endsWith('(completo en el tablero)'))
+      .map((line) => {
+        const [, name, time] = line.split(' · ')
+        return `${name} ${time?.replace(/ ….*$/, '')}`
+      })
+  }
+
+  /** The message cut one more report than `limit` needs: each step gives up exactly one more block. */
+  function steps(reports: DayMessage['reports']): string[][] {
+    const all: string[][] = []
+    let limit = Number.POSITIVE_INFINITY
+    for (let step = 0; step < reports.length; step++) {
+      const message = formatDayMessage(day(reports), limit)
+      limit = message.length - 1
+      all.push(cut(formatDayMessage(day(reports), limit)))
+    }
+    return all
+  }
+
+  it('the oldest report gives way first, whoever wrote it, and the resident\'s latest last', () => {
+    const order = steps([RESIDENT_AFTERNOON, STORE, RESIDENT_MIDDAY, RESIDENT_MORNING, SST])
+    expect(order.map((names) => names.length)).toEqual([1, 2, 3, 4, 5])
+    expect(order.at(-1)).toEqual([
+      'Alvaro Pérez 6:52 a. m.',
+      'Alvaro Pérez 12:10 p. m.',
+      'Alvaro Pérez 5:30 p. m.',
+      'Laura Gómez 6:30 a. m.',
+      'Luis Sánchez 5:20 p. m.',
+    ])
+    // Cut in the order they were captured: 6:30, 6:52, 12:10, 5:20 p. m., 5:30 p. m.
+    const firstCut = (who: string) => order.findIndex((names) => names.includes(who))
+    expect(
+      ['Laura Gómez 6:30 a. m.', 'Alvaro Pérez 6:52 a. m.', 'Alvaro Pérez 12:10 p. m.', 'Luis Sánchez 5:20 p. m.', 'Alvaro Pérez 5:30 p. m.'].map(
+        firstCut,
+      ),
+    ).toEqual([0, 1, 2, 3, 4])
+  })
+
+  it('a block that tells of an accident is the last of all to give way, even the oldest', () => {
+    const accident = { ...SST, notes: `Seguridad: casi accidente, la retro pasó cerca de la línea. ${notes('SST')}` }
+    const order = steps([accident, RESIDENT_MORNING, RESIDENT_MIDDAY, STORE, RESIDENT_AFTERNOON])
+    const firstCut = (who: string) => order.findIndex((names) => names.includes(who))
+    expect(
+      ['Alvaro Pérez 6:52 a. m.', 'Alvaro Pérez 12:10 p. m.', 'Luis Sánchez 5:20 p. m.', 'Alvaro Pérez 5:30 p. m.', 'Laura Gómez 6:30 a. m.'].map(
+        firstCut,
+      ),
+    ).toEqual([0, 1, 2, 3, 4])
+    // A resident's accident too.
+    const residentAccident = { ...RESIDENT_MORNING, notes: 'Seguridad: un ayudante se cortó la mano, leve.' }
+    const withResident = steps([SST, residentAccident, RESIDENT_MIDDAY])
+    expect(withResident[0]).toEqual(['Laura Gómez 6:30 a. m.'])
+    expect(withResident[1]).toEqual(['Alvaro Pérez 12:10 p. m.', 'Laura Gómez 6:30 a. m.'])
   })
 })

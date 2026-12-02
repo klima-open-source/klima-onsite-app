@@ -36,6 +36,7 @@ export function toBoardRows(rows: readonly BoardMomentRow[]): BoardRow[] {
         moments: noMoments(),
         openBlockers: row.openBlockers,
         siteCodes: row.siteCodes,
+        safetyPendings: row.safetyPendings,
       }
       byProject.set(row.projectId, project)
     }

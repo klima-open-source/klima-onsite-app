@@ -9,8 +9,10 @@ import {
   missingLine,
   NoteMarker,
   pointOfBlocker,
+  notesSay,
   pointOfObservation,
   reasonsClosedBy,
+  reasonsOpenedBy,
   reportTypeOf,
   SafetyPoint,
   StorePoint,
@@ -230,6 +232,25 @@ describe('what an SST saw, and what each review may close', () => {
     expect(pointOfObservation(SafetyObservationKind.MISSING_PERMIT)).toBe(SafetyPoint.PROTECTION)
     expect(pointOfObservation(SafetyObservationKind.UNSAFE_CONDITION)).toBe(SafetyPoint.HAZARDS)
     expect(pointOfObservation(SafetyObservationKind.UNSAFE_ACT)).toBe(SafetyPoint.HAZARDS)
+  })
+
+  it('the same table the database keeps (`report_may_open`, `report_may_close`, access check 147)', () => {
+    const allowed = (pick: (type: ReportType) => readonly VarianceReason[]) =>
+      Object.values(ReportType).flatMap((type) => pick(type).map((reason) => `${type}:${reason}`)).toSorted()
+    const site = Object.values(VarianceReason)
+      .filter((reason) => reason !== VarianceReason.SAFETY_WORK)
+      .map((reason) => `${ReportType.SITE}:${reason}`)
+    expect(allowed(reasonsOpenedBy)).toEqual(
+      [...site, `${ReportType.SAFETY}:${VarianceReason.SAFETY_WORK}`, `${ReportType.STORE}:${VarianceReason.SECURITY}`].toSorted(),
+    )
+    expect(allowed(reasonsClosedBy)).toEqual([...site, `${ReportType.SAFETY}:${VarianceReason.SAFETY_WORK}`].toSorted())
+  })
+
+  it('a note says a marker only where it starts a sentence', () => {
+    expect(notesSay('Seguridad: casi accidente con la retro.', NoteMarker.SAFETY)).toBe(true)
+    expect(notesSay('Todo bien. Seguridad: un corte leve', NoteMarker.SAFETY)).toBe(true)
+    expect(notesSay('Habló de seguridad: nada más', NoteMarker.SAFETY)).toBe(false)
+    expect(notesSay(null, NoteMarker.SAFETY)).toBe(false)
   })
 
   it('a site review closes the site\'s blockers, an SST\'s its pending items, a store\'s none', () => {
