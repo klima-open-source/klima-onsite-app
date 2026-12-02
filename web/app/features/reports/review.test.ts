@@ -260,6 +260,7 @@ describe('coverageOf', () => {
   it('a marker proves its point only where a note starts, not inside another sentence', () => {
     const covered = (notes: string) => coverageOf([], extraction({ notes }), MIDDAY).covered
     expect(covered('Llovió. Llegó: 2 contenedores')).toEqual([ChecklistItem.SUPPLIES])
+    expect(covered('Llovió; Llegó: 2 contenedores')).toEqual([ChecklistItem.SUPPLIES])
     expect(covered('La interventoría llegó: a las 9')).toEqual([])
     expect(covered('Dijeron que la seguridad: bien')).toEqual([])
   })

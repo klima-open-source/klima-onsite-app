@@ -91,7 +91,7 @@ const OVERNIGHT_CATEGORIES: readonly VarianceReason[] = [
  */
 function notesSay(notes: string | null, marker: NoteMarker): boolean {
   return (notes ?? '')
-    .split(/[.\n]+/)
+    .split(/[.;\n]+/)
     .some((note) => note.trim().toLowerCase().startsWith(marker.toLowerCase()))
 }
 

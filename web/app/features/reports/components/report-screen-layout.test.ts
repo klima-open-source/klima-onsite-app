@@ -27,11 +27,23 @@ function below(node: ElementNode): ElementNode[] {
   return elementsOf(node.children)
 }
 
+/** The classes of a box: the static ones and the source of a bound `:class`, so either can be matched. */
 function classOf(node: ElementNode): string {
+  const parts: string[] = []
   for (const prop of node.props) {
-    if (prop.type === 6 && prop.name === 'class') return prop.value?.content ?? ''
+    if (prop.type === 6 && prop.name === 'class') parts.push(prop.value?.content ?? '')
+    if (prop.type === 7 && prop.name === 'bind' && prop.arg && 'content' in prop.arg && prop.arg.content === 'class') {
+      parts.push(prop.exp && 'content' in prop.exp ? prop.exp.content : '')
+    }
   }
-  return ''
+  return parts.join(' ')
+}
+
+function attr(node: ElementNode, name: string): string | null {
+  for (const prop of node.props) {
+    if (prop.type === 6 && prop.name === name) return prop.value?.content ?? ''
+  }
+  return null
 }
 
 /** The expression of a directive: `v-if`, `@click`, `:aria-expanded`… */
@@ -105,21 +117,36 @@ describe('the height chain of the report screen', () => {
     expect(classOf(root)).toMatch(/\bflex-col\b/)
   })
 
-  it('lets every box that fills the column between the root and the scroll area shrink', () => {
-    const between = path.slice(1, -1)
-    const column = between.filter((node) => /\bflex-1\b|\bh-full\b/.test(classOf(node)))
-    expect(column.length).toBeGreaterThan(0)
-    for (const node of column) {
-      expect(classOf(node)).toMatch(/\bmin-h-0\b/)
+  it('lets every box between the root and the scroll area shrink, wrappers included', () => {
+    // A plain wrapper in the chain would have `min-height: auto` and stop the shrinking.
+    for (const node of path.slice(1)) expect(classOf(node)).toMatch(/\bmin-h-0\b/)
+    for (const node of path.slice(0, -1)) {
+      expect(classOf(node)).toMatch(/\bflex\b/)
       expect(classOf(node)).toMatch(/\bflex-col\b/)
     }
-    expect(classOf(scroll)).toMatch(/\bmin-h-0\b/)
     expect(classOf(scroll)).toMatch(/\bshrink\b/)
   })
 
+  it('keeps the status line out of the scroll area, between it and AUDIO, and never shrunk', () => {
+    const status = nodes.find((node) => attr(node, 'role') === 'status' && /\bmin-h-12\b/.test(classOf(node)))!
+    expect(status).toBeDefined()
+    expect(below(scroll)).not.toContain(status)
+    expect(classOf(status)).toMatch(/\bshrink-0\b/)
+    expect(classOf(status)).toMatch(/\binvisible\b/)
+    const audio = nodes.find((node) => node.tag === 'RecordButton')!
+    expect(nodes.indexOf(status)).toBeGreaterThan(nodes.indexOf(scroll))
+    expect(nodes.indexOf(status)).toBeLessThan(nodes.indexOf(audio))
+  })
+
+  it("does not scroll inside itself while today's list shows, and hints that it scrolls", () => {
+    expect(classOf(scroll)).toMatch(/overflow-y-hidden/)
+    expect(classOf(scroll)).toMatch(/overflow-y-auto/)
+    expect(classOf(scroll)).toMatch(/scroll/)
+  })
+
   it('does not clip the rows, and never scrolls sideways', () => {
-    expect(classOf(scroll)).toMatch(/(^|\s)-mx-1\.5(\s|$)/)
-    expect(classOf(scroll)).toMatch(/(^|\s)px-1\.5(\s|$)/)
+    expect(classOf(scroll)).toMatch(/(^|[\s'])-mx-1\.5([\s']|$)/)
+    expect(classOf(scroll)).toMatch(/(^|[\s'])px-1\.5([\s']|$)/)
     expect(classOf(scroll)).toMatch(/\boverflow-x-hidden\b/)
   })
 })

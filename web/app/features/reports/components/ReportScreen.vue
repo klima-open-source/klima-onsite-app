@@ -604,22 +604,19 @@ watch(
         fit (the keyboard open) spills to the page, which scrolls. The rows stick out by 6 px, which
         the padding here takes back so nothing is clipped.
       -->
-      <div class="relative -mx-1.5 min-h-0 shrink overflow-x-hidden overflow-y-auto px-1.5">
+      <div
+        :class="[
+          'relative -mx-1.5 min-h-0 shrink overflow-x-hidden px-1.5',
+          // Today's list scrolls on its own: this one stays still then. Otherwise a soft shadow
+          // at the bottom edge says there is more below; it goes when scrolled to the end.
+          listingToday
+            ? 'overflow-y-hidden'
+            : 'overflow-y-auto [background:linear-gradient(var(--color-background),var(--color-background))_bottom/100%_0.5rem_no-repeat_local,radial-gradient(farthest-side_at_50%_100%,rgb(0_0_0/0.2),transparent)_bottom/100%_0.5rem_no-repeat_scroll]',
+        ]"
+      >
         <div :class="listingToday && 'invisible'">
           <p class="text-lg leading-6 font-medium text-foreground/80">{{ when }}</p>
           <PointsList class="mt-1.5" :review="marks" :moment="moment" />
-          <!-- Two lines tall whatever it says, empty included: the buttons below never move. -->
-          <p
-            role="status"
-            class="mt-1.5 flex min-h-12 items-center gap-2 text-lg leading-6 font-semibold"
-          >
-            <LoaderCircleIcon
-              v-if="status.spins"
-              class="size-[22px] shrink-0 motion-safe:animate-spin"
-              aria-hidden="true"
-            />
-            {{ status.text }}
-          </p>
         </div>
         <TodayList
           v-if="listingToday"
@@ -630,6 +627,26 @@ watch(
           :sent="sentState"
         />
       </div>
+
+      <!--
+        Outside what scrolls: what the review found, a microphone problem or a notice must never
+        be hidden below the cut. Two lines tall whatever it says, empty included: the buttons
+        below never move.
+      -->
+      <p
+        role="status"
+        :class="[
+          'mt-1.5 flex min-h-12 shrink-0 items-center gap-2 text-lg leading-6 font-semibold',
+          listingToday && 'invisible',
+        ]"
+      >
+        <LoaderCircleIcon
+          v-if="status.spins"
+          class="size-[22px] shrink-0 motion-safe:animate-spin"
+          aria-hidden="true"
+        />
+        {{ status.text }}
+      </p>
 
       <!-- Held to the bottom, not centred, and never shrunk: what changes above it never moves AUDIO. -->
       <div class="mt-auto flex shrink-0 flex-col items-center gap-1 pt-2">
