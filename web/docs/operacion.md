@@ -1098,6 +1098,18 @@ Dos mensajes listos para reenviar, antes de las 6:00 a. m.
 
 ## Límites conocidos
 
+- **Un pendiente del SST solo lo cierra un SST** (por la regla de bloqueos por tipo). Si la obra se queda sin SST, el
+  pendiente sigue en el tablero («🦺 Pendientes de seguridad») sin que nadie de la app lo pueda cerrar: ni el
+  residente, ni el almacenista, ni la oficina. Hasta TR.5, dos remedios: (1) un admin le asigna la obra a un SST en
+  `/asignaciones` y ese SST dice en su reporte que ya se corrigió; (2) el operador lo cierra a mano en el editor SQL de
+  Supabase (no hay pantalla, y la app no puede: nadie tiene permiso de escribir bloqueos), dejando sin reporte de
+  cierre, que es justo el caso que la regla no mira:
+
+  ```sql
+  update public.blockers set status = 'cerrado', closed_at = now()
+  where id = '<id del pendiente>' and category = 'seguridad_trabajo' and status = 'abierto';
+  ```
+
 - **iPhone:** las notificaciones (recordatorios y avisos) solo funcionan con la app **instalada**
   en la pantalla de inicio; en Safari sin instalar no se ofrecen. Además, el envío en segundo plano
   al volver la señal es solo de Chrome en Android: en iPhone el reporte sale al abrir la app con
