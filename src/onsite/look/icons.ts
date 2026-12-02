@@ -16,5 +16,7 @@ export const LOOK_ICONS = {
   /** The exit card: the end of the day (named «Salida» for everyone, never by the picture). */
   exit: require('../../facial/assets/icon_moon.png') as ImageSourcePropType,
   bell: require('../../facial/assets/icon_notification.png') as ImageSourcePropType,
+  /** «Qué registra la app»: the shield. */
+  shield: require('../../facial/assets/icon_shield_tick.png') as ImageSourcePropType,
   person: require('../../facial/assets/icon_user.png') as ImageSourcePropType,
 };

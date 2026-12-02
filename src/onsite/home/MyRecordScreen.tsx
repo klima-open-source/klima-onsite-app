@@ -13,6 +13,7 @@ import {
   TextTone,
 } from '../../ui/tokens';
 import { JORNADA_TEXTS } from '../day/texts';
+import { LOOK_ICONS } from '../look/icons';
 import { REQUESTS_TEXTS } from '../notices/texts';
 import { ON_TIME_TEXTS } from '../on-time/texts';
 import { CASA_TEXTS, MY_RECORD_TEXTS } from './texts';
@@ -92,13 +93,13 @@ export function MyRecordScreen(props: {
           </View>
         ) : null}
         <MenuRow
-          icon="shield"
+          image={LOOK_ICONS.shield}
           label={MY_RECORD_TEXTS.whatWeRecord}
           role={MenuRowRole.BUTTON}
           onPress={props.onOpenWhatWeRecord}
         />
         <MenuRow
-          icon="user"
+          image={LOOK_ICONS.person}
           label={MY_RECORD_TEXTS.account}
           role={MenuRowRole.BUTTON}
           onPress={props.onOpenAccount}
