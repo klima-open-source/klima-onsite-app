@@ -14,7 +14,7 @@ import {
   CatalogAnswerKind,
   createPresenceGateway,
 } from '../../../src/onsite/presence/gateway';
-import type { OutgoingPresenceEvent } from '../../../src/onsite/presence/gateway';
+import type { QueuedPresenceEvent } from '../../../src/onsite/presence/presence-store';
 
 interface Call {
   path: string;
@@ -63,14 +63,19 @@ const FARM = {
 };
 
 function event(
-  overrides: Partial<OutgoingPresenceEvent> = {},
-): OutgoingPresenceEvent {
+  overrides: Partial<QueuedPresenceEvent> = {},
+): QueuedPresenceEvent {
   return {
     id: '5f2b1c0d-9e8f-4a7b-8c6d-5e4f3a2b1c0d',
     farmId: FARM.id,
     kind: PresenceKind.ARRIVAL,
     occurredAt: '2026-12-02T14:40:00.000Z',
+    ownerId: 'ana',
     radiusM: 300,
+    mocked: false,
+    elapsedMs: 120_000,
+    bootCount: 7,
+    autoTime: true,
     ...overrides,
   };
 }
@@ -193,7 +198,15 @@ describe('the facts', () => {
 
     const outcomes = await gatewayOver(api).sendEvents([
       event({ id: 'e1' }),
-      event({ id: 'e2', kind: PresenceKind.DEPARTURE, radiusM: null }),
+      event({
+        id: 'e2',
+        kind: PresenceKind.DEPARTURE,
+        radiusM: null,
+        mocked: null,
+        elapsedMs: null,
+        bootCount: null,
+        autoTime: null,
+      }),
     ]);
 
     expect(outcomes).toEqual([
@@ -210,19 +223,29 @@ describe('the facts', () => {
       events: [
         {
           id: 'e1',
+          accountId: 'ana',
           projectId: FARM.id,
           kind: 'llegada',
           occurredAt: '2026-12-02T14:40:00.000Z',
           deviceId: '9d6f5a4b-3c2d-4e1f-8a0b-9c8d7e6f5a4b',
           radiusM: 300,
+          mocked: false,
+          elapsedMs: 120_000,
+          bootCount: 7,
+          autoTime: true,
         },
         {
           id: 'e2',
+          accountId: 'ana',
           projectId: FARM.id,
           kind: 'salida',
           occurredAt: '2026-12-02T14:40:00.000Z',
           deviceId: '9d6f5a4b-3c2d-4e1f-8a0b-9c8d7e6f5a4b',
           radiusM: null,
+          mocked: null,
+          elapsedMs: null,
+          bootCount: null,
+          autoTime: null,
         },
       ],
     });
@@ -240,6 +263,7 @@ describe('the facts', () => {
       'sin_terminos',
       'granja_desconocida',
       'tope_diario',
+      'cuenta_distinta',
       'algo_nuevo',
     ];
     const { api } = fakeApi(
@@ -256,6 +280,7 @@ describe('the facts', () => {
       PresenceOutcome.NO_TERMS,
       PresenceOutcome.UNKNOWN_FARM,
       PresenceOutcome.DAILY_CAP,
+      PresenceOutcome.OTHER_ACCOUNT,
       null,
     ]);
   });
@@ -267,6 +292,13 @@ describe('the facts', () => {
       { ok: true },
       null,
       { results: [{ id: 'e1', outcome: 'guardado' }, { id: 'e2' }] },
+      // Another fact named in a place: the answer cannot be matched up.
+      {
+        results: [
+          { id: 'e2', outcome: 'guardado' },
+          { id: 'e1', outcome: 'guardado' },
+        ],
+      },
     ]) {
       const { api } = fakeApi(ok(body));
       await expect(
@@ -276,6 +308,28 @@ describe('the facts', () => {
         ]),
       ).rejects.toMatchObject({ code: 'SERVER_ERROR' });
     }
+  });
+
+  it('a fact whose id the server could not read is matched by its place', async () => {
+    const { api } = fakeApi(
+      ok({
+        results: [
+          { id: null, outcome: 'invalido' },
+          { id: 'e2', outcome: 'guardado' },
+        ],
+      }),
+    );
+    expect(
+      await gatewayOver(api).sendEvents([event({ id: 'e1' }), event({ id: 'e2' })]),
+    ).toEqual([PresenceOutcome.INVALID, PresenceOutcome.STORED]);
+  });
+
+  it('one batch, one account: a fact of someone else never goes with this session', async () => {
+    const { api, calls } = fakeApi(ok({ results: [] }));
+    await expect(
+      gatewayOver(api).sendEvents([event({ ownerId: 'beto' })]),
+    ).rejects.toThrow(RangeError);
+    expect(calls).toEqual([]);
   });
 
   it('never sends more than the server takes, nor an empty batch', async () => {

@@ -18,6 +18,7 @@ import type {
   PresenceEvent,
   TrackerState,
 } from '../../../src/onsite/presence/tracker';
+import type { PresenceFact } from '../../../src/onsite/presence/evidence';
 import { openNodeSqlite, tempDir } from '../../../test-support/node-sqlite';
 
 const mockLogError = jest.fn();
@@ -54,12 +55,24 @@ const left = (farmId: string, occurredAt: number): PresenceEvent => ({
   occurredAt,
 });
 
-/** A step that records `events` and moves the state to `next`. */
+const UNKNOWN_EVIDENCE = {
+  radiusM: null,
+  mocked: null,
+  elapsedMs: null,
+  bootCount: null,
+  autoTime: null,
+};
+
+function fact(event: PresenceEvent, evidence = UNKNOWN_EVIDENCE): PresenceFact {
+  return { ...event, ...evidence };
+}
+
+/** A step that records `events` (with no evidence) and moves the state to `next`. */
 function recording(
   events: readonly PresenceEvent[],
   next: TrackerState = { lastFixAt: T0, farms: {} },
 ) {
-  return () => ({ state: next, events });
+  return () => ({ state: next, facts: events.map(event => fact(event)) });
 }
 
 function columnsOf(db: SqlDb, table: string): string[] {
@@ -84,7 +97,7 @@ const FARM_B: PresenceFarm = {
 beforeEach(() => mockLogError.mockClear());
 
 describe('the presence tables', () => {
-  it('the queue keeps only who, which farm, which way and when: no column for a position', () => {
+  it('the queue keeps who, which farm, which way, when and the clock and simulation signals: no column for a position', () => {
     const db = freshDb();
     expect(columnsOf(db, 'presence_events')).toEqual([
       'id',
@@ -92,7 +105,15 @@ describe('the presence tables', () => {
       'farm_id',
       'kind',
       'occurred_at',
+      'radius_m',
+      'mocked',
+      'elapsed_ms',
+      'boot_count',
+      'auto_time',
     ]);
+    expect(columnsOf(db, 'presence_events').join(' ')).not.toMatch(
+      /lat|lon|lng|accura|distan|position|coord/i,
+    );
   });
 
   it('only the farm catalog has coordinates, and they are the farms’ own points', () => {
@@ -135,7 +156,7 @@ describe('the presence store: tracking and the queue', () => {
     const store = createPresenceStore(freshDb()).forOwner(ANA);
     const next: TrackerState = {
       lastFixAt: T0 + 120_000,
-      farms: { a: { phase: FarmPhase.INSIDE, since: T0 } },
+      farms: { a: { phase: FarmPhase.INSIDE, since: T0, lastSeenAt: T0 } },
     };
 
     store.track(recording([entered('a', T0)], next), counter());
@@ -144,9 +165,11 @@ describe('the presence store: tracking and the queue', () => {
     expect(store.pending(50)).toEqual([
       {
         id: 'e1',
+        ownerId: ANA,
         farmId: 'a',
         kind: PresenceKind.ARRIVAL,
         occurredAt: '2026-12-02T14:00:00.000Z',
+        ...UNKNOWN_EVIDENCE,
       },
     ]);
   });
@@ -164,7 +187,7 @@ describe('the presence store: tracking and the queue', () => {
       store.track(
         recording([entered('a', T0), entered('b', T0)], {
           lastFixAt: T0,
-          farms: { a: { phase: FarmPhase.INSIDE, since: T0 } },
+          farms: { a: { phase: FarmPhase.INSIDE, since: T0, lastSeenAt: T0 } },
         }),
         failingId,
       ),
@@ -181,7 +204,7 @@ describe('the presence store: tracking and the queue', () => {
     const seen: TrackerState[] = [];
     store.track(state => {
       seen.push(state);
-      return { state, events: [] };
+      return { state, facts: [] };
     }, counter());
     expect(seen).toEqual([first]);
   });
@@ -216,24 +239,64 @@ describe('the presence store: tracking and the queue', () => {
     expect(store.pending(50)).toHaveLength(1);
   });
 
-  it('events older than the cutoff are dropped, counted and logged without their content', () => {
+  it('the signals are kept as given, and a value a column cannot hold is kept as unknown', () => {
     const store = createPresenceStore(freshDb()).forOwner(ANA);
+    let n = 0;
     store.track(
-      recording([entered('a', T0 - 1), entered('b', T0), entered('c', T0 + 1)]),
-      counter(),
+      () => ({
+        state: EMPTY_TRACKER,
+        facts: [
+          fact(entered('a', T0), {
+            radiusM: 300,
+            mocked: true,
+            elapsedMs: 123_456,
+            bootCount: 7,
+            autoTime: false,
+          }),
+          fact(entered('b', T0 + 1), {
+            radiusM: 50,
+            mocked: null,
+            elapsedMs: -5,
+            bootCount: 1.5,
+            autoTime: null,
+          }),
+        ],
+      }),
+      () => `e${(n += 1)}`,
     );
+    const [first, second] = store.pending(10);
+    expect(first).toMatchObject({
+      radiusM: 300,
+      mocked: true,
+      elapsedMs: 123_456,
+      bootCount: 7,
+      autoTime: false,
+    });
+    expect(second).toMatchObject(UNKNOWN_EVIDENCE);
+  });
+});
 
-    expect(store.dropOlderThan(T0)).toBe(1);
+describe('the presence store: old facts, anyone’s', () => {
+  it('facts older than the cutoff are dropped for every person, counted and logged without their content', () => {
+    const phone = createPresenceStore(freshDb());
+    phone.forOwner(ANA).track(
+      recording([entered('a', T0 - 1), entered('b', T0)]),
+      counter('ana'),
+    );
+    phone.forOwner(BETO).track(recording([entered('c', T0 - 1)]), counter('beto'));
 
-    expect(store.pending(50).map(event => event.farmId)).toEqual(['b', 'c']);
+    expect(phone.dropOlderThanForEveryone(T0)).toBe(2);
+
+    expect(phone.forOwner(ANA).pending(50).map(event => event.farmId)).toEqual(['b']);
+    expect(phone.forOwner(BETO).pending(50)).toEqual([]);
     expect(mockLogError).toHaveBeenCalledTimes(1);
     const [scope, error] = mockLogError.mock.calls[0] as [string, Error];
     expect(scope).toBe('presence');
     expect(error.message).toBe(
-      'Se descartaron 1 ingresos sin enviar por antiguos.',
+      'Se descartaron 2 ingresos sin enviar por antiguos.',
     );
     // Nothing old: nothing logged.
-    expect(store.dropOlderThan(T0)).toBe(0);
+    expect(phone.dropOlderThanForEveryone(T0)).toBe(0);
     expect(mockLogError).toHaveBeenCalledTimes(1);
   });
 });
@@ -246,7 +309,7 @@ describe('the presence store: one person never sees another’s', () => {
     ana.track(
       recording([entered('a', T0)], {
         lastFixAt: T0,
-        farms: { a: { phase: FarmPhase.INSIDE, since: T0 } },
+        farms: { a: { phase: FarmPhase.INSIDE, since: T0, lastSeenAt: T0 } },
       }),
       counter('ana'),
     );
@@ -261,16 +324,13 @@ describe('the presence store: one person never sees another’s', () => {
     // Removing someone else's id touches nothing of theirs.
     beto.remove(['ana1']);
     expect(ana.pending(50)).toHaveLength(1);
-    // Dropping by age is per person too.
-    beto.dropOlderThan(T0 + 1);
-    expect(ana.pending(50)).toHaveLength(1);
   });
 
   it('forgetting a person’s tracker keeps their queue and leaves others alone', () => {
     const phone = createPresenceStore(freshDb());
     const inside: TrackerState = {
       lastFixAt: T0,
-      farms: { a: { phase: FarmPhase.INSIDE, since: T0 } },
+      farms: { a: { phase: FarmPhase.INSIDE, since: T0, lastSeenAt: T0 } },
     };
     phone.forOwner(ANA).track(recording([entered('a', T0)], inside), counter());
     phone.forOwner(BETO).track(recording([], inside), counter('b'));
@@ -323,7 +383,7 @@ describe('the presence store: what survives', () => {
     const first = createPresenceStore(freshDb(file)).forOwner(ANA);
     const state: TrackerState = {
       lastFixAt: T0,
-      farms: { a: { phase: FarmPhase.ARRIVING, since: T0 } },
+      farms: { a: { phase: FarmPhase.ARRIVING, since: T0, lastSeenAt: T0 } },
     };
     first.track(recording([entered('b', T0)], state), counter());
     first.replaceCatalog([FARM_A], '"v1"', T0);
@@ -342,7 +402,8 @@ describe('the presence store: what survives', () => {
       '{roto',
       '{"lastFixAt":"ayer","farms":{}}',
       '{"lastFixAt":null,"farms":{"a":{"phase":"volando","since":1}}}',
-      '{"lastFixAt":null,"farms":{"a":{"phase":"inside","since":"x"}}}',
+      '{"lastFixAt":null,"farms":{"a":{"phase":"inside","since":"x","lastSeenAt":1}}}',
+      '{"lastFixAt":null,"farms":{"a":{"phase":"inside","since":1}}}',
     ]) {
       db.execute(
         `INSERT INTO onsite_kv (key, value) VALUES (?, ?)

@@ -41,6 +41,24 @@ function installRandomUuid(): void {
 
 installRandomUuid();
 
+const MESSAGE_NO_SECURE_RANDOM =
+  'This phone has no secure random generator: no id can be made.';
+
+/**
+ * A v4 UUID from the platform's secure random generator only
+ * (`crypto.getRandomValues`, installed by `react-native-get-random-values`):
+ * for ids that must never repeat across phones and people — a farm-entry fact
+ * (its idempotency key) and the phone's id. Throws, never falls back to
+ * `Math.random`: a fact not recorded beats a fact that collides.
+ */
+export function secureRandomUuid(): string {
+  const source = (globalThis as { crypto?: RandomSource }).crypto;
+  if (!source || typeof source.getRandomValues !== 'function') {
+    throw new Error(MESSAGE_NO_SECURE_RANDOM);
+  }
+  return uuidFromBytes(source.getRandomValues(new Uint8Array(UUID_BYTES)));
+}
+
 /**
  * A fresh v4 UUID for the app's own ids (the outbox's runtime holder, a
  * capture's media id). Never throws: the engine's id first, then its random

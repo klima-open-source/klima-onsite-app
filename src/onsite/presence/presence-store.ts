@@ -18,12 +18,9 @@ import { logger } from '~/core/logger';
 import { PresenceKind } from '~/features/presence/types';
 import type { PresenceFarm } from '~/features/visits/presence';
 import type { SqlDb, SqlRow } from '../outbox/sql';
+import type { FactEvidence, PresenceFact } from './evidence';
 import { EMPTY_TRACKER, FarmPhase } from './tracker';
-import type {
-  FarmMemory,
-  PresenceEvent,
-  TrackerState,
-} from './tracker';
+import type { FarmMemory, TrackerState } from './tracker';
 
 const LOG_SCOPE = 'presence';
 
@@ -33,9 +30,11 @@ export enum PresenceConsent {
   DECLINED = 'declined',
 }
 
-/** A fact waiting to go out. */
-export interface QueuedPresenceEvent {
+/** A fact waiting to go out, with the person it was recorded for. */
+export interface QueuedPresenceEvent extends FactEvidence {
   id: string;
+  /** The person signed in when it was recorded: it only ever goes out with their session. */
+  ownerId: string;
   farmId: string;
   kind: PresenceKind;
   /** ISO 8601. */
@@ -52,14 +51,14 @@ export interface CatalogMeta {
 /** What the tracker's step gives: the state to keep and the facts to queue. */
 export type TrackStep = (state: TrackerState) => {
   state: TrackerState;
-  events: readonly PresenceEvent[];
+  facts: readonly PresenceFact[];
 };
 
 export interface PresenceOwnerStore {
   /**
    * Runs `step` over the kept state and keeps what it gives — the new state
-   * and its events, each with a fresh id from `newId` — in one transaction:
-   * both or neither. Returns how many events were queued.
+   * and its facts, each with a fresh id from `newId` — in one transaction:
+   * both or neither. Returns how many facts were queued.
    */
   track(step: TrackStep, newId: () => string): number;
   tracker(): TrackerState;
@@ -68,8 +67,6 @@ export interface PresenceOwnerStore {
   /** The oldest `limit` facts waiting. */
   pending(limit: number): QueuedPresenceEvent[];
   remove(ids: readonly string[]): void;
-  /** Drops the facts that happened before `cutoff` (epoch ms), logging how many. Returns that count. */
-  dropOlderThan(cutoff: number): number;
   farms(): PresenceFarm[];
   catalogMeta(): CatalogMeta | null;
   replaceCatalog(
@@ -88,6 +85,8 @@ export interface PresenceOwnerStore {
 
 export interface PresenceStore {
   forOwner(ownerId: string): PresenceOwnerStore;
+  /** Drops anyone's facts that happened before `cutoff` (a person who never signs in again too), logging how many. */
+  dropOlderThanForEveryone(cutoff: number): number;
   /** This phone's random id for the app, made once (with `newId`) and kept: the same for every person. */
   deviceId(newId: () => string): string;
 }
@@ -127,12 +126,16 @@ function parseJson(value: unknown): unknown {
 const PHASES: ReadonlySet<string> = new Set(Object.values(FarmPhase));
 const KINDS: ReadonlySet<string> = new Set(Object.values(PresenceKind));
 
+function isTime(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
 function asMemory(value: unknown): FarmMemory | null {
   if (!isRecord(value)) return null;
-  const { phase, since } = value;
+  const { phase, since, lastSeenAt } = value;
   if (typeof phase !== 'string' || !PHASES.has(phase)) return null;
-  if (typeof since !== 'number' || !Number.isFinite(since)) return null;
-  return { phase: phase as FarmPhase, since };
+  if (!isTime(since) || !isTime(lastSeenAt)) return null;
+  return { phase: phase as FarmPhase, since, lastSeenAt };
 }
 
 /** The kept state, or null when it is not one. */
@@ -177,15 +180,52 @@ function farmOf(row: SqlRow): PresenceFarm {
   };
 }
 
+function numberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function flagOrNull(value: unknown): boolean | null {
+  return value === 1 ? true : value === 0 ? false : null;
+}
+
+function flagColumn(value: boolean | null): number | null {
+  return value === null ? null : value ? 1 : 0;
+}
+
+/** An integer the column accepts, or null (the evidence is a claim: never a reason to lose the fact). */
+function integerIn(value: number | null, min: number, max: number): number | null {
+  return value !== null && Number.isInteger(value) && value >= min && value <= max
+    ? value
+    : null;
+}
+
+const RADIUS_MIN_M = 100;
+const RADIUS_MAX_M = 2000;
+
+const EVENT_COLUMNS =
+  'id, owner_id, farm_id, kind, occurred_at, radius_m, mocked, elapsed_ms, boot_count, auto_time';
+
 function eventOf(row: SqlRow): QueuedPresenceEvent | null {
   const kind = String(row.kind);
   if (!KINDS.has(kind)) return null;
   return {
     id: String(row.id),
+    ownerId: String(row.owner_id),
     farmId: String(row.farm_id),
     kind: kind as PresenceKind,
     occurredAt: String(row.occurred_at),
+    radiusM: numberOrNull(row.radius_m),
+    mocked: flagOrNull(row.mocked),
+    elapsedMs: numberOrNull(row.elapsed_ms),
+    bootCount: numberOrNull(row.boot_count),
+    autoTime: flagOrNull(row.auto_time),
   };
+}
+
+function droppedOf(count: number): void {
+  if (count > 0) {
+    logger.error(LOG_SCOPE, new AppError('UNKNOWN', droppedMessage(count)));
+  }
 }
 
 export function createPresenceStore(db: SqlDb): PresenceStore {
@@ -235,19 +275,24 @@ export function createPresenceStore(db: SqlDb): PresenceStore {
         return db.transaction(() => {
           const result = step(tracker());
           writeKv(trackerKey, JSON.stringify(result.state));
-          result.events.forEach(event =>
+          result.facts.forEach(fact =>
             db.execute(
-              'INSERT INTO presence_events (id, owner_id, farm_id, kind, occurred_at) VALUES (?, ?, ?, ?, ?)',
+              `INSERT INTO presence_events (${EVENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 newId(),
                 ownerId,
-                event.farmId,
-                event.kind,
-                new Date(event.occurredAt).toISOString(),
+                fact.farmId,
+                fact.kind,
+                new Date(fact.occurredAt).toISOString(),
+                integerIn(fact.radiusM, RADIUS_MIN_M, RADIUS_MAX_M),
+                flagColumn(fact.mocked),
+                integerIn(fact.elapsedMs, 0, Number.MAX_SAFE_INTEGER),
+                integerIn(fact.bootCount, 0, Number.MAX_SAFE_INTEGER),
+                flagColumn(fact.autoTime),
               ],
             ),
           );
-          return result.events.length;
+          return result.facts.length;
         });
       },
 
@@ -260,7 +305,7 @@ export function createPresenceStore(db: SqlDb): PresenceStore {
       pending(limit) {
         return db
           .execute(
-            'SELECT id, farm_id, kind, occurred_at FROM presence_events WHERE owner_id = ? ORDER BY occurred_at, id LIMIT ?',
+            `SELECT ${EVENT_COLUMNS} FROM presence_events WHERE owner_id = ? ORDER BY occurred_at, id LIMIT ?`,
             [ownerId, limit],
           )
           .rows.flatMap(row => {
@@ -279,29 +324,6 @@ export function createPresenceStore(db: SqlDb): PresenceStore {
             ),
           ),
         );
-      },
-
-      dropOlderThan(cutoff) {
-        const iso = new Date(cutoff).toISOString();
-        const count = db.transaction(() => {
-          const old = Number(
-            db.execute(
-              'SELECT COUNT(*) AS n FROM presence_events WHERE owner_id = ? AND occurred_at < ?',
-              [ownerId, iso],
-            ).rows[0]?.n ?? 0,
-          );
-          if (old > 0) {
-            db.execute(
-              'DELETE FROM presence_events WHERE owner_id = ? AND occurred_at < ?',
-              [ownerId, iso],
-            );
-          }
-          return old;
-        });
-        if (count > 0) {
-          logger.error(LOG_SCOPE, new AppError('UNKNOWN', droppedMessage(count)));
-        }
-        return count;
       },
 
       farms() {
@@ -366,6 +388,24 @@ export function createPresenceStore(db: SqlDb): PresenceStore {
 
   return {
     forOwner,
+
+    dropOlderThanForEveryone(cutoff) {
+      const iso = new Date(cutoff).toISOString();
+      const count = db.transaction(() => {
+        const old = Number(
+          db.execute(
+            'SELECT COUNT(*) AS n FROM presence_events WHERE occurred_at < ?',
+            [iso],
+          ).rows[0]?.n ?? 0,
+        );
+        if (old > 0) {
+          db.execute('DELETE FROM presence_events WHERE occurred_at < ?', [iso]);
+        }
+        return old;
+      });
+      droppedOf(count);
+      return count;
+    },
 
     deviceId(newId) {
       return db.transaction(() => {

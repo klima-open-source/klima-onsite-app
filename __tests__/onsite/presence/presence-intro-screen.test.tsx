@@ -2,6 +2,7 @@
  * @jest-environment node
  */
 import React from 'react';
+import { PresenceIntroStep } from '../../../src/onsite/presence/presence-controller';
 import { PresenceIntroScreen } from '../../../src/onsite/presence/PresenceIntroScreen';
 import {
   buttonLabels,
@@ -12,37 +13,52 @@ import {
   textsOf,
 } from '../../../test-support/screen';
 
+function screen(
+  props: Partial<React.ComponentProps<typeof PresenceIntroScreen>> = {},
+) {
+  return render(
+    <PresenceIntroScreen
+      step={PresenceIntroStep.INTRO}
+      withAppClosed
+      onContinue={async () => undefined}
+      onNotNow={() => undefined}
+      onBackground={() => undefined}
+      {...props}
+    />,
+  );
+}
+
 describe('«Antes de empezar»', () => {
-  it('says what the record is with the approved words, in order', () => {
-    const renderer = render(
-      <PresenceIntroScreen
-        onContinue={async () => undefined}
-        onNotNow={() => undefined}
-      />,
-    );
-    expect(textsOf(renderer)).toEqual([
+  it('says that the app uses the location, also with the app closed, what for and what it does not do — the reviewed words, in order', () => {
+    expect(textsOf(screen())).toEqual([
       'Antes de empezar',
       'La app sabe cuándo llegas a una minigranja',
-      'Así te recuerda marcar y tus horas quedan bien contadas.',
+      'Usa la ubicación del teléfono, también con la app cerrada o sin usarla, para anotar cuándo entras y sales de las minigranjas de la empresa. Así te recuerda marcar y tus horas quedan bien contadas.',
       'Queda tu registro de ingreso',
-      'Qué granja y a qué hora. Lo ves en Mi registro.',
+      'Qué minigranja y a qué hora. También sirve para la seguridad de las instalaciones.',
       'No te sigue',
-      'Fuera de las minigranjas no se registra dónde estás.',
+      'Lejos de las minigranjas no se anota nada, y tu ubicación no sale del teléfono.',
       'ENTENDIDO, CONTINUAR',
       'Ahora no',
     ]);
-    expect(buttonLabels(renderer)).toEqual(['ENTENDIDO, CONTINUAR', 'Ahora no']);
+    expect(buttonLabels(screen())).toEqual(['ENTENDIDO, CONTINUAR', 'Ahora no']);
+  });
+
+  it('a build that records only while the app is in use says so (iOS today; Android without the background build)', () => {
+    const texts = textsOf(screen({ withAppClosed: false }));
+    expect(texts).toContain(
+      'Usa la ubicación del teléfono, mientras usas la app, para anotar cuándo entras y sales de las minigranjas de la empresa. Así te recuerda marcar y tus horas quedan bien contadas.',
+    );
+    expect(texts.join(' ')).not.toContain('con la app cerrada');
+  });
+
+  it('never claims a screen this build does not have', () => {
+    expect(textsOf(screen()).join(' ')).not.toContain('Mi registro');
   });
 
   it('«Ahora no» answers at once', () => {
     const onNotNow = jest.fn();
-    const renderer = render(
-      <PresenceIntroScreen
-        onContinue={async () => undefined}
-        onNotNow={onNotNow}
-      />,
-    );
-    press(renderer, 'Ahora no');
+    press(screen({ onNotNow }), 'Ahora no');
     expect(onNotNow).toHaveBeenCalledTimes(1);
   });
 
@@ -54,10 +70,7 @@ describe('«Antes de empezar»', () => {
           finish = resolve;
         }),
     );
-    const onNotNow = jest.fn();
-    const renderer = render(
-      <PresenceIntroScreen onContinue={onContinue} onNotNow={onNotNow} />,
-    );
+    const renderer = screen({ onContinue });
 
     press(renderer, 'ENTENDIDO, CONTINUAR');
     await flush();
@@ -70,5 +83,19 @@ describe('«Antes de empezar»', () => {
     finish?.();
     await flush();
     expect(findButton(renderer, 'Ahora no').props.disabled).toBe(false);
+  });
+
+  it('Android 11+: the line before the settings page, and its two answers', () => {
+    const onBackground = jest.fn();
+    const renderer = screen({ step: PresenceIntroStep.BACKGROUND, onBackground });
+    expect(textsOf(renderer)).toEqual([
+      'Antes de empezar',
+      'En la pantalla que sigue, elige "Permitir todo el tiempo" para que funcione aunque la app esté cerrada.',
+      'CONTINUAR',
+      'Ahora no',
+    ]);
+    press(renderer, 'CONTINUAR');
+    press(renderer, 'Ahora no');
+    expect(onBackground.mock.calls).toEqual([[true], [false]]);
   });
 });

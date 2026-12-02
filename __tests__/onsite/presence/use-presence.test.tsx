@@ -17,6 +17,7 @@ import { SessionStatus } from '../../../src/onsite/auth/auth-service';
 import type { OnsiteApi } from '../../../src/onsite/net/api';
 import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
 import type { SqlDb } from '../../../src/onsite/outbox/sql';
+import { PresenceIntroStep } from '../../../src/onsite/presence/presence-controller';
 import { PresenceConsent } from '../../../src/onsite/presence/presence-store';
 import { createPresenceStore } from '../../../src/onsite/presence/presence-store';
 import {
@@ -78,7 +79,7 @@ const SIGNED_OUT: AuthState = { status: SessionStatus.SIGNED_OUT, profile: null 
 let seen: PresenceIntro | null = null;
 function Probe(): React.JSX.Element {
   seen = usePresenceIntro();
-  return <Text>{seen.show ? 'intro' : 'none'}</Text>;
+  return <Text>{seen.step}</Text>;
 }
 
 function app(state: AuthState) {
@@ -133,25 +134,31 @@ describe('the provider', () => {
     await flush();
     expect(mockOpened).not.toHaveBeenCalled();
     expect(mockRequest).not.toHaveBeenCalled();
-    expect(seen?.show).toBe(false);
+    expect(seen?.step).toBe(PresenceIntroStep.NONE);
   });
 
   it('a resident (not yet in the record) gets nothing either', async () => {
     render(app(signedIn(UserRole.RESIDENT)));
     await flush();
     expect(mockOpened).not.toHaveBeenCalled();
-    expect(seen?.show).toBe(false);
+    expect(seen?.step).toBe(PresenceIntroStep.NONE);
+  });
+
+  it('a build without the background half (the Jest one has no native module) says «mientras usas la app»', async () => {
+    render(app(signedIn(UserRole.OM_TECHNICIAN, 'tec')));
+    await flush();
+    expect(seen?.withAppClosed).toBe(false);
   });
 
   it('a technician who has not answered is shown «Antes de empezar»; «Ahora no» is kept', async () => {
     const renderer = render(app(signedIn(UserRole.OM_TECHNICIAN, 'tec')));
     await flush();
-    expect(seen?.show).toBe(true);
+    expect(seen?.step).toBe(PresenceIntroStep.INTRO);
 
     act(() => seen?.decline());
     await flush();
 
-    expect(seen?.show).toBe(false);
+    expect(seen?.step).toBe(PresenceIntroStep.NONE);
     expect(createPresenceStore(mockDb as SqlDb).forOwner('tec').consent()).toBe(
       PresenceConsent.DECLINED,
     );
@@ -159,10 +166,10 @@ describe('the provider', () => {
     // Signing out hides it for good; another technician is asked their own.
     rerender(renderer, app(SIGNED_OUT));
     await flush();
-    expect(seen?.show).toBe(false);
+    expect(seen?.step).toBe(PresenceIntroStep.NONE);
     rerender(renderer, app(signedIn(UserRole.OM_TECHNICIAN, 'otro')));
     await flush();
-    expect(seen?.show).toBe(true);
+    expect(seen?.step).toBe(PresenceIntroStep.INTRO);
   });
 
   it('«continuar» with the permission denied (the Jest mock) keeps the answer and reads nothing', async () => {
@@ -171,7 +178,7 @@ describe('the provider', () => {
     await act(async () => {
       await seen?.accept();
     });
-    expect(seen?.show).toBe(false);
+    expect(seen?.step).toBe(PresenceIntroStep.NONE);
     const store = createPresenceStore(mockDb as SqlDb).forOwner('tec');
     expect(store.consent()).toBe(PresenceConsent.ACCEPTED);
     expect(store.tracker().lastFixAt).toBeNull();

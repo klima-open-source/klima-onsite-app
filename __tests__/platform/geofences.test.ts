@@ -6,6 +6,7 @@ import { NativeModules } from 'react-native';
 import {
   clearGeofences,
   geofencesAvailable,
+  GeofenceWatch,
   replaceGeofences,
 } from '../../src/platform/geofences';
 
@@ -14,7 +15,7 @@ const CIRCLE = {
   latitude: 9.24,
   longitude: -74.75,
   radiusM: 300,
-  watch: 'arrival',
+  watch: GeofenceWatch.ARRIVAL,
 };
 
 afterEach(() => {
@@ -56,6 +57,33 @@ describe('with the module (Android)', () => {
     });
     expect(await replaceGeofences([CIRCLE], 120_000)).toBe(false);
     expect(await clearGeofences()).toBe(false);
+  });
+
+  it('calls reach the module one after another, never overlapping', async () => {
+    const order: string[] = [];
+    let release: (() => void) | undefined;
+    install({
+      replace: () =>
+        new Promise<null>(resolve => {
+          order.push('replace starts');
+          release = () => {
+            order.push('replace ends');
+            resolve(null);
+          };
+        }),
+      clear: async () => {
+        order.push('clear');
+        return null;
+      },
+    });
+    const first = replaceGeofences([CIRCLE], 120_000);
+    const second = clearGeofences();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(['replace starts']);
+    release?.();
+    await Promise.all([first, second]);
+    expect(order).toEqual(['replace starts', 'replace ends', 'clear']);
   });
 
   it('a module without both calls is no module', () => {

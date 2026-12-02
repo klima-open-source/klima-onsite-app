@@ -11,12 +11,17 @@ import { PresenceKind } from '~/features/presence/types';
 import path from 'path';
 import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
 import { RETRY_FIRST_MS } from '../../../src/onsite/outbox/outbox-controller';
-import { CATALOG_REFRESH_AFTER_MS } from '../../../src/onsite/presence/catalog';
+import {
+  CATALOG_MAX_AGE_MS,
+  CATALOG_REFRESH_AFTER_MS,
+} from '../../../src/onsite/presence/catalog';
 import {
   createPresenceController,
   PRESENCE_FIX_EVERY_MS,
   PRESENCE_RESUME_GAP_MS,
+  PRESENCE_FORBIDDEN_RETRY_MS,
   PRESENCE_TERMS_PAUSE_MS,
+  PresenceIntroStep,
 } from '../../../src/onsite/presence/presence-controller';
 import type {
   PresenceController,
@@ -44,6 +49,12 @@ jest.mock('~/core/logger', () => ({
 const T0 = Date.parse('2026-12-02T14:00:00.000Z');
 const FARM_POINT = { latitude: 9.5, longitude: -74.5 };
 const FAR_AWAY = { latitude: 9.6, longitude: -74.5 };
+
+const CLOCK = {
+  anchor: { wallMs: T0 + 60_000, elapsedMs: 5_000_000 },
+  bootCount: 3,
+  autoTime: true,
+};
 
 const QUIET: PresenceSyncOutcome = {
   ownerId: 'ana',
@@ -91,10 +102,11 @@ function harness(
   let owner: string | null = options.owner === undefined ? 'ana' : options.owner;
   let active = true;
   const opened = jest.fn(() => store);
-  const reading = (point: { latitude: number; longitude: number }): Fix => ({
+  const reading = (point: { latitude: number; longitude: number }) => ({
     ...point,
     accuracyM: 10,
     at: Date.now(),
+    mocked: false,
   });
   const location = {
     granted: jest.fn(async () => true),
@@ -106,6 +118,7 @@ function harness(
     open: opened,
     sync,
     location: location as PresenceLocation,
+    clock: async () => CLOCK,
     ownerId: () => owner,
     isActive: () => active,
     newId: (() => {
@@ -143,7 +156,7 @@ describe('«Antes de empezar»', () => {
     h.controller.sessionChanged();
     await h.settle();
 
-    expect(h.controller.snapshot().intro).toBe(true);
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.INTRO);
     expect(h.location.granted).not.toHaveBeenCalled();
     expect(h.location.ask).not.toHaveBeenCalled();
     expect(h.location.fix).not.toHaveBeenCalled();
@@ -155,7 +168,7 @@ describe('«Antes de empezar»', () => {
     const order: string[] = [];
     h.location.ask.mockImplementation(async () => {
       order.push(
-        `ask (consent ${h.store.forOwner('ana').consent()}, intro ${h.controller.snapshot().intro})`,
+        `ask (consent ${h.store.forOwner('ana').consent()}, step ${h.controller.snapshot().step})`,
       );
       return true;
     });
@@ -163,10 +176,10 @@ describe('«Antes de empezar»', () => {
     await h.controller.accept();
     await h.settle();
 
-    expect(order).toEqual(['ask (consent accepted, intro false)']);
+    expect(order).toEqual(['ask (consent accepted, step none)']);
     expect(h.location.fix).toHaveBeenCalledTimes(1);
     expect(h.store.forOwner('ana').tracker().farms).toEqual({
-      a: { phase: FarmPhase.ARRIVING, since: T0 + 60_000 },
+      a: { phase: FarmPhase.ARRIVING, since: T0 + 60_000, lastSeenAt: T0 + 60_000 },
     });
   });
 
@@ -183,7 +196,7 @@ describe('«Antes de empezar»', () => {
 
     expect(h.location.ask).toHaveBeenCalledTimes(1);
     expect(h.location.fix).not.toHaveBeenCalled();
-    expect(h.controller.snapshot().intro).toBe(false);
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
   });
 
   it('«Ahora no» is kept: not shown again, nothing asked, nothing read — also after a restart', async () => {
@@ -194,7 +207,7 @@ describe('«Antes de empezar»', () => {
     h.controller.setActive(true);
     await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 3);
 
-    expect(h.controller.snapshot().intro).toBe(false);
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
     expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.DECLINED);
     expect(h.location.ask).not.toHaveBeenCalled();
     expect(h.location.granted).not.toHaveBeenCalled();
@@ -204,23 +217,13 @@ describe('«Antes de empezar»', () => {
       open: () => h.store,
       sync: h.sync,
       location: h.location as PresenceLocation,
+      clock: async () => CLOCK,
       ownerId: () => 'ana',
       isActive: () => true,
       newId: () => 'x',
     });
     again.sessionChanged();
-    expect(again.snapshot().intro).toBe(false);
-  });
-
-  it('can be offered again on purpose (a row in settings), and the new answer is kept', async () => {
-    const h = harness();
-    h.controller.sessionChanged();
-    h.controller.decline();
-    h.controller.offerAgain();
-    expect(h.controller.snapshot().intro).toBe(true);
-    await h.controller.accept();
-    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.ACCEPTED);
-    expect(h.controller.snapshot().intro).toBe(false);
+    expect(again.snapshot().step).toBe(PresenceIntroStep.NONE);
   });
 
   it('is per person: another person on the same phone is asked their own', async () => {
@@ -231,7 +234,7 @@ describe('«Antes de empezar»', () => {
     h.controller.sessionChanged();
     h.setOwner('beto');
     h.controller.sessionChanged();
-    expect(h.controller.snapshot().intro).toBe(true);
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.INTRO);
   });
 
   it('tells its listeners when it changes', async () => {
@@ -259,7 +262,7 @@ describe('a phone without a person', () => {
     expect(h.sync).not.toHaveBeenCalled();
     expect(h.location.granted).not.toHaveBeenCalled();
     expect(h.location.fix).not.toHaveBeenCalled();
-    expect(h.controller.snapshot().intro).toBe(false);
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
     await h.controller.accept();
     h.controller.decline();
     expect(h.opened).not.toHaveBeenCalled();
@@ -403,19 +406,54 @@ describe('the server pass', () => {
     expect(h.sync.mock.calls.length).toBe(before + 1);
   });
 
-  it('an account the server refuses stops everything for the session', async () => {
+  it('an account the server refuses (403) stops everything — until its role may have changed, an hour later', async () => {
     const h = harness();
-    h.sync.mockResolvedValue({ ...QUIET, forbidden: true });
+    h.sync.mockResolvedValueOnce({ ...QUIET, forbidden: true });
     await accepted(h);
     const reads = h.location.fix.mock.calls.length;
     const passes = h.sync.mock.calls.length;
     h.controller.networkBack();
     h.controller.setActive(false);
     h.controller.setActive(true);
-    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 3 + CATALOG_REFRESH_AFTER_MS);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 3);
     expect(h.location.fix.mock.calls.length).toBe(reads);
     expect(h.sync.mock.calls.length).toBe(passes);
-    expect(h.controller.snapshot().intro).toBe(false);
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
+
+    await jest.advanceTimersByTimeAsync(PRESENCE_FORBIDDEN_RETRY_MS);
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.location.fix.mock.calls.length).toBeGreaterThan(reads);
+    expect(CATALOG_REFRESH_AFTER_MS).toBeGreaterThan(PRESENCE_FORBIDDEN_RETRY_MS);
+  });
+
+  it('the clock and simulation signals read with a reading go with its facts', async () => {
+    const h = harness();
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.location.fix.mockImplementation(async () => ({
+      ...FARM_POINT,
+      accuracyM: 10,
+      at: Date.now(),
+      mocked: true,
+    }));
+    h.controller.sessionChanged();
+    await h.settle();
+    await jest.advanceTimersByTimeAsync(ARRIVAL_DWELL_MS);
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    const [fact] = h.store.forOwner('ana').pending(10);
+    expect(fact).toMatchObject({
+      kind: PresenceKind.ARRIVAL,
+      ownerId: 'ana',
+      radiusM: 300,
+      mocked: true,
+      // The monotonic clock at the fact's own time (the first reading, a dwell before this one).
+      elapsedMs: 5_000_000 - (T0 + 60_000 - (T0 + 60_000)),
+      bootCount: 3,
+      autoTime: true,
+    });
   });
 });
 
@@ -432,7 +470,7 @@ describe('terms not accepted', () => {
     h.controller.setActive(true);
     await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 6);
     expect(h.location.fix.mock.calls.length).toBe(reads);
-    expect(h.controller.snapshot().intro).toBe(false);
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
     expect(mockLogError).not.toHaveBeenCalled();
 
     await jest.advanceTimersByTimeAsync(PRESENCE_TERMS_PAUSE_MS);
@@ -446,8 +484,19 @@ describe('signing out', () => {
     h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
     h.store.forOwner('ana').track(
       state => ({
-        state: { ...state, farms: { a: { phase: FarmPhase.INSIDE, since: T0 } } },
-        events: [{ farmId: 'a', kind: PresenceKind.ARRIVAL, occurredAt: T0 }],
+        state: { ...state, farms: { a: { phase: FarmPhase.INSIDE, since: T0, lastSeenAt: T0 } } },
+        facts: [
+          {
+            farmId: 'a',
+            kind: PresenceKind.ARRIVAL,
+            occurredAt: T0,
+            radiusM: 300,
+            mocked: null,
+            elapsedMs: null,
+            bootCount: null,
+            autoTime: null,
+          },
+        ],
       }),
       () => 'e1',
     );
@@ -462,7 +511,7 @@ describe('signing out', () => {
     expect(h.store.forOwner('ana').tracker().farms).toEqual({});
     expect(h.store.forOwner('ana').pending(10)).toHaveLength(1);
     expect(h.location.fix.mock.calls.length).toBe(reads);
-    expect(h.controller.snapshot().intro).toBe(false);
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
   });
 
   it('detached (the provider let go), no timer runs; attached again, they do', async () => {
@@ -489,18 +538,20 @@ describe('storage that fails', () => {
     });
     expect(() => h.controller.sessionChanged()).not.toThrow();
     await h.settle();
-    expect(h.controller.snapshot().intro).toBe(false);
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
     await expect(h.controller.accept()).resolves.toBeUndefined();
     expect(() => h.controller.decline()).not.toThrow();
   });
 });
 
 describe('the system’s geofences (the app closed)', () => {
-  function fences(available = true) {
+  function fences(available = true, asksInSettings = false) {
     return {
       available,
       slots: 90,
+      asksInSettings,
       askBackground: jest.fn(async () => true),
+      canWatch: jest.fn(async () => true),
       replace: jest.fn(async () => true),
       clear: jest.fn(async () => true),
     };
@@ -608,5 +659,96 @@ describe('the system’s geofences (the app closed)', () => {
     expect(geofences.askBackground).not.toHaveBeenCalled();
     expect(geofences.replace).not.toHaveBeenCalled();
     expect(geofences.clear).not.toHaveBeenCalled();
+  });
+});
+
+describe('the system’s geofences: what the review asked for', () => {
+  function fences(asksInSettings = false) {
+    return {
+      available: true,
+      slots: 90,
+      asksInSettings,
+      askBackground: jest.fn(async () => true),
+      canWatch: jest.fn(async () => true),
+      replace: jest.fn(async () => true),
+      clear: jest.fn(async () => true),
+    };
+  }
+
+  it('Android 11+: a line says what the settings page is for before it opens; «CONTINUAR» opens it, «Ahora no» does not', async () => {
+    const goOn = fences(true);
+    const a = harness({ geofences: goOn });
+    a.controller.sessionChanged();
+    const accepting = a.controller.accept();
+    await a.settle();
+    expect(a.controller.snapshot().step).toBe(PresenceIntroStep.BACKGROUND);
+    expect(goOn.askBackground).not.toHaveBeenCalled();
+    a.controller.answerBackground(true);
+    await accepting;
+    expect(goOn.askBackground).toHaveBeenCalledTimes(1);
+    expect(a.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
+
+    const notNow = fences(true);
+    const b = harness({ geofences: notNow });
+    b.controller.sessionChanged();
+    const declining = b.controller.accept();
+    await b.settle();
+    b.controller.answerBackground(false);
+    await declining;
+    expect(notNow.askBackground).not.toHaveBeenCalled();
+    // The record still works with the app on screen.
+    expect(b.location.fix).toHaveBeenCalled();
+  });
+
+  it('without the precise position or «all the time» nothing is handed to the system, and what was there goes (M9)', async () => {
+    const geofences = fences();
+    geofences.canWatch.mockResolvedValue(false);
+    const h = harness({ geofences });
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.location.fix).toHaveBeenCalled();
+    expect(geofences.replace).not.toHaveBeenCalled();
+    expect(geofences.clear).toHaveBeenCalled();
+  });
+
+  it('a catalog too old: no reading, and the old geofences go (M14)', async () => {
+    const geofences = fences();
+    const h = harness({ geofences }, { catalog: false });
+    h.store.forOwner('ana').replaceCatalog(
+      [{ id: 'a', code: '0054', site: FARM_POINT, radiusM: 300 }],
+      '"v1"',
+      T0 - CATALOG_MAX_AGE_MS,
+    );
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.location.fix).not.toHaveBeenCalled();
+    expect(geofences.clear).toHaveBeenCalled();
+  });
+
+  it('with the system watching, a stay goes on through a long silence; without it, it does not', async () => {
+    const watched = harness({ geofences: fences() });
+    const unwatched = harness();
+    for (const h of [watched, unwatched]) {
+      h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+      h.controller.sessionChanged();
+      await h.settle();
+      await jest.advanceTimersByTimeAsync(ARRIVAL_DWELL_MS);
+      h.controller.setActive(false);
+      h.controller.setActive(true);
+      await h.settle();
+      h.controller.setActive(false);
+      await jest.advanceTimersByTimeAsync(8 * 60 * 60_000);
+      h.controller.setActive(true);
+      await h.settle();
+    }
+    expect(watched.store.forOwner('ana').pending(10).map(f => f.kind)).toEqual([
+      PresenceKind.ARRIVAL,
+    ]);
+    expect(unwatched.store.forOwner('ana').pending(10).map(f => f.kind)).toEqual([
+      PresenceKind.ARRIVAL,
+      PresenceKind.DEPARTURE,
+    ]);
   });
 });

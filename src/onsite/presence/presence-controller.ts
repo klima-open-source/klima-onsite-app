@@ -7,29 +7,32 @@
  * - **Asked once, after it is explained.** «Antes de empezar» is shown to a
  *   person who has not answered it. «ENTENDIDO, CONTINUAR» keeps the answer
  *   first, then shows the system's dialog. «Ahora no» is kept and respected:
- *   not shown again, nothing asked, nothing read — until the person asks for
- *   it again on purpose (`offerAgain`, for a row in settings). A permission
- *   denied or taken back is never asked for again: no reading, that is all.
+ *   not shown again, nothing asked, nothing read. A permission denied or taken
+ *   back is never asked for again: no reading, that is all.
  * - **One reading at a time.** When the app starts with the person and when it
  *   comes back to the front (unless a reading was taken in the last
  *   `PRESENCE_RESUME_GAP_MS`), and every `PRESENCE_FIX_EVERY_MS` while it stays
  *   on screen. Never in the background, never a continuous watch. A reading is
  *   judged against the catalog the moment it lands and dropped; a reading
- *   that lands after the person changed is dropped unjudged.
+ *   that lands after the person changed is dropped unjudged. The clock and
+ *   simulation signals read with it go with its facts (`factsOf`).
  * - **Passes.** After a reading, when the network comes back and at start
  *   with facts waiting; a pass that has to be tried again is retried with the
  *   outbox's waits while the app is on screen. An account the server refuses
- *   stops everything until the next session.
- * - **Terms.** A fact refused because the person has not accepted the terms
+ *   (403) stops everything for `PRESENCE_FORBIDDEN_RETRY_MS`: the role in the
+ *   token can take up to an hour to change.
+ * - **Terms.** A fact refused because the person has no terms that cover it
  *   pauses the record for `PRESENCE_TERMS_PAUSE_MS`, quietly: no reading, no
  *   new fact, nothing on screen. Then it tries again — at most one refused
  *   batch a day until the terms are accepted, never a storm.
- * - **With the app closed** (Android: `geofences.available`): after each
- *   reading the nearest farms go to the system's geofences
- *   (`geofencePlan`), and «all the time» is asked right after the permission
- *   while in use. A transition is judged by `background.ts`. Anything that
- *   stops the record — no person, «Ahora no», a permission taken back, an
- *   account refused, the terms pause — removes them.
+ * - **With the app closed** (Android with `geofences.available`): «all the
+ *   time» is asked right after the permission while in use — on Android 11+
+ *   after a line that says what the settings page is for. After each reading
+ *   the nearest farms go to the system's geofences (`geofencePlan`), only if
+ *   the system can watch them (`canWatch`). A transition is judged by
+ *   `background.ts`. Anything that stops the record — no person, «Ahora no»,
+ *   a permission taken back, an account refused, the terms pause, a catalog
+ *   too old — removes them.
  * - **Sign-out** stops the timers and forgets what the tracker remembered;
  *   the person's facts wait in the queue for their return.
  */
@@ -37,6 +40,8 @@ import { logger } from '~/core/logger';
 import { createCoalescingRunner } from '~/features/reports/sync-lock';
 import { retryWaitMs, RETRY_MAX_TRIES } from '../outbox/outbox-controller';
 import { usableFarms } from './catalog';
+import { factsOf } from './evidence';
+import type { ReadingEvidence } from './evidence';
 import { geofencePlan } from './geofence-plan';
 import type { GeofenceRegion } from './geofence-plan';
 import { PresenceConsent } from './presence-store';
@@ -51,8 +56,13 @@ const LOG_SCOPE = 'presence';
 export const PRESENCE_FIX_EVERY_MS = 10 * 60_000;
 /** Coming back to the front this soon after a reading takes no new one. */
 export const PRESENCE_RESUME_GAP_MS = 60_000;
-/** How long the record stays quiet after the server said the person has not accepted the terms. */
+/** How long the record stays quiet after the server said the person has no terms that cover it. */
 export const PRESENCE_TERMS_PAUSE_MS = 24 * 60 * 60_000;
+/** After a 403, how long before trying again (the role in a token can take up to an hour to change). */
+export const PRESENCE_FORBIDDEN_RETRY_MS = 60 * 60_000;
+
+/** A reading as the controller takes it: the position (memory only) and whether the system marked it simulated. */
+export type PresenceReading = Fix & { mocked: boolean | null };
 
 /** The phone's position, as the controller needs it (`src/platform/location.ts`). */
 export interface PresenceLocation {
@@ -61,7 +71,7 @@ export interface PresenceLocation {
   /** The system's dialog. Only right after «ENTENDIDO, CONTINUAR». */
   ask(): Promise<boolean>;
   /** One reading, or null. */
-  fix(): Promise<Fix | null>;
+  fix(): Promise<PresenceReading | null>;
 }
 
 /** The system's geofences, as the controller needs them (`src/platform/geofences.ts`). */
@@ -70,11 +80,18 @@ export interface PresenceGeofences {
   available: boolean;
   /** How many farms fit (`ANDROID_GEOFENCE_SLOTS`, `IOS_GEOFENCE_SLOTS`). */
   slots: number;
+  /** Whether «all the time» is chosen on a settings page (Android 11+): the app says what for, first. */
+  asksInSettings: boolean;
   /** The system's «all the time». Only right after the permission while in use was granted. */
   askBackground(): Promise<boolean>;
+  /** Whether the system can watch them now (precise position and «all the time»). Never asks. */
+  canWatch(): Promise<boolean>;
   replace(regions: readonly GeofenceRegion[]): Promise<boolean>;
   clear(): Promise<boolean>;
 }
+
+/** The phone's clock signals read with each reading (`src/platform/clock.ts`). */
+export type PresenceClock = () => Promise<Omit<ReadingEvidence, 'mocked'>>;
 
 /** Whether a pause kept at `pausedAt` (terms not accepted) still holds at `now`. */
 export function termsPauseHolds(pausedAt: number | null, now: number): boolean {
@@ -83,9 +100,17 @@ export function termsPauseHolds(pausedAt: number | null, now: number): boolean {
   return age >= 0 && age < PRESENCE_TERMS_PAUSE_MS;
 }
 
+/** Which screen of «Antes de empezar» is due, if any. */
+export enum PresenceIntroStep {
+  NONE = 'none',
+  /** The three cards and «ENTENDIDO, CONTINUAR» / «Ahora no». */
+  INTRO = 'intro',
+  /** Android 11+: what the settings page that follows is for. */
+  BACKGROUND = 'background',
+}
+
 export interface PresenceSnapshot {
-  /** «Antes de empezar» is to be shown. */
-  intro: boolean;
+  step: PresenceIntroStep;
 }
 
 export interface PresenceControllerDeps {
@@ -94,13 +119,14 @@ export interface PresenceControllerDeps {
   /** This runtime's server pass (`createPresenceSync(…).run`). Never rejects. */
   sync: () => Promise<PresenceSyncOutcome>;
   location: PresenceLocation;
+  clock: PresenceClock;
   /** The system's geofences; without them the record works with the app on screen only. */
   geofences?: PresenceGeofences;
   /** The signed-in person whose role records entries, or null. */
   ownerId: () => string | null;
   /** Whether the app is on screen. */
   isActive: () => boolean;
-  /** A fresh id for each fact queued. */
+  /** A fresh id for each fact queued (a CSPRNG v4 uuid). */
   newId: () => string;
   now?: () => number;
   /** For the retry jitter: [0, 1). */
@@ -120,8 +146,8 @@ export interface PresenceController {
   accept(): Promise<void>;
   /** «Ahora no». */
   decline(): void;
-  /** Shows «Antes de empezar» again, for a person who asks for it (a row in settings). */
-  offerAgain(): void;
+  /** On the Android 11+ line: go on to the settings page («CONTINUAR») or not («Ahora no»). */
+  answerBackground(goOn: boolean): void;
   /** A provider listens to the platform for it: timers may run. */
   attach(): void;
   /** The provider let go (unmount, StrictMode, Fast Refresh): timers stop. Never terminal. */
@@ -134,7 +160,7 @@ export function createPresenceController(
   const now = deps.now ?? Date.now;
   const random = deps.random ?? Math.random;
   const listeners = new Set<() => void>();
-  let current: PresenceSnapshot = { intro: false };
+  let current: PresenceSnapshot = { step: PresenceIntroStep.NONE };
   /** The person this controller last set up for. */
   let owner: string | null = null;
   /** Whether `onsite.db` was opened for `owner`: only then is there anything to forget. */
@@ -142,8 +168,9 @@ export function createPresenceController(
   let consent: PresenceConsent | null = null;
   /** The person's answer could not be read: «Antes de empezar» is not shown (it could not be kept either). */
   let consentUnknown = false;
-  let reoffered = false;
-  let forbidden = false;
+  /** Waiting for the answer on the Android 11+ line. */
+  let backgroundAnswer: ((goOn: boolean) => void) | null = null;
+  let forbiddenAt: number | null = null;
   /** Bumped when the person changes: whatever was started before is about someone else. */
   let generation = 0;
   let lastFixAt: number | null = null;
@@ -152,16 +179,26 @@ export function createPresenceController(
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let tries = 0;
 
+  function forbidden(): boolean {
+    if (forbiddenAt === null) return false;
+    const age = now() - forbiddenAt;
+    if (age >= 0 && age < PRESENCE_FORBIDDEN_RETRY_MS) return true;
+    forbiddenAt = null;
+    return false;
+  }
+
+  function stepNow(): PresenceIntroStep {
+    if (owner === null || forbidden() || consentUnknown) {
+      return PresenceIntroStep.NONE;
+    }
+    if (backgroundAnswer) return PresenceIntroStep.BACKGROUND;
+    return consent === null ? PresenceIntroStep.INTRO : PresenceIntroStep.NONE;
+  }
+
   function publish(): void {
-    const next: PresenceSnapshot = {
-      intro:
-        owner !== null &&
-        !forbidden &&
-        !consentUnknown &&
-        (consent === null || reoffered),
-    };
-    if (next.intro === current.intro) return;
-    current = next;
+    const step = stepNow();
+    if (step === current.step) return;
+    current = { step };
     listeners.forEach(listener => {
       try {
         listener();
@@ -200,7 +237,7 @@ export function createPresenceController(
   function startFixTimer(): void {
     if (fixTimer) clearInterval(fixTimer);
     fixTimer = null;
-    if (!attached || !deps.isActive() || owner === null || forbidden) return;
+    if (!attached || !deps.isActive() || owner === null || forbidden()) return;
     if (consent !== PresenceConsent.ACCEPTED) return;
     fixTimer = setInterval(() => {
       check().catch(() => undefined);
@@ -211,7 +248,7 @@ export function createPresenceController(
     const outcome = await deps.sync();
     if (asked !== generation) return;
     if (outcome.forbidden) {
-      forbidden = true;
+      forbiddenAt = now();
       stopTimers();
       clearFences();
       publish();
@@ -250,10 +287,49 @@ export function createPresenceController(
     }
   }
 
+  async function canWatch(): Promise<boolean> {
+    if (!deps.geofences?.available) return false;
+    try {
+      return await deps.geofences.canWatch();
+    } catch {
+      return false;
+    }
+  }
+
+  /** Judges one reading and keeps its facts; then the geofences follow the new state. */
+  async function judge(
+    store: PresenceOwnerStore,
+    reading: PresenceReading,
+    farms: ReturnType<typeof usableFarms>,
+  ): Promise<void> {
+    const [clock, watching] = await Promise.all([deps.clock(), canWatch()]);
+    const evidence: ReadingEvidence = { ...clock, mocked: reading.mocked };
+    const fix: Fix = { ...reading, watched: watching };
+    try {
+      store.track(state => {
+        const result = trackFix(state, fix, farms);
+        return { state: result.state, facts: factsOf(result.events, farms, evidence) };
+      }, deps.newId);
+    } catch (err) {
+      logger.error(LOG_SCOPE, err);
+      return;
+    }
+    const geofences = deps.geofences;
+    if (!geofences?.available) return;
+    if (!watching) {
+      // Without the precise position or «all the time», a geofence fails or fires on screen only.
+      clearFences();
+      return;
+    }
+    // The reading chooses the farms here, and is dropped with this call.
+    const plan = geofencePlan(farms, store.tracker(), fix, geofences.slots);
+    geofences.replace(plan).catch(err => logger.error(LOG_SCOPE, err));
+  }
+
   /** One reading, if the person said yes and the system allows it; judged at once and dropped. Then a pass. */
   async function readAndSend(): Promise<void> {
     const ownerId = deps.ownerId();
-    if (ownerId === null || ownerId !== owner || forbidden) return;
+    if (ownerId === null || ownerId !== owner || forbidden()) return;
     const asked = generation;
     const store = storeOf(ownerId);
     if (!store) return;
@@ -265,27 +341,18 @@ export function createPresenceController(
     if (recording) {
       if (usableFarms(store, now()).length === 0) await runSync(asked);
       const farms = usableFarms(store, now());
-      if (asked !== generation || forbidden || farms.length === 0) return;
-      lastFixAt = now();
-      const fix = await deps.location.fix();
-      if (!fix || asked !== generation || deps.ownerId() !== ownerId) return;
-      try {
-        store.track(state => trackFix(state, fix, farms), deps.newId);
-        if (deps.geofences?.available) {
-          // The reading ranks the farms here, and is dropped with this call.
-          const plan = geofencePlan(
-            farms,
-            store.tracker(),
-            fix,
-            deps.geofences.slots,
-          );
-          deps.geofences
-            .replace(plan)
-            .catch(err => logger.error(LOG_SCOPE, err));
-        }
-      } catch (err) {
-        logger.error(LOG_SCOPE, err);
+      if (asked !== generation || forbidden()) return;
+      if (farms.length === 0) {
+        // No catalog, or one too old: nothing to judge by, and nothing to watch.
+        clearFences();
+        return;
       }
+      lastFixAt = now();
+      const reading = await deps.location.fix();
+      if (!reading || asked !== generation || deps.ownerId() !== ownerId) {
+        return;
+      }
+      await judge(store, reading, farms);
     }
     if (asked !== generation) return;
     let waiting = false;
@@ -303,6 +370,14 @@ export function createPresenceController(
       logger.error(LOG_SCOPE, err);
     }),
   );
+
+  /** Android 11+: the line before the settings page, and the person's answer to it. */
+  function askAboutBackground(): Promise<boolean> {
+    return new Promise(resolve => {
+      backgroundAnswer = resolve;
+      publish();
+    });
+  }
 
   return {
     snapshot: () => current,
@@ -326,12 +401,13 @@ export function createPresenceController(
       }
       generation += 1;
       stopTimers();
+      backgroundAnswer?.(false);
+      backgroundAnswer = null;
       owner = next;
       openedForOwner = false;
       consent = null;
       consentUnknown = false;
-      reoffered = false;
-      forbidden = false;
+      forbiddenAt = null;
       lastFixAt = null;
       tries = 0;
       if (next !== null) {
@@ -363,7 +439,7 @@ export function createPresenceController(
         tries = 0;
         return;
       }
-      if (owner === null || forbidden) return;
+      if (owner === null || forbidden()) return;
       startFixTimer();
       const recent =
         lastFixAt !== null && now() - lastFixAt < PRESENCE_RESUME_GAP_MS;
@@ -371,7 +447,7 @@ export function createPresenceController(
     },
 
     networkBack() {
-      if (owner === null || forbidden) return;
+      if (owner === null || forbidden()) return;
       runSync(generation).catch(() => undefined);
     },
 
@@ -387,14 +463,18 @@ export function createPresenceController(
         return;
       }
       consent = PresenceConsent.ACCEPTED;
-      reoffered = false;
       publish();
       const asked = generation;
       const granted = await deps.location.ask();
       if (!granted || asked !== generation) return;
+      const geofences = deps.geofences;
       // Still the flow «Antes de empezar» opened: «all the time», separately, as Android 11+ requires.
-      if (deps.geofences?.available) await deps.geofences.askBackground();
-      if (asked !== generation) return;
+      if (geofences?.available) {
+        const goOn = geofences.asksInSettings ? await askAboutBackground() : true;
+        if (asked !== generation) return;
+        if (goOn) await geofences.askBackground();
+        if (asked !== generation) return;
+      }
       startFixTimer();
       await check();
     },
@@ -410,17 +490,17 @@ export function createPresenceController(
         return;
       }
       consent = PresenceConsent.DECLINED;
-      reoffered = false;
       clearFences();
       if (fixTimer) clearInterval(fixTimer);
       fixTimer = null;
       publish();
     },
 
-    offerAgain() {
-      if (owner === null) return;
-      reoffered = true;
+    answerBackground(goOn) {
+      const answer = backgroundAnswer;
+      backgroundAnswer = null;
       publish();
+      answer?.(goOn);
     },
 
     attach() {

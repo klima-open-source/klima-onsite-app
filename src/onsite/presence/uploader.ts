@@ -1,32 +1,36 @@
 /**
  * Sends one person's farm-entry facts, oldest first, in batches the server
- * takes. The contract makes every answered outcome final — kept, repeated or
- * refused, the fact leaves the queue — so only a call that fails keeps a batch
- * for later. Idempotent by the fact's id: a batch sent twice (an answer lost,
- * two runtimes) is kept once by the server.
+ * takes, with that person's session only (one batch, one account). The
+ * contract makes every answered outcome final — kept, repeated or refused,
+ * the fact leaves the queue — so only a call that fails keeps a batch for
+ * later. Idempotent by the fact's id: a batch sent twice (an answer lost, two
+ * runtimes) is kept once by the server.
  *
- * - A failure stops the run (retry later); the account refused (`FORBIDDEN`:
- *   its role does not record entries) stops it for good, keeping the facts.
- * - A batch the server cannot read (`BAD_REQUEST`) is sent again one fact at a
- *   time; a single fact it cannot read is dropped, with a log line.
- * - Facts older than the server keeps are dropped first, with a log line.
- * - A daily cap reached (`tope_diario`) or terms not accepted (`sin_terminos`)
- *   are answers like any other: final, logged by count, never sent again.
- *   The run says when the terms were missing (`noTerms`), so the caller can
- *   pause the record quietly instead of making facts the server will refuse.
- * - `stillOn` is asked before every call: the person changed, the run stops.
+ * What a failed call means is decided by its HTTP status, as the contract
+ * says:
  *
+ * - **403**: the account does not record entries (until its role changes):
+ *   the run stops, the facts stay.
+ * - **400**: the batch could not be read: sent again one fact at a time; a
+ *   single fact the server cannot read is dropped, with a log line.
+ * - **404, 409, 5xx** (and an answer that does not line up): passing, but a
+ *   batch is never left to block the queue for ever — it is sent again one
+ *   fact at a time, a fact that keeps failing is skipped for this run (it
+ *   stays queued until it is too old), and after
+ *   `SERVER_FAILURES_BEFORE_STOP` failures in a row the run stops.
+ * - **401, no answer, no network**: the run stops; the next one tries again.
+ *
+ * `tope_diario`, `sin_terminos` and `cuenta_distinta` are answers like any
+ * other: final, logged by count, never sent again. The run says when the
+ * terms were missing (`noTerms`), so the caller can pause the record quietly.
+ * `stillOn` is asked before every call: the person changed, the run stops.
  * What is logged is how many and why, never which farm or when.
  */
 import { AppError, normalizeError } from '~/core/errors';
 import { logger } from '~/core/logger';
 import { PRESENCE_MAX_EVENTS_PER_REQUEST } from '~/features/presence/rules';
 import { PresenceOutcome } from '~/features/presence/types';
-import type {
-  BatchOutcome,
-  OutgoingPresenceEvent,
-  PresenceGateway,
-} from './gateway';
+import type { BatchOutcome, PresenceGateway } from './gateway';
 import type {
   PresenceOwnerStore,
   QueuedPresenceEvent,
@@ -34,33 +38,74 @@ import type {
 
 const LOG_SCOPE = 'presence';
 
-/** The server refuses a fact older than this (`PRESENCE_MAX_AGE_DAYS = 15`): the phone does not keep it longer. */
-export const PRESENCE_EVENT_MAX_AGE_MS = 15 * 24 * 60 * 60_000;
+/** Server failures in a row, one fact at a time, after which a run stops (the server is down, not one fact). */
+export const SERVER_FAILURES_BEFORE_STOP = 3;
 
 /** Why a run stopped before the queue was empty. */
 export enum UploadStop {
   /** A call failed, or the person changed: the facts wait for the next run. */
   RETRY_LATER = 'retry_later',
-  /** The account does not record entries: no more runs for this session. */
+  /** The account does not record entries (until its role changes). */
   FORBIDDEN = 'forbidden',
 }
 
 export interface UploadResult {
   /** Facts the server answered for. */
   sent: number;
-  /** Facts dropped without an answer: too old, or unreadable to the server. */
+  /** Facts dropped without an answer: unreadable to the server. */
   dropped: number;
   stoppedBy: UploadStop | null;
-  /** The server answered at least one fact `sin_terminos`: the person has not accepted the terms. */
+  /** The server answered at least one fact `sin_terminos`: the person has no terms that cover it. */
   noTerms: boolean;
 }
 
 export interface UploadDeps {
   store: PresenceOwnerStore;
   gateway: PresenceGateway;
-  now: () => number;
   /** False once the run's person is no longer the signed-in one. */
   stillOn: () => boolean;
+}
+
+/** What a failed call means, by its HTTP status (or, without one, its code). */
+enum Failure {
+  FORBIDDEN = 'forbidden',
+  UNREADABLE = 'unreadable',
+  SERVER = 'server',
+  STOP = 'stop',
+}
+
+const HTTP_BAD_REQUEST = 400;
+const HTTP_UNAUTHORIZED = 401;
+const HTTP_FORBIDDEN = 403;
+const HTTP_NOT_FOUND = 404;
+const HTTP_CONFLICT = 409;
+const HTTP_SERVER_ERROR_FROM = 500;
+
+function failureOf(err: unknown): Failure {
+  const error = normalizeError(err);
+  const status = error.context?.httpStatus ?? 0;
+  if (status === HTTP_FORBIDDEN) return Failure.FORBIDDEN;
+  if (status === HTTP_BAD_REQUEST) return Failure.UNREADABLE;
+  if (status === HTTP_UNAUTHORIZED) return Failure.STOP;
+  if (
+    status === HTTP_NOT_FOUND ||
+    status === HTTP_CONFLICT ||
+    status >= HTTP_SERVER_ERROR_FROM
+  ) {
+    return Failure.SERVER;
+  }
+  if (status !== 0) return Failure.STOP;
+  // No HTTP answer: a refusal of the phone's own, or an answer that did not line up (the server's fault).
+  switch (error.code) {
+    case 'FORBIDDEN':
+      return Failure.FORBIDDEN;
+    case 'BAD_REQUEST':
+      return Failure.UNREADABLE;
+    case 'SERVER_ERROR':
+      return Failure.SERVER;
+    default:
+      return Failure.STOP;
+  }
 }
 
 const KEPT: ReadonlySet<BatchOutcome> = new Set([
@@ -92,60 +137,75 @@ function notKeptMessage(outcomes: readonly BatchOutcome[]): string | null {
 
 export async function uploadPresence(deps: UploadDeps): Promise<UploadResult> {
   const { store, gateway } = deps;
-  let dropped = store.dropOlderThan(deps.now() - PRESENCE_EVENT_MAX_AGE_MS);
   let sent = 0;
-  const radius = new Map(store.farms().map(farm => [farm.id, farm.radiusM]));
-  const outgoing = (event: QueuedPresenceEvent): OutgoingPresenceEvent => ({
-    ...event,
-    radiusM: radius.get(event.farmId) ?? null,
-  });
-  /** One at a time after the server could not read a batch. */
+  let dropped = 0;
+  let noTerms = false;
+  /** One at a time after a batch failed, so that one fact never holds back the rest. */
   let size = PRESENCE_MAX_EVENTS_PER_REQUEST;
+  /** Facts that failed on their own in this run: left in the queue, not sent again now. */
+  const skipped = new Set<string>();
+  let serverFailures = 0;
   /** Ids already taken out in this run: seeing one again means the store did not take it out. */
   const answered = new Set<string>();
-  let noTerms = false;
-  const stop = (stoppedBy: UploadStop | null): UploadResult => ({
+  const result = (stoppedBy: UploadStop | null): UploadResult => ({
     sent,
     dropped,
     stoppedBy,
     noTerms,
   });
 
+  const take = (events: readonly QueuedPresenceEvent[]) => {
+    const ids = events.map(event => event.id);
+    store.remove(ids);
+    ids.forEach(id => answered.add(id));
+  };
+
   for (;;) {
-    if (!deps.stillOn()) return stop(UploadStop.RETRY_LATER);
-    const batch = store.pending(size);
-    if (batch.length === 0) return stop(null);
+    if (!deps.stillOn()) return result(UploadStop.RETRY_LATER);
+    const batch = store
+      .pending(size + skipped.size)
+      .filter(event => !skipped.has(event.id))
+      .slice(0, size);
+    if (batch.length === 0) return result(null);
     if (batch.some(event => answered.has(event.id))) {
       logger.error(LOG_SCOPE, new AppError('UNKNOWN', MESSAGE_NOT_REMOVED));
-      return stop(UploadStop.RETRY_LATER);
+      return result(UploadStop.RETRY_LATER);
     }
-    const ids = batch.map(event => event.id);
     try {
-      const outcomes = await gateway.sendEvents(batch.map(outgoing));
-      store.remove(ids);
-      ids.forEach(id => answered.add(id));
+      const outcomes = await gateway.sendEvents(batch);
+      take(batch);
       sent += batch.length;
+      serverFailures = 0;
       noTerms = noTerms || outcomes.includes(PresenceOutcome.NO_TERMS);
       const message = notKeptMessage(outcomes);
       if (message) logger.error(LOG_SCOPE, new AppError('UNKNOWN', message));
     } catch (err) {
-      const error = normalizeError(err);
-      if (error.code === 'FORBIDDEN') return stop(UploadStop.FORBIDDEN);
-      if (error.code !== 'BAD_REQUEST') {
-        logger.error(LOG_SCOPE, error);
-        return stop(UploadStop.RETRY_LATER);
+      const failure = failureOf(err);
+      if (failure === Failure.FORBIDDEN) return result(UploadStop.FORBIDDEN);
+      if (failure === Failure.STOP) {
+        logger.error(LOG_SCOPE, err);
+        return result(UploadStop.RETRY_LATER);
       }
       if (batch.length > 1) {
         size = 1;
         continue;
       }
-      store.remove(ids);
-      ids.forEach(id => answered.add(id));
-      dropped += 1;
-      logger.error(
-        LOG_SCOPE,
-        new AppError('BAD_REQUEST', MESSAGE_UNREADABLE_DROPPED),
-      );
+      if (failure === Failure.UNREADABLE) {
+        take(batch);
+        dropped += 1;
+        logger.error(
+          LOG_SCOPE,
+          new AppError('BAD_REQUEST', MESSAGE_UNREADABLE_DROPPED),
+        );
+        continue;
+      }
+      // A server failure of one fact: it stays queued; the next ones go on.
+      logger.error(LOG_SCOPE, err);
+      skipped.add(batch[0].id);
+      serverFailures += 1;
+      if (serverFailures >= SERVER_FAILURES_BEFORE_STOP) {
+        return result(UploadStop.RETRY_LATER);
+      }
     }
   }
 }

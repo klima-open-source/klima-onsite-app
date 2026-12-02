@@ -14,25 +14,19 @@
  *
  * Only the `slots` farms nearest to the phone fit (the system's limit); an
  * entered farm always keeps its place. The phone's position is only read here,
- * to rank: the plan holds farms' points and radii, never the person's.
+ * to choose: the plan holds farms' points and radii, never the person's, and
+ * comes out **sorted by farm id**, so that what the system keeps (and the
+ * native module writes to disk) is the same whichever spot the same farms were
+ * chosen from — never a ranking by distance. What remains is the set itself:
+ * with more farms than slots, which farms were near (see the report).
  */
 import type { LatLng } from '~/features/reports/types';
 import type { PresenceFarm } from '~/features/visits/presence';
-import {
-  OM_DEFAULT_RADIUS_M,
-  OM_FAR_MARGIN_M,
-  OM_MAX_ACCURACY_M,
-  OM_MAX_RADIUS_M,
-  OM_MIN_RADIUS_M,
-} from '~/features/visits/rules';
-import { nearestFarms } from './catalog';
+import { OM_FAR_MARGIN_M, OM_MAX_ACCURACY_M } from '~/features/visits/rules';
+import { GeofenceWatch } from '../../platform/geofences';
+import { judgedRadiusM, nearestFarms } from './catalog';
 import { FarmPhase } from './tracker';
 import type { TrackerState } from './tracker';
-
-export enum GeofenceWatch {
-  ARRIVAL = 'arrival',
-  DEPARTURE = 'departure',
-}
 
 /** One circle for the system: a farm's point, a radius, and what it waits for. */
 export interface GeofenceRegion {
@@ -41,16 +35,6 @@ export interface GeofenceRegion {
   longitude: number;
   radiusM: number;
   watch: GeofenceWatch;
-}
-
-/** The farm's radius as `presenceOf` judges it: out of bounds is the default. */
-function radiusOf(farm: PresenceFarm): number {
-  const radius = farm.radiusM;
-  return Number.isFinite(radius) &&
-    radius >= OM_MIN_RADIUS_M &&
-    radius <= OM_MAX_RADIUS_M
-    ? radius
-    : OM_DEFAULT_RADIUS_M;
 }
 
 export function geofencePlan(
@@ -66,7 +50,10 @@ export function geofencePlan(
   const rest = ranked
     .filter(farm => !entered(farm))
     .slice(0, Math.max(0, slots - kept.length));
-  return [...kept, ...rest].flatMap(farm => {
+  const chosen = [...kept, ...rest].sort((x, y) =>
+    x.id < y.id ? -1 : x.id > y.id ? 1 : 0,
+  );
+  return chosen.flatMap(farm => {
     if (!farm.site) return [];
     const inside = entered(farm);
     return [
@@ -75,8 +62,8 @@ export function geofencePlan(
         latitude: farm.site.latitude,
         longitude: farm.site.longitude,
         radiusM: inside
-          ? radiusOf(farm) + OM_FAR_MARGIN_M + OM_MAX_ACCURACY_M
-          : radiusOf(farm),
+          ? judgedRadiusM(farm) + OM_FAR_MARGIN_M + OM_MAX_ACCURACY_M
+          : judgedRadiusM(farm),
         watch: inside ? GeofenceWatch.DEPARTURE : GeofenceWatch.ARRIVAL,
       },
     ];

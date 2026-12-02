@@ -103,6 +103,34 @@ describe('polyfills', () => {
     }
   });
 
+  it('secureRandomUuid takes the secure random bytes only, and throws rather than fall back to Math.random', () => {
+    let calls = 0;
+    withCrypto(
+      {
+        getRandomValues: array => {
+          calls += 1;
+          return array.map((_, i) => i * 17);
+        },
+        randomUUID: () => 'not-this-one',
+      },
+      () => {
+        const id = loadPolyfills().secureRandomUuid();
+        expect(z.guid().safeParse(id).success).toBe(true);
+        expect(id).not.toBe('not-this-one');
+        expect(id[14]).toBe('4');
+      },
+    );
+    expect(calls).toBe(1);
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    delete (globalThis as { crypto?: unknown }).crypto;
+    try {
+      const { secureRandomUuid } = loadPolyfills();
+      expect(() => secureRandomUuid()).toThrow();
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'crypto', original);
+    }
+  });
+
   it('an existing randomUUID is left alone', () => {
     const existing = () => 'native-id';
     const stub: CryptoStub = {

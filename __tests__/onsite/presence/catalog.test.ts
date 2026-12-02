@@ -6,12 +6,10 @@ import { AppError } from '~/core/errors';
 import type { PresenceFarm } from '~/features/visits/presence';
 import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
 import {
-  ANDROID_GEOFENCE_LIMIT,
   ANDROID_GEOFENCE_SLOTS,
   CATALOG_MAX_AGE_MS,
   CATALOG_REFRESH_AFTER_MS,
   catalogDue,
-  IOS_GEOFENCE_LIMIT,
   IOS_GEOFENCE_SLOTS,
   nearestFarms,
   refreshCatalog,
@@ -149,11 +147,9 @@ describe('the farms the record judges by', () => {
 });
 
 describe('the nearest farms, for the system’s geofence limit', () => {
-  it('leaves room under each platform’s limit', () => {
-    expect(ANDROID_GEOFENCE_LIMIT).toBe(100);
-    expect(IOS_GEOFENCE_LIMIT).toBe(20);
-    expect(ANDROID_GEOFENCE_SLOTS).toBeLessThan(ANDROID_GEOFENCE_LIMIT);
-    expect(IOS_GEOFENCE_SLOTS).toBeLessThan(IOS_GEOFENCE_LIMIT);
+  it('leaves room under each platform’s limit (Android 100, iOS 20)', () => {
+    expect(ANDROID_GEOFENCE_SLOTS).toBe(90);
+    expect(IOS_GEOFENCE_SLOTS).toBe(18);
   });
 
   it('picks the nearest, nearest first, whatever the catalog’s order', () => {

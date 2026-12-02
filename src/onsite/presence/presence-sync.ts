@@ -17,6 +17,7 @@
  */
 import { normalizeError } from '~/core/errors';
 import { logger } from '~/core/logger';
+import { PRESENCE_MAX_AGE_DAYS } from '~/features/presence/rules';
 import { createCoalescingRunner } from '~/features/reports/sync-lock';
 import type { OnsiteApi, TokenSource } from '../net/api';
 import { SESSION_CHECK_EVERY_MS } from '../outbox/runner';
@@ -27,6 +28,9 @@ import { UploadStop, uploadPresence } from './uploader';
 import type { UploadResult } from './uploader';
 
 const LOG_SCOPE = 'presence';
+
+/** The server refuses a fact older than this (`PRESENCE_MAX_AGE_DAYS`): the phone keeps none longer, anyone's. */
+export const PRESENCE_EVENT_MAX_AGE_MS = PRESENCE_MAX_AGE_DAYS * 24 * 60 * 60_000;
 
 export enum PresenceSyncSkip {
   NO_OWNER = 'no_owner',
@@ -111,6 +115,8 @@ export function createPresenceSync(deps: PresenceSyncDeps): PresenceSync {
       noTerms: false,
     };
     try {
+      // Housekeeping for the whole phone: a person who never signs in again leaves nothing behind for ever.
+      phone.dropOlderThanForEveryone(now() - PRESENCE_EVENT_MAX_AGE_MS);
       const store = phone.forOwner(ownerId);
       const gateway = createPresenceGateway({
         api: deps.api,
@@ -128,7 +134,7 @@ export function createPresenceSync(deps: PresenceSyncDeps): PresenceSync {
           outcome.retryLater = true;
         }
       }
-      const upload = await uploadPresence({ store, gateway, now, stillOn });
+      const upload = await uploadPresence({ store, gateway, stillOn });
       return {
         ...outcome,
         upload,

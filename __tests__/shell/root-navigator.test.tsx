@@ -129,15 +129,17 @@ jest.mock('../../src/facial/navigation/FacialNavigator', () => {
   };
 });
 // --- the farm-entry record: whether «Antes de empezar» is due, and its answers ---
-let mockPresenceIntro = false;
+let mockPresenceStep = 'none';
 const mockPresenceAccept = jest.fn(async () => undefined);
 const mockPresenceDecline = jest.fn();
+const mockPresenceBackground = jest.fn();
 jest.mock('../../src/onsite/presence/usePresence', () => ({
   usePresenceIntro: () => ({
-    show: mockPresenceIntro,
+    step: mockPresenceStep,
+    withAppClosed: true,
     accept: mockPresenceAccept,
     decline: mockPresenceDecline,
-    offerAgain: () => undefined,
+    answerBackground: mockPresenceBackground,
   }),
 }));
 const mockSnapshot = jest.fn();
@@ -268,7 +270,7 @@ async function open(
 beforeEach(() => {
   jest.clearAllMocks();
   jest.useRealTimers();
-  mockPresenceIntro = false;
+  mockPresenceStep = 'none';
   mockGate.mounts = 0;
   mockGate.unmounts = 0;
   mockInicio.renders = 0;
@@ -570,7 +572,7 @@ describe('RootNavigator: the first screen of every state', () => {
   });
 
   it('a person due «Antes de empezar» sees it before Klima, and both answers reach the record', async () => {
-    mockPresenceIntro = true;
+    mockPresenceStep = 'intro';
     const renderer = await open(signedIn(UserRole.OM_TECHNICIAN));
     expect(textsOf(renderer)).toContain('Antes de empezar');
     expect(textsOf(renderer)).not.toContain('No tienes acceso.');
@@ -582,8 +584,15 @@ describe('RootNavigator: the first screen of every state', () => {
     expect(mockPresenceAccept).toHaveBeenCalledTimes(1);
   });
 
+  it('Android 11+: the line before the settings page, and its answer reaches the record', async () => {
+    mockPresenceStep = 'background';
+    const renderer = await open(signedIn(UserRole.OM_TECHNICIAN));
+    press(renderer, 'CONTINUAR');
+    expect(mockPresenceBackground).toHaveBeenCalledWith(true);
+  });
+
   it('signed out, «Antes de empezar» is never drawn', async () => {
-    mockPresenceIntro = true;
+    mockPresenceStep = 'intro';
     const renderer = await open(SIGNED_OUT);
     expect(textsOf(renderer)).not.toContain('Antes de empezar');
   });

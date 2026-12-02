@@ -7,6 +7,8 @@ import Geolocation from 'react-native-geolocation-service';
 import {
   askBackgroundLocationAccess,
   askLocationAccess,
+  backgroundAskOpensSettings,
+  canWatchInBackground,
   currentReading,
   hasLocationAccess,
   READING_DEADLINE_MS,
@@ -74,6 +76,41 @@ describe('«all the time»', () => {
     onAndroidVersion(28);
     expect(await askBackgroundLocationAccess()).toBe(true);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it('the system can watch geofences only with the precise position and, from Android 10, «all the time» — checked, never asked', async () => {
+    onPlatform('android');
+    const BACKGROUND_ = PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION;
+    for (const [version, fine, background, expected] of [
+      [30, true, true, true],
+      [30, true, false, false],
+      [30, false, true, false],
+      [28, true, false, true],
+    ] as const) {
+      onAndroidVersion(version);
+      check.mockImplementation(async (permission: string) =>
+        permission === FINE ? fine : permission === BACKGROUND_ ? background : false,
+      );
+      expect([version, fine, background, await canWatchInBackground()]).toEqual([
+        version,
+        fine,
+        background,
+        expected,
+      ]);
+    }
+    expect(request).not.toHaveBeenCalled();
+    onPlatform('ios');
+    expect(await canWatchInBackground()).toBe(false);
+  });
+
+  it('«all the time» is a settings page from Android 11', () => {
+    onPlatform('android');
+    onAndroidVersion(30);
+    expect(backgroundAskOpensSettings()).toBe(true);
+    onAndroidVersion(29);
+    expect(backgroundAskOpensSettings()).toBe(false);
+    onPlatform('ios');
+    expect(backgroundAskOpensSettings()).toBe(false);
   });
 
   it('iOS asks for «always»; a failure is a no', async () => {
@@ -171,6 +208,7 @@ describe('one reading', () => {
       longitude: -74.5,
       accuracyM: 12,
       at: NOW - 5_000,
+      mocked: false,
     });
     expect(getCurrentPosition).toHaveBeenCalledTimes(1);
     const options = getCurrentPosition.mock.calls[0][2];

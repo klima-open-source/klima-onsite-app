@@ -16,6 +16,7 @@ import { createPresenceStore } from '../../../src/onsite/presence/presence-store
 import type { PresenceStore } from '../../../src/onsite/presence/presence-store';
 import {
   createPresenceSync,
+  PRESENCE_EVENT_MAX_AGE_MS,
   PresenceSyncSkip,
 } from '../../../src/onsite/presence/presence-sync';
 import type { PresenceSyncDeps } from '../../../src/onsite/presence/presence-sync';
@@ -86,10 +87,15 @@ function queueFor(store: PresenceStore, owner: string, count: number): void {
   store.forOwner(owner).track(
     state => ({
       state,
-      events: Array.from({ length: count }, (_, i) => ({
+      facts: Array.from({ length: count }, (_, i) => ({
         farmId: 'a',
         kind: PresenceKind.ARRIVAL,
         occurredAt: T0 + i,
+        radiusM: 300,
+        mocked: null,
+        elapsedMs: null,
+        bootCount: null,
+        autoTime: null,
       })),
     }),
     () => `${owner}-${(n += 1)}`,
@@ -256,6 +262,22 @@ describe('a pass of the farm-entry record', () => {
     queueFor(store, 'ana', 1);
     expect(await s.run()).toMatchObject({ noTerms: true, retryLater: false });
     expect(store.forOwner('ana').pending(10)).toEqual([]);
+  });
+
+  it('drops anyone’s facts older than the server keeps, before sending', async () => {
+    const { api, calls } = server();
+    const { store, sync: s } = sync({
+      api,
+      now: () => T0 + PRESENCE_EVENT_MAX_AGE_MS + 10,
+    });
+    store.forOwner('ana').replaceCatalog([], null, T0 + PRESENCE_EVENT_MAX_AGE_MS);
+    queueFor(store, 'beto', 2);
+    queueFor(store, 'ana', 1);
+    await s.run();
+    expect(store.forOwner('beto').pending(10)).toEqual([]);
+    expect(store.forOwner('ana').pending(10)).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(PRESENCE_EVENT_MAX_AGE_MS).toBe(15 * 24 * 60 * 60_000);
   });
 
   it('the person changing mid-call stops the call in flight', async () => {

@@ -35,6 +35,8 @@ export interface LocationReading {
   accuracyM: number | null;
   /** When the phone took it (epoch ms), never later than when it arrived. */
   at: number;
+  /** The system marked the position as simulated (Android's mock provider, iOS 15+ software); null when unknown. */
+  mocked: boolean | null;
 }
 
 /** How long one reading may take before the app gives up on it. */
@@ -88,6 +90,39 @@ export async function askLocationAccess(): Promise<boolean> {
 
 /** Android 10 (API 29) is where «all the time» became a permission of its own. */
 const ANDROID_BACKGROUND_PERMISSION_FROM_API = 29;
+/** From Android 11 (API 30) «all the time» is chosen on the app's settings page, not in a dialog. */
+const ANDROID_BACKGROUND_IN_SETTINGS_FROM_API = 30;
+
+/** Whether «all the time» is chosen on a settings page (Android 11+), so the app says so first. */
+export function backgroundAskOpensSettings(): boolean {
+  return (
+    Platform.OS === 'android' &&
+    Number(Platform.Version) >= ANDROID_BACKGROUND_IN_SETTINGS_FROM_API
+  );
+}
+
+/**
+ * Whether the system can watch geofences with the app closed: Android with
+ * the precise position and (Android 10+) «all the time». Never asks. Without
+ * them a geofence would fail or fire only on screen.
+ */
+export async function canWatchInBackground(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  try {
+    const precise = await PermissionsAndroid.check(
+      PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+    );
+    if (!precise) return false;
+    if (Number(Platform.Version) < ANDROID_BACKGROUND_PERMISSION_FROM_API) {
+      return true;
+    }
+    return await PermissionsAndroid.check(
+      PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION,
+    );
+  } catch {
+    return false;
+  }
+}
 const IOS_ALWAYS = 'always';
 
 /**
@@ -121,6 +156,7 @@ function readingOf(position: GeoPosition, arrivedAt: number): LocationReading {
     longitude,
     accuracyM: typeof accuracy === 'number' ? accuracy : null,
     at: Math.min(position.timestamp, arrivedAt),
+    mocked: typeof position.mocked === 'boolean' ? position.mocked : null,
   };
 }
 

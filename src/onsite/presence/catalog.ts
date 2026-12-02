@@ -8,6 +8,11 @@
 import { normalizeError } from '~/core/errors';
 import type { LatLng } from '~/features/reports/types';
 import type { PresenceFarm } from '~/features/visits/presence';
+import {
+  OM_DEFAULT_RADIUS_M,
+  OM_MAX_RADIUS_M,
+  OM_MIN_RADIUS_M,
+} from '~/features/visits/rules';
 import { CatalogAnswerKind } from './gateway';
 import type { PresenceGateway } from './gateway';
 import type { CatalogMeta, PresenceOwnerStore } from './presence-store';
@@ -22,12 +27,22 @@ export const CATALOG_REFRESH_AFTER_MS = 12 * 60 * 60_000;
 export const CATALOG_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 
 /** The geofences one app may register: Android's `GeofencingClient`, iOS's region monitoring. */
-export const ANDROID_GEOFENCE_LIMIT = 100;
-export const IOS_GEOFENCE_LIMIT = 20;
+const ANDROID_GEOFENCE_LIMIT = 100;
+const IOS_GEOFENCE_LIMIT = 20;
 
-/** How many of them the record uses, with room left under the limit (the system and any later use). */
-export const ANDROID_GEOFENCE_SLOTS = 90;
-export const IOS_GEOFENCE_SLOTS = 18;
+/** How many of them the record uses: a tenth left under the limit (the system and any later use). */
+export const ANDROID_GEOFENCE_SLOTS = ANDROID_GEOFENCE_LIMIT - 10;
+export const IOS_GEOFENCE_SLOTS = IOS_GEOFENCE_LIMIT - 2;
+
+/** The farm's radius as `presenceOf` judges it (out of bounds is the default): what the phone judged by. */
+export function judgedRadiusM(farm: PresenceFarm): number {
+  const radius = farm.radiusM;
+  return Number.isFinite(radius) &&
+    radius >= OM_MIN_RADIUS_M &&
+    radius <= OM_MAX_RADIUS_M
+    ? radius
+    : OM_DEFAULT_RADIUS_M;
+}
 
 const EARTH_RADIUS_M = 6_371_000;
 

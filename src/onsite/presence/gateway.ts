@@ -9,19 +9,20 @@
  * for (`sentAs`): the client checks the token's own `sub` before each send, so
  * one person's facts never go out under another's session.
  *
- * What is sent is the fact and nothing else: which farm, which way, when,
- * from which phone, and the radius the phone judged by. Never a position, an
- * accuracy or a distance.
+ * What is sent is the fact and what goes with it: which farm, which way,
+ * when, for which account, from which phone, the radius the phone judged by,
+ * and its clock and simulation signals. Never a position, an accuracy or a
+ * distance. One batch, one account: every fact must be the session's person's.
  */
 import { z } from 'zod';
 import { AppError } from '~/core/errors';
 import { PRESENCE_MAX_EVENTS_PER_REQUEST } from '~/features/presence/rules';
 import { PresenceOutcome } from '~/features/presence/types';
-import type { PresenceKind } from '~/features/presence/types';
 import type { PresenceFarm } from '~/features/visits/presence';
 import { SUBMIT_REQUEST_TIMEOUT_MS } from '~/features/reports/outbox-timeouts';
 import { HttpMethod } from '../net/api';
 import type { OnsiteApi } from '../net/api';
+import type { QueuedPresenceEvent } from './presence-store';
 
 enum PresenceEndpoint {
   FARMS = '/api/presence/farms',
@@ -48,6 +49,8 @@ const EVENTS_REQUEST_TIMEOUT_MS = SUBMIT_REQUEST_TIMEOUT_MS;
 const MESSAGE_CATALOG_MALFORMED = 'La lista de minigranjas no es válida.';
 const MESSAGE_RESULTS_MALFORMED =
   'La respuesta del registro de ingreso no es válida.';
+const MESSAGE_OTHER_ACCOUNT =
+  'Un lote del registro de ingreso no puede llevar hechos de otra cuenta.';
 
 /** One farm of the catalog. Its name is not read: the record does not need it. */
 const FarmSchema = z.object({
@@ -77,17 +80,6 @@ export type CatalogAnswer =
   | { kind: CatalogAnswerKind.CHANGED; farms: PresenceFarm[]; etag: string | null }
   | { kind: CatalogAnswerKind.UNCHANGED };
 
-/** A queued fact, as it goes out. */
-export interface OutgoingPresenceEvent {
-  id: string;
-  farmId: string;
-  kind: PresenceKind;
-  /** ISO 8601. */
-  occurredAt: string;
-  /** The radius of the farm the phone judged by; null when it no longer has the farm. */
-  radiusM: number | null;
-}
-
 export interface PresenceGateway {
   /** The catalog, asked with the version the phone has (`If-None-Match`). */
   farms(etag: string | null): Promise<CatalogAnswer>;
@@ -96,7 +88,7 @@ export interface PresenceGateway {
    * server did with each, in the same order. Throws (retry later, nothing is
    * final) when the call fails or the answer does not line up with what was sent.
    */
-  sendEvents(events: readonly OutgoingPresenceEvent[]): Promise<BatchOutcome[]>;
+  sendEvents(events: readonly QueuedPresenceEvent[]): Promise<BatchOutcome[]>;
 }
 
 export interface PresenceGatewayDeps {
@@ -164,25 +156,41 @@ export function createPresenceGateway(
           `A batch carries 1 to ${PRESENCE_MAX_EVENTS_PER_REQUEST} facts, not ${events.length}.`,
         );
       }
+      // One batch, one account: a fact of someone else never rides on this session.
+      if (events.some(event => event.ownerId !== deps.sentAs)) {
+        throw new RangeError(MESSAGE_OTHER_ACCOUNT);
+      }
       const raw = await api.request<unknown>(PresenceEndpoint.EVENTS, {
         method: HttpMethod.POST,
         body: {
           clientNow: now().toISOString(),
           events: events.map(event => ({
             id: event.id,
+            accountId: event.ownerId,
             projectId: event.farmId,
             kind: event.kind,
             occurredAt: event.occurredAt,
             deviceId,
             radiusM: event.radiusM,
+            mocked: event.mocked,
+            elapsedMs: event.elapsedMs,
+            bootCount: event.bootCount,
+            autoTime: event.autoTime,
           })),
         },
         timeoutMs: EVENTS_REQUEST_TIMEOUT_MS,
         ...run,
       });
       const parsed = ResultsSchema.safeParse(raw);
-      // `results[i]` is `events[i]`: an answer of another length cannot be matched up.
-      if (!parsed.success || parsed.data.results.length !== events.length) {
+      // `results[i]` is `events[i]`: an answer of another length, or naming
+      // another fact in a place, cannot be matched up.
+      if (
+        !parsed.success ||
+        parsed.data.results.length !== events.length ||
+        parsed.data.results.some(
+          (result, i) => result.id !== null && result.id !== events[i].id,
+        )
+      ) {
         throw new AppError('SERVER_ERROR', MESSAGE_RESULTS_MALFORMED);
       }
       return parsed.data.results.map(result => outcomeOf(result.outcome));

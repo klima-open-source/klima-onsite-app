@@ -27,12 +27,16 @@ import {
   hasLocationAccess,
 } from '../../platform/location';
 import { isConnected, onConnectivityRegained } from '../../platform/net-state';
-import { randomUuid } from '../../platform/polyfills';
+import { clockSignals } from '../../platform/clock';
+import { secureRandomUuid } from '../../platform/polyfills';
 import { SessionStatus } from '../auth/auth-service';
 import type { AuthState } from '../auth/auth-service';
 import { useSession } from '../auth/SessionProvider';
 import { platformGeofences } from './platform-geofences';
-import { createPresenceController } from './presence-controller';
+import {
+  createPresenceController,
+  PresenceIntroStep,
+} from './presence-controller';
 import type { PresenceController } from './presence-controller';
 import { openPresenceStore } from './presence-db';
 import { createPresenceSync } from './presence-sync';
@@ -44,7 +48,10 @@ export function presenceOwner(state: AuthState): string | null {
   return termsRequiredFor(user.role) ? user.id : null;
 }
 
-const PresenceContext = createContext<PresenceController | null>(null);
+const PresenceContext = createContext<{
+  controller: PresenceController;
+  withAppClosed: boolean;
+} | null>(null);
 
 export function PresenceProvider(props: {
   children: React.ReactNode;
@@ -53,16 +60,17 @@ export function PresenceProvider(props: {
   const ownerId = presenceOwner(state);
   const owner = useRef(ownerId);
 
-  const [controller] = useState(() => {
+  const [context] = useState(() => {
+    const geofences = platformGeofences();
     const sync = createPresenceSync({
       open: openPresenceStore,
       api,
       tokens: { epoch },
       ownerId: () => owner.current,
       isConnected,
-      newId: randomUuid,
+      newId: secureRandomUuid,
     });
-    return createPresenceController({
+    const created = createPresenceController({
       open: openPresenceStore,
       sync: sync.run,
       location: {
@@ -70,12 +78,19 @@ export function PresenceProvider(props: {
         ask: askLocationAccess,
         fix: currentReading,
       },
-      geofences: platformGeofences(),
+      clock: clockSignals,
+      geofences,
       ownerId: () => owner.current,
       isActive: () => AppState.currentState === 'active',
-      newId: randomUuid,
+      newId: secureRandomUuid,
     });
+    return {
+      controller: created,
+      withAppClosed: geofences.available,
+    };
   });
+
+  const { controller } = context;
 
   useEffect(() => {
     owner.current = ownerId;
@@ -101,41 +116,41 @@ export function PresenceProvider(props: {
   }, [controller]);
 
   return (
-    <PresenceContext.Provider value={controller}>
+    <PresenceContext.Provider value={context}>
       {props.children}
     </PresenceContext.Provider>
   );
 }
 
 export interface PresenceIntro {
-  /** «Antes de empezar» is to be shown now. */
-  show: boolean;
+  /** Which screen of «Antes de empezar» is due now (none, the cards, or the Android 11+ line). */
+  step: PresenceIntroStep;
+  /** Whether this build records with the app closed: the first card says so, or says «mientras usas la app». */
+  withAppClosed: boolean;
   /** «ENTENDIDO, CONTINUAR»: keeps the answer, then the system's dialog. */
   accept(): Promise<void>;
   /** «Ahora no». */
   decline(): void;
-  /**
-   * Shows «Antes de empezar» again for a person who asks for it. For the row
-   * of «Qué registra la app» in «Mi registro», which this build does not have
-   * yet: nothing calls it today.
-   */
-  offerAgain(): void;
+  /** The Android 11+ line: on to the settings page, or not. */
+  answerBackground(goOn: boolean): void;
 }
 
-/** What the screens need of the record: whether to show «Antes de empezar», and its answers. */
+/** What the screens need of the record: which screen of «Antes de empezar» is due, and its answers. */
 export function usePresenceIntro(): PresenceIntro {
-  const controller = useContext(PresenceContext);
-  if (!controller) {
+  const value = useContext(PresenceContext);
+  if (!value) {
     throw new Error('usePresenceIntro needs a PresenceProvider above it.');
   }
+  const { controller, withAppClosed } = value;
   const snapshot = useSyncExternalStore(
     controller.subscribe,
     controller.snapshot,
   );
   return {
-    show: snapshot.intro,
+    step: snapshot.step,
+    withAppClosed,
     accept: controller.accept,
     decline: controller.decline,
-    offerAgain: controller.offerAgain,
+    answerBackground: controller.answerBackground,
   };
 }

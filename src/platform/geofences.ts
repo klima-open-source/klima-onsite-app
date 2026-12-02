@@ -11,13 +11,19 @@
  */
 import { NativeModules } from 'react-native';
 
-/** One circle: a farm's point and radius, and what it waits for (`arrival` or `departure`). */
+/** What a circle waits for. The native module reads these values (`KlimaGeofences.kt`). */
+export enum GeofenceWatch {
+  ARRIVAL = 'arrival',
+  DEPARTURE = 'departure',
+}
+
+/** One circle: a farm's point and radius, and what it waits for. */
 export interface GeofenceCircle {
   farmId: string;
   latitude: number;
   longitude: number;
   radiusM: number;
-  watch: string;
+  watch: GeofenceWatch;
 }
 
 interface KlimaGeofenceModule {
@@ -40,6 +46,15 @@ function nativeModule(): KlimaGeofenceModule | null {
   return null;
 }
 
+/** Calls go to the module one after another: a plan never overtakes a removal asked before it. */
+let lastCall: Promise<unknown> = Promise.resolve();
+
+function inOrder<T>(call: () => Promise<T>): Promise<T> {
+  const next = lastCall.then(call, call);
+  lastCall = next.catch(() => undefined);
+  return next;
+}
+
 /** Whether this build can watch farms with the app closed. */
 export function geofencesAvailable(): boolean {
   return nativeModule() !== null;
@@ -53,7 +68,7 @@ export async function replaceGeofences(
   const module = nativeModule();
   if (!module) return false;
   try {
-    await module.replace(circles, dwellMs);
+    await inOrder(() => module.replace(circles, dwellMs));
     return true;
   } catch {
     return false;
@@ -65,7 +80,7 @@ export async function clearGeofences(): Promise<boolean> {
   const module = nativeModule();
   if (!module) return false;
   try {
-    await module.clear();
+    await inOrder(() => module.clear());
     return true;
   } catch {
     return false;

@@ -17,7 +17,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { logger } from '~/core/logger';
 import { isConnected } from '../../platform/net-state';
-import { randomUuid } from '../../platform/polyfills';
+import { secureRandomUuid } from '../../platform/polyfills';
 import { SessionStatus } from '../auth/auth-service';
 import { createProfileCache, OnsiteStorageKey } from '../auth/profile-cache';
 import { createKeychainVault } from '../auth/session-store';
@@ -34,7 +34,9 @@ import { PresenceConsent } from './presence-store';
 import type { PresenceStore } from './presence-store';
 import { createPresenceSync } from './presence-sync';
 import type { PresenceSyncOutcome } from './presence-sync';
-import { trackFix } from './tracker';
+import { factsOf } from './evidence';
+import type { ReadingEvidence } from './evidence';
+import { SystemTransition, trackFix } from './tracker';
 import type { Fix } from './tracker';
 import { presenceOwner } from './usePresence';
 
@@ -61,10 +63,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-/** The reading the system handed over, or null when it is not one. */
-function readingOf(payload: unknown, arrivedAt: number): Fix | null {
+const TRANSITIONS: ReadonlySet<string> = new Set(Object.values(SystemTransition));
+
+function numberOr(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function booleanOr(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+/**
+ * The reading the system handed over (`KlimaGeofenceReceiver.kt`), with its
+ * transition and signals, or null when it is not one. The system is watching
+ * the departure circles: that is how this reading arrived.
+ */
+function transitionOf(
+  payload: unknown,
+  arrivedAt: number,
+): { fix: Fix; evidence: ReadingEvidence } | null {
   if (!isRecord(payload)) return null;
-  const { latitude, longitude, accuracyM, at } = payload;
+  const { latitude, longitude, accuracyM, at, transition, farmIds } = payload;
   if (
     typeof latitude !== 'number' ||
     typeof longitude !== 'number' ||
@@ -72,18 +91,40 @@ function readingOf(payload: unknown, arrivedAt: number): Fix | null {
   ) {
     return null;
   }
+  const trigger =
+    typeof transition === 'string' &&
+    TRANSITIONS.has(transition) &&
+    Array.isArray(farmIds)
+      ? {
+          transition: transition as SystemTransition,
+          farmIds: farmIds.filter((id): id is string => typeof id === 'string'),
+        }
+      : undefined;
+  const elapsedMs = numberOr(payload.elapsedMs);
   return {
-    latitude,
-    longitude,
-    accuracyM: typeof accuracyM === 'number' ? accuracyM : null,
-    // Never later than it arrived: a clock that runs ahead cannot date it later.
-    at: Math.min(at, arrivedAt),
+    fix: {
+      latitude,
+      longitude,
+      accuracyM: numberOr(accuracyM),
+      // Never later than it arrived: a clock that runs ahead cannot date it later.
+      at: Math.min(at, arrivedAt),
+      trigger,
+      watched: true,
+    },
+    evidence: {
+      mocked: booleanOr(payload.mocked),
+      // The fix's own pair of clocks: its time and the monotonic time it was taken at.
+      anchor: elapsedMs === null ? null : { wallMs: at, elapsedMs },
+      bootCount: numberOr(payload.bootCount),
+      autoTime: booleanOr(payload.autoTime),
+    },
   };
 }
 
 async function handle(deps: TransitionDeps, payload: unknown): Promise<void> {
-  const fix = readingOf(payload, deps.now());
-  if (!fix) return;
+  const reading = transitionOf(payload, deps.now());
+  if (!reading) return;
+  const { fix, evidence } = reading;
   const ownerId = await deps.owner();
   if (ownerId === null) {
     await deps.geofences.clear();
@@ -99,7 +140,10 @@ async function handle(deps: TransitionDeps, payload: unknown): Promise<void> {
     await deps.geofences.clear();
     return;
   }
-  store.track(state => trackFix(state, fix, farms), deps.newId);
+  store.track(state => {
+    const result = trackFix(state, fix, farms);
+    return { state: result.state, facts: factsOf(result.events, farms, evidence) };
+  }, deps.newId);
   await deps.geofences.replace(
     geofencePlan(farms, store.tracker(), fix, deps.geofences.slots),
   );
@@ -169,9 +213,9 @@ export const handlePresenceTransition = createTransitionHandler({
       tokens: { epoch: () => 0 },
       ownerId: () => ownerId,
       isConnected,
-      newId: randomUuid,
+      newId: secureRandomUuid,
     }).run();
   },
-  newId: randomUuid,
+  newId: secureRandomUuid,
   now: Date.now,
 });

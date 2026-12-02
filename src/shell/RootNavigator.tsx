@@ -30,6 +30,7 @@ import { SignInScreen } from '../onsite/auth/SignInScreen';
 import { MenuEntry } from '../onsite/menu/menu';
 import OnsiteNavigator from '../onsite/navigation/OnsiteNavigator';
 import { OnsiteScreen } from '../onsite/navigation/screens';
+import { PresenceIntroStep } from '../onsite/presence/presence-controller';
 import { PresenceIntroScreen } from '../onsite/presence/PresenceIntroScreen';
 import { usePresenceIntro } from '../onsite/presence/usePresence';
 import { NATIVE_APP_VERSION } from '../onsite/version';
@@ -220,11 +221,14 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
   );
   if (!decision.klima) return null;
   // Once per person, before Klima's first room: «Ahora no» is one tap away.
-  if (presence.show) {
+  if (presence.step !== PresenceIntroStep.NONE) {
     return (
       <PresenceIntroScreen
+        step={presence.step}
+        withAppClosed={presence.withAppClosed}
         onContinue={presence.accept}
         onNotNow={presence.decline}
+        onBackground={presence.answerBackground}
       />
     );
   }

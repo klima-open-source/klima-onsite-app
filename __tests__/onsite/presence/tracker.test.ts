@@ -6,8 +6,12 @@ import type { PresenceFarm } from '~/features/visits/presence';
 import { OM_FAR_MARGIN_M } from '~/features/visits/rules';
 import {
   ARRIVAL_DWELL_MS,
+  ARRIVAL_MAX_ACCURACY_M,
   EMPTY_TRACKER,
   FLAP_WINDOW_MS,
+  PRESENCE_CONTINUITY_MS,
+  SystemTransition,
+  TRACKER_FUTURE_STATE_MS,
   trackFix,
 } from '../../../src/onsite/presence/tracker';
 import type {
@@ -112,7 +116,7 @@ describe('the presence tracker: arriving', () => {
         [
           fix(HERE, T0),
           fix(HERE, T0 + ARRIVAL_DWELL_MS),
-          fix(HERE, T0 + 30 * MINUTE),
+          fix(HERE, T0 + 10 * MINUTE),
         ],
         [entered('a', T0)],
       ],
@@ -186,10 +190,10 @@ describe('the presence tracker: readings that say nothing', () => {
           .events,
       ]).toEqual([accuracy, []]);
     }
-    // Exactly the cap is still a reading.
+    // The 500 m cap still lets a reading say «far»; an arrival needs a sharper one (below).
     expect(
       run([fix(HERE, T0, 500), fix(HERE, T0 + ARRIVAL_DWELL_MS, 500)]).events,
-    ).toEqual([entered('a', T0)]);
+    ).toEqual([]);
   });
 
   it('a vague reading neither confirms an arrival nor ends a stay', () => {
@@ -199,7 +203,7 @@ describe('the presence tracker: readings that say nothing', () => {
       run([fix(HERE, T0), vague(HERE, T0 + 5 * MINUTE)]).events,
     ).toEqual([]);
     expect(
-      run([vague(north(HERE, 9000), T0 + 30 * MINUTE)], [A], insideA()).events,
+      run([vague(north(HERE, 9000), T0 + 10 * MINUTE)], [A], insideA()).events,
     ).toEqual([]);
   });
 
@@ -210,7 +214,7 @@ describe('the presence tracker: readings that say nothing', () => {
       { latitude: Number.NaN, longitude: -74.5 },
     ]) {
       expect(
-        run([fix(point, T0 + 30 * MINUTE)], [A], insideA()).events,
+        run([fix(point, T0 + 10 * MINUTE)], [A], insideA()).events,
       ).toEqual([]);
     }
   });
@@ -242,13 +246,13 @@ describe('the presence tracker: leaving, with hysteresis', () => {
       [310, []],
       [400, []],
       [300 + 10 + OM_FAR_MARGIN_M, []],
-      [300 + 10 + OM_FAR_MARGIN_M + 0.01, [left('a', T0 + 30 * MINUTE)]],
-      [5000, [left('a', T0 + 30 * MINUTE)]],
+      [300 + 10 + OM_FAR_MARGIN_M + 0.01, [left('a', T0 + 10 * MINUTE)]],
+      [5000, [left('a', T0 + 10 * MINUTE)]],
     ];
     for (const [metres, expected] of table) {
       expect([
         metres,
-        run([fix(north(HERE, metres), T0 + 30 * MINUTE)], [A], insideA())
+        run([fix(north(HERE, metres), T0 + 10 * MINUTE)], [A], insideA())
           .events,
       ]).toEqual([metres, expected]);
     }
@@ -257,7 +261,7 @@ describe('the presence tracker: leaving, with hysteresis', () => {
   it('jitter across the border of the farm is not an entry and a departure', () => {
     // A phone left on a table at the edge: readings wander in and out of the radius.
     const readings = [305, 320, 290, 450, 310, 520, 300, 400].map(
-      (metres, i) => fix(north(HERE, metres), T0 + 30 * MINUTE + i * MINUTE),
+      (metres, i) => fix(north(HERE, metres), T0 + 10 * MINUTE + i * MINUTE),
     );
     expect(run(readings, [A], insideA()).events).toEqual([]);
   });
@@ -266,11 +270,11 @@ describe('the presence tracker: leaving, with hysteresis', () => {
     // 700 m away: far with an accuracy of 10 m (past 560), doubtful with 150 m (up to 700).
     const spot = north(HERE, 700);
     expect(
-      run([fix(spot, T0 + 30 * MINUTE, 150)], [A], insideA()).events,
+      run([fix(spot, T0 + 10 * MINUTE, 150)], [A], insideA()).events,
     ).toEqual([]);
     expect(
-      run([fix(spot, T0 + 30 * MINUTE, 10)], [A], insideA()).events,
-    ).toEqual([left('a', T0 + 30 * MINUTE)]);
+      run([fix(spot, T0 + 10 * MINUTE, 10)], [A], insideA()).events,
+    ).toEqual([left('a', T0 + 10 * MINUTE)]);
   });
 });
 
@@ -292,9 +296,9 @@ describe('the presence tracker: flapping', () => {
   });
 
   it('no new arrival within the window of a departure', () => {
-    const out = run([fix(far, T0 + 30 * MINUTE)], [A], insideA());
-    expect(out.events).toEqual([left('a', T0 + 30 * MINUTE)]);
-    const back = T0 + 30 * MINUTE;
+    const out = run([fix(far, T0 + 10 * MINUTE)], [A], insideA());
+    expect(out.events).toEqual([left('a', T0 + 10 * MINUTE)]);
+    const back = T0 + 10 * MINUTE;
     // Readings on the farm inside the window are ignored, even past the dwell.
     expect(
       run(
@@ -349,11 +353,11 @@ describe('the presence tracker: two farms', () => {
     expect(both.events).toEqual([entered('a', T0), entered('b', T0)]);
     // 600 m north of A is 400 m from B: far from A (past 560 m), in B's band: A ends, B stays.
     const step = run(
-      [fix(north(HERE, 600), T0 + 30 * MINUTE)],
+      [fix(north(HERE, 600), T0 + 10 * MINUTE)],
       [A, B],
       both.state,
     );
-    expect(step.events).toEqual([left('a', T0 + 30 * MINUTE)]);
+    expect(step.events).toEqual([left('a', T0 + 10 * MINUTE)]);
   });
 
   it('two farms side by side: walking from one to the other leaves the first and enters the second', () => {
@@ -361,13 +365,13 @@ describe('the presence tracker: two farms', () => {
     const walk = [
       fix(HERE, T0),
       fix(HERE, T0 + ARRIVAL_DWELL_MS),
-      fix(north(HERE, 700), T0 + 20 * MINUTE),
-      fix(north(HERE, 700), T0 + 25 * MINUTE),
+      fix(north(HERE, 700), T0 + 12 * MINUTE),
+      fix(north(HERE, 700), T0 + 14 * MINUTE),
     ];
     expect(run(walk, [A, B]).events).toEqual([
       entered('a', T0),
-      left('a', T0 + 20 * MINUTE),
-      entered('b', T0 + 20 * MINUTE),
+      left('a', T0 + 12 * MINUTE),
+      entered('b', T0 + 12 * MINUTE),
     ]);
   });
 
@@ -381,7 +385,7 @@ describe('the presence tracker: two farms', () => {
   it('a farm that leaves the catalog is forgotten without an event', () => {
     const B = farm('b', north(HERE, 5000));
     const inside = insideA();
-    const step = run([fix(north(HERE, 9000), T0 + 30 * MINUTE)], [B], inside);
+    const step = run([fix(north(HERE, 9000), T0 + 10 * MINUTE)], [B], inside);
     expect(step.events).toEqual([]);
     expect(step.state.farms).toEqual({});
   });
@@ -428,7 +432,7 @@ describe('the presence tracker: what it keeps and gives', () => {
       [
         fix(HERE, T0),
         fix(HERE, T0 + ARRIVAL_DWELL_MS),
-        fix(north(HERE, 700), T0 + 20 * MINUTE),
+        fix(north(HERE, 700), T0 + 12 * MINUTE),
       ],
       [A, B],
     );
@@ -444,18 +448,174 @@ describe('the presence tracker: what it keeps and gives', () => {
   it('never changes the state it is given', () => {
     const before = insideA();
     const copy = JSON.parse(JSON.stringify(before));
-    trackFix(before, fix(north(HERE, 9000), T0 + 30 * MINUTE), [A]);
+    trackFix(before, fix(north(HERE, 9000), T0 + 10 * MINUTE), [A]);
     expect(before).toEqual(copy);
   });
 
   it('forgets a departure once its window is over', () => {
-    const out = run([fix(north(HERE, 9000), T0 + 30 * MINUTE)], [A], insideA());
+    const out = run([fix(north(HERE, 9000), T0 + 10 * MINUTE)], [A], insideA());
     expect(Object.keys(out.state.farms)).toEqual(['a']);
     const later = run(
-      [fix(north(HERE, 9000), T0 + 30 * MINUTE + FLAP_WINDOW_MS)],
+      [fix(north(HERE, 9000), T0 + 10 * MINUTE + FLAP_WINDOW_MS)],
       [A],
       out.state,
     );
     expect(later.state.farms).toEqual({});
+  });
+});
+
+describe('the presence tracker: a departure is never dated later than the phone was seen (C1)', () => {
+  const far = north(HERE, 5000);
+
+  it('a departure seen only at the next opening is dated when the phone was last seen on the farm', () => {
+    // 08:00 Bogotá: two readings on the farm, then the app closed; opened at home the next morning.
+    const { events } = run([
+      fix(HERE, T0),
+      fix(HERE, T0 + 10 * MINUTE),
+      fix(far, T0 + 22 * 60 * MINUTE),
+    ]);
+    expect(events).toEqual([entered('a', T0), left('a', T0 + 10 * MINUTE)]);
+  });
+
+  it('an exit reported by the system is dated when it happened', () => {
+    const exit: Fix = {
+      ...fix(far, T0 + 5 * 60 * MINUTE),
+      trigger: { transition: SystemTransition.EXIT, farmIds: ['a'] },
+    };
+    expect(run([fix(HERE, T0), fix(HERE, T0 + 10 * MINUTE), exit]).events).toEqual([
+      entered('a', T0),
+      left('a', T0 + 5 * 60 * MINUTE),
+    ]);
+    // The system's exit of another farm says nothing about this one.
+    const other: Fix = {
+      ...fix(far, T0 + 5 * 60 * MINUTE),
+      trigger: { transition: SystemTransition.EXIT, farmIds: ['b'] },
+    };
+    expect(run([fix(HERE, T0), fix(HERE, T0 + 10 * MINUTE), other]).events).toEqual([
+      entered('a', T0),
+      left('a', T0 + 10 * MINUTE),
+    ]);
+  });
+
+  it('a far reading within the continuity window is dated when it was read', () => {
+    expect(PRESENCE_CONTINUITY_MS).toBe(15 * MINUTE);
+    const { events } = run([
+      fix(HERE, T0),
+      fix(HERE, T0 + ARRIVAL_DWELL_MS),
+      fix(HERE, T0 + 10 * MINUTE),
+      fix(far, T0 + 10 * MINUTE + PRESENCE_CONTINUITY_MS),
+    ]);
+    expect(events).toEqual([
+      entered('a', T0),
+      left('a', T0 + 10 * MINUTE + PRESENCE_CONTINUITY_MS),
+    ]);
+    // One millisecond more and it is the last time seen.
+    expect(
+      run([
+        fix(HERE, T0),
+        fix(HERE, T0 + ARRIVAL_DWELL_MS),
+        fix(HERE, T0 + 10 * MINUTE),
+        fix(far, T0 + 10 * MINUTE + PRESENCE_CONTINUITY_MS + 1),
+      ]).events,
+    ).toEqual([entered('a', T0), left('a', T0 + 10 * MINUTE)]);
+  });
+
+  it('seen again on the farm after a gap nobody watched: the first stay ends when last seen, and a new arrival starts', () => {
+    const nextDay = T0 + 24 * 60 * MINUTE;
+    const { events, state } = run([
+      fix(HERE, T0),
+      fix(HERE, T0 + ARRIVAL_DWELL_MS),
+      fix(HERE, nextDay),
+    ]);
+    expect(events).toEqual([entered('a', T0), left('a', T0 + ARRIVAL_DWELL_MS)]);
+    expect(state.farms.a).toMatchObject({ phase: 'arriving', since: nextDay });
+  });
+
+  it('with the system watching the departure circle, silence while inside is still inside', () => {
+    const watched = (point: { latitude: number; longitude: number }, at: number): Fix => ({
+      ...fix(point, at),
+      watched: true,
+    });
+    const nextHours = T0 + 8 * 60 * MINUTE;
+    expect(
+      run([watched(HERE, T0), watched(HERE, T0 + ARRIVAL_DWELL_MS), watched(HERE, nextHours)])
+        .events,
+    ).toEqual([entered('a', T0)]);
+  });
+});
+
+describe('the presence tracker: an arrival is confirmed only while it is still going on (C2)', () => {
+  it('an arrival not seen again within the window starts over', () => {
+    const evening = Date.parse('2026-12-03T00:55:00.000Z'); // 19:55 Bogotá
+    const next = evening + 11 * 60 * MINUTE;
+    expect(run([fix(HERE, evening), fix(HERE, next)]).events).toEqual([]);
+    expect(
+      run([fix(HERE, evening), fix(HERE, next), fix(HERE, next + ARRIVAL_DWELL_MS)]).events,
+    ).toEqual([entered('a', next)]);
+  });
+
+  it('the system’s exit of an arrival circle cancels it', () => {
+    const exit: Fix = {
+      ...fix(north(HERE, 300), T0 + MINUTE),
+      trigger: { transition: SystemTransition.EXIT, farmIds: ['a'] },
+    };
+    const { events } = run([
+      fix(HERE, T0),
+      exit,
+      fix(HERE, T0 + 3 * MINUTE),
+      fix(HERE, T0 + 3 * MINUTE + ARRIVAL_DWELL_MS),
+    ]);
+    expect(events).toEqual([entered('a', T0 + 3 * MINUTE)]);
+  });
+
+  it('a stale arrival is not kept: «passed by farm X at T» does not stay on the phone', () => {
+    const later = run([fix(HERE, T0), fix(north(HERE, 9000), T0 + PRESENCE_CONTINUITY_MS + 1)]);
+    expect(later.state.farms).toEqual({});
+    // Not even when the later reading says nothing about the farm.
+    const vague = run([
+      fix(HERE, T0),
+      fix(north(HERE, 9000), T0 + PRESENCE_CONTINUITY_MS + 1, 900),
+    ]);
+    expect(vague.state.farms).toEqual({});
+  });
+});
+
+describe('the presence tracker: an arrival needs a sharp reading (I5)', () => {
+  it('a neighbour 700 m away with two 450 m network readings is no entry', () => {
+    const neighbour = north(HERE, 700);
+    expect(
+      run([fix(neighbour, T0, 450), fix(neighbour, T0 + 15 * MINUTE, 450)]).events,
+    ).toEqual([]);
+  });
+
+  it('the threshold: at it a reading starts and confirms, past it neither', () => {
+    expect(ARRIVAL_MAX_ACCURACY_M).toBe(120);
+    expect(
+      run([fix(HERE, T0, 120), fix(HERE, T0 + ARRIVAL_DWELL_MS, 120)]).events,
+    ).toEqual([entered('a', T0)]);
+    expect(
+      run([fix(HERE, T0, 120.01), fix(HERE, T0 + ARRIVAL_DWELL_MS, 120.01)]).events,
+    ).toEqual([]);
+    // A vague reading does not confirm an arrival a sharp one started.
+    expect(
+      run([fix(HERE, T0, 10), fix(HERE, T0 + ARRIVAL_DWELL_MS, 300)]).events,
+    ).toEqual([]);
+  });
+
+  it('a departure still takes any reading up to the 500 m cap', () => {
+    expect(
+      run([fix(north(HERE, 2000), T0 + 10 * MINUTE, 450)], [A], insideA()).events,
+    ).toEqual([left('a', T0 + 10 * MINUTE)]);
+  });
+});
+
+describe('the presence tracker: a state from the future (M5)', () => {
+  it('a state dated far ahead of the reading (a clock set back after running ahead) starts over', () => {
+    const ahead = run([fix(HERE, T0 + 5 * 60 * MINUTE)]);
+    const back = run([fix(HERE, T0 + 5 * 60 * MINUTE - TRACKER_FUTURE_STATE_MS - 1)], [A], ahead.state);
+    expect(back.state.lastFixAt).toBe(T0 + 5 * 60 * MINUTE - TRACKER_FUTURE_STATE_MS - 1);
+    // A reading a little late (a delivery delay) is still only stale.
+    const late = run([fix(HERE, T0 + 5 * 60 * MINUTE - MINUTE)], [A], ahead.state);
+    expect(late.state).toEqual(ahead.state);
   });
 });

@@ -17,7 +17,7 @@ const plist = fs.readFileSync(
 );
 
 const FORBIDDEN =
-  /noche|nocturn|madrugada|alerta|alarma|robo|robar|hurt|ladr|monitor|rastre|rastro|vigila|seguimiento|revis|sospech|riesgo|auditor/i;
+  /noche|nocturn|madrugada|alerta|alarma|\brob(o|os|ar|aron|ado|ados|ada|adas)\b|\bhurt|\bladr[oó]n|monitor|rastre|rastro|vigila|seguimiento|revis|sospech|riesgo|auditor/i;
 
 function plistString(key: string): string {
   const match = new RegExp(
@@ -29,6 +29,9 @@ function plistString(key: string): string {
 
 function allStrings(value: unknown): string[] {
   if (typeof value === 'string') return [value];
+  if (typeof value === 'function') {
+    return [true, false].flatMap(flag => allStrings(value(flag)));
+  }
   if (Array.isArray(value)) return value.flatMap(allStrings);
   if (typeof value === 'object' && value !== null) {
     return Object.values(value).flatMap(allStrings);
@@ -44,7 +47,7 @@ describe('what a person reads about the farm-entry record', () => {
   ];
 
   it('never names the night, alerts, thefts, monitoring, tracking or what gets looked at', () => {
-    expect(texts.length).toBeGreaterThan(8);
+    expect(texts.length).toBeGreaterThan(10);
     expect(texts.filter(text => FORBIDDEN.test(text))).toEqual([]);
   });
 
@@ -58,14 +61,20 @@ describe('what a person reads about the farm-entry record', () => {
       'Seguimiento de tu ruta',
       'Lo revisa auditoría',
       'Ingreso sospechoso',
+      'Un robo en la granja',
     ]) {
       expect([bad, FORBIDDEN.test(bad)]).toEqual([bad, true]);
     }
+    // Words that only contain one of them are fine.
+    for (const good of ['comprobar que marcas', 'aprobado', 'probar']) {
+      expect([good, FORBIDDEN.test(good)]).toEqual([good, false]);
+    }
   });
 
-  it('iOS asks with the approved words of the design (R.6.4), in Spanish', () => {
+  it('iOS asks with the reviewed words, in Spanish, naming attendance too', () => {
+    // One string for both uses of the position while in use: attendance's check-in and the record.
     expect(plistString('NSLocationWhenInUseUsageDescription')).toBe(
-      'Klima Onsite anota cuándo entras y sales de las minigranjas de la empresa para recordarte marcar y contar bien tus horas.',
+      'Klima Onsite usa tu ubicación para comprobar que marcas la asistencia en el proyecto y para anotar cuándo entras y sales de las minigranjas de la empresa. Así te recuerda marcar y cuenta bien tus horas.',
     );
     expect(plistString('NSLocationAlwaysAndWhenInUseUsageDescription')).toBe(
       'Para anotar cuándo entras y sales de las minigranjas aunque la app esté cerrada: así te recuerda marcar, cuenta bien tus horas y ayuda a la seguridad de las instalaciones. Lejos de las minigranjas no anota nada.',
