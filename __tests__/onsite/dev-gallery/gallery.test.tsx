@@ -133,7 +133,12 @@ describe('the development gallery', () => {
     };
     const sstIdle = shown('Casa de SST · en reposo');
     expect(sstIdle.texts).toEqual(
-      expect.arrayContaining([BANNER, 'SST · 0000 · Obra de prueba']),
+      expect.arrayContaining([
+        BANNER,
+        'SST',
+        '0000 · Obra de prueba',
+        'Reporte de seguridad del mediodía',
+      ]),
     );
     expect(sstIdle.buttons).toContain(
       'Qué contar. Charla · Protección y permisos · Riesgos · Incidentes · Pendientes',
@@ -154,7 +159,12 @@ describe('the development gallery', () => {
     );
     const store = shown('Casa del almacenista');
     expect(store.texts).toEqual(
-      expect.arrayContaining([BANNER, 'Almacén · 0000']),
+      expect.arrayContaining([
+        BANNER,
+        'Almacenista',
+        '0000 · Obra de prueba',
+        'Reporte del almacén',
+      ]),
     );
     expect(store.buttons).toContain('REPORTE DE AUDIO. Cómo va el almacén');
     expect(
@@ -176,12 +186,12 @@ describe('the development gallery', () => {
     act(() => {
       arrow.props.onPress();
     });
-    expect(textsOf(renderer)).toContain('Almacén · 0000');
+    expect(textsOf(renderer)).toContain('0000 · Obra de prueba');
     press(renderer, 'REPORTE DE AUDIO');
     act(() => {
       backHandlers[backHandlers.length - 1]();
     });
-    expect(textsOf(renderer)).toContain('Almacén · 0000');
+    expect(textsOf(renderer)).toContain('0000 · Obra de prueba');
     expect(textsOf(renderer)).toContain(BANNER);
     press(renderer, 'Volver a la galería');
     expect(shown('Reporte del almacén').texts).toEqual(
@@ -211,23 +221,27 @@ describe('the development gallery', () => {
     };
     expect(shown('Casa · Jornada sin marcas hoy').buttons).toEqual(
       expect.arrayContaining([
-        'Jornada. Perfil: Residente de prueba',
-        'Mi registro. Lo que registra la app y tu cuenta',
+        'Entrada. Marcar',
+        'Salida. Marcar',
+        'Avisos',
+        'Mi registro',
       ]),
     );
     expect(
       shown('Casa · Jornada corriendo, con el tiempo extra del mes').buttons,
     ).toEqual(
       expect.arrayContaining([
-        'Jornada de Residente de prueba. Entrada 7:02 a. m. · lleva 9 h 12 min',
+        'Entrada. 7:02 a. m.',
+        'Salida. Marcar',
         'Mi registro. Tiempo extra estimado de Residente de prueba en diciembre: 5 h 42 min.',
       ]),
     );
     // The storekeeper's sample is the storekeeper's: no resident's name on it.
     const storeJornada = shown('Casa del almacenista · Jornada cerrada');
-    expect(storeJornada.buttons).toContain(
-      'Jornada de Almacenista de prueba. Entrada 6:58 a. m. · salida 5:26 p. m.',
+    expect(storeJornada.buttons).toEqual(
+      expect.arrayContaining(['Entrada. 6:58 a. m.', 'Salida. 5:26 p. m.']),
     );
+    expect(storeJornada.texts).toContain('Jornada de Almacenista de prueba');
     expect(
       [...storeJornada.texts, ...storeJornada.buttons].join(' '),
     ).not.toMatch(/Residente/);
@@ -249,8 +263,8 @@ describe('the development gallery', () => {
       shown('Casa · Jornada con dos perfiles en el teléfono').buttons,
     ).toEqual(
       expect.arrayContaining([
-        'Jornada de Residente de prueba. Entrada 7:02 a. m. · lleva 9 h 12 min',
-        'Mi registro. Lo que registra la app y tu cuenta',
+        'Entrada. 7:02 a. m.',
+        'Mi registro',
       ]),
     );
     expect(shown('Jornada · día cerrado').texts).toContain(
@@ -306,7 +320,7 @@ describe('the development gallery', () => {
       'Cuando pidas algo en un reporte, aquí ves en qué va.',
     );
     expect(shown('Casa · Avisos con dos resueltos nuevos').buttons).toContain(
-      'Avisos. 2 nuevos. Resuelto: Cable de 4 mm de prueba',
+      'Avisos. 2 nuevos',
     );
     expect(mockTouched).not.toHaveBeenCalled();
   });
@@ -351,7 +365,7 @@ describe('the development gallery', () => {
     expect(
       shown('Casa · Mi registro sin reportes esperados todavía (sin número)')
         .buttons,
-    ).toContain('Mi registro. Lo que registra la app y tu cuenta');
+    ).not.toContainEqual(expect.stringMatching(/^Mi registro\. /));
     expect(
       shown('Casa del almacenista · Mi registro con reportes a tiempo').buttons,
     ).toContain('Mi registro. Reportes a tiempo en diciembre: 7 de 8.');

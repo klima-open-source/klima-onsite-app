@@ -35,6 +35,7 @@ import { Card, CARD_TEXT, CardVariant } from '../../ui/Card';
 import { JText } from '../../ui/JText';
 import { RecordButton } from '../../ui/RecordButton';
 import { BandTone, StatusBand } from '../../ui/StatusBand';
+import { SyncBanner } from '../../ui/SyncBanner';
 import { JORNADA_SPACE, TextRole } from '../../ui/tokens';
 import { OutboxProblemKind } from '../outbox/outbox-controller';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
@@ -266,6 +267,46 @@ export function SentCards(props: {
   );
 }
 
+function bandOf(snapshot: OutboxSnapshot): ScreenBand | null {
+  return screenBand({
+    sessionExpired: false,
+    reportFailed:
+      snapshot.lastError?.kind === OutboxProblemKind.NEEDS_ATTENTION,
+    fileSkipped: false,
+    stuck:
+      snapshot.pendingMine > 0 &&
+      !snapshot.sendingNow &&
+      snapshot.lastError?.kind === OutboxProblemKind.RETRY_LATER,
+    offline: false,
+  });
+}
+
+/**
+ * The attendance's «Sincronización pendiente» banner, for the reports waiting
+ * on this phone: «Por enviar» (or «Enviando…» while they go out) and «N
+ * reportes guardados. Salen solos cuando haya señal.». Not drawn when the
+ * stuck band above already says it with its «Enviar ahora», nor with nothing
+ * waiting.
+ */
+export function SyncNotice(props: {
+  snapshot: OutboxSnapshot;
+}): React.JSX.Element | null {
+  const { snapshot } = props;
+  if (snapshot.pendingMine === 0 || bandOf(snapshot) === ScreenBand.STUCK) {
+    return null;
+  }
+  return (
+    <SyncBanner
+      title={
+        snapshot.sendingNow
+          ? CASA_COPIED_TEXTS.sending
+          : CASA_TEXTS.pendingTitle
+      }
+      line={CASA_TEXTS.reportsKept(snapshot.pendingMine)}
+    />
+  );
+}
+
 /**
  * Under the header: «Cerrando sesión…» or the room's own band (a newer
  * version), then a report the server refused («Ver» opens Avisos) or reports
@@ -280,17 +321,7 @@ export function ReportBands(props: {
   onSendNow: () => void;
 }): React.JSX.Element {
   const { snapshot, signingOut } = props;
-  const band = screenBand({
-    sessionExpired: false,
-    reportFailed:
-      snapshot.lastError?.kind === OutboxProblemKind.NEEDS_ATTENTION,
-    fileSkipped: false,
-    stuck:
-      snapshot.pendingMine > 0 &&
-      !snapshot.sendingNow &&
-      snapshot.lastError?.kind === OutboxProblemKind.RETRY_LATER,
-    offline: false,
-  });
+  const band = bandOf(snapshot);
   return (
     <>
       {signingOut ? (
@@ -413,6 +444,7 @@ export function ReportPanel(props: {
                 }
                 accessibilityHint={photosSavedLine(photos)}
                 singleLine
+                soft
                 icon="camera"
                 variant={ButtonVariant.OUTLINE}
                 size={ButtonSize.XL}
@@ -425,6 +457,7 @@ export function ReportPanel(props: {
               <BigActionButton
                 label={CASA_COPIED_TEXTS.send}
                 singleLine
+                soft
                 icon="send"
                 variant={
                   report.canSend && primary === PrimaryAction.SEND

@@ -96,13 +96,13 @@ describe('Inicio as the home of a phone that only marks attendance', () => {
     );
   }
 
-  it('has the navy header of every home, with the app and what it is for', () => {
+  it('has the light header of every screen, with the app and what it is for', () => {
     const renderer = renderAt(360, 760);
     const header = renderer.root.find(
       node =>
         typeof node.type === 'string' && node.props.testID === 'screen-header',
     );
-    expect(flat(header.props.style).backgroundColor).toBe(JORNADA_COLORS.marca);
+    expect(flat(header.props.style).backgroundColor).toBe(JORNADA_COLORS.fondo);
     expect(textsOf(renderer)).toEqual(
       expect.arrayContaining([
         'Klima Onsite',

@@ -52,7 +52,7 @@ describe('ScreenHeader', () => {
     expect(renderer.root.findAllByType(StatusBar)).toEqual([]);
   });
 
-  it('is navy, under the status bar, with the title as the screen header and the subtitle below', () => {
+  it('is light (white), under the status bar, with the title as the screen header and the subtitle below', () => {
     const renderer = render(
       <ScreenHeader
         title="0054 · Magangué Occ."
@@ -60,7 +60,7 @@ describe('ScreenHeader', () => {
       />,
     );
     const bar = byTestId(renderer, SCREEN_HEADER_TEST_ID);
-    expect(flat(bar).backgroundColor).toBe(C.marca);
+    expect(flat(bar).backgroundColor).toBe(C.fondo);
     expect(flat(bar).paddingTop).toBeGreaterThanOrEqual(PHONE.insets.top);
     expect(textsOf(renderer)).toEqual([
       '0054 · Magangué Occ.',
@@ -94,12 +94,12 @@ describe('ScreenHeader', () => {
     expect(textsOf(renderer)).toContain('LOGO');
   });
 
-  it('every text on it reaches 7:1 on navy', () => {
+  it('every text on it reaches 7:1 on white', () => {
     const renderer = render(<ScreenHeader title="A" subtitle="B" />);
     const colors = renderer.root
       .findAll(node => typeof node.type === 'string' && node.type === 'Text')
       .map(node => String(flat(node).color));
-    expect(colors.every(color => contrast(color, C.marca) >= 7)).toBe(true);
+    expect(colors.every(color => contrast(color, C.fondo) >= 7)).toBe(true);
   });
 });
 

@@ -167,6 +167,7 @@ jest.mock('../../src/shell/DiagnosticsScreen', () => {
 
 import RootNavigator from '../../src/shell/RootNavigator';
 import { SCREEN_HEADER_TEST_ID, ScreenHeader } from '../../src/ui/ScreenHeader';
+import { HOME_HEADER_TEST_ID, HomeHeader } from '../../src/ui/HomeHeader';
 import { AttendanceProvider } from '../../src/shell/use-attendance-snapshot';
 
 function resident(): AuthState {
@@ -225,7 +226,8 @@ async function openHome(): Promise<TestRenderer.ReactTestRenderer> {
 
 /**
  * The screen in front. A stack keeps the screens under it mounted, so the
- * front one is the last navy header's screen.
+ * front one is the last header's screen: a home's (`HomeHeader`) or an inner
+ * screen's (`ScreenHeader`).
  */
 function front(
   renderer: TestRenderer.ReactTestRenderer,
@@ -233,12 +235,18 @@ function front(
   const headers = renderer.root.findAll(
     node =>
       typeof node.type === 'string' &&
-      node.props.testID === SCREEN_HEADER_TEST_ID,
+      (node.props.testID === SCREEN_HEADER_TEST_ID ||
+        node.props.testID === HOME_HEADER_TEST_ID),
   );
-  // Up from the header's view to its ScreenHeader: the screen is what holds it.
+  // Up from the header's view to its component: the screen is what holds it
+  // (a home's header sits inside `HomeTop`, which the screen holds).
   let at: TestRenderer.ReactTestInstance | null = headers[headers.length - 1];
-  while (at && at.type !== ScreenHeader) at = at.parent;
-  return at?.parent as TestRenderer.ReactTestInstance;
+  while (at && at.type !== ScreenHeader && at.type !== HomeHeader) {
+    at = at.parent;
+  }
+  return (at?.type === HomeHeader
+    ? at.parent?.parent
+    : at?.parent) as TestRenderer.ReactTestInstance;
 }
 
 function frontTexts(renderer: TestRenderer.ReactTestRenderer): string[] {
@@ -344,7 +352,8 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
   });
 
   it.each([
-    ['Jornada', 'Con las marcas de este teléfono.'],
+    ['Entrada', 'Con las marcas de este teléfono.'],
+    ['Salida', 'Con las marcas de este teléfono.'],
     ['Qué contar', '1 · Qué se logró'],
     ['Avisos', 'Todo enviado'],
     ['Mi registro', 'Qué registra la app'],
@@ -362,7 +371,7 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     },
   );
 
-  it.each(['Jornada', 'Qué contar', 'Avisos', 'Mi registro'])(
+  it.each(['Entrada', 'Salida', 'Qué contar', 'Avisos', 'Mi registro'])(
     "«%s»: Android's back comes back home too",
     async card => {
       const renderer = await openHome();
@@ -513,7 +522,7 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
 
   it('MARCAR opens attendance with origin MINE and comes back home', async () => {
     const renderer = await openHome();
-    tap(renderer, 'Jornada');
+    tap(renderer, 'Entrada');
     await flush();
     expect(frontTexts(renderer)).toContain('Con las marcas de este teléfono.');
     tap(renderer, 'MARCAR');
@@ -541,7 +550,7 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
         expect.stringMatching(/^Mi registro\. Tiempo extra estimado de Ana/),
       ]),
     );
-    tap(renderer, 'Jornada');
+    tap(renderer, 'Entrada');
     await flush();
     tap(renderer, 'MARCAR');
     await flush();
@@ -556,9 +565,11 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     await settle();
     await flush();
     expect(atHome(renderer)).toBe(true);
-    expect(frontLabels(renderer)).toContain(
-      'Mi registro. Lo que registra la app y tu cuenta',
-    );
+    // Two profiles: no number, so only the bar's «Mi registro» is left.
+    expect(frontLabels(renderer)).toContain('Mi registro');
+    expect(
+      frontLabels(renderer).some(label => label.startsWith('Mi registro. ')),
+    ).toBe(false);
   });
 
   it('back from attendance by the phone’s back, today’s marks are read again at once: the mark just made is on the card', async () => {
@@ -566,8 +577,8 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     mockMarks.mockResolvedValue([]);
     const renderer = await openHome();
     await settle();
-    expect(frontLabels(renderer)).toContain('Jornada. Perfil: Ana');
-    tap(renderer, 'Jornada');
+    expect(frontLabels(renderer)).toContain('Entrada. Marcar');
+    tap(renderer, 'Entrada');
     await flush();
     tap(renderer, 'MARCAR');
     await flush();
@@ -598,7 +609,8 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     expect(mockMarks).toHaveBeenCalledWith(1, from, to);
     expect(frontLabels(renderer)).toEqual(
       expect.arrayContaining([
-        'Jornada de Ana. Entrada 7:00 a. m. · salida 5:30 p. m.',
+        'Entrada. 7:00 a. m.',
+        'Salida. 5:30 p. m.',
         expect.stringMatching(
           /^Mi registro\. Tiempo extra estimado de Ana en [a-z]+: 2 h 30 min\.$/,
         ),
@@ -682,7 +694,7 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
       expect.objectContaining({ sentAs: 'ana', query: { page: 1 } }),
     );
     expect(frontLabels(renderer)).toContain(
-      'Avisos. 1 nuevo. Resuelto: Falta cable de 35 mm',
+      'Avisos. 1 nuevo',
     );
 
     tap(renderer, 'Avisos');
@@ -697,7 +709,8 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     );
     tap(renderer, 'Volver');
     await flush();
-    expect(frontLabels(renderer)).toContain('Avisos. Todo enviado');
+    // Seen: the count is gone from the bar.
+    expect(frontLabels(renderer)).toContain('Avisos');
   });
 
   it('signing out from Mi cuenta: no way back while it runs, and the home under it is held too', async () => {
@@ -856,7 +869,7 @@ describe('Klima navigation: the SST’s and the storekeeper’s homes', () => {
   it('an SST opens on the SST home, and «Qué contar» shows the five safety points', async () => {
     const renderer = await openAs(
       UserRole.SAFETY_OFFICER,
-      'SST · 0054 · Magangué Occidente',
+      'Reporte de seguridad del mediodía',
     );
     tap(renderer, 'Qué contar');
     await flush();
@@ -871,11 +884,11 @@ describe('Klima navigation: the SST’s and the storekeeper’s homes', () => {
     );
     expect(pressBack()).toBe(true);
     await flush();
-    expect(frontTexts(renderer)).toContain('SST · 0054 · Magangué Occidente');
+    expect(frontTexts(renderer)).toContain('0054 · Magangué Occidente');
   });
 
   it('the storekeeper: the report one tap away; its «Qué contar», and back walks to the report, then home', async () => {
-    const renderer = await openAs(UserRole.STOREKEEPER, 'Almacén · 0054');
+    const renderer = await openAs(UserRole.STOREKEEPER, 'Reporte del almacén');
     tap(renderer, 'REPORTE DE AUDIO');
     await flush();
     expect(frontTexts(renderer)).toContain('Reporte del almacén');
@@ -897,7 +910,7 @@ describe('Klima navigation: the SST’s and the storekeeper’s homes', () => {
     // …and from the report, home.
     expect(pressBack()).toBe(true);
     await flush();
-    expect(frontTexts(renderer)).toContain('Almacén · 0054');
+    expect(frontTexts(renderer)).toContain('0054 · Magangué Occidente');
     expect(frontLabels(renderer)).toContain(
       'REPORTE DE AUDIO. Cómo va el almacén',
     );

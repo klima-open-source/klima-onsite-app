@@ -15,6 +15,8 @@ import {
 
 const MIN_HEIGHT = 72;
 const ICON_SIZE = 24;
+/** The leading icon sits in a soft square, as the attendance's rows. */
+const ICON_BOX = 40;
 const DISABLED_OPACITY = 0.4;
 const PRESSED_OPACITY = 0.85;
 /** The count of what is new: a navy circle of 32 dp with the number at 18 sp (identidad §R.4, «Insignias»). */
@@ -37,6 +39,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginLeft: JORNADA_SPACE.sm,
   },
+  icon: {
+    width: ICON_BOX,
+    height: ICON_BOX,
+    borderRadius: JORNADA_RADIUS.campo,
+    backgroundColor: JORNADA_COLORS.fondo,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: JORNADA_SPACE.md,
+  },
   chevron: { marginLeft: JORNADA_SPACE.sm, flexShrink: 0 },
   disabled: { opacity: DISABLED_OPACITY },
   pressed: { opacity: PRESSED_OPACITY },
@@ -54,6 +65,8 @@ export function StatusCard(props: {
   line: string;
   onPress: () => void;
   disabled?: boolean;
+  /** A Feather glyph name, in a soft square before the title. */
+  icon?: string;
   /** How many things are new, and how a screen reader says it («2 nuevos»). */
   badge?: { count: number; label: string };
 }): React.JSX.Element {
@@ -76,6 +89,18 @@ export function StatusCard(props: {
         pressed && styles.pressed,
       ]}
     >
+      {props.icon ? (
+        <View
+          style={styles.icon}
+          importantForAccessibility="no-hide-descendants"
+        >
+          <Feather
+            name={props.icon}
+            size={ICON_SIZE}
+            color={JORNADA_COLORS.marca}
+          />
+        </View>
+      ) : null}
       <View style={styles.texts}>
         <View style={styles.titleRow}>
           <JText role={TextRole.LABEL} tone={tones.title}>

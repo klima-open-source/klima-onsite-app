@@ -11,12 +11,18 @@ import {
 } from '../../src/ui/BigActionButton';
 import { Card, CARD_TEXT, CardVariant } from '../../src/ui/Card';
 import { JText } from '../../src/ui/JText';
+import { FloatingBar } from '../../src/ui/FloatingBar';
+import { HomeHeader } from '../../src/ui/HomeHeader';
 import { MenuRow, MenuRowRole } from '../../src/ui/MenuRow';
+import { PlacePill } from '../../src/ui/PlacePill';
+import { RegistryCard, RegistryTone } from '../../src/ui/RegistryCard';
 import { RecordButton } from '../../src/ui/RecordButton';
 import { ScreenHeader } from '../../src/ui/ScreenHeader';
 import { Sheet } from '../../src/ui/Sheet';
 import { BandTone, StatusBand } from '../../src/ui/StatusBand';
 import { StatusCard } from '../../src/ui/StatusCard';
+import { SyncBanner } from '../../src/ui/SyncBanner';
+import { WeekDayState, WeekStrip } from '../../src/ui/WeekStrip';
 import { JORNADA_COLORS, TextRole } from '../../src/ui/tokens';
 import { contrast } from '../../test-support/contrast';
 import { render } from '../../test-support/screen';
@@ -61,6 +67,7 @@ function pairsOf(element: React.ReactElement, screen: string) {
 }
 
 const noop = () => undefined;
+const ICON = 1;
 
 /** Every piece of `src/ui` in every variant it has, on the screens it is drawn on. */
 const PIECES: ReadonlyArray<[string, React.ReactElement]> = [
@@ -159,7 +166,7 @@ const PIECES: ReadonlyArray<[string, React.ReactElement]> = [
       title="Avisos"
       subtitle="0054"
       back={{ label: 'Volver', onPress: noop }}
-      trailing={<Text style={{ color: JORNADA_COLORS.sobreMarca }}>x</Text>}
+      trailing={<Text style={{ color: JORNADA_COLORS.tinta }}>x</Text>}
     />,
   ],
   [
@@ -171,6 +178,94 @@ const PIECES: ReadonlyArray<[string, React.ReactElement]> = [
       trailing="Ana"
       badge={2}
       role={MenuRowRole.BUTTON}
+      onPress={noop}
+    />,
+  ],
+  [
+    'HomeHeader',
+    <HomeHeader initials="AM" name="Ana María" role="Residente" logo={ICON} />,
+  ],
+  ['PlacePill', <PlacePill label="0054 · Magangué Occidente" icon={ICON} />],
+  [
+    'WeekStrip',
+    <WeekStrip
+      days={Object.values(WeekDayState).flatMap(state =>
+        [false, true].map(today => ({
+          key: `${state}-${today}`,
+          initial: 'L',
+          number: '15',
+          state,
+          today,
+          label: 'lunes',
+          glyph: '✓',
+        })),
+      )}
+    />,
+  ],
+  ...Object.values(RegistryTone).flatMap((tone): [string, React.ReactElement][] => [
+    [
+      `RegistryCard ${tone} pending`,
+      <RegistryCard
+        tone={tone}
+        title="Entrada"
+        icon={ICON}
+        doneAt={null}
+        pendingLabel="Marcar"
+        onPress={noop}
+      />,
+    ],
+    [
+      `RegistryCard ${tone} waiting`,
+      <RegistryCard
+        tone={tone}
+        title="Entrada"
+        icon={ICON}
+        doneAt={null}
+        pendingLabel="Pendiente"
+      />,
+    ],
+    [
+      `RegistryCard ${tone} done`,
+      <RegistryCard
+        tone={tone}
+        title="Salida"
+        icon={ICON}
+        doneAt="5:10 p. m."
+        pendingLabel="Marcar"
+        onPress={noop}
+      />,
+    ],
+  ]),
+  [
+    'FloatingBar',
+    <FloatingBar
+      items={[
+        {
+          key: 'a',
+          label: 'Avisos',
+          icon: ICON,
+          badge: { count: 2, label: '2 nuevos' },
+          onPress: noop,
+        },
+        { key: 'b', label: 'Mi registro', icon: ICON, onPress: noop },
+      ]}
+    />,
+  ],
+  [
+    'SyncBanner',
+    <SyncBanner
+      title="Por enviar"
+      line="2 reportes guardados."
+      action={{ label: 'Enviar ahora', onPress: noop }}
+    />,
+  ],
+  [
+    'StatusCard with an icon',
+    <StatusCard
+      variant={CardVariant.PLAIN}
+      title="Qué contar"
+      line="Logrado"
+      icon="list"
       onPress={noop}
     />,
   ],

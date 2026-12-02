@@ -16,6 +16,8 @@ export const JORNADA_TEXTS = {
   entry: 'Entrada',
   exit: 'Salida',
   pending: 'Pendiente',
+  /** What a pending registry card's chip says when pressing it opens the marks. */
+  markChip: 'Marcar',
   markEntry: 'MARCAR ENTRADA',
   markExit: 'MARCAR SALIDA',
   mark: 'MARCAR',

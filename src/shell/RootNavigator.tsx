@@ -396,21 +396,21 @@ export default function RootNavigator(): React.JSX.Element {
 }
 
 /**
- * The shell routes whose screens wear the navy header: only while one of them
- * is in front is the status bar navy with light icons. Over attendance (its
- * own screens and cameras, frozen) the bar is the one it had before Klima had
- * a look of its own (`ATTENDANCE_STATUS_BAR`).
+ * The shell routes whose screens wear the light look (white, a light top bar):
+ * only while one of them is in front is the status bar white with dark icons.
+ * Over attendance (its own screens and cameras, frozen) the bar is the one it
+ * had before Klima had a look of its own (`ATTENDANCE_STATUS_BAR`).
  */
-const NAVY_ROUTES: ReadonlySet<ShellRoute> = new Set([
+const KLIMA_ROUTES: ReadonlySet<ShellRoute> = new Set([
   ShellRoute.INICIO,
   ShellRoute.ENTRAR,
   ShellRoute.KLIMA,
   ShellRoute.DIAGNOSTICO,
 ]);
 
-export const BRAND_STATUS_BAR: StatusBarProps = {
-  barStyle: 'light-content',
-  backgroundColor: JORNADA_COLORS.marca,
+export const KLIMA_STATUS_BAR: StatusBarProps = {
+  barStyle: 'dark-content',
+  backgroundColor: JORNADA_COLORS.fondo,
 };
 
 /**
@@ -429,10 +429,10 @@ export const ATTENDANCE_STATUS_BAR = {
 /** The bar for the shell route in front; null leaves the system's. */
 function statusBarFor(name: string): StatusBarProps | null {
   if (
-    NAVY_ROUTES.has(name as ShellRoute) ||
+    KLIMA_ROUTES.has(name as ShellRoute) ||
     name === devGallery()?.GALLERY_ROUTE
   ) {
-    return BRAND_STATUS_BAR;
+    return KLIMA_STATUS_BAR;
   }
   if (name === ShellRoute.ASISTENCIA && Platform.OS === 'android') {
     return Appearance.getColorScheme() === 'dark'

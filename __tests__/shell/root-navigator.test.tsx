@@ -197,7 +197,7 @@ import { ButtonSize, ButtonVariant } from '../../src/ui/BigActionButton';
 import { SCREEN_HEADER_TEST_ID } from '../../src/ui/ScreenHeader';
 import RootNavigator, {
   ATTENDANCE_STATUS_BAR,
-  BRAND_STATUS_BAR,
+  KLIMA_STATUS_BAR,
   RESTORE_AUTO_RETRY_MAX_TRIES,
 } from '../../src/shell/RootNavigator';
 import { LOGO_TEST_ID } from '../../src/shell/EntryScreen';
@@ -1181,10 +1181,10 @@ describe('RootNavigator: the status bar', () => {
     return stack;
   }
 
-  it('navy with light icons while a navy-header route is in front; over attendance, on iOS, the system bar, untouched', async () => {
+  it('white with dark icons while a light-header route is in front; over attendance, on iOS, the system bar, untouched', async () => {
     const stack = watchBar();
     const renderer = await open(SIGNED_OUT);
-    expect(stack).toEqual([BRAND_STATUS_BAR]);
+    expect(stack).toEqual([KLIMA_STATUS_BAR]);
 
     press(renderer, 'MARCAR ASISTENCIA');
     await flush();
@@ -1194,10 +1194,10 @@ describe('RootNavigator: the status bar', () => {
 
     expect(pressBack()).toBe(true);
     await flush();
-    expect(stack).toEqual([BRAND_STATUS_BAR]);
+    expect(stack).toEqual([KLIMA_STATUS_BAR]);
   });
 
-  it('«Antes de empezar» wears the navy header, so the bar over it is navy too', async () => {
+  it('«Antes de empezar» wears the light header, so the bar over it is white too', async () => {
     const stack = watchBar();
     mockPresenceStep = 'intro';
     const renderer = await open(signedIn(UserRole.OM_TECHNICIAN));
@@ -1209,7 +1209,7 @@ describe('RootNavigator: the status bar', () => {
           node.props.testID === SCREEN_HEADER_TEST_ID,
       ),
     ).toHaveLength(1);
-    expect(stack).toEqual([BRAND_STATUS_BAR]);
+    expect(stack).toEqual([KLIMA_STATUS_BAR]);
   });
 
   it('on iOS a phone with face profiles and no session opens on attendance and sees nothing new in the bar', async () => {
@@ -1234,10 +1234,10 @@ describe('RootNavigator: the status bar', () => {
       jest.replaceProperty(Platform, 'OS', 'android');
     });
 
-    it('attendance gets back the grey bar it always had, and leaving it brings the navy back', async () => {
+    it('attendance gets back the grey bar it always had, and leaving it brings the white back', async () => {
       const stack = watchBar();
       const renderer = await open(SIGNED_OUT);
-      expect(stack).toEqual([BRAND_STATUS_BAR]);
+      expect(stack).toEqual([KLIMA_STATUS_BAR]);
 
       press(renderer, 'MARCAR ASISTENCIA');
       await flush();
@@ -1251,7 +1251,7 @@ describe('RootNavigator: the status bar', () => {
 
       expect(pressBack()).toBe(true);
       await flush();
-      expect(stack).toEqual([BRAND_STATUS_BAR]);
+      expect(stack).toEqual([KLIMA_STATUS_BAR]);
     });
 
     it('a phone with face profiles and no session opens on attendance with that same bar, black at night as before', async () => {
@@ -1281,13 +1281,13 @@ describe('RootNavigator: the status bar', () => {
       ['Inicio', SIGNED_OUT, 'Marca tu entrada y tu salida'],
       ['Klima', signedIn(UserRole.RESIDENT), 'Por ahora, reporta en la web'],
     ])(
-      'a first screen of the app’s own (%s) is painted navy once, as before',
+      'a first screen of the app’s own (%s) is painted white once, as before',
       async (_name, auth, shown) => {
         const stack = watchBar();
         const renderer = await open(auth);
         expect(textsOf(renderer)).toContain(shown);
         expect(StatusBar.pushStackEntry).toHaveBeenCalledTimes(1);
-        expect(stack).toEqual([BRAND_STATUS_BAR]);
+        expect(stack).toEqual([KLIMA_STATUS_BAR]);
       },
     );
   });

@@ -5,6 +5,7 @@ import {
   JORNADA_BORDER,
   JORNADA_COLORS,
   JORNADA_RADIUS,
+  JORNADA_SHADOW,
   JORNADA_SPACE,
   SCREEN_GUTTER,
   TextRole,
@@ -30,10 +31,12 @@ const ACTION_HEIGHT = 56;
 
 const styles = StyleSheet.create({
   band: {
-    paddingHorizontal: SCREEN_GUTTER,
+    marginHorizontal: SCREEN_GUTTER,
+    marginTop: JORNADA_SPACE.sm,
+    paddingHorizontal: JORNADA_SPACE.lg,
     paddingVertical: JORNADA_SPACE.md,
-    borderBottomWidth: JORNADA_BORDER.control,
-    borderBottomColor: JORNADA_COLORS.divisor,
+    borderRadius: JORNADA_RADIUS.tarjeta,
+    ...JORNADA_SHADOW.tarjeta,
   },
   actions: {
     flexDirection: 'row',
@@ -54,8 +57,9 @@ const styles = StyleSheet.create({
 });
 
 /**
- * One line of state above the screen, with its actions: a text and, never
- * only by colour, buttons that say what they do. Announced politely.
+ * One line of state above the screen, with its actions, as a soft card (23 dp,
+ * a soft shadow, no hard edge): a text and, never only by colour, buttons that
+ * say what they do. Announced politely.
  */
 export function StatusBand(props: {
   text: string;

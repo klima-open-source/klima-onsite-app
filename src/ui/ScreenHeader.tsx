@@ -4,8 +4,8 @@ import Feather from 'react-native-vector-icons/Feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { JText } from './JText';
 import {
-  JORNADA_BORDER,
   JORNADA_COLORS,
+  JORNADA_SHADOW,
   JORNADA_SPACE,
   SCREEN_GUTTER,
   TextRole,
@@ -25,7 +25,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     minHeight: BAR_HEIGHT,
-    backgroundColor: JORNADA_COLORS.marca,
+    backgroundColor: JORNADA_COLORS.fondo,
     paddingBottom: JORNADA_SPACE.sm,
   },
   back: {
@@ -39,8 +39,10 @@ const styles = StyleSheet.create({
     width: RING,
     height: RING,
     borderRadius: RING / 2,
-    borderWidth: JORNADA_BORDER.control,
-    borderColor: JORNADA_COLORS.sobreMarca,
+    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderColor: JORNADA_COLORS.divisorSuave,
+    backgroundColor: JORNADA_COLORS.fondo,
+    ...JORNADA_SHADOW.tarjeta,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -49,11 +51,12 @@ const styles = StyleSheet.create({
 });
 
 /**
- * The navy bar on top of every screen: a title (the screen's header for a
- * screen reader), a line under it, an optional round «‹» of 56 dp to go back
+ * The light bar on top of the inner screens, as the attendance's: white, a
+ * title (the screen's header for a screen reader), a line under it, an
+ * optional round «‹» (a 56 dp target around a 40 dp soft circle) to go back
  * and an optional element at its right. It sits under the status bar (where
- * the phone draws the app behind it, the header's own padding is the navy
- * under it); the shell paints the bar.
+ * the phone draws the app behind it, the header's own padding is the white
+ * under it); the shell paints the bar with dark icons.
  */
 export function ScreenHeader(props: {
   title: string;
@@ -86,7 +89,7 @@ export function ScreenHeader(props: {
             <Feather
               name="chevron-left"
               size={ICON_SIZE}
-              color={JORNADA_COLORS.sobreMarca}
+              color={JORNADA_COLORS.marca}
             />
           </View>
         </Pressable>
@@ -94,13 +97,13 @@ export function ScreenHeader(props: {
       <View style={styles.texts}>
         <JText
           role={TextRole.HEADING}
-          tone={TextTone.ON_BRAND}
+          tone={TextTone.DEFAULT}
           accessibilityRole="header"
         >
           {props.title}
         </JText>
         {props.subtitle ? (
-          <JText role={TextRole.BODY} tone={TextTone.ON_BRAND}>
+          <JText role={TextRole.BODY} tone={TextTone.SOFT}>
             {props.subtitle}
           </JText>
         ) : null}

@@ -135,6 +135,8 @@ const FACIAL_DOORS = [
   path.join(FACIAL, 'bridge'),
 ];
 const FACIAL_TYPES_DOOR = path.join(FACIAL, 'navigation', 'types');
+/** The attendance's pictures (logo, icons) may be drawn by the Klima screens: only images, never code. */
+const FACIAL_ASSETS = path.join(FACIAL, 'assets');
 
 function reachesFacialThroughADoor(
   file: string,
@@ -144,6 +146,7 @@ function reachesFacialThroughADoor(
   const target = targetOf(file, specifier);
   if (target === null || !inside(target, FACIAL)) return true;
   if (FACIAL_DOORS.includes(target)) return true;
+  if (inside(target, FACIAL_ASSETS) && /\.png$/.test(specifier)) return true;
   return target === FACIAL_TYPES_DOOR && typeOnly;
 }
 
@@ -255,6 +258,8 @@ describe('module boundaries: src/day, src/facial and the Klima code', () => {
       '../facial/constants/theme',
       '../facial/gate-texts',
       '@/facial/services/MLService',
+      '../facial/assets/model.onnx',
+      '../facial/assets/../services/SessionService',
     ]) {
       expect([bad, reachesFacialThroughADoor(file, bad, false)]).toEqual([
         bad,
@@ -262,6 +267,7 @@ describe('module boundaries: src/day, src/facial and the Klima code', () => {
       ]);
     }
     for (const good of [
+      '../facial/assets/sole_logo.png',
       '../facial/FacialGate',
       '../facial/navigation/FacialNavigator',
       '../facial/bridge',

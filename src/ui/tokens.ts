@@ -38,6 +38,12 @@ export const JORNADA_COLORS = {
   tarjetaVerde: '#E9F8E1',
   tarjetaAzul: '#E5F1F8',
   tarjetaLima: '#F8FFE9',
+  /** The faint edge of a white card or pill (the attendance's `divider`): decorative, the shadow and the text carry the shape. */
+  divisorSuave: '#F3F4F6',
+  /** The soft edge of a warn card: decorative. */
+  avisoBorde: '#FCD34D',
+  /** The soft edge of an exit card (`marcaSuave`): decorative. */
+  marcaSuaveBorde: '#C7D2EE',
 } as const;
 
 export enum TextRole {
@@ -96,18 +102,41 @@ export const JORNADA_SPACE = {
   xxl: 32,
 } as const;
 export const SCREEN_GUTTER = 16;
-/** Buttons are pills; a text field is not (a pill box reads as a button); cards and sheets are rounded. */
+/**
+ * Buttons, pills and the floating bar are full pills; a text field is not (a
+ * pill box reads as a button); cards are the attendance's 23 dp, its chips 11.
+ */
 export const JORNADA_RADIUS = {
   control: 9999,
   campo: 12,
-  tarjeta: 20,
+  tarjeta: 23,
+  chip: 11,
   sheet: 24,
 } as const;
 /** The grey 1.5 dp edge of the attendance does not show in the sun: controls keep 2 dp. */
 export const JORNADA_BORDER = { control: 2, focus: 3, tarjeta: 1 } as const;
-/** The attendance's soft shadows. A card keeps its 1 dp border too: in the sun the shadow does not show. */
+/**
+ * The attendance's soft shadows: cards, pills and the floating bar are drawn
+ * by a shadow and a faint edge (`divisorSuave`), never by a hard border.
+ */
 export const JORNADA_SHADOW = {
   tarjeta: {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.04,
+    shadowRadius: 4.5,
+    elevation: 2,
+  },
+  /** The small chip on a registry card: the time, «Marcar». */
+  chip: {
+    shadowColor: '#6B7280',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.1,
+    shadowRadius: 3.1,
+    elevation: 1,
+  },
+  /** The floating bar, a little above the cards. */
+  barra: {
     shadowColor: '#000000',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.07,

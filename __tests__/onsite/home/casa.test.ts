@@ -3,6 +3,7 @@
  */
 import { SyncStage } from '~/features/reports/outbox';
 import { MediaKind, ReportMoment, ReportType } from '~/features/reports/types';
+import { UserRole } from '~/types/user';
 import { PendingReason } from '../../../src/onsite/report/capture-keeper';
 import { ROUND_LINE_CHARS } from '../../../src/ui/RecordButton';
 import { CASA_COPIED_TEXTS, CASA_TEXTS } from '../../../src/onsite/home/texts';
@@ -23,7 +24,8 @@ import {
   guideFor,
   guideLine,
   heardOf,
-  homeTitle,
+  personInitials,
+  roleLabel,
   jornadaLine,
   momentOnScreen,
   projectLabel,
@@ -109,15 +111,25 @@ describe('the five points', () => {
   });
 });
 
+describe('the avatar of the home’s header', () => {
+  it('takes the first letter of the first two words of the name', () => {
+    expect(personInitials({ name: 'Ana María Pérez', email: 'a@x.co' })).toBe(
+      'AM',
+    );
+    expect(personInitials({ name: ' juan ', email: 'j@x.co' })).toBe('J');
+  });
+
+  it('falls back to the email, then to a question mark', () => {
+    expect(personInitials({ name: null, email: 'luis@x.co' })).toBe('L');
+    expect(personInitials({ name: '  ', email: ' ' })).toBe('?');
+  });
+});
+
 describe('the SST’s and the storekeeper’s points', () => {
   it('the SST home says whose report it is, and its moment', () => {
-    const project = { id: 'p1', code: '0054', name: 'Magangué Occidente' };
-    expect(homeTitle(ReportType.SAFETY, project)).toBe(
-      'SST · 0054 · Magangué Occidente',
-    );
-    expect(homeTitle(ReportType.SITE, project)).toBe(
-      '0054 · Magangué Occidente',
-    );
+    expect(roleLabel(UserRole.SAFETY_OFFICER)).toBe('SST');
+    expect(roleLabel(UserRole.RESIDENT)).toBe('Residente');
+    expect(roleLabel(UserRole.STOREKEEPER)).toBe('Almacenista');
     expect(reportWindowLine(ReportType.SAFETY, ReportMoment.MORNING)).toBe(
       'Reporte de seguridad de la mañana',
     );

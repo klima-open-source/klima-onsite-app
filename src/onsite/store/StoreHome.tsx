@@ -79,6 +79,7 @@ export function StoreHome(props: StoreHomeProps): React.JSX.Element {
 
   return (
     <StoreHomeView
+      user={props.user}
       project={props.project}
       attendance={props.attendance}
       jornada={jornada}

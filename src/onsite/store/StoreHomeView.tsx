@@ -1,5 +1,7 @@
 /**
- * How the storekeeper's home looks (H5 of the approved prototype), with only
+ * How the storekeeper's home looks (H5 of the approved prototype, in the
+ * attendance's light look: avatar, logo and role; the place pill; the soft
+ * cards; the floating bar with «Avisos» and «Mi registro»), with only
  * what has a real source today: «REPORTE DE AUDIO», the store's report by
  * voice one tap away, as the one filled action, with a capture the phone could
  * not keep right under it («Reintentar», «Descartar»); after ENVIAR, how that
@@ -19,21 +21,28 @@
 import React from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { REPORT_TYPE_LABELS } from '~/features/reports/labels';
 import { savedLine } from '~/features/reports/report-screen';
-import { ReportType } from '~/features/reports/types';
+import type { User } from '~/types/user';
 import {
   BigActionButton,
   ButtonSize,
   ButtonVariant,
 } from '../../ui/BigActionButton';
-import { ScreenHeader } from '../../ui/ScreenHeader';
+import { floatingBarPadding } from '../../ui/FloatingBar';
 import { JORNADA_COLORS, JORNADA_SPACE, SCREEN_GUTTER } from '../../ui/tokens';
+import { HomeWeek } from '../day/HomeWeek';
 import { projectLabel } from '../home/casa';
 import type { AttendanceSummary } from '../home/casa';
+import { HomeBar } from '../home/HomeBar';
 import { HomeCards } from '../home/HomeCards';
+import { HomeTop } from '../home/HomeTop';
 import type { HomeProject } from '../home/my-project';
-import { PendingCards, ReportBands, SentCards } from '../home/ReportPanel';
+import {
+  PendingCards,
+  ReportBands,
+  SentCards,
+  SyncNotice,
+} from '../home/ReportPanel';
 import type { ReportView } from '../home/use-report';
 import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
@@ -61,6 +70,8 @@ function reportLine(report: ReportView): string {
 }
 
 interface StoreHomeViewProps {
+  /** Whose home it is: the avatar's letters and the role under the logo. */
+  user: User;
   project: HomeProject;
   attendance: AttendanceSummary | null;
   /** The hours of this phone's marks, for the Jornada and «Mi registro» cards. */
@@ -87,9 +98,10 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
   const insets = useSafeAreaInsets();
   return (
     <View style={styles.screen}>
-      <ScreenHeader
-        title={`${REPORT_TYPE_LABELS[ReportType.STORE]} · ${project.code}`}
-        subtitle={project.name}
+      <HomeTop
+        user={props.user}
+        project={project}
+        caption={STORE_TEXTS.reportTitle}
       />
       <ReportBands
         snapshot={props.snapshot}
@@ -102,9 +114,11 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
       <ScrollView
         contentContainerStyle={[
           styles.content,
-          { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
+          { paddingBottom: floatingBarPadding(insets.bottom) },
         ]}
       >
+        <HomeWeek attendance={props.attendance} jornada={props.jornada} />
+        <SyncNotice snapshot={props.snapshot} />
         {report.sent?.state && !report.inProgress ? (
           <SentCards
             sent={report.sent}
@@ -118,6 +132,7 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
           icon="mic"
           variant={ButtonVariant.FILLED}
           size={ButtonSize.DOOR}
+          soft
           disabled={signingOut}
           onPress={props.onOpenReport}
         />
@@ -131,14 +146,17 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
           attendance={props.attendance}
           jornada={props.jornada}
           onTime={props.onTime}
-          snapshot={props.snapshot}
-          resolved={props.resolved}
           disabled={signingOut}
           onOpenJornada={props.onOpenJornada}
-          onOpenAvisos={props.onOpenAvisos}
           onOpenRecord={props.onOpenRecord}
         />
       </ScrollView>
+      <HomeBar
+        resolved={props.resolved}
+        disabled={signingOut}
+        onOpenAvisos={props.onOpenAvisos}
+        onOpenRecord={props.onOpenRecord}
+      />
     </View>
   );
 }

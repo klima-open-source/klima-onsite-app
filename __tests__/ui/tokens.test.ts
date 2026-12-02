@@ -133,17 +133,26 @@ describe('Jornada tokens, Solé skin (identidad §1.3)', () => {
     });
   });
 
-  it('buttons are pills, text fields and cards are not', () => {
+  it('buttons are pills, text fields are not, cards are the attendance’s 23 dp and its chips 11', () => {
     expect(JORNADA_RADIUS).toEqual({
       control: 9999,
       campo: 12,
-      tarjeta: 20,
+      tarjeta: 23,
+      chip: 11,
       sheet: 24,
     });
   });
 
   it('cards and sheets carry the soft shadows of the attendance', () => {
     expect(JORNADA_SHADOW.tarjeta).toEqual({
+      shadowColor: '#000000',
+      shadowOffset: { width: 0, height: 6 },
+      shadowOpacity: 0.04,
+      shadowRadius: 4.5,
+      elevation: 2,
+    });
+    // The floating bar sits a little above the cards: still the attendance's `md` shadow.
+    expect(JORNADA_SHADOW.barra).toEqual({
       shadowColor: '#000000',
       shadowOffset: { width: 0, height: 4 },
       shadowOpacity: 0.07,
