@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ moves app data between phones (device-to-device transfer) even with allowBackup="false".
+  Klima's own data never moves: the farm-entry record's queue, state and geofences, and the reports'
+  outbox (onsite.db) belong to this phone and its signed-in person. Cloud backup stays off
+  (allowBackup="false"); these rules only add the transfer.
+-->
+<data-extraction-rules>
+  <cloud-backup>
+    <exclude domain="database" path="onsite.db" />
+    <exclude domain="database" path="onsite.db-wal" />
+    <exclude domain="database" path="onsite.db-shm" />
+    <exclude domain="sharedpref" path="klima_geofences.xml" />
+  </cloud-backup>
+  <device-transfer>
+    <exclude domain="database" path="onsite.db" />
+    <exclude domain="database" path="onsite.db-wal" />
+    <exclude domain="database" path="onsite.db-shm" />
+    <exclude domain="sharedpref" path="klima_geofences.xml" />
+  </device-transfer>
+</data-extraction-rules>

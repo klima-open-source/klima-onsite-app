@@ -19,8 +19,9 @@ class MainApplication : Application(), ReactApplication {
           // Local native module: clock anchor (monotonic + boot count) + auto-time
           // flag for tamper-resistant attendance timestamps.
           add(TimeIntegrityPackage())
-          // Local native module: the farm-entry record's geofences (src/platform/geofences.ts).
-          add(KlimaGeofencePackage())
+          // Local native module: the farm-entry record's geofences (src/platform/geofences.ts),
+          // only in builds with the background half on (Gradle `klimaPresenceBackground`).
+          if (BuildConfig.KLIMA_PRESENCE_BACKGROUND) add(KlimaGeofencePackage())
         },
     )
   }

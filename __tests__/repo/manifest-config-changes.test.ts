@@ -114,40 +114,64 @@ describe('what the captures of a report need from the phone', () => {
 });
 
 describe('what the farm-entry record needs from the phone', () => {
-  const plistText = fs.readFileSync(
-    path.resolve(__dirname, '..', '..', 'ios', 'Facial', 'Info.plist'),
-    'utf8',
-  );
-  const permissions = [
-    ...manifest.matchAll(/<uses-permission android:name="android\.permission\.([A-Z_]+)"\s*\/>/g),
-  ].map(match => match[1]);
+  const root = path.resolve(__dirname, '..', '..');
+  const read = (...parts: string[]) =>
+    fs.readFileSync(path.join(root, ...parts), 'utf8');
+  const plistText = read('ios', 'Facial', 'Info.plist');
+  const background = read('android', 'app', 'src', 'presenceBackground', 'AndroidManifest.xml');
+  const gradle = read('android', 'app', 'build.gradle');
+  const rules = read('android', 'app', 'src', 'main', 'res', 'xml', 'data_extraction_rules.xml');
+  const permissionsOf = (xml: string) =>
+    [...xml.matchAll(/<uses-permission android:name="android\.permission\.([A-Z_]+)"\s*\/>/g)].map(
+      match => match[1],
+    );
 
-  it('declares only what the record uses: location (already for attendance), all the time, boot, and the wake lock of its task', () => {
-    for (const used of [
-      'ACCESS_FINE_LOCATION',
-      'ACCESS_COARSE_LOCATION',
+  it('the shared manifest has nothing of the record with the app closed: a Play upload needs no background declaration', () => {
+    expect(permissionsOf(manifest)).not.toContain('ACCESS_BACKGROUND_LOCATION');
+    expect(permissionsOf(manifest)).not.toContain('RECEIVE_BOOT_COMPLETED');
+    expect(manifest).not.toContain('KlimaGeofence');
+    expect(manifest).not.toContain('KlimaPresence');
+  });
+
+  it('the background half declares only what it uses: all the time and boot; no wake lock of its own, no foreground service', () => {
+    expect(permissionsOf(background)).toEqual([
       'ACCESS_BACKGROUND_LOCATION',
       'RECEIVE_BOOT_COMPLETED',
-      'WAKE_LOCK',
-    ]) {
-      expect(permissions).toContain(used);
-    }
-    // No continuous location in the background: no location service in the foreground.
-    expect(manifest).not.toMatch(/FOREGROUND_SERVICE_LOCATION|foregroundServiceType="location"/);
-    expect(manifest).not.toContain('FOREGROUND_SERVICE');
+    ]);
+    expect(background).not.toMatch(/WAKE_LOCK|FOREGROUND_SERVICE|foregroundServiceType/);
   });
 
-  it('its receivers and task: the transitions’ receiver and the task are private; only the boot receiver listens to the system', () => {
+  it('its components: a private receiver, a job only JobScheduler binds, and a boot receiver shipped disabled', () => {
     const block = (name: string) =>
-      new RegExp(`<(receiver|service)\\s+android:name="\\.${name}"\\s+android:exported="(true|false)"`).exec(manifest);
-    expect(block('KlimaGeofenceReceiver')?.[2]).toBe('false');
-    expect(block('KlimaPresenceTaskService')?.[2]).toBe('false');
-    expect(block('KlimaGeofenceBootReceiver')?.[2]).toBe('true');
-    expect(manifest).toContain('android.intent.action.BOOT_COMPLETED');
-    expect(manifest).toContain('android.intent.action.MY_PACKAGE_REPLACED');
+      new RegExp(`<(receiver|service)\\s+android:name="co\\.solenium\\.facial\\.${name}"([^>]*)>`).exec(
+        background,
+      )?.[2] ?? '';
+    expect(block('KlimaGeofenceReceiver')).toContain('android:exported="false"');
+    expect(block('KlimaPresenceJobService')).toContain('android:exported="false"');
+    expect(block('KlimaPresenceJobService')).toContain(
+      'android:permission="android.permission.BIND_JOB_SERVICE"',
+    );
+    expect(block('KlimaGeofenceBootReceiver')).toContain('android:enabled="false"');
+    expect(background).toContain('android.intent.action.BOOT_COMPLETED');
+    expect(background).toContain('android.intent.action.MY_PACKAGE_REPLACED');
+    expect(background).not.toContain('KlimaPresenceTaskService');
   });
 
-  it('iOS needs no background mode for it: region monitoring wakes the app without one', () => {
+  it('a Gradle property turns it on: by default debug yes, release no', () => {
+    expect(gradle).toContain('findProperty("klimaPresenceBackground")');
+    expect(gradle).toContain('asked != null ? asked.toString().toBoolean() : buildType == "debug"');
+    expect(gradle).toContain('getByName(buildType).manifest.srcFile "src/presenceBackground/AndroidManifest.xml"');
+    expect(gradle).toMatch(/buildConfigField "boolean", "KLIMA_PRESENCE_BACKGROUND"/);
+  });
+
+  it('Klima’s data never moves to another phone, whatever Android 12+ transfers', () => {
+    expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"');
+    for (const kept of ['onsite.db', 'onsite.db-wal', 'onsite.db-shm', 'klima_geofences.xml']) {
+      expect([kept, rules.split('<device-transfer>')[1]?.includes(`path="${kept}"`)]).toEqual([kept, true]);
+    }
+  });
+
+  it('iOS needs no background mode for it', () => {
     expect(plistText).not.toMatch(/<string>location<\/string>/);
   });
 });

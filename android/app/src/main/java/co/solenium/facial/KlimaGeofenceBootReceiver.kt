@@ -6,8 +6,9 @@ import android.content.Intent
 import android.util.Log
 
 /**
- * A reboot (or an update of the app) clears every geofence: the kept ones go back. Only if JS left
- * some — after a sign-out, «Ahora no» or a refused account there are none, and nothing happens.
+ * A reboot (or an update of the app) clears every geofence: the kept ones go back. Shipped disabled
+ * (android:enabled="false"): KlimaGeofences enables it only while there are geofences to put back,
+ * so a phone without the record (attendance only, signed out, «Ahora no») is never woken at boot.
  */
 class KlimaGeofenceBootReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {

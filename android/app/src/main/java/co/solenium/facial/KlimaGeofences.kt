@@ -2,12 +2,17 @@ package co.solenium.facial
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.tasks.Task
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,10 +22,21 @@ import org.json.JSONObject
  *
  * Every circle is a FARM's point and radius: company data, never a person's position. They are
  * kept in this app's SharedPreferences only so that a reboot (which clears every geofence) can put
- * them back; JS clears them on sign-out, on «Ahora no» and when the account does not record entries.
+ * them back. What is kept says as little as possible about where the phone was:
+ * - sorted by farm id, never in the order they were chosen (that order would rank the farms by
+ *   distance from the phone);
+ * - written only when the set (or a circle of it) changes, so the file's time says no more than
+ *   when the set last changed;
+ * - no time, no distance, no reading. What remains is which farms were chosen: with more farms in
+ *   the catalog than slots, the coarse region they surround — Play services keeps the same set.
  *
- * Only what changed is sent to the system: re-adding an unchanged circle would fire its initial
- * trigger again and wake the app for nothing.
+ * Only what changed is sent to the system (re-adding an unchanged circle fires its initial trigger
+ * again). The first call in a process, and any call after the system dropped them
+ * (GEOFENCE_NOT_AVAILABLE: location turned off, Play services data cleared) or after a failure,
+ * removes everything first and adds the whole set: the system's state is unknown then.
+ *
+ * Every operation runs one at a time on the main thread, in order: two plans (the app and a
+ * transition) or a plan and a boot restore never interleave between reading and writing the list.
  */
 object KlimaGeofences {
   private const val PREFS = "klima_geofences"
@@ -30,7 +46,7 @@ object KlimaGeofences {
   private const val REQUEST_CODE = 4107
 
   data class Region(
-    val id: String,
+    val farmId: String,
     val latitude: Double,
     val longitude: Double,
     val radiusM: Double,
@@ -41,7 +57,7 @@ object KlimaGeofences {
 
     fun toJson(): JSONObject =
       JSONObject()
-        .put("id", id)
+        .put("farmId", farmId)
         .put("latitude", latitude)
         .put("longitude", longitude)
         .put("radiusM", radiusM)
@@ -50,7 +66,7 @@ object KlimaGeofences {
     companion object {
       fun fromJson(json: JSONObject): Region =
         Region(
-          json.getString("id"),
+          json.getString("farmId"),
           json.getDouble("latitude"),
           json.getDouble("longitude"),
           json.getDouble("radiusM"),
@@ -58,6 +74,46 @@ object KlimaGeofences {
         )
     }
   }
+
+  private val main = Handler(Looper.getMainLooper())
+  private val queue = ArrayDeque<(() -> Unit) -> Unit>()
+  private var running = false
+
+  /** Whether the system's geofences are known to match the kept list in this process. */
+  private var synced = false
+
+  /** Runs `operation` after every earlier one finished; `operation` calls its argument when done. */
+  private fun enqueue(operation: (() -> Unit) -> Unit) {
+    main.post {
+      queue.addLast(operation)
+      if (!running) next()
+    }
+  }
+
+  private fun next() {
+    val operation = queue.removeFirstOrNull()
+    if (operation == null) {
+      running = false
+      return
+    }
+    running = true
+    var finished = false
+    val done = {
+      main.post {
+        if (!finished) {
+          finished = true
+          next()
+        }
+      }
+    }
+    try {
+      operation { done() }
+    } catch (e: Exception) {
+      done()
+    }
+  }
+
+  private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
   private fun pendingIntent(context: Context): PendingIntent {
     val intent = Intent(context, KlimaGeofenceReceiver::class.java)
@@ -71,35 +127,55 @@ object KlimaGeofences {
     return PendingIntent.getBroadcast(context, REQUEST_CODE, intent, flags)
   }
 
-  private fun stored(context: Context): List<Region> {
-    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    val raw = prefs.getString(KEY_REGIONS, null) ?: return emptyList()
+  /** The kept list, or null when there is none or it cannot be read (the system's state is unknown). */
+  private fun stored(context: Context): List<Region>? {
+    val raw = prefs(context).getString(KEY_REGIONS, null) ?: return null
     return try {
       val array = JSONArray(raw)
       (0 until array.length()).map { Region.fromJson(array.getJSONObject(it)) }
     } catch (e: Exception) {
-      emptyList()
+      null
     }
   }
 
-  private fun storedDwellMs(context: Context): Int =
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_DWELL_MS, 0)
+  private fun storedDwellMs(context: Context): Int = prefs(context).getInt(KEY_DWELL_MS, 0)
 
+  /** Writes the list only if it differs from the kept one: the file changes no more often than the set. */
   private fun store(context: Context, regions: List<Region>, dwellMs: Int) {
+    if (stored(context) == regions && storedDwellMs(context) == dwellMs) return
     val array = JSONArray()
     regions.forEach { array.put(it.toJson()) }
-    context
-      .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-      .edit()
-      .putString(KEY_REGIONS, array.toString())
-      .putInt(KEY_DWELL_MS, dwellMs)
-      .apply()
+    prefs(context).edit().putString(KEY_REGIONS, array.toString()).putInt(KEY_DWELL_MS, dwellMs).apply()
+  }
+
+  private fun forgetStored(context: Context) {
+    val kept = prefs(context)
+    if (kept.contains(KEY_REGIONS) || kept.contains(KEY_DWELL_MS)) kept.edit().clear().apply()
+  }
+
+  /** The boot receiver wakes the app at boot only while there are geofences to put back. */
+  private fun bootRestore(context: Context, enabled: Boolean) {
+    val state =
+      if (enabled) {
+        PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+      } else {
+        PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+      }
+    try {
+      context.packageManager.setComponentEnabledSetting(
+        ComponentName(context, KlimaGeofenceBootReceiver::class.java),
+        state,
+        PackageManager.DONT_KILL_APP,
+      )
+    } catch (e: Exception) {
+      // A build without the receiver (the background build switched off): nothing to wake.
+    }
   }
 
   private fun geofenceOf(region: Region, dwellMs: Int): Geofence {
     val builder =
       Geofence.Builder()
-        .setRequestId(region.id)
+        .setRequestId(region.farmId)
         .setCircularRegion(region.latitude, region.longitude, region.radiusM.toFloat())
         .setExpirationDuration(Geofence.NEVER_EXPIRE)
     return if (region.departure) {
@@ -116,28 +192,47 @@ object KlimaGeofences {
     }
   }
 
-  /**
-   * Makes the system's geofences these, sending only what changed. Arrival circles fire at once if
-   * the phone is already inside; departure circles if it is already outside. Throws a
-   * SecurityException without the location permission.
-   */
+  private fun runInOrder(steps: List<() -> Task<Void>>, onDone: (Exception?) -> Unit) {
+    if (steps.isEmpty()) {
+      onDone(null)
+      return
+    }
+    try {
+      steps
+        .first()()
+        .addOnCompleteListener { task ->
+          if (task.isSuccessful) runInOrder(steps.drop(1), onDone) else onDone(task.exception)
+        }
+    } catch (e: Exception) {
+      onDone(e)
+    }
+  }
+
   @SuppressLint("MissingPermission")
-  fun replace(
+  private fun apply(
     context: Context,
-    regions: List<Region>,
+    wanted: List<Region>,
     dwellMs: Int,
     onDone: (Exception?) -> Unit,
   ) {
-    val before = if (storedDwellMs(context) == dwellMs) stored(context) else emptyList()
-    val unchanged = before.toSet()
-    val gone = (before.map { it.id }.toSet() - regions.map { it.id }.toSet()).toList()
-    val changed = regions.filter { it !in unchanged }
+    val regions = wanted.sortedBy { it.farmId }
+    val kept = if (synced && storedDwellMs(context) == dwellMs) stored(context) else null
     val client = LocationServices.getGeofencingClient(context)
     val intent = pendingIntent(context)
-    val steps = mutableListOf<() -> com.google.android.gms.tasks.Task<Void>>()
-    if (gone.isNotEmpty()) steps.add { client.removeGeofences(gone) }
-    val arrivals = changed.filter { !it.departure }
-    val departures = changed.filter { it.departure }
+    val steps = mutableListOf<() -> Task<Void>>()
+    val toAdd: List<Region>
+    if (kept == null) {
+      // Unknown state: start from nothing, so no stale geofence survives (and none is missing).
+      steps.add { client.removeGeofences(intent) }
+      toAdd = regions
+    } else {
+      val gone = (kept.map { it.farmId }.toSet() - regions.map { it.farmId }.toSet()).toList()
+      if (gone.isNotEmpty()) steps.add { client.removeGeofences(gone) }
+      val unchanged = kept.toSet()
+      toAdd = regions.filter { it !in unchanged }
+    }
+    val arrivals = toAdd.filter { !it.departure }
+    val departures = toAdd.filter { it.departure }
     if (arrivals.isNotEmpty()) {
       steps.add {
         client.addGeofences(
@@ -163,61 +258,74 @@ object KlimaGeofences {
       }
     }
     runInOrder(steps) { error ->
-      // Kept only once the system took them: after a failure, the next call sends them all again.
       if (error == null) {
-        store(context, regions, dwellMs)
+        synced = true
+        if (regions.isEmpty()) forgetStored(context) else store(context, regions, dwellMs)
+        bootRestore(context, regions.isNotEmpty())
       } else {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        // The system's state is unknown now: the next call starts from nothing.
+        synced = false
       }
       onDone(error)
     }
   }
 
-  private fun runInOrder(
-    steps: List<() -> com.google.android.gms.tasks.Task<Void>>,
-    onDone: (Exception?) -> Unit,
-  ) {
-    if (steps.isEmpty()) {
-      onDone(null)
-      return
+  /**
+   * Makes the system's geofences these (see the class comment for what is sent and kept). Arrival
+   * circles fire at once if the phone is already inside; departure circles if it is already
+   * outside. Fails without the location permission or Play services.
+   */
+  fun replace(context: Context, regions: List<Region>, dwellMs: Int, onDone: (Exception?) -> Unit) {
+    enqueue { finished ->
+      apply(context, regions, dwellMs) { error ->
+        onDone(error)
+        finished()
+      }
     }
-    try {
-      steps
-        .first()()
-        .addOnCompleteListener { task ->
-          if (task.isSuccessful) runInOrder(steps.drop(1), onDone) else onDone(task.exception)
+  }
+
+  /** Removes every geofence of the record from the system and forgets them. Writes no file when there were none. */
+  fun clear(context: Context, onDone: (Exception?) -> Unit) {
+    enqueue { finished ->
+      forgetStored(context)
+      bootRestore(context, false)
+      try {
+        LocationServices.getGeofencingClient(context).removeGeofences(pendingIntent(context)).addOnCompleteListener { task ->
+          synced = task.isSuccessful
+          onDone(if (task.isSuccessful) null else task.exception)
+          finished()
         }
-    } catch (e: Exception) {
-      onDone(e)
+      } catch (e: Exception) {
+        synced = false
+        onDone(e)
+        finished()
+      }
     }
   }
 
   /**
-   * Removes every geofence of the record from the system (also any a failed call may have left
-   * half-added) and forgets them. Writes no file when there were none to forget.
+   * The system dropped every geofence (GEOFENCE_NOT_AVAILABLE). The kept list no longer matches:
+   * the next plan — the next reading on screen, or the next start of the app — adds them all again.
    */
-  fun clear(context: Context, onDone: (Exception?) -> Unit) {
-    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    if (prefs.contains(KEY_REGIONS) || prefs.contains(KEY_DWELL_MS)) prefs.edit().clear().apply()
-    try {
-      LocationServices.getGeofencingClient(context)
-        .removeGeofences(pendingIntent(context))
-        .addOnCompleteListener { task -> onDone(if (task.isSuccessful) null else task.exception) }
-    } catch (e: Exception) {
-      onDone(e)
-    }
+  fun dropped() {
+    main.post { synced = false }
   }
 
   /** After a reboot (or an update of the app) every geofence is gone: the kept ones go back. */
   fun restore(context: Context, onDone: (Exception?) -> Unit) {
-    val regions = stored(context)
-    if (regions.isEmpty()) {
-      onDone(null)
-      return
+    enqueue { finished ->
+      val regions = stored(context)
+      if (regions == null) {
+        bootRestore(context, false)
+        onDone(null)
+        finished()
+        return@enqueue
+      }
+      synced = false
+      apply(context, regions, storedDwellMs(context)) { error ->
+        onDone(error)
+        finished()
+      }
     }
-    val dwellMs = storedDwellMs(context)
-    // Nothing is "unchanged" for a system that just lost them all.
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
-    replace(context, regions, dwellMs, onDone)
   }
 }

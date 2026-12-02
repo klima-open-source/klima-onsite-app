@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The farm-entry record with the app closed. Merged only into builds with the Gradle property
+  `klimaPresenceBackground` on (by default: debug yes, release no — see app/build.gradle), so a Play
+  upload never asks for the background-location declaration until the owner turns it on. Without it
+  the app records only while it is in use (src/platform/geofences.ts reports no module).
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Geofence transitions reach the app when it is not on screen. Asked only after «Antes de empezar»
+         and the permission while in use (src/platform/location.ts). -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- A reboot clears every geofence: the record's are put back (KlimaGeofenceBootReceiver). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <application>
+      <!-- Transitions from Play services: private to the app (the PendingIntent is explicit). -->
+      <receiver
+        android:name="co.solenium.facial.KlimaGeofenceReceiver"
+        android:exported="false" />
+      <!-- The job that runs the JS of one transition; only JobScheduler may bind it. -->
+      <service
+        android:name="co.solenium.facial.KlimaPresenceJobService"
+        android:permission="android.permission.BIND_JOB_SERVICE"
+        android:exported="false" />
+      <!-- Disabled until there are geofences to put back after a reboot (KlimaGeofences enables it). -->
+      <receiver
+        android:name="co.solenium.facial.KlimaGeofenceBootReceiver"
+        android:enabled="false"
+        android:exported="true">
+        <intent-filter>
+          <action android:name="android.intent.action.BOOT_COMPLETED" />
+          <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        </intent-filter>
+      </receiver>
+    </application>
+</manifest>
