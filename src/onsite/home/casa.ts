@@ -125,7 +125,7 @@ export function jornadaLine(attendance: AttendanceSummary | null): string {
     : CASA_TEXTS.jornadaNeutral;
 }
 
-/** The Avisos card's line, from the outbox: a report that needs looking at, sending, kept, or all sent. */
+/** The Avisos card's line, from the outbox: a report that needs looking at, sending, kept, all sent — or, before the counts are read, a neutral line. */
 export function avisosLine(snapshot: OutboxSnapshot): string {
   if (snapshot.lastError?.kind === OutboxProblemKind.NEEDS_ATTENTION) {
     return CASA_COPIED_TEXTS.reportFailed;
@@ -134,7 +134,8 @@ export function avisosLine(snapshot: OutboxSnapshot): string {
   if (snapshot.pendingMine > 0) {
     return CASA_TEXTS.reportsKept(snapshot.pendingMine);
   }
-  return CASA_TEXTS.allSent;
+  // «Todo enviado» only from counts that were read: an unread 0 is not «nothing waiting».
+  return snapshot.countsKnown ? CASA_TEXTS.allSent : CASA_TEXTS.outboxUnknown;
 }
 
 /** How the report just sent stands. */

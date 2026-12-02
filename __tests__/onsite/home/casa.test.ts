@@ -28,6 +28,7 @@ const QUIET: OutboxSnapshot = {
   sendingNow: false,
   lastError: null,
   othersWaiting: 0,
+  countsKnown: true,
 };
 
 describe('the header of the reporter home', () => {
@@ -176,6 +177,12 @@ describe('the Jornada card', () => {
 });
 
 describe('the Avisos card', () => {
+  it('never says «Todo enviado» before the counts were read: a neutral line instead', () => {
+    expect(avisosLine({ ...QUIET, countsKnown: false })).toBe(
+      'Mirando lo guardado en este teléfono…',
+    );
+  });
+
   it('says the outbox: needs looking at, sending, kept, or all sent', () => {
     expect(avisosLine(QUIET)).toBe('Todo enviado');
     expect(avisosLine({ ...QUIET, pendingMine: 1 })).toBe(

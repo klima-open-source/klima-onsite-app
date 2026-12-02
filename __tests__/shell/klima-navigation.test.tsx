@@ -38,6 +38,7 @@ const QUIET: OutboxSnapshot = {
   sendingNow: false,
   lastError: null,
   othersWaiting: 0,
+  countsKnown: true,
 };
 jest.mock('../../src/onsite/outbox/useOutbox', () => ({
   useOutbox: () => ({

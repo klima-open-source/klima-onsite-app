@@ -52,6 +52,7 @@ const QUIET: OutboxSnapshot = {
   sendingNow: false,
   lastError: null,
   othersWaiting: 0,
+  countsKnown: true,
 };
 let mockSnapshot: OutboxSnapshot = QUIET;
 const mockOutboxListeners = new Set<() => void>();

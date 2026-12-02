@@ -77,12 +77,22 @@ function noticesOf(snapshot: OutboxSnapshot): Notice[] {
     });
   }
   if (notices.length === 0) {
-    notices.push({
-      key: 'clear',
-      variant: CardVariant.LIME,
-      title: CASA_TEXTS.allSent,
-      line: null,
-    });
+    // «Todo enviado» only from counts that were read.
+    notices.push(
+      snapshot.countsKnown
+        ? {
+            key: 'clear',
+            variant: CardVariant.LIME,
+            title: CASA_TEXTS.allSent,
+            line: null,
+          }
+        : {
+            key: 'unknown',
+            variant: CardVariant.PLAIN,
+            title: CASA_TEXTS.outboxUnknown,
+            line: null,
+          },
+    );
   }
   return notices;
 }

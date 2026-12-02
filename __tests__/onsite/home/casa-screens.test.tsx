@@ -41,6 +41,7 @@ const QUIET: OutboxSnapshot = {
   sendingNow: false,
   lastError: null,
   othersWaiting: 0,
+  countsKnown: true,
 };
 let mockSnapshot: OutboxSnapshot = QUIET;
 const mockSendNow = jest.fn();
@@ -133,6 +134,7 @@ describe('«Avisos»', () => {
         message: 'No tienes acceso a esta obra.',
       },
       othersWaiting: 1,
+      countsKnown: true,
     };
     const renderer = render(<AvisosScreen onBack={jest.fn()} />);
     expect(textsOf(renderer)).toEqual([
@@ -147,6 +149,15 @@ describe('«Avisos»', () => {
     ]);
     press(renderer, 'ENVIAR AHORA');
     expect(mockSendNow).toHaveBeenCalledTimes(1);
+  });
+
+  it('before the counts were read it claims nothing: no «Todo enviado»', () => {
+    mockSnapshot = { ...QUIET, countsKnown: false };
+    const renderer = render(<AvisosScreen onBack={jest.fn()} />);
+    expect(textsOf(renderer)).toEqual([
+      'Avisos',
+      'Mirando lo guardado en este teléfono…',
+    ]);
   });
 
   it('while sending says so, and does not offer to send again', () => {

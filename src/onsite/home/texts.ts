@@ -91,6 +91,8 @@ export const CASA_TEXTS = {
     count === 1 ? '1 marca por enviar' : `${count} marcas por enviar`,
   avisosTitle: 'Avisos',
   allSent: 'Todo enviado',
+  /** The outbox has not been read yet (or does not answer): nothing is claimed. */
+  outboxUnknown: 'Mirando lo guardado en este teléfono…',
   reportsKept: (count: number) =>
     count === 1
       ? '1 reporte guardado. Sale solo cuando haya señal.'
