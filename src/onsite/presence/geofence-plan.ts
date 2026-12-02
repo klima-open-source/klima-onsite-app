@@ -14,7 +14,9 @@
  * Circles, not farms, count against the system's limit (`slots`): entered
  * farms come first, two circles each, and the arrival circles of the nearest
  * other farms fill what is left — with every farm entered, that halves how
- * many farms fit.
+ * many farms fit. A farm the tracker remembers (arriving, entered, just left)
+ * is never left out for one that is merely near the grid point: its nearness
+ * is already known, and dropping it would lose the end of what it started.
  *
  * What is chosen says as little as possible about where the phone was: the
  * farms are ranked from the reading **rounded to a `RANKING_GRID_DEG` grid**
@@ -75,11 +77,18 @@ export function geofencePlan(
   slots: number,
 ): GeofenceRegion[] {
   const budget = Math.max(0, slots);
+  const remembered = (farm: PresenceFarm) =>
+    Object.prototype.hasOwnProperty.call(tracker.farms, farm.id);
   const entered = (farm: PresenceFarm) =>
     tracker.farms[farm.id]?.phase === FarmPhase.INSIDE;
-  const ranked = nearestFarms(farms, rounded(from), farms.length).filter(
+  const nearest = nearestFarms(farms, rounded(from), farms.length).filter(
     (farm): farm is PresenceFarm & { site: LatLng } => farm.site !== null,
   );
+  // Remembered farms first (nearest first among them), then the nearest others.
+  const ranked = [
+    ...nearest.filter(remembered),
+    ...nearest.filter(farm => !remembered(farm)),
+  ];
   const kept = ranked
     .filter(entered)
     .slice(0, Math.floor(budget / CIRCLES_PER_ENTERED_FARM));

@@ -25,8 +25,10 @@
  *   "never left") and never dated later than the evidence:
  *   - the system's exit of the farm's inner circle (its radius), under an
  *     unbroken watch (`watchEpoch` unchanged since the farm was last seen and
- *     its circles registered), is the observed crossing: dated then,
- *     `exitObserved`; it waits `FLAP_WINDOW_MS` for a re-entry that cancels it;
+ *     its circles registered, the same boot, and no more than
+ *     `PRESENCE_WATCHED_SILENCE_MAX_MS` after that sighting), is the observed
+ *     crossing: dated then, `exitObserved`; it waits `FLAP_WINDOW_MS` for a
+ *     re-entry that cancels it;
  *   - anything else — a far reading, the outer circle's exit, any exit under a
  *     broken or new watch (the initial EXIT a re-registration fires for a phone
  *     already outside), a sighting after a gap nobody watched, sign-out, a farm
@@ -35,10 +37,16 @@
  *     `FOREGROUND_EXIT_WINDOW_MS` of that sighting, which is observed.
  * - **Flapping.** While the phone is seen continuously, no opposite event of
  *   one farm within `FLAP_WINDOW_MS` of the last one.
+ * - **Watched silence.** Between two sightings, or a sighting and an exit, a
+ *   silence counts only under an unbroken watch, and never for more than
+ *   `PRESENCE_WATCHED_SILENCE_MAX_MS`: the system can miss an alert, or stop
+ *   watching where nothing here can see it.
  * - **Time.** A reading dated at or before the last one taken is stale: it
- *   changes nothing. A state dated more than `TRACKER_FUTURE_STATE_MS` after
- *   the reading came from a clock that ran ahead: its stays are closed at the
- *   latest of their times not after the reading, and it starts over.
+ *   changes nothing; so is one taken earlier on the monotonic clock of the
+ *   same boot (a transition delivered late), whatever its date. A state dated
+ *   more than `TRACKER_FUTURE_STATE_MS` after the reading came from a clock
+ *   that ran ahead: its stays are closed at the latest of their times not
+ *   after the reading, and it starts over.
  *
  * An event is a clue, not proof: the readings may lag or be hundreds of
  * metres off, and the phone that computes it can be fooled.
@@ -82,6 +90,17 @@ export const ARRIVAL_MAX_ACCURACY_M = 120;
 
 /** A state dated this far after a reading came from a clock that ran ahead (a late delivery is minutes). */
 export const TRACKER_FUTURE_STATE_MS = 60 * 60_000;
+
+/**
+ * The longest silence an unbroken watch stands for: past it, a sighting or an
+ * exit no longer bridges from the last sighting, and the stay closes there
+ * («visto por última vez», `exitObserved` false). The system's alerts are
+ * best effort (late or missed without Wi-Fi, as at rural farms), so this
+ * bounds what a missed one can hide. Set by the owner: 12 h covers a guard's
+ * shift; the inner-exit miss rate measured at the farms (Appendix B) may
+ * lower it.
+ */
+export const PRESENCE_WATCHED_SILENCE_MAX_MS = 12 * 60 * 60_000;
 
 /** What the system's geofence said when it delivered a reading. */
 export enum SystemTransition {
@@ -130,9 +149,10 @@ export interface Fix {
   /** The geofence transition that delivered it; absent for a reading the app asked for. */
   trigger?: SystemTrigger;
   /**
-   * The native watch epoch when the reading came (`KlimaGeofences`): it moves
-   * on every registration from nothing, reboot, location toggle, clear or
-   * lost job. Absent when the system watches nothing.
+   * The trusted native watch epoch when the reading came (`KlimaGeofences`):
+   * it moves on every registration from nothing, reboot, location toggle,
+   * clear, transition delivered or lost job. Absent when the system watches
+   * nothing, or the process has not registered the circles itself yet.
    */
   watchEpoch?: number;
   signals?: ReadingSignals;
@@ -183,10 +203,16 @@ export interface FarmMemory {
 export interface TrackerState {
   /** When the last reading taken was read; null before the first. */
   lastFixAt: number | null;
+  /** That reading's signals: its monotonic clock tells a late delivery from a clock that went back. */
+  lastFixSignals: ReadingSignals | null;
   farms: Readonly<Record<string, FarmMemory>>;
 }
 
-export const EMPTY_TRACKER: TrackerState = { lastFixAt: null, farms: {} };
+export const EMPTY_TRACKER: TrackerState = {
+  lastFixAt: null,
+  lastFixSignals: null,
+  farms: {},
+};
 
 /** What one reading says about one farm. */
 enum Nearness {
@@ -263,12 +289,36 @@ function systemSaid(
   );
 }
 
-/** The watch of this farm is unbroken: its circles registered under the epoch this reading came with. */
+/** Both boots are known and differ: the phone restarted, whatever the epoch says. */
+function rebooted(before: ReadingSignals, now: ReadingSignals): boolean {
+  return before.bootCount !== null && now.bootCount !== null && before.bootCount !== now.bootCount;
+}
+
+/**
+ * The watch of this farm is unbroken: its circles registered under the epoch
+ * this reading came with, in the same boot, and the silence since the last
+ * sighting no longer than `PRESENCE_WATCHED_SILENCE_MAX_MS`.
+ */
 function watched(memory: FarmMemory, fix: Fix): boolean {
   return (
     memory.watchEpoch !== null &&
     fix.watchEpoch !== undefined &&
-    memory.watchEpoch === fix.watchEpoch
+    memory.watchEpoch === fix.watchEpoch &&
+    fix.at - memory.lastSeen.at <= PRESENCE_WATCHED_SILENCE_MAX_MS &&
+    !rebooted(memory.lastSeen.signals, signalsOf(fix))
+  );
+}
+
+/** Taken before the last reading on the monotonic clock of the same boot: a late delivery, not a clock that went back. */
+function takenBefore(last: ReadingSignals | null, fix: Fix): boolean {
+  const now = signalsOf(fix);
+  return (
+    last !== null &&
+    last.bootCount !== null &&
+    last.bootCount === now.bootCount &&
+    last.elapsedMs !== null &&
+    now.elapsedMs !== null &&
+    now.elapsedMs < last.elapsedMs
   );
 }
 
@@ -488,7 +538,9 @@ export function trackFix(
   farms: readonly PresenceFarm[],
 ): { state: TrackerState; events: PresenceEvent[] } {
   const unchanged = { state, events: [] };
-  if (!Number.isFinite(fix.at)) return unchanged;
+  if (!Number.isFinite(fix.at) || takenBefore(state.lastFixSignals, fix)) {
+    return unchanged;
+  }
   const fromTheFuture =
     state.lastFixAt !== null && state.lastFixAt - fix.at > TRACKER_FUTURE_STATE_MS;
   const events: PresenceEvent[] = fromTheFuture ? closeFromTheFuture(state, fix.at) : [];
@@ -509,7 +561,10 @@ export function trackFix(
     if (result.memory) next[farm.id] = result.memory;
     events.push(...result.events);
   }
-  return { state: { lastFixAt: fix.at, farms: next }, events };
+  return {
+    state: { lastFixAt: fix.at, lastFixSignals: signalsOf(fix), farms: next },
+    events,
+  };
 }
 
 /**

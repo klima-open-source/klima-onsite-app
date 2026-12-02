@@ -621,7 +621,7 @@ describe('the system’s geofences (the app closed)', () => {
     ]);
   });
 
-  it('whatever stops the record removes them: sign-out, «Ahora no», a permission taken back, a refused account, the terms', async () => {
+  it('whatever stops the record for a person who said yes removes them: sign-out, a permission taken back, a refused account, the terms', async () => {
     const signOut = fences();
     const a = harness({ geofences: signOut });
     a.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
@@ -630,12 +630,6 @@ describe('the system’s geofences (the app closed)', () => {
     a.setOwner(null);
     a.controller.sessionChanged();
     expect(signOut.clear).toHaveBeenCalled();
-
-    const notNow = fences();
-    const b = harness({ geofences: notNow });
-    b.controller.sessionChanged();
-    b.controller.decline();
-    expect(notNow.clear).toHaveBeenCalled();
 
     const revoked = fences();
     const c = harness({ geofences: revoked });
@@ -663,12 +657,12 @@ describe('the system’s geofences (the app closed)', () => {
     expect(terms.clear).toHaveBeenCalled();
   });
 
-  it('a phone without a person removes any left, and opens nothing', async () => {
+  it('a phone without a person touches nothing, and opens nothing (a transition left over is removed by `background.ts`)', async () => {
     const geofences = fences();
     const h = harness({ geofences }, { owner: null });
     h.controller.sessionChanged();
     await h.settle();
-    expect(geofences.clear).toHaveBeenCalledTimes(1);
+    expect(geofences.clear).not.toHaveBeenCalled();
     expect(h.opened).not.toHaveBeenCalled();
   });
 
@@ -774,5 +768,68 @@ describe('the system’s geofences: what the review asked for', () => {
       PresenceKind.ARRIVAL,
       PresenceKind.DEPARTURE,
     ]);
+  });
+});
+
+describe('nothing native without a session, or after «Ahora no» (I2-1)', () => {
+  function counted() {
+    const calls: string[] = [];
+    const track = <T>(name: string, value: T) =>
+      jest.fn(async () => {
+        calls.push(name);
+        return value;
+      });
+    return {
+      calls,
+      geofences: {
+        available: true,
+        slots: 90,
+        asksInSettings: true,
+        askBackground: track('askBackground', true),
+        canWatch: track('canWatch', true),
+        replace: track<number | null>('replace', 1),
+        clear: track('clear', true),
+        epoch: track<number | null>('epoch', 1),
+      },
+    };
+  }
+
+  it('a phone without a Klima session never calls the native module', async () => {
+    const { calls, geofences } = counted();
+    const h = harness({ geofences }, { owner: null });
+    h.controller.sessionChanged();
+    h.controller.setActive(true);
+    h.controller.networkBack();
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 3);
+    expect(calls).toEqual([]);
+  });
+
+  it('after «Ahora no», no check, timer or resume calls it', async () => {
+    const { calls, geofences } = counted();
+    const h = harness({ geofences });
+    h.controller.sessionChanged();
+    h.controller.decline();
+    for (let i = 0; i < 3; i += 1) {
+      h.controller.setActive(false);
+      h.controller.setActive(true);
+      await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS);
+    }
+    h.setOwner(null);
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(calls).toEqual([]);
+  });
+
+  it('a person who said yes and signs out does clear what was registered', async () => {
+    const { calls, geofences } = counted();
+    const h = harness({ geofences });
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    h.setOwner(null);
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(calls).toContain('replace');
+    expect(calls[calls.length - 1]).toBe('clear');
   });
 });

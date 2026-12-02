@@ -30,9 +30,11 @@
  *   after a line that says what the settings page is for. After each reading
  *   the nearest farms go to the system's geofences (`geofencePlan`), only if
  *   the system can watch them (`canWatch`). A transition is judged by
- *   `background.ts`. Anything that stops the record — no person, «Ahora no»,
- *   a permission taken back, an account refused, the terms pause, a catalog
- *   too old — removes them.
+ *   `background.ts`. Anything that stops the record for a person who had said
+ *   yes — sign-out, a permission taken back, an account refused, the terms
+ *   pause, a catalog too old — removes them. A phone with no person, and a
+ *   person who said «Ahora no», never touch them: nothing is created or
+ *   changed for them, not even a removal.
  * - **Sign-out** stops the timers and forgets what the tracker remembered;
  *   the person's facts wait in the queue for their return.
  */
@@ -94,7 +96,7 @@ export interface PresenceGeofences {
   /** Resolves with the watch epoch the circles are registered under; null when it could not. */
   replace(regions: readonly GeofenceRegion[]): Promise<number | null>;
   clear(): Promise<boolean>;
-  /** The watch epoch now; null when unknown. */
+  /** The trusted watch epoch now; null when none is (this process has not registered the circles itself yet). */
   epoch(): Promise<number | null>;
 }
 
@@ -208,6 +210,12 @@ export function createPresenceController(
   let fixTimer: ReturnType<typeof setInterval> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let tries = 0;
+  /**
+   * Whether the record's geofences may be registered: this process asked for
+   * them, or the person had said yes (a process before may have). Only then is
+   * there anything to remove.
+   */
+  let fencesMayExist = false;
 
   function forbidden(): boolean {
     if (forbiddenAt === null) return false;
@@ -250,10 +258,14 @@ export function createPresenceController(
     }
   }
 
-  /** Removes the record's geofences, if this build has them. Never waited for, never throws. */
+  /** Removes the record's geofences, if this build has them and any may be there. Never waited for, never throws. */
   function clearFences(): void {
-    if (!deps.geofences?.available) return;
-    deps.geofences.clear().catch(err => logger.error(LOG_SCOPE, err));
+    if (!deps.geofences?.available || !fencesMayExist) return;
+    fencesMayExist = false;
+    deps.geofences.clear().catch(err => {
+      fencesMayExist = true;
+      logger.error(LOG_SCOPE, err);
+    });
   }
 
   function stopTimers(): void {
@@ -374,6 +386,7 @@ export function createPresenceController(
     }
     // The reading chooses the farms here (rounded), and is dropped with this call.
     const plan = geofencePlan(farms, store.tracker(), fix, geofences.slots);
+    fencesMayExist = true;
     const registered = await geofences.replace(plan).catch(err => {
       logger.error(LOG_SCOPE, err);
       return null;
@@ -453,7 +466,8 @@ export function createPresenceController(
 
     sessionChanged() {
       const next = deps.ownerId();
-      if (owner !== null && owner !== next && openedForOwner) {
+      const ended = owner !== next;
+      if (owner !== null && ended && openedForOwner) {
         // A session that is over: its stays are closed at what is known (queued under
         // that person, never anyone else), then what the tracker remembered is forgotten.
         try {
@@ -491,12 +505,11 @@ export function createPresenceController(
           consentUnknown = true;
         }
       }
+      // A session that is over takes its geofences with it; a phone that never had one touches nothing.
+      if (ended) clearFences();
+      fencesMayExist = fencesMayExist || consent === PresenceConsent.ACCEPTED;
       publish();
-      if (next === null) {
-        // No person: nothing of the record may keep waking the app.
-        clearFences();
-        return;
-      }
+      if (next === null) return;
       startFixTimer();
       check().catch(() => undefined);
     },
@@ -558,7 +571,6 @@ export function createPresenceController(
         return;
       }
       consent = PresenceConsent.DECLINED;
-      clearFences();
       if (fixTimer) clearInterval(fixTimer);
       fixTimer = null;
       publish();

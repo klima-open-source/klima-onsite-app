@@ -50,6 +50,11 @@ describe('with the module (Android)', () => {
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
+  it('a process that has not registered the circles itself has no trusted epoch', async () => {
+    install({ replace: async () => 3, clear: async () => null, watchEpoch: async () => null });
+    expect(await currentWatchEpoch()).toBeNull();
+  });
+
   it('a refusal of the system (no permission, no Play services) is no epoch, never a throw', async () => {
     install({
       replace: async () => {

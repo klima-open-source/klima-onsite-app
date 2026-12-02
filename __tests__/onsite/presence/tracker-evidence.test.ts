@@ -12,6 +12,7 @@ import {
   closeStays,
   confirmWatch,
   EMPTY_TRACKER,
+  PRESENCE_WATCHED_SILENCE_MAX_MS,
   settleTracker,
   SystemTransition,
   trackFix,
@@ -345,5 +346,109 @@ describe('exitObserved is settled before a departure is ever queued (the server 
     // The system's exit for that stay arrives late (an expedited job behind a normal one).
     const late = run([far(D8 + 5 * H + 10 * M, exit('x', GeofenceWatch.INNER, 1))], [X], left.state);
     expect(late.events).toEqual([]);
+  });
+});
+
+describe('watched silence has a limit (C1-R2 c), and breaks the epoch cannot see', () => {
+  it('b: a sighting the next morning under an epoch that never moved (a reboot whose boot receiver never ran) does not bridge the night', () => {
+    const { events } = run([
+      onX(D8, { watchEpoch: 1 }),
+      onX(D8 + 3 * M, { watchEpoch: 1 }),
+      { registered: 1 },
+      onX(D8 + 23 * H, { watchEpoch: 1 }),
+      onX(D8 + 23 * H + 3 * M, { watchEpoch: 1 }),
+    ]);
+    expect(brief(events)).toEqual([
+      ['x', PresenceKind.ARRIVAL, D8, null],
+      ['x', PresenceKind.DEPARTURE, D8 + 3 * M, false],
+      ['x', PresenceKind.ARRIVAL, D8 + 23 * H, null],
+    ]);
+  });
+
+  it('b3: an inner EXIT the next day under the same epoch (the system missed the real one) is no observed exit', () => {
+    const { events } = run([
+      onX(D8, { watchEpoch: 1 }),
+      onX(D8 + 3 * M, { watchEpoch: 1 }),
+      { registered: 1 },
+      far(D8 + 33 * H, exit('x', GeofenceWatch.INNER, 1)),
+    ]);
+    expect(brief(events)).toEqual([
+      ['x', PresenceKind.ARRIVAL, D8, null],
+      ['x', PresenceKind.DEPARTURE, D8 + 3 * M, false],
+    ]);
+  });
+
+  it('within the limit, an observed exit after hours of watched silence is still observed', () => {
+    expect(PRESENCE_WATCHED_SILENCE_MAX_MS).toBe(12 * H);
+    const { events } = run([
+      onX(D8, { watchEpoch: 1 }),
+      onX(D8 + 3 * M, { watchEpoch: 1 }),
+      { registered: 1 },
+      far(D8 + 3 * M + 12 * H, exit('x', GeofenceWatch.INNER, 1)),
+      far(D8 + 3 * M + 12 * H + 10 * M, { watchEpoch: 1 }),
+    ]);
+    expect(brief(events)[1]).toEqual(['x', PresenceKind.DEPARTURE, D8 + 3 * M + 12 * H, true]);
+    const beyond = run([
+      onX(D8, { watchEpoch: 1 }),
+      onX(D8 + 3 * M, { watchEpoch: 1 }),
+      { registered: 1 },
+      far(D8 + 3 * M + 12 * H + 1, exit('x', GeofenceWatch.INNER, 1)),
+    ]);
+    expect(brief(beyond.events)[1]).toEqual(['x', PresenceKind.DEPARTURE, D8 + 3 * M, false]);
+  });
+
+  it('a reboot breaks the watch even when the epoch did not move (the boot counts differ)', () => {
+    const boot = (bootCount: number): Partial<Fix> => ({
+      watchEpoch: 1,
+      signals: { mocked: false, elapsedMs: null, bootCount, autoTime: true },
+    });
+    const { events } = run([
+      onX(D8, boot(4)),
+      onX(D8 + 3 * M, boot(4)),
+      { registered: 1 },
+      onX(D8 + 3 * H, boot(5)),
+    ]);
+    expect(brief(events)).toEqual([
+      ['x', PresenceKind.ARRIVAL, D8, null],
+      ['x', PresenceKind.DEPARTURE, D8 + 3 * M, false],
+    ]);
+    const exitAfterReboot = run([
+      onX(D8, boot(4)),
+      onX(D8 + 3 * M, boot(4)),
+      { registered: 1 },
+      far(D8 + 3 * H, { ...exit('x', GeofenceWatch.INNER, 1), signals: boot(5).signals }),
+    ]);
+    expect(brief(exitAfterReboot.events)[1]).toEqual(['x', PresenceKind.DEPARTURE, D8 + 3 * M, false]);
+  });
+
+  it('k: a sighting while a transition is still in flight comes under the epoch its delivery moved to, and splits the stay', () => {
+    const { events } = run([
+      onX(D8, { watchEpoch: 1 }),
+      onX(D8 + 3 * M, { watchEpoch: 1 }),
+      { registered: 1 },
+      // 12:00 on screen; the 10:00 exit was delivered (the epoch moved to 2), its job has not run yet.
+      onX(D8 + 4 * H, { watchEpoch: 2 }),
+      // The deferred exit arrives late, under the epoch it came in: stale, it changes nothing.
+      far(D8 + 2 * H, exit('x', GeofenceWatch.INNER, 1)),
+    ]);
+    expect(brief(events)).toEqual([
+      ['x', PresenceKind.ARRIVAL, D8, null],
+      ['x', PresenceKind.DEPARTURE, D8 + 3 * M, false],
+    ]);
+  });
+
+  it('a late delivery is told from a clock that went back by the monotonic clock of the same boot (M2-c)', () => {
+    const clock = (elapsedMs: number): Partial<Fix> => ({
+      signals: { mocked: false, elapsedMs, bootCount: 7, autoTime: true },
+    });
+    const ahead = run([
+      onX(D8, clock(1_000_000)),
+      onX(D8 + 3 * M, clock(1_180_000)),
+      onX(D8 + 3 * H, clock(11_800_000)),
+    ]);
+    // A reading from 2 h before, same boot and an earlier monotonic time: old, not a clock change.
+    const late = run([far(D8 + H, clock(4_600_000))], [X], ahead.state);
+    expect(late.events).toEqual([]);
+    expect(late.state).toEqual(ahead.state);
   });
 });

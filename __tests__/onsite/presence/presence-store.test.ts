@@ -85,7 +85,7 @@ function fact(event: PresenceEvent, evidence = UNKNOWN_EVIDENCE): PresenceFact {
 /** A step that records `events` (with no evidence) and moves the state to `next`. */
 function recording(
   events: readonly PresenceEvent[],
-  next: TrackerState = { lastFixAt: T0, farms: {} },
+  next: TrackerState = { lastFixAt: T0, lastFixSignals: null, farms: {} },
 ) {
   return () => ({ state: next, facts: events.map(event => fact(event)) });
 }
@@ -172,6 +172,8 @@ describe('the presence store: tracking and the queue', () => {
     const store = createPresenceStore(freshDb()).forOwner(ANA);
     const next: TrackerState = {
       lastFixAt: T0 + 120_000,
+      // The last reading's clock signals: times and flags, no position.
+      lastFixSignals: { mocked: false, elapsedMs: 5_000_000, bootCount: 7, autoTime: true },
       farms: { a: memoryAt(FarmPhase.INSIDE, T0) },
     };
 
@@ -203,6 +205,7 @@ describe('the presence store: tracking and the queue', () => {
       store.track(
         recording([entered('a', T0), entered('b', T0)], {
           lastFixAt: T0,
+          lastFixSignals: null,
           farms: { a: memoryAt(FarmPhase.INSIDE, T0) },
         }),
         failingId,
@@ -215,7 +218,7 @@ describe('the presence store: tracking and the queue', () => {
 
   it('the step sees the state as it is kept', () => {
     const store = createPresenceStore(freshDb()).forOwner(ANA);
-    const first: TrackerState = { lastFixAt: T0, farms: {} };
+    const first: TrackerState = { lastFixAt: T0, lastFixSignals: null, farms: {} };
     store.track(recording([], first), counter());
     const seen: TrackerState[] = [];
     store.track(state => {
@@ -354,6 +357,7 @@ describe('the presence store: one person never sees another’s', () => {
     ana.track(
       recording([entered('a', T0)], {
         lastFixAt: T0,
+        lastFixSignals: null,
         farms: { a: memoryAt(FarmPhase.INSIDE, T0) },
       }),
       counter('ana'),
@@ -375,6 +379,7 @@ describe('the presence store: one person never sees another’s', () => {
     const phone = createPresenceStore(freshDb());
     const inside: TrackerState = {
       lastFixAt: T0,
+      lastFixSignals: null,
       farms: { a: memoryAt(FarmPhase.INSIDE, T0) },
     };
     phone.forOwner(ANA).track(recording([entered('a', T0)], inside), counter());
@@ -428,6 +433,7 @@ describe('the presence store: what survives', () => {
     const first = createPresenceStore(freshDb(file)).forOwner(ANA);
     const state: TrackerState = {
       lastFixAt: T0,
+      lastFixSignals: null,
       farms: { a: memoryAt(FarmPhase.ARRIVING, T0) },
     };
     first.track(recording([entered('b', T0)], state), counter());

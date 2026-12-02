@@ -224,6 +224,27 @@ describe('a transition with the app closed', () => {
     ]);
   });
 
+  it('a new process (a force-stop, an OEM kill, a reboot the app never saw) hands no epoch: its inner exit is no departure time', async () => {
+    const h = harness();
+    await h.handle({ ...reading(T0 + 60_000), watchEpoch: 1 });
+    h.setNow(T0 + 60_000 + ARRIVAL_DWELL_MS);
+    await h.handle({ ...reading(T0 + 60_000 + ARRIVAL_DWELL_MS), watchEpoch: 1 });
+    const later = T0 + 3 * 60 * 60_000;
+    h.setNow(later);
+    // The receiver of a process that has not registered the circles itself puts no `watchEpoch`.
+    await h.handle({
+      ...reading(later, { latitude: 9.3, longitude: -74.75 }),
+      transition: 'exit',
+      circleIds: ['inner:a'],
+    });
+    expect(
+      h.store.forOwner('tec').pending(10).map(fact => [fact.kind, fact.occurredAt, fact.exitObserved]),
+    ).toEqual([
+      [PresenceKind.ARRIVAL, new Date(T0 + 60_000).toISOString(), null],
+      [PresenceKind.DEPARTURE, new Date(T0 + 60_000 + ARRIVAL_DWELL_MS).toISOString(), false],
+    ]);
+  });
+
   it('the system’s exit of an arrival circle cancels the arrival', async () => {
     const h = harness();
     await h.handle({ ...reading(T0 + 60_000), transition: 'enter', circleIds: ['arrival:a'], watchEpoch: 1 });

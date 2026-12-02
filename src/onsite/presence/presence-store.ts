@@ -200,13 +200,16 @@ function asTracker(value: unknown): TrackerState | null {
   ) {
     return null;
   }
+  const lastFixSignals =
+    value.lastFixSignals === null ? null : asSignals(value.lastFixSignals);
+  if (value.lastFixSignals !== null && !lastFixSignals) return null;
   const farms: Record<string, FarmMemory> = {};
   for (const [farmId, raw] of Object.entries(value.farms)) {
     const memory = asMemory(raw);
     if (!memory) return null;
     farms[farmId] = memory;
   }
-  return { lastFixAt, farms };
+  return { lastFixAt, lastFixSignals, farms };
 }
 
 function asMeta(value: unknown): CatalogMeta | null {

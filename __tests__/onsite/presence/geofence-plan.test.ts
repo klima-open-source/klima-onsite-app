@@ -36,6 +36,7 @@ function inside(...ids: string[]): TrackerState {
   const moment = { at: 0, signals: UNKNOWN_SIGNALS };
   return {
     lastFixAt: 1,
+    lastFixSignals: null,
     farms: Object.fromEntries(
       ids.map(id => [
         id,
@@ -148,6 +149,35 @@ describe('the geofence plan', () => {
     expect(geofencePlan(farms, EMPTY_TRACKER, cell, 4)).toEqual(
       geofencePlan(farms, EMPTY_TRACKER, nearby, 4),
     );
+  });
+
+  it('a farm the tracker remembers is never dropped, however many farms crowd the grid point (M2-d)', () => {
+    // The reviewer's grid probe: the phone near a corner of its cell (grid point 9.25, -74.75), farm F
+    // 4.7 km from it on the far side, and 95 farms within about 5 km of the grid point.
+    const phone = { latitude: 9.37, longitude: -74.87 };
+    const F: PresenceFarm = { id: 'F', code: 'F', site: { latitude: 9.4, longitude: -74.9 }, radiusM: 300 };
+    const cluster = Array.from({ length: 95 }, (_, i) => ({
+      id: `c${String(i).padStart(3, '0')}`,
+      code: `c${i}`,
+      site: { latitude: 9.205 + (i % 10) * 0.01, longitude: -74.795 + Math.floor(i / 10) * 0.01 },
+      radiusM: 300,
+    }));
+    const moment = { at: 0, signals: UNKNOWN_SIGNALS };
+    const remembering = (phase: FarmPhase): TrackerState => ({
+      lastFixAt: 1,
+      lastFixSignals: null,
+      farms: {
+        F: { phase, since: moment, lastSeen: moment, mockedAny: false, watchEpoch: null, exited: null },
+      },
+    });
+    // Not remembered: the crowd near the grid point wins (the documented coverage cost).
+    expect(geofencePlan([F, ...cluster], EMPTY_TRACKER, phone, 90).some(c => c.farmId === 'F')).toBe(false);
+    // Arriving or entered: always kept, and the plan still fits the budget.
+    for (const phase of [FarmPhase.ARRIVING, FarmPhase.INSIDE]) {
+      const plan = geofencePlan([F, ...cluster], remembering(phase), phone, 90);
+      expect([phase, plan.some(c => c.farmId === 'F')]).toEqual([phase, true]);
+      expect(plan.length).toBeLessThanOrEqual(90);
+    }
   });
 
   it('holds no position of the phone: only farms’ points', () => {

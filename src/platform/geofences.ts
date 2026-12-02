@@ -10,10 +10,14 @@
  * works on screen only, never a reason to break the app.
  *
  * The module keeps a **watch epoch**: a counter that moves whenever the
- * system's geofences may have stopped watching (a registration from nothing,
- * a reboot, a location toggle, a clear, a lost transition job). A transition
- * carries it; a plan answers with it. An exit or a silence is only trusted
- * under the epoch the farm's circles were registered in.
+ * system's geofences may have stopped watching, or a transition may not be
+ * judged in order (a registration from nothing, a reboot, a location toggle,
+ * a clear, every transition delivered, a lost transition job). A plan answers
+ * with it; a reading and a transition carry the **trusted** one, which is
+ * none until the running process has registered the circles itself (a new
+ * process inherits no trust: a force-stop or a reboot leaves nothing it could
+ * read). An exit or a silence is only trusted under the epoch the farm's
+ * circles were registered in.
  */
 import { NativeModules } from 'react-native';
 
@@ -59,7 +63,8 @@ interface KlimaGeofenceModule {
   /** Resolves with the watch epoch the circles are now registered under. */
   replace(regions: readonly GeofenceCircle[], dwellMs: number): Promise<number>;
   clear(): Promise<null>;
-  watchEpoch(): Promise<number>;
+  /** The trusted epoch; null until this process registered the circles itself. */
+  watchEpoch(): Promise<number | null>;
 }
 
 function nativeModule(): KlimaGeofenceModule | null {
@@ -123,7 +128,7 @@ export async function clearGeofences(): Promise<boolean> {
   }
 }
 
-/** The watch epoch now; null without the module or when it cannot be read. */
+/** The trusted watch epoch now; null without the module, before this process registered the circles, or when it cannot be read. */
 export async function currentWatchEpoch(): Promise<number | null> {
   const module = nativeModule();
   if (!module) return null;
