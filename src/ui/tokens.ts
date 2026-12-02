@@ -71,6 +71,9 @@ export const JORNADA_FONT: { fontFamily: string | undefined } = {
   fontFamily: undefined,
 };
 
+/** The one stroke colour of every line icon of the attendance (a picture tinted with it), as the Feather glyphs. */
+export const ICON_STROKE = JORNADA_COLORS.marca;
+
 export enum TextRole {
   DISPLAY = 'display',
   TITLE_XL = 'title_xl',
@@ -89,6 +92,8 @@ export enum TextTone {
   /** Something to look at, on white or on `aviso`. */
   WARNING = 'warning',
   ON_BRAND = 'on_brand',
+  /** On a filled primary action: lime on navy (`action-primary-foreground`). */
+  ON_ACTION = 'on_action',
   ON_CAMERA = 'on_camera',
 }
 
@@ -115,6 +120,7 @@ export const TONE_COLOR: Record<TextTone, string> = {
   [TextTone.DANGER]: JORNADA_COLORS.peligro,
   [TextTone.WARNING]: JORNADA_COLORS.avisoTinta,
   [TextTone.ON_BRAND]: JORNADA_COLORS.sobreMarca,
+  [TextTone.ON_ACTION]: JORNADA_COLORS.sobreAccion,
   [TextTone.ON_CAMERA]: JORNADA_COLORS.camaraTinta,
 };
 

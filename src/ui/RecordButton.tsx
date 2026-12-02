@@ -69,7 +69,11 @@ export function RecordButton(props: {
 }): React.JSX.Element {
   const { recording, label, sublabel, disabled } = props;
   const quiet = !recording && props.quiet === true;
-  const tone = quiet ? TextTone.DEFAULT : TextTone.ON_BRAND;
+  const tone = quiet
+    ? TextTone.DEFAULT
+    : recording
+    ? TextTone.ON_BRAND
+    : TextTone.ON_ACTION;
   return (
     <View style={[styles.halo, recording && styles.haloOn]}>
       <Pressable

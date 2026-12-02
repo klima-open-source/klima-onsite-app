@@ -55,7 +55,7 @@ function targetOf(file: string, specifier: string): string | null {
   return null;
 }
 
-/** What `src/ui` may import (amendments §2.2): React, React Native, vector icons, safe area, itself. */
+/** What `src/ui` may import (amendments §2.2): React, React Native, vector icons, safe area, the design system's tokens, itself. */
 function isAllowedForUi(file: string, specifier: string): boolean {
   if (specifier.startsWith('.')) {
     const target = path.resolve(path.dirname(file), specifier);
@@ -65,12 +65,13 @@ function isAllowedForUi(file: string, specifier: string): boolean {
     specifier === 'react' ||
     specifier === 'react-native' ||
     specifier.startsWith('react-native-vector-icons/') ||
-    specifier === 'react-native-safe-area-context'
+    specifier === 'react-native-safe-area-context' ||
+    specifier === '@klima-ds/tokens'
   );
 }
 
 describe('module boundaries', () => {
-  it('src/ui imports only react, react-native, vector icons, safe area and itself', () => {
+  it('src/ui imports only react, react-native, vector icons, safe area, the design-system tokens and itself', () => {
     const files = sourceFiles(path.join(root, 'src', 'ui'));
     expect(files.length).toBeGreaterThan(0);
     const offenders = files.flatMap(file =>

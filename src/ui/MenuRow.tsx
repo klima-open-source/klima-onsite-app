@@ -4,6 +4,7 @@ import type { ImageSourcePropType } from 'react-native';
 import Feather from 'react-native-vector-icons/Feather';
 import { JText } from './JText';
 import {
+  ICON_STROKE,
   JORNADA_COLORS,
   JORNADA_RADIUS,
   JORNADA_SPACE,
@@ -57,7 +58,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginRight: JORNADA_SPACE.md,
   },
-  picture: { width: ICON_SIZE, height: ICON_SIZE, resizeMode: 'contain' },
+  picture: {
+    width: ICON_SIZE,
+    height: ICON_SIZE,
+    resizeMode: 'contain',
+    tintColor: ICON_STROKE,
+  },
   press: {
     flex: 1,
     flexDirection: 'row',

@@ -15,7 +15,9 @@ const plist = fs.readFileSync(
 
 it('iOS asks for the camera for attendance and for the photos of the reports', () => {
   const match =
-    /<key>NSCameraUsageDescription<\/key>\s*<string>([^<]*)<\/string>/.exec(plist);
+    /<key>NSCameraUsageDescription<\/key>\s*<string>([^<]*)<\/string>/.exec(
+      plist,
+    );
   expect(match?.[1]).toBe(
     'Klima Onsite usa la cámara para el reconocimiento facial de la asistencia y para las fotos de tus reportes.',
   );

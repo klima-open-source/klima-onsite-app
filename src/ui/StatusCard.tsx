@@ -6,6 +6,7 @@ import { CARD_BASE, CARD_STYLE, CARD_TEXT } from './Card';
 import type { CardVariant } from './Card';
 import { JText } from './JText';
 import {
+  ICON_STROKE,
   JORNADA_COLORS,
   JORNADA_RADIUS,
   JORNADA_SPACE,
@@ -49,7 +50,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginRight: JORNADA_SPACE.md,
   },
-  picture: { width: ICON_SIZE, height: ICON_SIZE, resizeMode: 'contain' },
+  picture: {
+    width: ICON_SIZE,
+    height: ICON_SIZE,
+    resizeMode: 'contain',
+    tintColor: ICON_STROKE,
+  },
   chevron: { marginLeft: JORNADA_SPACE.sm, flexShrink: 0 },
   disabled: { opacity: DISABLED_OPACITY },
   pressed: { opacity: PRESSED_OPACITY },

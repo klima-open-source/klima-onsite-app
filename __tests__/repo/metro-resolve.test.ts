@@ -24,16 +24,26 @@ describe('metro web resolver', () => {
 
   it('refuses ~~/server from the native app with a clear error', () => {
     const { context, resolve } = setup();
-    expect(() => resolve(context, '~~/server/utils/auth-api', 'android')).toThrow(
-      /servidor de Klima/,
-    );
+    expect(() =>
+      resolve(context, '~~/server/utils/auth-api', 'android'),
+    ).toThrow(/servidor de Klima/);
   });
 
   it('leaves every other import to Metro', () => {
     const { resolveRequest, context, resolve } = setup();
     resolve(context, 'react-native', 'ios');
     resolve(context, './local', 'ios');
-    expect(resolveRequest).toHaveBeenNthCalledWith(1, context, 'react-native', 'ios');
-    expect(resolveRequest).toHaveBeenNthCalledWith(2, context, './local', 'ios');
+    expect(resolveRequest).toHaveBeenNthCalledWith(
+      1,
+      context,
+      'react-native',
+      'ios',
+    );
+    expect(resolveRequest).toHaveBeenNthCalledWith(
+      2,
+      context,
+      './local',
+      'ios',
+    );
   });
 });

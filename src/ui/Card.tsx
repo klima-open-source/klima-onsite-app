@@ -19,8 +19,6 @@ export enum CardVariant {
   LIME = 'lime',
   /** Something to look at. */
   WARN = 'warn',
-  /** The value of something, at a glance. */
-  NAVY = 'navy',
 }
 
 /** The tones of a card's title and body: each reaches 7:1 on its background. */
@@ -32,7 +30,6 @@ export const CARD_TEXT: Record<
   [CardVariant.SKY]: { title: TextTone.DEFAULT, body: TextTone.SOFT },
   [CardVariant.LIME]: { title: TextTone.DEFAULT, body: TextTone.SOFT },
   [CardVariant.WARN]: { title: TextTone.DEFAULT, body: TextTone.WARNING },
-  [CardVariant.NAVY]: { title: TextTone.ON_BRAND, body: TextTone.ON_BRAND },
 };
 
 export const CARD_STYLE = StyleSheet.create({
@@ -51,10 +48,6 @@ export const CARD_STYLE = StyleSheet.create({
   [CardVariant.WARN]: {
     backgroundColor: JORNADA_COLORS.aviso,
     borderColor: JORNADA_COLORS.avisoBorde,
-  },
-  [CardVariant.NAVY]: {
-    backgroundColor: JORNADA_COLORS.marca,
-    borderColor: JORNADA_COLORS.marca,
   },
 });
 

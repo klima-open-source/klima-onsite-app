@@ -3,6 +3,7 @@ import { Image, StyleSheet, View } from 'react-native';
 import type { ImageSourcePropType } from 'react-native';
 import { JText } from './JText';
 import {
+  ICON_STROKE,
   JORNADA_COLORS,
   JORNADA_RADIUS,
   JORNADA_SHADOW,
@@ -27,7 +28,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: JORNADA_SPACE.lg,
     ...JORNADA_SHADOW.tarjeta,
   },
-  icon: { width: ICON, height: ICON, resizeMode: 'contain' },
+  icon: {
+    width: ICON,
+    height: ICON,
+    resizeMode: 'contain',
+    tintColor: ICON_STROKE,
+  },
   text: { flex: 1, marginLeft: JORNADA_SPACE.sm },
 });
 

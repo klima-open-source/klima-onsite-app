@@ -41,7 +41,7 @@ const LABEL_ROLE: Record<ButtonSize, TextRole> = {
 };
 
 const VARIANT_TONE: Record<ButtonVariant, TextTone> = {
-  [ButtonVariant.FILLED]: TextTone.ON_BRAND,
+  [ButtonVariant.FILLED]: TextTone.ON_ACTION,
   [ButtonVariant.OUTLINE]: TextTone.DEFAULT,
   [ButtonVariant.DANGER]: TextTone.DANGER,
   [ButtonVariant.QUIET]: TextTone.DEFAULT,

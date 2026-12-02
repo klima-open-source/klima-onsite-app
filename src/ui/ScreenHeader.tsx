@@ -47,12 +47,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   texts: { flex: 1, paddingVertical: JORNADA_SPACE.xs },
+  above: { alignItems: 'flex-start', marginBottom: JORNADA_SPACE.xs },
   trailing: { marginLeft: JORNADA_SPACE.md, flexShrink: 0 },
 });
 
 /**
  * The light bar on top of the inner screens, as the attendance's: white, a
  * title (the screen's header for a screen reader), a line under it, an
+ * optional element over the title (the logo of Inicio), an
  * optional round «‹» (a 56 dp target around a 40 dp soft circle) to go back
  * and an optional element at its right. It sits under the status bar (where
  * the phone draws the app behind it, the header's own padding is the white
@@ -63,6 +65,8 @@ export function ScreenHeader(props: {
   subtitle?: string;
   back?: { label: string; onPress: () => void };
   trailing?: React.ReactNode;
+  /** Over the title, as the logo over the role on a home. */
+  above?: React.ReactNode;
 }): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const { back } = props;
@@ -95,6 +99,7 @@ export function ScreenHeader(props: {
         </Pressable>
       ) : null}
       <View style={styles.texts}>
+        {props.above ? <View style={styles.above}>{props.above}</View> : null}
         <JText
           role={TextRole.HEADING}
           tone={TextTone.DEFAULT}

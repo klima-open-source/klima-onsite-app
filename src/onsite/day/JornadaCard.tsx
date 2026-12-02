@@ -2,8 +2,8 @@
  * «Jornada» on the home: whose day it is («Jornada de Juan Pérez») and today's
  * entry and how long so far — or the exit — from this phone's marks, drawn as
  * the attendance's pair, the sun with «Entrada» and the moon with «Salida»,
- * each with its time or pending, side by side inside this one card, in the
- * lime of a mark done. The attendance's current profile may not be the
+ * each with its time or pending, side by side inside this one white card,
+ * each in its own tint once marked (lime entry, indigo exit). The attendance's current profile may not be the
  * signed-in person, so hours are never shown without the name. Without marks
  * today (or nobody to name), the line the card always had (`jornadaLine`:
  * marks waiting, no face yet, whose profile, or the neutral invitation). One
@@ -53,7 +53,6 @@ export function JornadaCard(props: {
     );
   }
   const title = jornadaTitle(owner);
-  const variant = today.entryAt ? CardVariant.LIME : CardVariant.PLAIN;
   return (
     <Pressable
       accessibilityRole="button"
@@ -63,7 +62,7 @@ export function JornadaCard(props: {
       onPress={props.onPress}
       style={({ pressed }) => [
         CARD_BASE,
-        CARD_STYLE[variant],
+        CARD_STYLE[CardVariant.PLAIN],
         props.disabled && styles.disabled,
         pressed && styles.pressed,
       ]}

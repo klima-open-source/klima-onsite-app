@@ -102,7 +102,7 @@ export function HomeCards(props: {
       />
       <View style={styles.gap} />
       <StatusCard
-        variant={CardVariant.NAVY}
+        variant={CardVariant.PLAIN}
         title={CASA_TEXTS.recordTitle}
         image={LOOK_ICONS.person}
         line={

@@ -6,10 +6,7 @@ import { StatusBar, StyleSheet, Text } from 'react-native';
 import { Card, CARD_TEST_ID, CARD_TEXT, CardVariant } from '../../src/ui/Card';
 import { RecordButton } from '../../src/ui/RecordButton';
 import { SCREEN_HEADER_TEST_ID, ScreenHeader } from '../../src/ui/ScreenHeader';
-import {
-  STATUS_CARD_BADGE_TEST_ID,
-  StatusCard,
-} from '../../src/ui/StatusCard';
+import { STATUS_CARD_BADGE_TEST_ID, StatusCard } from '../../src/ui/StatusCard';
 import {
   JORNADA_BORDER,
   JORNADA_COLORS as C,
@@ -132,7 +129,6 @@ describe('Card', () => {
     expect(background(CardVariant.SKY)).toBe(C.fondoSuave);
     expect(background(CardVariant.LIME)).toBe(C.exitoFondo);
     expect(background(CardVariant.WARN)).toBe(C.aviso);
-    expect(background(CardVariant.NAVY)).toBe(C.marca);
   });
 
   it('the title and the body of every variant reach 7:1 on its background', () => {
@@ -313,7 +309,9 @@ describe('RecordButton', () => {
     expect(text('AUDIO').props.numberOfLines).toBe(1);
     // Only FOTO and ENVIAR shrink to fit; nothing in the circle does.
     expect(text('AUDIO').props.adjustsFontSizeToFit).toBeUndefined();
-    expect(text('Grabar segundo audio').props.adjustsFontSizeToFit).toBeUndefined();
+    expect(
+      text('Grabar segundo audio').props.adjustsFontSizeToFit,
+    ).toBeUndefined();
     expect(text('Grabar segundo audio').props.numberOfLines).toBeUndefined();
     expect(flat(text('Grabar segundo audio')).textAlign).toBe('center');
   });

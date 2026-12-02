@@ -75,7 +75,7 @@ export function EntryScreen(props: {
       <ScreenHeader
         title={ENTRY_TEXTS.title}
         subtitle={ENTRY_TEXTS.tagline}
-        trailing={
+        above={
           props.onLogoLongPress ? (
             // Not a control: out of the focus order, or Android paints its grey
             // focus square on it once the phone leaves touch mode (a key, then a rotation).
