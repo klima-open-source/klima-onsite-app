@@ -1,10 +1,11 @@
 /**
  * Whose report a review's marks are about. The resident's, the SST's and the
- * storekeeper's lists share no value (`checklistFor`), and the server marks a
- * report with the points of its own list only: a review whose points all sit
- * in one list is that report's; one that mixes lists, or names a point no list
- * has (a newer server), is nobody's — the phone shows no marks for it rather
- * than read them as another report's.
+ * storekeeper's lists share no value (`checklistFor`; a test keeps them
+ * apart), and the server marks a report with the points of its own list only:
+ * a review whose points all sit in exactly one list is that report's; one that
+ * mixes lists, names a point no list has (a newer server), or could be read on
+ * two lists (should a value ever be shared) is nobody's — the phone shows no
+ * marks for it rather than read them as another report's.
  */
 import { checklistFor } from '~/features/reports/checklist';
 import type { ReportPoint } from '~/features/reports/checklist';
@@ -40,22 +41,26 @@ function marksOn(
   return covered && missing ? { covered, missing } : null;
 }
 
+function nothingMarked(marks: Marks<string>): boolean {
+  return marks.covered.length === 0 && marks.missing.length === 0;
+}
+
 /**
  * The marks of a review answer, as points of the one list that holds them
- * all; null when no list does. No marks at all are kept as they are.
+ * all; null when no list does, or more than one. No marks at all are kept as
+ * they are.
  */
 export function reviewMarksOf(
   marks: Marks<string>,
 ): Pick<ReviewOutcome, 'covered' | 'missing'> | null {
-  for (const type of REPORT_TYPES) {
-    const read = marksOn(type, marks);
-    if (read) return read;
-  }
-  return null;
+  if (nothingMarked(marks)) return { covered: [], missing: [] };
+  const type = reviewTypeOf(marks);
+  return type === null ? null : marksOn(type, marks);
 }
 
-/** The report a review's marks belong to; null when nothing is marked or no list holds them all. */
+/** The report a review's marks belong to; null when nothing is marked, or not exactly one list holds them all. */
 export function reviewTypeOf(marks: Marks<string>): ReportType | null {
-  if (marks.covered.length === 0 && marks.missing.length === 0) return null;
-  return REPORT_TYPES.find(type => marksOn(type, marks) !== null) ?? null;
+  if (nothingMarked(marks)) return null;
+  const holding = REPORT_TYPES.filter(type => marksOn(type, marks) !== null);
+  return holding.length === 1 ? holding[0] : null;
 }

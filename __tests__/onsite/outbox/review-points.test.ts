@@ -5,6 +5,7 @@
  * SST's five or the storekeeper's four. The phone reads them against the list
  * that holds them all, and never against another one.
  */
+import * as checklist from '~/features/reports/checklist';
 import {
   checklistFor,
   ChecklistItem,
@@ -78,5 +79,43 @@ describe('the marks the phone keeps of an answer', () => {
     ]) {
       expect(reviewMarksOf(marks)).toBeNull();
     }
+  });
+});
+
+describe('the three lists stay apart (M1)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('no point is on two lists: the site’s, the SST’s and the store’s are pairwise disjoint', () => {
+    const types = Object.values(ReportType);
+    for (const a of types) {
+      for (const b of types) {
+        if (a === b) continue;
+        const shared = checklistFor(a).filter(point =>
+          (checklistFor(b) as readonly string[]).includes(point),
+        );
+        expect([a, b, shared]).toEqual([a, b, []]);
+      }
+    }
+  });
+
+  it('should a later edit put a point on two lists, a review of only that point is nobody’s, never the first list’s', () => {
+    const real = checklistFor;
+    jest
+      .spyOn(checklist, 'checklistFor')
+      .mockImplementation(type =>
+        type === ReportType.STORE
+          ? [...real(ReportType.STORE), ChecklistItem.SUPPLIES]
+          : real(type),
+      );
+    const marks = { covered: [ChecklistItem.SUPPLIES], missing: [] };
+    expect(reviewTypeOf(marks)).toBeNull();
+    expect(reviewMarksOf(marks)).toBeNull();
+    // A point of one list only still settles it.
+    expect(
+      reviewTypeOf({
+        covered: [ChecklistItem.SUPPLIES, ChecklistItem.DONE],
+        missing: [],
+      }),
+    ).toBe(ReportType.SITE);
   });
 });
