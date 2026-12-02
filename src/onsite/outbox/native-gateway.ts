@@ -19,7 +19,6 @@
  */
 import { z } from 'zod';
 import { AppError, normalizeError } from '~/core/errors';
-import { ChecklistItem } from '~/features/reports/checklist';
 import {
   ReportsEndpoint,
   reportMediaPath,
@@ -38,6 +37,7 @@ import type { ReviewOutcome } from '~/features/reports/review';
 import { ReviewStatus } from '~/features/reports/review';
 import { HttpMethod } from '../net/api';
 import type { OnsiteApi } from '../net/api';
+import { reviewMarksOf } from './review-points';
 import type { NativeFile } from './sqlite-store';
 import { OUTBOX_COPIED_TEXTS } from './texts';
 
@@ -75,25 +75,20 @@ const ReviewAnswerSchema = z.object({
   unusablePhotoIds: z.array(z.string()).catch([]),
 });
 const ReviewStatusSchema = z.enum(ReviewStatus);
-const ChecklistItemsSchema = z.array(z.enum(ChecklistItem));
 
 /**
  * What the screen may show of an answer: as it came when every value is one
- * this app knows; otherwise "review unavailable", with no marks — a newer
- * server never breaks an older app, and a point it cannot name is never shown
- * as said or missing.
+ * this app knows and its points are all of one report's list — the
+ * resident's, the SST's or the storekeeper's (`reviewMarksOf`); otherwise
+ * "review unavailable", with no marks — a newer server never breaks an older
+ * app, and a point it cannot name, or one of another list, is never shown as
+ * said or missing.
  */
 function reviewOf(answer: z.infer<typeof ReviewAnswerSchema>): ReviewOutcome {
   const status = ReviewStatusSchema.safeParse(answer.status);
-  const covered = ChecklistItemsSchema.safeParse(answer.covered);
-  const missing = ChecklistItemsSchema.safeParse(answer.missing);
-  if (status.success && covered.success && missing.success) {
-    return {
-      ...answer,
-      status: status.data,
-      covered: covered.data,
-      missing: missing.data,
-    };
+  const marks = reviewMarksOf(answer);
+  if (status.success && marks) {
+    return { ...answer, ...marks, status: status.data };
   }
   return {
     ...answer,

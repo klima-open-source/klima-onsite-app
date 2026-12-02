@@ -2,7 +2,11 @@
  * @jest-environment node
  */
 import { AppError } from '~/core/errors';
-import { ChecklistItem } from '~/features/reports/checklist';
+import {
+  ChecklistItem,
+  SafetyPoint,
+  StorePoint,
+} from '~/features/reports/checklist';
 import type { OutboxMedia } from '~/features/reports/outbox';
 import { SkipReason, SyncStage, syncOutbox } from '~/features/reports/outbox';
 import {
@@ -298,6 +302,63 @@ describe('createNativeGateway: the four calls of one report', () => {
         plan: [],
         tomorrowPlan: [],
         unusablePhotoIds: [],
+      });
+    }
+  });
+
+  it('the SST’s and the storekeeper’s reviews arrive with their own points', async () => {
+    for (const answer of [
+      {
+        status: ReviewStatus.REVIEWED,
+        covered: [SafetyPoint.TALK, SafetyPoint.PROTECTION],
+        missing: [
+          SafetyPoint.HAZARDS,
+          SafetyPoint.INCIDENTS,
+          SafetyPoint.PENDING,
+        ],
+        inaudible: false,
+      },
+      {
+        status: ReviewStatus.REVIEWED,
+        covered: [StorePoint.RUNNING_LOW],
+        missing: [StorePoint.MOVEMENTS, StorePoint.EXPECTED, StorePoint.ISSUES],
+        inaudible: false,
+      },
+    ]) {
+      const { api } = fakeApi(async () => answer);
+      const { gateway } = gatewayOver(api);
+      await expect(gateway.review('r1', null)).resolves.toEqual({
+        ...answer,
+        prompt: null,
+        summary: [],
+        plan: [],
+        tomorrowPlan: [],
+        unusablePhotoIds: [],
+      });
+    }
+  });
+
+  it('a review whose points are not all of one report is "review unavailable": never read as another’s', async () => {
+    for (const mixed of [
+      {
+        status: ReviewStatus.REVIEWED,
+        covered: [ChecklistItem.DONE],
+        missing: [SafetyPoint.TALK],
+        inaudible: false,
+      },
+      {
+        status: ReviewStatus.REVIEWED,
+        covered: [StorePoint.ISSUES, SafetyPoint.PENDING],
+        missing: [],
+        inaudible: false,
+      },
+    ]) {
+      const { api } = fakeApi(async () => mixed);
+      const { gateway } = gatewayOver(api);
+      await expect(gateway.review('r1', null)).resolves.toMatchObject({
+        status: ReviewStatus.UNAVAILABLE,
+        covered: [],
+        missing: [],
       });
     }
   });
