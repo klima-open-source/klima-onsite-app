@@ -8,7 +8,9 @@
 //   throws on a stop right after start, with nothing recorded);
 // - `__leaves(content | null)`: what the recording leaves on disk when it
 //   stops — the bytes, '' for an empty file, or null for no file at all;
-// - `__emit(meta)`: the library's timer tick (position in ms, metering in dB).
+// - `__emit(meta)`: the library's timer tick (position in ms, metering in dB);
+// - `__hangStart(true)` / `__hangStop(true)`: a native call that never answers
+//   (`__releaseStart()` lets a held start finish late).
 //
 // Like the native code, the file goes exactly where `startRecorder` was told:
 // written with Node's fs, so a test can look at it. Plain functions, not
@@ -25,6 +27,10 @@ let leaves = DEFAULT_CONTENT;
 let calls = [];
 let listener = null;
 let recordingAt = null;
+let hangStart = false;
+let hangStop = false;
+let releaseStart = null;
+let created = 0;
 
 function reset() {
   startFailure = null;
@@ -33,9 +39,14 @@ function reset() {
   calls = [];
   listener = null;
   recordingAt = null;
+  hangStart = false;
+  hangStop = false;
+  releaseStart = null;
+  created = 0;
 }
 
 function createSound() {
+  created += 1;
   return {
     async startRecorder(uri, audioSets, meteringEnabled) {
       calls.push({
@@ -43,6 +54,13 @@ function createSound() {
         args: [uri, audioSets, meteringEnabled],
       });
       if (startFailure) throw startFailure;
+      if (hangStart) {
+        // The native start that does not answer; `__releaseStart()` lets it
+        // finish late, as a stuck encoder sometimes does.
+        await new Promise(resolve => {
+          releaseStart = resolve;
+        });
+      }
       recordingAt = uri;
       return `file://${uri}`;
     },
@@ -54,6 +72,9 @@ function createSound() {
         fs.mkdirSync(path.dirname(at), { recursive: true });
         fs.writeFileSync(at, leaves);
       }
+      // A native stop that never answers (MediaRecorder.stop() blocking):
+      // what was written so far is on disk.
+      if (hangStop) return new Promise(() => undefined);
       if (stopFailure) throw stopFailure;
       if (!at) throw new Error('Recorder not started or path is unavailable.');
       return `file://${at}`;
@@ -99,6 +120,17 @@ module.exports = {
   __leaves(content) {
     leaves = content;
   },
+  __hangStart(value) {
+    hangStart = value;
+  },
+  __releaseStart() {
+    if (releaseStart) releaseStart();
+  },
+  __hangStop(value) {
+    hangStop = value;
+  },
+  /** How many Sound objects were made: a fresh one after a call that never answered. */
+  __created: () => created,
   /** One tick of the library's timer, as the native side sends it. */
   __emit(meta) {
     if (listener) listener({ isRecording: true, ...meta });
