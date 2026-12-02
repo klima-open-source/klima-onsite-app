@@ -93,4 +93,21 @@ describe('loginUrl', () => {
     expect(url.pathname).toBe('/login')
     expect(decodeRedirect(url.searchParams.get('redirect'))).toBe('/reports/2024?page=2')
   })
+
+})
+
+describe('«Personas»', () => {
+  it('opens «Personas» to the office and the resident, and to nobody else', () => {
+    const allowed = [UserRole.ADMIN, UserRole.RESIDENT]
+    for (const role of Object.values(UserRole)) {
+      const expected = allowed.includes(role) ? 'allowed' : 'forbidden'
+      expect(pageAccess(userWith(role), '/personas')).toBe(expected)
+    }
+  })
+
+  it('denies «Personas» to a role-less session and to one the app does not know', () => {
+    expect(pageAccess(userWith(''), '/personas')).toBe('forbidden')
+    expect(pageAccess(userWith('invitado'), '/personas')).toBe('forbidden')
+    expect(pageAccess(null, '/personas')).toBe('unauthenticated')
+  })
 })

@@ -261,4 +261,7 @@ export const AUTH_ROUTE_PERMISSIONS = {
   '/oficina': 'notices:read',
   '/uso': 'usage:read',
   '/asignaciones': 'assignments:manage',
+  // The approvers' page: who asks to come in, who works on the project, its code and (the office) the settings.
+  // Its sections hide by their own permission (retire, code, settings); the endpoints ask again.
+  '/personas': 'people:approve',
 } as const satisfies Record<string, Permission>
