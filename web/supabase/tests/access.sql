@@ -7494,9 +7494,16 @@ declare
 begin
   select string_agg(t.typname || ':' || e.enumlabel, ',' order by t.typname, e.enumsortorder) into v_labels
   from pg_enum e join pg_type t on t.oid = e.enumtypid
-  where t.typname in ('client_platform', 'media_kind', 'om_close_reason', 'om_fix_kind', 'om_fix_status', 'om_place_status', 'om_visit_point');
+  where t.typname in ('client_platform', 'media_kind', 'om_alert_rule', 'om_alert_severity', 'om_alert_verdict',
+    'om_close_reason', 'om_fix_kind', 'om_fix_status', 'om_place_status', 'om_visit_point');
   assert v_labels = 'client_platform:android,client_platform:ios,client_platform:web,'
     || 'media_kind:foto,media_kind:audio,'
+    || 'om_alert_rule:sin_reporte,om_alert_rule:sin_cerrar,om_alert_rule:fuera_de_la_granja,om_alert_rule:en_otra_granja,'
+    || 'om_alert_rule:sin_ubicacion,om_alert_rule:granja_sin_punto,om_alert_rule:ubicacion_simulada,om_alert_rule:reloj_corrido,'
+    || 'om_alert_rule:fuera_de_horario,om_alert_rule:enviada_tarde,om_alert_rule:visita_larga,om_alert_rule:material_retirado,'
+    || 'om_alert_rule:robo_reportado,om_alert_rule:fuera_de_su_zona,om_alert_rule:punto_cambiado,om_alert_rule:punto_dudoso,'
+    || 'om_alert_severity:baja,om_alert_severity:media,om_alert_severity:alta,'
+    || 'om_alert_verdict:justificada,om_alert_verdict:sospechosa,om_alert_verdict:falsa_alarma,'
     || 'om_close_reason:tecnico,om_close_reason:siguiente_visita,om_close_reason:automatico,'
     || 'om_fix_kind:apertura,om_fix_kind:durante,om_fix_kind:cierre,'
     || 'om_fix_status:ok,om_fix_status:sin_permiso,om_fix_status:gps_apagado,om_fix_status:sin_lectura,'
@@ -7525,6 +7532,8 @@ begin
   assert test.columns_of('om_visitor_transcripts') = 'media_id uuid, transcript text, saved_at timestamp with time zone';
   assert test.columns_of('om_visitor_texts') = 'id uuid, report_id uuid, body text, written_at timestamp with time zone, client_written_at timestamp with time zone, received_at timestamp with time zone';
   assert test.columns_of('om_visitor_reviews') = 'id uuid, report_id uuid, extraction jsonb, covered om_visitor_point[], people_count integer, unknown_people boolean, not_expected boolean, materials_out boolean, told_by_others boolean, plates text[], failed boolean, review_ms integer, created_at timestamp with time zone';
+  assert test.columns_of('om_alerts') = 'id uuid, rule om_alert_rule, severity om_alert_severity, subject_id uuid, visit_id uuid, project_id uuid, technician_id uuid, visitor_report_id uuid, detail jsonb, raised_at timestamp with time zone';
+  assert test.columns_of('om_alert_reviews') = 'id uuid, alert_id uuid, verdict om_alert_verdict, note text, reviewed_by uuid, reviewed_by_name text, reviewed_at timestamp with time zone';
   assert test.columns_of('om_ledger') = 'seq bigint, table_name text, row_id text, row_hash text, prev_hash text, hash text, at timestamp with time zone',
     'the columns of the record are pinned: see the migration''s header before changing any';
 end $$;
@@ -9544,6 +9553,1268 @@ do $$
 begin
   assert test.columns_of('om_visitor_posts') = 'report_id uuid, kind om_visitor_post_kind, project_id uuid, discord_message_id text, posted_at timestamp with time zone',
     'the columns of the visitors'' tables are pinned: see the migration''s header before changing any';
+end $$;
+rollback;
+
+-- ─── TOyM.7: alerts, the sweep, and the record's head ───────────────────────
+--
+-- An alert is a question for the auditors, never an accusation. These blocks set the visits up by hand (as the
+-- tables' owner, with every time explicit: the server's own `received_at` cannot be moved by `klima.test_now`),
+-- then evaluate them as the robot. The clock is Wednesday 2031-07-16 10:00 in Bogotá; the visits are Monday's
+-- (2031-07-14), 8:00 to 10:00 a. m., unless a test says otherwise.
+
+-- Farms: Q901 and Q902 share a terrain; Q903 is on another; Q904 has no point; Q905 is inactive; Q906 is a test
+-- farm; Q907 has a point an admin corrected on July 5th.
+create function test.alerts_setup() returns void language plpgsql as $$
+begin
+  insert into public.projects (id, code, name, active, is_test, in_operation, under_construction, site_latitude,
+    site_longitude, discord_thread_id, site_group) values
+    ('10000000-0000-0000-0000-000000011301', 'Q901', 'Granja de las alertas', true, false, true, false, 9.5, -74.5, '113001', '50000000-0000-0000-0000-000000011301'),
+    ('10000000-0000-0000-0000-000000011302', 'Q902', 'Granja vecina', true, false, true, false, 9.501, -74.5, '113002', '50000000-0000-0000-0000-000000011301'),
+    ('10000000-0000-0000-0000-000000011303', 'Q903', 'Granja lejana', true, false, true, false, 10.5, -75.5, null, '50000000-0000-0000-0000-000000011303'),
+    ('10000000-0000-0000-0000-000000011304', 'Q904', 'Granja sin punto', true, false, true, false, null, null, null, '50000000-0000-0000-0000-000000011304'),
+    ('10000000-0000-0000-0000-000000011305', 'Q905', 'Granja desactivada', false, false, true, false, 9.6, -74.6, '113005', '50000000-0000-0000-0000-000000011305'),
+    ('10000000-0000-0000-0000-000000011306', 'Q906', 'Granja de prueba', true, true, true, false, 9.7, -74.7, '113006', '50000000-0000-0000-0000-000000011306'),
+    ('10000000-0000-0000-0000-000000011307', 'Q907', 'Granja corregida', true, false, true, false, 9.8, -74.8, null, '50000000-0000-0000-0000-000000011307');
+  insert into public.om_farm_points (id, project_id, latitude, longitude, radius_m, reason, set_by, set_by_name, set_at)
+  values ('b1130000-0000-0000-0000-000000000907', '10000000-0000-0000-0000-000000011307', 9.81, -74.81, 400,
+    'El punto de Solarverso estaba en la vía', '00000000-0000-0000-0000-00000000000d', 'Darío Admin', '2031-07-05 12:00+00');
+end;
+$$;
+
+-- A visit as the phone and the server would have left it, written by hand. `p_extra`: receivedAt,
+-- closingReceivedAt, clientOpenedAt, clientClosedAt, inMyRegions, deviceId; and noReport (by default the
+-- technician typed a line half an hour in).
+create function test.om_visit(p_id uuid, p_who text, p_project uuid, p_opened timestamptz, p_closed timestamptz,
+  p_reason text default 'tecnico', p_extra jsonb default '{}') returns uuid language plpgsql as $$
+declare
+  v_technician uuid := (select p.id from test.people p where p.name = p_who);
+begin
+  insert into public.om_visits (id, technician_id, technician_name, project_id, opened_at, client_opened_at, received_at,
+    in_my_regions, platform, app_version, device_id)
+  values (p_id, v_technician, initcap(p_who) || ' Técnico', p_project, p_opened, (p_extra ->> 'clientOpenedAt')::timestamptz,
+    coalesce((p_extra ->> 'receivedAt')::timestamptz, p_opened), coalesce((p_extra ->> 'inMyRegions')::boolean, true),
+    'android', '1.0.0', coalesce((p_extra ->> 'deviceId')::uuid, '70000000-0000-0000-0000-000000000001'));
+  if not coalesce((p_extra ->> 'noReport')::boolean, false) then
+    insert into public.om_visit_texts (id, visit_id, body, written_at, received_at)
+    values (gen_random_uuid(), p_id, 'Cambié un fusible.', p_opened + interval '30 minutes', p_opened + interval '30 minutes');
+  end if;
+  if p_closed is not null then
+    insert into public.om_visit_closings (visit_id, closed_at, client_closed_at, reason, closed_by, received_at)
+    values (p_id, p_closed, (p_extra ->> 'clientClosedAt')::timestamptz, p_reason::public.om_close_reason,
+      case when p_reason = 'tecnico' then v_technician end,
+      coalesce((p_extra ->> 'closingReceivedAt')::timestamptz, p_closed));
+  end if;
+  return p_id;
+end;
+$$;
+
+-- A reading as stored. `p_extra`: status, otherProjectId, radiusM, mocked, elapsedMs, bootCount, autoTime, clientCapturedAt.
+create function test.om_fix(p_visit uuid, p_kind text, p_at timestamptz, p_place text default 'en_granja',
+  p_extra jsonb default '{}') returns void language plpgsql as $$
+declare
+  v_status text := coalesce(p_extra ->> 'status', 'ok');
+  v_place text := case when coalesce(p_extra ->> 'status', 'ok') <> 'ok' then 'sin_ubicacion' else p_place end;
+begin
+  insert into public.om_visit_fixes (id, visit_id, technician_id, kind, status, captured_at, client_captured_at,
+    received_at, place, other_project_id, radius_m, mocked, elapsed_ms, boot_count, auto_time)
+  select gen_random_uuid(), v.id, v.technician_id, p_kind::public.om_fix_kind, v_status::public.om_fix_status, p_at,
+    (p_extra ->> 'clientCapturedAt')::timestamptz, p_at, v_place::public.om_place_status,
+    (p_extra ->> 'otherProjectId')::uuid,
+    case when v_place in ('sin_ubicacion', 'granja_sin_punto') then null else coalesce((p_extra ->> 'radiusM')::integer, 300) end,
+    coalesce((p_extra ->> 'mocked')::boolean, false), (p_extra ->> 'elapsedMs')::bigint, (p_extra ->> 'bootCount')::integer,
+    (p_extra ->> 'autoTime')::boolean
+  from public.om_visits v where v.id = p_visit;
+end;
+$$;
+
+-- What Claude made of the report (null extraction: a failed review).
+create function test.om_review(p_visit uuid, p_extraction jsonb, p_removed integer default 0, p_theft boolean default false,
+  p_at timestamptz default null) returns void language sql as $$
+  insert into public.om_visit_reviews (visit_id, extraction, covered, removed_items, reported_theft, failed, review_ms, created_at)
+  values (p_visit, p_extraction, '{}', p_removed, p_theft, p_extraction is null, 0, coalesce(p_at, clock_timestamp()))
+$$;
+
+-- A photo of the visit, and its post in the farm's thread.
+create function test.om_media(p_visit uuid, p_id uuid, p_at timestamptz) returns void language sql as $$
+  insert into public.om_visit_media (id, visit_id, kind, storage_path, mime, content_sha256, byte_size, captured_at, received_at)
+  values (p_id, p_visit, 'foto', p_visit::text || '/' || p_id::text || '.jpg', 'image/jpeg', repeat('a', 64), 1000, p_at, p_at)
+$$;
+create function test.om_post(p_visit uuid) returns void language sql as $$
+  insert into public.om_visit_posts (visit_id, project_id, discord_message_id)
+  select v.id, v.project_id, '900000000000000001' from public.om_visits v where v.id = p_visit
+$$;
+
+-- The alerts of a visit (or of a farm, a point), as `rule:severity` in the enums' order.
+create function test.alerts_of(p_subject uuid) returns text language sql as $$
+  select coalesce(string_agg(a.rule::text || ':' || a.severity::text, ',' order by a.rule, a.severity), '')
+  from public.om_alerts a where a.visit_id = p_subject or a.subject_id = p_subject
+$$;
+
+-- Evaluates a visit as the robot and says what it now has.
+create function test.eval(p_visit uuid) returns text language plpgsql as $$
+begin
+  perform test.sign_in_as('robot');
+  perform count(*) from public.evaluate_visit_alerts(p_visit);
+  reset role;
+  return test.alerts_of(p_visit);
+end;
+$$;
+
+create function test.expect_alerts(p_visit uuid, p_expected text, p_name text) returns void language plpgsql as $$
+declare
+  v_got text := test.eval(p_visit);
+begin
+  if v_got is distinct from p_expected then
+    raise exception '%: expected [%] but got [%]', p_name, p_expected, v_got;
+  end if;
+end;
+$$;
+
+-- A scalar read as the robot (`count_as` signs in from `test.people`).
+grant execute on all functions in schema test to authenticated, anon;
+
+\echo '113. each visit rule fires at its threshold and not before'
+begin;
+select set_config('klima.test_now', '2031-07-16 15:00:00+00', true);
+select test.alerts_setup();
+
+-- The rules, pure: one source of truth each, case by case.
+do $$
+declare
+  v_row record;
+  v_clock record;
+begin
+  for v_row in select * from (values
+    (0, 0.0, 0, 0, 0, true, false, null::text, 'no away reading raises nothing'),
+    (1, 0.0, 1, 0, 0, true, false, 'baja', 'one away reading is low, even during the visit'),
+    (2, 1.9, 1, 0, 0, true, false, 'media', 'two away readings under 2 minutes apart are not independent: medium'),
+    (2, 2.0, 0, 0, 0, true, false, 'media', 'two away readings at opening and closing, none during: medium'),
+    (2, 2.0, 1, 0, 0, true, false, 'alta', 'two independent away readings, one during, confirmed point: high'),
+    (3, 30.0, 1, 1, 0, true, false, 'media', 'a cerca blocks the high'),
+    (3, 30.0, 1, 0, 1, true, false, 'media', 'an otra_granja blocks the high'),
+    (3, 30.0, 2, 0, 0, false, false, 'media', 'an unconfirmed point never gives a high place alert'),
+    (3, 30.0, 2, 0, 0, true, true, 'media', 'a doubtful point caps place alerts at medium'),
+    (3, 30.0, 2, 0, 0, true, null, 'media', 'a doubt not known is a doubt')
+  ) t(away, span, during, near, other, confirmed, doubtful, expected, name) loop
+    assert public.om_place_severity(v_row.away, v_row.span, v_row.during, v_row.near, v_row.other, v_row.confirmed, v_row.doubtful)
+      is not distinct from v_row.expected::public.om_alert_severity, 'om_place_severity: ' || v_row.name;
+  end loop;
+
+  for v_row in select * from (values
+    (0, 0, 0, null::text, 'no other farm'),
+    (1, 0, 0, 'media', 'a farm of another terrain is medium'),
+    (0, 2, 0, 'baja', 'otra_granja on the same terrain is low and never alta'),
+    (1, 3, 0, 'media', 'one of another terrain among those of the same: medium, never alta'),
+    (0, 0, 1, 'baja', 'a farm the server did not recognise (an old catalog) is low')
+  ) t(elsewhere, same_terrain, unknown, expected, name) loop
+    assert public.om_other_farm_severity(v_row.elsewhere, v_row.same_terrain, v_row.unknown)
+      is not distinct from v_row.expected::public.om_alert_severity, 'om_other_farm_severity: ' || v_row.name;
+  end loop;
+
+  for v_row in select * from (values (0, null::text), (1, 'media'), (2, 'alta'), (5, 'alta')) t(mocked, expected) loop
+    assert public.om_mocked_severity(v_row.mocked) is not distinct from v_row.expected::public.om_alert_severity,
+      'om_mocked_severity: one mocked reading is medium, two are high: ' || v_row.mocked;
+  end loop;
+
+  for v_row in select * from (values
+    (9.0, 0.0, false, null::text, null::text, 'a clock 9 min off is not reloj_corrido'),
+    (10.0, 0.0, false, null, null, 'exactly 10 min is not either'),
+    (11.0, 0.0, false, 'media', 'desfase', 'a clock 11 min off is reloj_corrido'),
+    (0.0, 11.0, false, 'media', 'salto', 'a clock jump between two readings is reloj_corrido'),
+    (0.0, 0.0, true, 'baja', 'hora_manual', 'a manual clock alone is low'),
+    (9.0, 9.0, true, 'baja', 'hora_manual', 'under the threshold, a manual clock is still only low'),
+    (11.0, 0.0, true, 'media', 'desfase', 'the skew is the reason when there is one')
+  ) t(skew, jump, manual, expected, reason, name) loop
+    select * into v_clock from public.om_clock_rule(v_row.skew, v_row.jump, v_row.manual);
+    assert v_clock.severity is not distinct from v_row.expected::public.om_alert_severity
+      and v_clock.reason is not distinct from v_row.reason, 'om_clock_rule: ' || v_row.name;
+  end loop;
+
+  for v_row in select * from (values
+    (false, 0, false, false, null::text, 'a working-day visit is no question'),
+    (false, 29, true, false, 'baja', 'a visit that runs 29 minutes into the night is low'),
+    (false, 30, true, false, 'alta', '30 minutes of night is high'),
+    (false, 30, true, true, 'media', 'an emergency is medium'),
+    (false, 30, true, null, 'media', 'while the report is unread, never more than medium'),
+    (true, 0, true, false, 'alta', 'opening at night is high'),
+    (true, 0, true, null, 'media', 'opening at night, the report not read yet: medium'),
+    (false, 0, true, false, 'baja', 'Sunday or 18–20 is low')
+  ) t(opened_at_night, night_minutes, outside, emergency, expected, name) loop
+    assert public.om_hours_severity(v_row.opened_at_night, v_row.night_minutes, v_row.outside, v_row.emergency)
+      is not distinct from v_row.expected::public.om_alert_severity, 'om_hours_severity: ' || v_row.name;
+  end loop;
+
+  for v_row in select * from (values
+    ('media', 0, 'media'), ('media', 1, 'media'), ('media', 2, 'alta'), ('baja', 1, 'baja'), ('baja', 2, 'media'),
+    ('alta', 5, 'alta'), (null, 3, null)
+  ) t(base, others, expected) loop
+    assert public.om_repeat_severity(v_row.base::public.om_alert_severity, v_row.others)
+      is not distinct from v_row.expected::public.om_alert_severity, 'om_repeat_severity: ' || v_row.base || ' with ' || v_row.others;
+  end loop;
+
+  for v_row in select * from (values
+    ('2031-07-14 19:00-05'::timestamptz, '2031-07-14 20:29-05'::timestamptz, 29),
+    ('2031-07-14 19:00-05', '2031-07-14 20:30-05', 30),
+    ('2031-07-14 22:00-05', '2031-07-15 06:00-05', 420),
+    ('2031-07-14 08:00-05', '2031-07-14 10:00-05', 0),
+    ('2031-07-15 04:00-05', '2031-07-15 05:30-05', 60),
+    ('2031-07-14 21:00-05', '2031-07-14 20:00-05', 0)
+  ) t(from_at, to_at, expected) loop
+    assert public.om_night_minutes(v_row.from_at, v_row.to_at) = v_row.expected,
+      'om_night_minutes ' || v_row.from_at || ' – ' || v_row.to_at || ': ' || public.om_night_minutes(v_row.from_at, v_row.to_at);
+  end loop;
+
+  for v_row in select * from (values
+    ('2031-07-14 08:00-05'::timestamptz, '2031-07-14 10:00-05'::timestamptz, false),
+    ('2031-07-14 17:30-05', '2031-07-14 18:00:30-05', false),
+    ('2031-07-14 17:30-05', '2031-07-14 18:01-05', true),
+    ('2031-07-13 10:00-05', '2031-07-13 11:00-05', true),
+    ('2031-07-12 10:00-05', '2031-07-12 11:00-05', false),
+    ('2031-07-14 05:59-05', '2031-07-14 05:59-05', true),
+    ('2031-07-14 06:00-05', '2031-07-14 06:00-05', false),
+    ('2031-07-13 12:00-05', '2031-07-13 12:00-05', true)
+  ) t(from_at, to_at, expected) loop
+    assert public.om_outside_workday(v_row.from_at, v_row.to_at) = v_row.expected,
+      'om_outside_workday ' || v_row.from_at || ' – ' || v_row.to_at;
+  end loop;
+
+  assert not public.om_at_night('2031-07-14 19:59-05') and public.om_at_night('2031-07-14 20:00-05')
+    and public.om_at_night('2031-07-15 04:59-05') and not public.om_at_night('2031-07-15 05:00-05'),
+    'the night is 8 p. m. to 5 a. m. in Bogotá';
+end $$;
+
+-- Otto's visit a week before, on the farm, confirms Q901's point (Solarverso's: within 180 days).
+select test.om_visit('a1130000-0000-0000-0000-000000000002', 'otto', '10000000-0000-0000-0000-000000011301', '2031-07-07 08:00-05', '2031-07-07 09:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000002', 'durante', '2031-07-07 08:10-05');
+
+-- A visit on the farm, in the day, with a report: nothing.
+select test.om_visit('a1130000-0000-0000-0000-000000000001', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000001', 'apertura', '2031-07-14 08:01-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000001', 'cierre', '2031-07-14 09:59-05');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000001', '', 'a visit on the farm, in the day, with a report raises nothing');
+
+-- one away reading is low, two are medium, and high needs one during the visit
+select test.om_visit('a1130000-0000-0000-0000-000000000011', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000011', 'apertura', '2031-07-14 08:01-05', 'fuera');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000011', 'fuera_de_la_granja:baja', 'one away reading is low');
+select test.om_visit('a1130000-0000-0000-0000-000000000012', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000012', 'apertura', '2031-07-14 08:01-05', 'fuera');
+select test.om_fix('a1130000-0000-0000-0000-000000000012', 'cierre', '2031-07-14 09:59-05', 'fuera');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000012', 'fuera_de_la_granja:media',
+  'two away readings, at opening and closing (opened on the road, closed after leaving), are medium');
+select test.om_visit('a1130000-0000-0000-0000-000000000013', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000013', 'apertura', '2031-07-14 08:01-05', 'fuera');
+select test.om_fix('a1130000-0000-0000-0000-000000000013', 'durante', '2031-07-14 09:00-05', 'fuera');
+select test.om_fix('a1130000-0000-0000-0000-000000000013', 'cierre', '2031-07-14 09:59-05', 'fuera');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000013', 'fuera_de_la_granja:alta',
+  'three away readings, one during, on a confirmed point, are high');
+do $$
+begin
+  assert (select a.detail from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-000000000013')
+    = '{"away": 3, "near": 0, "kinds": ["apertura", "durante", "cierre"], "otherFarm": 0, "staleCatalog": false, "pointMayBeWrong": false, "pointUnconfirmed": false}'::jsonb,
+    'the detail is the facts, counted: ' || (select a.detail::text from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-000000000013');
+  assert (select a.technician_id from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-000000000013')
+    = '00000000-0000-0000-0000-000000001001', 'a rule about where he was looks at the technician';
+end $$;
+
+-- an away reading never weighs against a visit with presence proven
+select test.om_visit('a1130000-0000-0000-0000-000000000014', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000014', 'apertura', '2031-07-14 08:01-05', 'fuera');
+select test.om_fix('a1130000-0000-0000-0000-000000000014', 'durante', '2031-07-14 09:00-05', 'fuera');
+select test.om_fix('a1130000-0000-0000-0000-000000000014', 'cierre', '2031-07-14 09:59-05');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000014', '', 'an away reading never weighs against a visit with presence proven');
+
+-- a mocked reading is never presence, nor confirms a point: Otto's only reading at Q903 was mocked.
+select test.om_visit('a1130000-0000-0000-0000-000000000015', 'otto', '10000000-0000-0000-0000-000000011303', '2031-07-07 08:00-05', '2031-07-07 09:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000015', 'durante', '2031-07-07 08:10-05', 'en_granja', '{"mocked": true}');
+select test.om_visit('a1130000-0000-0000-0000-000000000016', 'olivo', '10000000-0000-0000-0000-000000011303', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000016', 'apertura', '2031-07-14 08:01-05', 'en_granja', '{"mocked": true}');
+select test.om_fix('a1130000-0000-0000-0000-000000000016', 'durante', '2031-07-14 09:00-05', 'fuera');
+select test.om_fix('a1130000-0000-0000-0000-000000000016', 'cierre', '2031-07-14 09:59-05', 'fuera');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000016', 'fuera_de_la_granja:media,ubicacion_simulada:media',
+  'a mocked reading is never presence; and an unconfirmed point (confirmed only by a mocked one) never gives a high place alert');
+
+-- otra_granja on the same terrain is low and never alta; of another terrain, medium; an unknown one, low.
+select test.om_visit('a1130000-0000-0000-0000-000000000017', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000017', 'apertura', '2031-07-14 08:01-05', 'otra_granja', '{"otherProjectId": "10000000-0000-0000-0000-000000011302"}');
+select test.om_fix('a1130000-0000-0000-0000-000000000017', 'durante', '2031-07-14 09:00-05', 'otra_granja', '{"otherProjectId": "10000000-0000-0000-0000-000000011302"}');
+select test.om_fix('a1130000-0000-0000-0000-000000000017', 'cierre', '2031-07-14 09:59-05', 'otra_granja', '{"otherProjectId": "10000000-0000-0000-0000-000000011302"}');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000017', 'en_otra_granja:baja', 'otra_granja on the same terrain is low and never alta');
+select test.om_visit('a1130000-0000-0000-0000-000000000018', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000018', 'apertura', '2031-07-14 08:01-05', 'otra_granja', '{"otherProjectId": "10000000-0000-0000-0000-000000011303"}');
+select test.om_fix('a1130000-0000-0000-0000-000000000018', 'durante', '2031-07-14 09:00-05', 'otra_granja', '{"otherProjectId": "10000000-0000-0000-0000-000000011303"}');
+select test.om_fix('a1130000-0000-0000-0000-000000000018', 'cierre', '2031-07-14 09:59-05', 'otra_granja', '{"otherProjectId": "10000000-0000-0000-0000-000000011303"}');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000018', 'en_otra_granja:media', 'otra_granja on another terrain is medium, never alta');
+do $$
+begin
+  assert (select a.detail from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-000000000018')
+    = '{"otherFarm": 3, "sameTerrain": false, "otherFarmCode": "Q903"}'::jsonb, 'it names the other farm by its code';
+end $$;
+select test.om_visit('a1130000-0000-0000-0000-000000000019', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000019', 'apertura', '2031-07-14 08:01-05', 'otra_granja');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000019', 'en_otra_granja:baja', 'another farm the server did not recognise is low');
+
+-- no usable reading is sin_ubicacion and never more than medium
+select test.om_visit('a1130000-0000-0000-0000-00000000001a', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-00000000001a', 'apertura', '2031-07-14 08:01-05', 'sin_ubicacion', '{"status": "sin_permiso"}');
+select test.om_fix('a1130000-0000-0000-0000-00000000001a', 'durante', '2031-07-14 09:00-05', 'sin_ubicacion', '{"mocked": true}');
+select test.om_fix('a1130000-0000-0000-0000-00000000001a', 'cierre', '2031-07-14 09:59-05', 'sin_ubicacion', '{"status": "gps_apagado"}');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000001a', 'sin_ubicacion:media,ubicacion_simulada:media',
+  'no usable reading is sin_ubicacion and never more than medium');
+do $$
+begin
+  assert (select a.detail from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-00000000001a' and a.rule = 'sin_ubicacion')
+    = '{"gpsOff": 1, "mocked": 1, "imprecise": 1, "noReading": 0, "noPermission": 1, "farmWithoutPoint": 0}'::jsonb,
+    'with how many of each kind';
+end $$;
+
+-- A farm with no point: the farm's alert, naming nobody, and no question about where he was.
+select test.om_visit('a1130000-0000-0000-0000-00000000001b', 'olivo', '10000000-0000-0000-0000-000000011304', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-00000000001b', 'apertura', '2031-07-14 08:01-05', 'granja_sin_punto');
+select test.om_fix('a1130000-0000-0000-0000-00000000001b', 'cierre', '2031-07-14 09:59-05', 'granja_sin_punto');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000001b', 'granja_sin_punto:baja', 'a visit to a farm without a point is the farm''s question, low');
+do $$
+begin
+  assert (select (a.subject_id, a.technician_id) from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-00000000001b')
+    = ('10000000-0000-0000-0000-000000011304'::uuid, null::uuid), 'its subject is the farm, and it names no technician';
+end $$;
+-- «No point» said of a farm whose point an admin had set before: a question (an old catalog, or tampering).
+select test.om_visit('a1130000-0000-0000-0000-00000000001c', 'olivo', '10000000-0000-0000-0000-000000011307', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-00000000001c', 'apertura', '2031-07-14 08:01-05', 'granja_sin_punto');
+select test.om_fix('a1130000-0000-0000-0000-00000000001c', 'cierre', '2031-07-14 09:59-05', 'granja_sin_punto');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000001c', 'sin_ubicacion:media',
+  'granja_sin_punto said of a farm that had a corrected point is sin_ubicacion, medium, with the hint');
+do $$
+begin
+  assert (select a.detail ->> 'farmWithoutPoint' from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-00000000001c') = '2',
+    'the hint counts the readings that said so';
+end $$;
+
+-- ubicacion_simulada: one is medium, two in the same visit are high.
+select test.om_visit('a1130000-0000-0000-0000-00000000001d', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-00000000001d', 'apertura', '2031-07-14 08:01-05');
+select test.om_fix('a1130000-0000-0000-0000-00000000001d', 'durante', '2031-07-14 09:00-05', 'en_granja', '{"mocked": true}');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000001d', 'ubicacion_simulada:media', 'one mocked reading is medium');
+select test.om_fix('a1130000-0000-0000-0000-00000000001d', 'cierre', '2031-07-14 09:59-05', 'en_granja', '{"mocked": true}');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000001d', 'ubicacion_simulada:media,ubicacion_simulada:alta',
+  'a second mocked reading raises it to high, by a new row');
+
+-- reloj_corrido: 11 min off, and not 9; a jump between two readings; a manual clock alone is low.
+select test.om_visit('a1130000-0000-0000-0000-00000000001e', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05', 'tecnico', '{"clientOpenedAt": "2031-07-14 08:11-05"}');
+select test.om_fix('a1130000-0000-0000-0000-00000000001e', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000001e', 'reloj_corrido:media', 'a clock 11 min off is reloj_corrido');
+select test.om_visit('a1130000-0000-0000-0000-00000000001f', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05', 'tecnico', '{"clientOpenedAt": "2031-07-14 08:09-05"}');
+select test.om_fix('a1130000-0000-0000-0000-00000000001f', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000001f', '', 'and 9 min is not');
+select test.om_visit('a1130000-0000-0000-0000-000000000020', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000020', 'apertura', '2031-07-14 08:01-05', 'en_granja', '{"bootCount": 7, "elapsedMs": 1000000}');
+select test.om_fix('a1130000-0000-0000-0000-000000000020', 'durante', '2031-07-14 08:26-05', 'en_granja', '{"bootCount": 7, "elapsedMs": 1600000}');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000020', 'reloj_corrido:media', 'a clock jump between two readings is reloj_corrido');
+do $$
+begin
+  assert (select a.detail from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-000000000020')
+    = '{"reason": "salto", "skewMinutes": 15}'::jsonb, 'said as a jump, with its minutes';
+end $$;
+select test.om_visit('a1130000-0000-0000-0000-000000000021', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000021', 'apertura', '2031-07-14 08:01-05', 'en_granja', '{"bootCount": 7, "elapsedMs": 1000000, "autoTime": false}');
+select test.om_fix('a1130000-0000-0000-0000-000000000021', 'durante', '2031-07-14 08:11-05', 'en_granja', '{"bootCount": 8, "elapsedMs": 1000}');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000021', 'reloj_corrido:baja',
+  'a manual clock alone is low (and readings of two boots are never compared)');
+
+-- fuera_de_horario: 29 minutes into the night is low, 30 is high, an emergency is medium; opening at night; Sunday.
+select test.om_visit('a1130000-0000-0000-0000-000000000022', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 19:00-05', '2031-07-14 20:29-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000022', 'apertura', '2031-07-14 19:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000022', 'fuera_de_horario:baja', 'a visit that runs 29 minutes into the night is low');
+select test.om_visit('a1130000-0000-0000-0000-000000000023', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 19:00-05', '2031-07-14 20:30-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000023', 'apertura', '2031-07-14 19:01-05');
+select test.om_review('a1130000-0000-0000-0000-000000000023', '{"motivo": {"tipo": "correctivo", "texto": "inversor"}}');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000023', 'fuera_de_horario:alta', '30 is high');
+select test.om_visit('a1130000-0000-0000-0000-000000000024', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 19:00-05', '2031-07-14 20:30-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000024', 'apertura', '2031-07-14 19:01-05');
+select test.om_review('a1130000-0000-0000-0000-000000000024', '{"motivo": {"tipo": "emergencia", "texto": "se fue la luz"}}');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000024', 'fuera_de_horario:media', 'and an emergency is medium');
+select test.om_visit('a1130000-0000-0000-0000-000000000025', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 21:00-05', '2031-07-14 21:20-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000025', 'apertura', '2031-07-14 21:01-05');
+select test.om_review('a1130000-0000-0000-0000-000000000025', '{"motivo": null}');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000025', 'fuera_de_horario:alta', 'opening at night is high, even for 20 minutes');
+select test.om_visit('a1130000-0000-0000-0000-000000000026', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-13 10:00-05', '2031-07-13 11:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000026', 'apertura', '2031-07-13 10:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000026', 'fuera_de_horario:baja', 'a Sunday is low');
+
+-- enviada_tarde at 24 h 1 min, and not at 23 h 59; a late arrival is low and the night rule reads the phone's
+-- corrected time, not the arrival (it reached the server at 8:01 p. m.).
+select test.om_visit('a1130000-0000-0000-0000-000000000027', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05', 'tecnico', '{"receivedAt": "2031-07-15 08:01-05"}');
+select test.om_fix('a1130000-0000-0000-0000-000000000027', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000027', 'enviada_tarde:baja', 'a visit 24 h 1 min late is enviada_tarde, low');
+select test.om_visit('a1130000-0000-0000-0000-000000000028', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05', 'tecnico', '{"receivedAt": "2031-07-15 07:59-05"}');
+select test.om_fix('a1130000-0000-0000-0000-000000000028', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000028', '', 'and 23 h 59 is not');
+select test.om_visit('a1130000-0000-0000-0000-000000000029', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05', 'tecnico',
+  '{"receivedAt": "2031-07-15 20:01-05", "closingReceivedAt": "2031-07-15 20:01-05"}');
+select test.om_fix('a1130000-0000-0000-0000-000000000029', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000029', 'enviada_tarde:baja',
+  'a late arrival is low and the night rule reads the phone''s corrected time, not the arrival');
+
+-- visita_larga at 8 h 1 min and not at 8 h; never from a closing that is a bound.
+select test.om_visit('a1130000-0000-0000-0000-00000000002a', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 16:01-05');
+select test.om_fix('a1130000-0000-0000-0000-00000000002a', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000002a', 'visita_larga:baja', 'a visit of 8 h 1 min is long, low');
+select test.om_visit('a1130000-0000-0000-0000-00000000002b', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 16:00-05');
+select test.om_fix('a1130000-0000-0000-0000-00000000002b', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000002b', '', '8 h is not');
+select test.om_visit('a1130000-0000-0000-0000-00000000002c', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 19:00-05', 'siguiente_visita');
+select test.om_fix('a1130000-0000-0000-0000-00000000002c', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000002c', '',
+  'a closing by the next visit is a bound: neither long nor into the evening (its end is the last thing recorded)');
+
+-- material_retirado and robo_reportado read ANY review that did not fail: a later one cannot retract them.
+select test.om_visit('a1130000-0000-0000-0000-00000000002d', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1130000-0000-0000-0000-00000000002d', 'apertura', '2031-07-14 08:01-05');
+select test.om_review('a1130000-0000-0000-0000-00000000002d', '{"equipos": []}', 2, true, '2031-07-14 15:30+00');
+select test.om_review('a1130000-0000-0000-0000-00000000002d', '{"equipos": []}', 0, false, '2031-07-14 15:40+00');
+select test.om_review('a1130000-0000-0000-0000-00000000002d', null, 0, false, '2031-07-14 15:50+00');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000002d', 'material_retirado:media,robo_reportado:alta',
+  'material removed and a theft reported stay, whatever a later review says');
+do $$
+begin
+  assert (select a.technician_id from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-00000000002d' and a.rule = 'robo_reportado') is null,
+    'a theft reported names nobody: it is a fact of the farm';
+  assert (select a.detail from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-00000000002d' and a.rule = 'material_retirado')
+    = '{"count": 2}'::jsonb, 'with how many items';
+end $$;
+
+-- fuera_de_su_zona: low.
+select test.om_visit('a1130000-0000-0000-0000-00000000002e', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05', 'tecnico', '{"inMyRegions": false}');
+select test.om_fix('a1130000-0000-0000-0000-00000000002e', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000002e', 'fuera_de_su_zona:baja', 'a farm out of his zones is low');
+
+-- sin_reporte: the grace counts from when the closing arrived; 2 h 1 min yes, 1 h 59 min no.
+select test.om_visit('a1130000-0000-0000-0000-00000000002f', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05', 'tecnico',
+  '{"noReport": true, "closingReceivedAt": "2031-07-16 12:59+00"}');
+select test.om_fix('a1130000-0000-0000-0000-00000000002f', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-00000000002f', 'sin_reporte:media', 'no report 2 h 1 min after the closing arrived');
+select test.om_visit('a1130000-0000-0000-0000-000000000030', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05', 'tecnico',
+  '{"noReport": true, "closingReceivedAt": "2031-07-16 13:01+00"}');
+select test.om_fix('a1130000-0000-0000-0000-000000000030', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000030', '',
+  'the grace counts from when the closing arrived: closed on Monday, received 1 h 59 min ago, not yet');
+-- an auto-closed visit is never sin_reporte: it is sin_cerrar, low, and the inferred end puts it in no night.
+select test.om_visit('a1130000-0000-0000-0000-000000000031', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 17:00-05', '2031-07-15 05:00-05', 'automatico', '{"noReport": true}');
+select test.om_fix('a1130000-0000-0000-0000-000000000031', 'apertura', '2031-07-14 17:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000031', 'sin_cerrar:baja',
+  'an auto-closed visit is never sin_reporte, never long, and never put into the night by its bound');
+-- a second missing report in 14 days is still medium and the third is high (Otto, at Q902).
+select test.om_visit('a1130000-0000-0000-0000-000000000032', 'otto', '10000000-0000-0000-0000-000000011302', '2031-07-04 08:00-05', '2031-07-04 10:00-05', 'tecnico', '{"noReport": true}');
+select test.om_fix('a1130000-0000-0000-0000-000000000032', 'apertura', '2031-07-04 08:01-05');
+select test.om_visit('a1130000-0000-0000-0000-000000000033', 'otto', '10000000-0000-0000-0000-000000011302', '2031-07-10 08:00-05', '2031-07-10 10:00-05', 'siguiente_visita', '{"noReport": true}');
+select test.om_fix('a1130000-0000-0000-0000-000000000033', 'apertura', '2031-07-10 08:01-05');
+select test.om_visit('a1130000-0000-0000-0000-000000000034', 'otto', '10000000-0000-0000-0000-000000011302', '2031-07-14 08:00-05', '2031-07-14 10:00-05', 'tecnico', '{"noReport": true}');
+select test.om_fix('a1130000-0000-0000-0000-000000000034', 'apertura', '2031-07-14 08:01-05');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000032', 'sin_reporte:media', 'the first missing report is medium');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000033', 'sin_reporte:media', 'a second missing report in 14 days is still medium');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000034', 'sin_reporte:alta', 'and the third is high');
+do $$
+begin
+  assert (select a.detail from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-000000000034') = '{"count": 2}'::jsonb,
+    'it says how many came before';
+end $$;
+
+-- The place rules wait for the visit to be complete: closed 1 h ago and not published, nothing; published, yes.
+select test.om_visit('a1130000-0000-0000-0000-000000000035', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-16 07:00-05', '2031-07-16 09:00-05');
+select test.om_fix('a1130000-0000-0000-0000-000000000035', 'apertura', '2031-07-16 07:01-05', 'fuera');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000035', '', 'the rules that read every reading never run on a visit not complete');
+select test.om_post('a1130000-0000-0000-0000-000000000035');
+select test.expect_alerts('a1130000-0000-0000-0000-000000000035', 'fuera_de_la_granja:baja', 'once published, they do');
+rollback;
+
+\echo '113b. the innocent person: drift, the farm next door, a stale catalog, a deactivated farm, late sync, the clock'
+begin;
+select set_config('klima.test_now', '2031-07-16 15:00:00+00', true);
+select test.alerts_setup();
+-- Otto's visit confirms Q901's point.
+select test.om_visit('a113b000-0000-0000-0000-000000000002', 'otto', '10000000-0000-0000-0000-000000011301', '2031-07-07 08:00-05', '2031-07-07 09:00-05');
+select test.om_fix('a113b000-0000-0000-0000-000000000002', 'durante', '2031-07-07 08:10-05');
+
+-- GPS drift at the farm's edge: every reading `cerca` is nothing.
+select test.om_visit('a113b000-0000-0000-0000-000000000001', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a113b000-0000-0000-0000-000000000001', 'apertura', '2031-07-14 08:01-05', 'cerca');
+select test.om_fix('a113b000-0000-0000-0000-000000000001', 'durante', '2031-07-14 09:00-05', 'cerca');
+select test.om_fix('a113b000-0000-0000-0000-000000000001', 'cierre', '2031-07-14 09:59-05', 'cerca');
+select test.expect_alerts('a113b000-0000-0000-0000-000000000001', '', 'cerca never raises anything by itself');
+-- A `cerca` naming the farm next door never raises en_otra_granja or a place alert.
+select test.om_visit('a113b000-0000-0000-0000-000000000003', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a113b000-0000-0000-0000-000000000003', 'apertura', '2031-07-14 08:01-05', 'cerca', '{"otherProjectId": "10000000-0000-0000-0000-000000011303"}');
+select test.om_fix('a113b000-0000-0000-0000-000000000003', 'cierre', '2031-07-14 09:59-05', 'cerca', '{"otherProjectId": "10000000-0000-0000-0000-000000011303"}');
+select test.expect_alerts('a113b000-0000-0000-0000-000000000003', '', 'a cerca naming another farm never raises en_otra_granja');
+-- One bad reading among `cerca`s: low, never high, and the `cerca` blocks the high anyway.
+select test.om_visit('a113b000-0000-0000-0000-000000000004', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a113b000-0000-0000-0000-000000000004', 'apertura', '2031-07-14 08:01-05', 'cerca');
+select test.om_fix('a113b000-0000-0000-0000-000000000004', 'durante', '2031-07-14 09:00-05', 'fuera');
+select test.om_fix('a113b000-0000-0000-0000-000000000004', 'cierre', '2031-07-14 09:59-05', 'cerca');
+select test.expect_alerts('a113b000-0000-0000-0000-000000000004', 'fuera_de_la_granja:baja', 'a single bad reading is low, never high');
+-- Two readings `fuera` a minute apart, on the road, are one: medium at most.
+select test.om_visit('a113b000-0000-0000-0000-000000000005', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a113b000-0000-0000-0000-000000000005', 'durante', '2031-07-14 09:00-05', 'fuera');
+select test.om_fix('a113b000-0000-0000-0000-000000000005', 'durante', '2031-07-14 09:01-05', 'fuera');
+select test.expect_alerts('a113b000-0000-0000-0000-000000000005', 'fuera_de_la_granja:media', 'two readings one minute apart are not independent');
+-- A stale catalog: the radius differs from the farm's; a hint in the detail, never an alert by itself.
+select test.om_visit('a113b000-0000-0000-0000-000000000006', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a113b000-0000-0000-0000-000000000006', 'apertura', '2031-07-14 08:01-05', 'en_granja', '{"radiusM": 900}');
+select test.expect_alerts('a113b000-0000-0000-0000-000000000006', '', 'a radius other than the farm''s is a hint, not an alert');
+select test.om_visit('a113b000-0000-0000-0000-000000000007', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a113b000-0000-0000-0000-000000000007', 'apertura', '2031-07-14 08:01-05', 'fuera', '{"radiusM": 900}');
+select test.expect_alerts('a113b000-0000-0000-0000-000000000007', 'fuera_de_la_granja:baja', 'with an away reading, low');
+do $$
+begin
+  assert (select (a.detail ->> 'staleCatalog')::boolean from public.om_alerts a where a.visit_id = 'a113b000-0000-0000-0000-000000000007'),
+    'and the alert carries the hint of an old catalog';
+  -- The radius is compared with the NAMED farm's: Q907's corrected point has 400, and a reading naming Q907 with
+  -- 400 is no hint; a reading whose other farm was dropped is skipped.
+end $$;
+select test.om_visit('a113b000-0000-0000-0000-000000000008', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a113b000-0000-0000-0000-000000000008', 'apertura', '2031-07-14 08:01-05', 'otra_granja', '{"otherProjectId": "10000000-0000-0000-0000-000000011307", "radiusM": 400}');
+select test.om_fix('a113b000-0000-0000-0000-000000000008', 'durante', '2031-07-14 09:00-05', 'otra_granja', '{"radiusM": 1234}');
+select test.om_fix('a113b000-0000-0000-0000-000000000008', 'cierre', '2031-07-14 09:59-05', 'otra_granja', '{"otherProjectId": "10000000-0000-0000-0000-000000011302", "radiusM": 500}');
+do $$
+begin
+  assert (select string_agg(h.radius_differs::text, ',' order by f.captured_at)
+          from public.om_fix_hints('a113b000-0000-0000-0000-000000000008') h
+          join public.om_visit_fixes f on f.id = h.fix_id) = 'false,false,true',
+    'the radius is compared with the named farm''s (400 for Q907 is right, 500 for Q902 is not), and a dropped one is skipped';
+end $$;
+-- A farm deactivated after the visit: no place alert.
+select test.om_visit('a113b000-0000-0000-0000-000000000009', 'olivo', '10000000-0000-0000-0000-000000011305', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a113b000-0000-0000-0000-000000000009', 'apertura', '2031-07-14 08:01-05', 'fuera');
+select test.om_fix('a113b000-0000-0000-0000-000000000009', 'durante', '2031-07-14 09:00-05', 'fuera');
+select test.om_fix('a113b000-0000-0000-0000-000000000009', 'cierre', '2031-07-14 09:59-05', 'fuera');
+select test.expect_alerts('a113b000-0000-0000-0000-000000000009', '', 'a visit to an inactive farm raises no place alert');
+-- A visit opened and closed with no signal, arriving the next evening, in order: only that it came late.
+select test.om_visit('a113b000-0000-0000-0000-00000000000a', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05', 'tecnico',
+  '{"receivedAt": "2031-07-15 21:00-05", "closingReceivedAt": "2031-07-15 21:01-05", "clientOpenedAt": "2031-07-14 08:05-05"}');
+select test.om_fix('a113b000-0000-0000-0000-00000000000a', 'apertura', '2031-07-14 08:01-05');
+select test.om_fix('a113b000-0000-0000-0000-00000000000a', 'cierre', '2031-07-14 09:59-05');
+select test.expect_alerts('a113b000-0000-0000-0000-00000000000a', 'enviada_tarde:baja',
+  'late sync: low, never night (the hours are the phone''s corrected ones), never without report, and a clock 5 min off is nothing');
+-- A shared terrain, where a reading picks the neighbour: low; plus an away reading of the visit: still no high.
+select test.om_visit('a113b000-0000-0000-0000-00000000000b', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a113b000-0000-0000-0000-00000000000b', 'apertura', '2031-07-14 08:01-05', 'otra_granja', '{"otherProjectId": "10000000-0000-0000-0000-000000011302"}');
+select test.om_fix('a113b000-0000-0000-0000-00000000000b', 'durante', '2031-07-14 09:00-05', 'fuera');
+select test.om_fix('a113b000-0000-0000-0000-00000000000b', 'cierre', '2031-07-14 09:59-05', 'fuera');
+select test.expect_alerts('a113b000-0000-0000-0000-00000000000b', 'fuera_de_la_granja:media,en_otra_granja:baja',
+  'otra_granja on the same terrain is low, and it keeps the away readings from being high');
+rollback;
+
+
+-- What the robot is handed back by an evaluation, and what it would post: `rule:severity:about:reporter`.
+create function test.evaluated(p_visit uuid) returns text language plpgsql as $$
+declare
+  v_rows text;
+begin
+  perform test.sign_in_as('robot');
+  select coalesce(string_agg(e.rule::text || ':' || e.severity::text || ':' || coalesce(e.technician_name, '-') || ':'
+           || coalesce(e.reporter_name, '-'), ',' order by e.rule, e.severity), '')
+    into v_rows from public.evaluate_visit_alerts(p_visit) e;
+  reset role;
+  return v_rows;
+end;
+$$;
+create function test.unposted() returns text language plpgsql as $$
+declare
+  v_rows text;
+begin
+  perform test.sign_in_as('robot');
+  select coalesce(string_agg(u.rule::text || ':' || u.severity::text || ':' || u.project_code, ',' order by u.rule, u.severity, u.project_code), '')
+    into v_rows from public.unposted_om_alerts(100) u;
+  reset role;
+  return v_rows;
+end;
+$$;
+create function test.claimed(p_keys text[]) returns text language plpgsql as $$
+declare
+  v_rows text;
+begin
+  perform test.sign_in_as('robot');
+  select coalesce(string_agg(c.key, ',' order by c.key), '') into v_rows from public.claim_om_posts(p_keys) c;
+  reset role;
+  return v_rows;
+end;
+$$;
+grant execute on all functions in schema test to authenticated, anon;
+
+\echo '114. an alert is raised once per rule and subject, escalates only by adding a row, and only the robot raises or posts them'
+begin;
+select set_config('klima.test_now', '2031-07-16 15:00:00+00', true);
+select test.alerts_setup();
+
+-- Opened at 9 p. m. last night and still open: whether it was an emergency is not known yet, so medium.
+select test.om_visit('a1140000-0000-0000-0000-000000000001', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-15 21:00-05', null);
+select test.expect_alerts('a1140000-0000-0000-0000-000000000001', 'fuera_de_horario:media', 'at the opening a night visit is medium: the report is not read yet');
+select test.expect_alerts('a1140000-0000-0000-0000-000000000001', 'fuera_de_horario:media', 'two evaluations, one alert');
+select set_config('test.first_raised', (select a.raised_at::text || '|' || a.id::text || '|' || a.detail::text from public.om_alerts a
+  where a.visit_id = 'a1140000-0000-0000-0000-000000000001'), true);
+-- Closed by him at 9:40 p. m., read, not an emergency, published: high, by a new row; the medium one stays as it was.
+insert into public.om_visit_closings (visit_id, closed_at, reason, closed_by, received_at)
+values ('a1140000-0000-0000-0000-000000000001', '2031-07-15 21:40-05', 'tecnico', '00000000-0000-0000-0000-000000001001', '2031-07-15 21:41-05');
+select test.om_fix('a1140000-0000-0000-0000-000000000001', 'apertura', '2031-07-15 21:01-05');
+select test.om_review('a1140000-0000-0000-0000-000000000001', '{"motivo": {"tipo": "correctivo", "texto": "inversor"}}');
+select test.om_post('a1140000-0000-0000-0000-000000000001');
+select test.expect_alerts('a1140000-0000-0000-0000-000000000001', 'fuera_de_horario:media,fuera_de_horario:alta',
+  'what the report says escalates it, by adding a row');
+do $$
+begin
+  assert (select a.raised_at::text || '|' || a.id::text || '|' || a.detail::text from public.om_alerts a
+          where a.visit_id = 'a1140000-0000-0000-0000-000000000001' and a.severity = 'media') = current_setting('test.first_raised'),
+    'the medium row is exactly as it was raised';
+  assert (select a.detail from public.om_alerts a where a.visit_id = 'a1140000-0000-0000-0000-000000000001' and a.severity = 'alta')
+    = '{"emergency": false, "inferredEnd": false, "nightMinutes": 40, "openedAtNight": true}'::jsonb, 'and the high one says why';
+end $$;
+select test.expect_alerts('a1140000-0000-0000-0000-000000000001', 'fuera_de_horario:media,fuera_de_horario:alta', 'and again, nothing more');
+do $$
+begin
+  assert test.evaluated('a1140000-0000-0000-0000-000000000001') = 'fuera_de_horario:alta:Olivo Técnico:-',
+    'the robot is handed the highest one not posted, with the technician it is about';
+end $$;
+
+-- The same at night with an emergency: it stays medium; nothing ever goes down.
+select test.om_visit('a1140000-0000-0000-0000-000000000003', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-15 21:00-05', null);
+select test.expect_alerts('a1140000-0000-0000-0000-000000000003', 'fuera_de_horario:media', 'medium at the opening');
+insert into public.om_visit_closings (visit_id, closed_at, reason, closed_by, received_at)
+values ('a1140000-0000-0000-0000-000000000003', '2031-07-15 21:40-05', 'tecnico', '00000000-0000-0000-0000-000000001001', '2031-07-15 21:41-05');
+select test.om_fix('a1140000-0000-0000-0000-000000000003', 'apertura', '2031-07-15 21:01-05');
+select test.om_review('a1140000-0000-0000-0000-000000000003', '{"motivo": {"tipo": "emergencia", "texto": "se fue la luz"}}');
+select test.om_post('a1140000-0000-0000-0000-000000000003');
+select test.expect_alerts('a1140000-0000-0000-0000-000000000003', 'fuera_de_horario:media', 'an emergency at night stays medium');
+
+-- A theft reported at a test farm: evaluated, never handed to be posted.
+select test.om_visit('a1140000-0000-0000-0000-000000000004', 'olivo', '10000000-0000-0000-0000-000000011306', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1140000-0000-0000-0000-000000000004', 'apertura', '2031-07-14 08:01-05');
+select test.om_review('a1140000-0000-0000-0000-000000000004', '{"novedades": []}', 0, true);
+select test.expect_alerts('a1140000-0000-0000-0000-000000000004', 'robo_reportado:alta', 'a test farm''s visit is evaluated');
+do $$
+begin
+  assert test.evaluated('a1140000-0000-0000-0000-000000000004') = '', 'and never posted';
+end $$;
+-- A theft reported at a real farm: the robot gets who reported it, as the reporter, and nobody as its subject.
+select test.om_visit('a1140000-0000-0000-0000-000000000005', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1140000-0000-0000-0000-000000000005', 'apertura', '2031-07-14 08:01-05');
+select test.om_review('a1140000-0000-0000-0000-000000000005', '{"novedades": []}', 0, true);
+do $$
+begin
+  assert test.evaluated('a1140000-0000-0000-0000-000000000005') = 'robo_reportado:alta:-:Olivo Técnico',
+    'a theft reported is about the farm; whoever reported it goes as the reporter';
+  assert test.unposted() = 'fuera_de_horario:media:Q901,fuera_de_horario:alta:Q901,robo_reportado:alta:Q901',
+    'everything not posted, the highest of each, never a test farm''s: ' || test.unposted();
+end $$;
+
+-- Posted once: the first message recorded stays, and it is not handed again.
+select set_config('test.alert', (select a.id::text from public.om_alerts a where a.visit_id = 'a1140000-0000-0000-0000-000000000005'), true);
+select test.sign_in_as('robot');
+do $$
+begin
+  assert public.record_om_alert_post(current_setting('test.alert')::uuid, '111') = '111', 'the first post is recorded';
+  assert public.record_om_alert_post(current_setting('test.alert')::uuid, '222') = '111', 'a second one learns which was first';
+end $$;
+select test.expect_error($q$select public.record_om_alert_post(current_setting('test.alert')::uuid, 'no')$q$, '22023');
+select test.expect_error($q$select public.record_om_alert_post(gen_random_uuid(), '1')$q$, '22023');
+reset role;
+do $$
+begin
+  assert test.evaluated('a1140000-0000-0000-0000-000000000005') = '', 'a posted alert is not handed again';
+  assert (select count(*) from public.om_alert_posts where alert_id = current_setting('test.alert')::uuid) = 1, 'one post row';
+end $$;
+
+-- Claims: once; given back, again; posted, never; left by a run that died, taken over after 15 minutes.
+select set_config('test.alert2', (select a.id::text from public.om_alerts a where a.visit_id = 'a1140000-0000-0000-0000-000000000003'), true);
+do $$
+declare
+  v_key text := 'om-alert:' || current_setting('test.alert2');
+  v_posted text := 'om-alert:' || current_setting('test.alert');
+begin
+  assert test.claimed(array[v_key, v_key, 'not a key', 'om-resumen:2031-07-15', v_posted]) = v_key || ',om-resumen:2031-07-15',
+    'each key once; a key of another shape and an alert already posted are not claimed';
+  assert test.claimed(array[v_key]) = '', 'a key claimed is nobody else''s';
+end $$;
+select test.sign_in_as('robot');
+select public.release_om_posts(array['om-alert:' || current_setting('test.alert2')]);
+reset role;
+do $$
+begin
+  assert test.claimed(array['om-alert:' || current_setting('test.alert2')]) = 'om-alert:' || current_setting('test.alert2'),
+    'given back, it can be claimed again';
+end $$;
+-- A run that died 16 minutes ago left its claim: it is taken over.
+update public.om_post_claims set claimed_at = clock_timestamp() - interval '16 minutes' where key = 'om-resumen:2031-07-15';
+do $$
+begin
+  assert test.claimed(array['om-resumen:2031-07-15']) = 'om-resumen:2031-07-15', 'a claim nobody gave back in 15 minutes is taken over';
+  assert test.claimed(array['om-resumen:2031-07-15']) = '', 'and is then held again';
+end $$;
+
+-- Only the robot evaluates, closes, lists, claims, gives back or records: everyone else gets the same refusal.
+do $$
+declare
+  v_who text;
+  v_sql text;
+begin
+  foreach v_who in array array['olivo', 'otto', 'ines', 'gina', 'dario', 'carla', 'ana', 'lina', 'eva', 'anon'] loop
+    foreach v_sql in array array[
+      'select * from public.evaluate_visit_alerts(''a1140000-0000-0000-0000-000000000005'')',
+      'select * from public.evaluate_visit_alerts(null)',
+      'select * from public.sweep_om_visits()',
+      'select * from public.om_visits_to_evaluate(10)',
+      'select public.evaluate_farm_alerts()',
+      'select * from public.unposted_om_alerts(10)',
+      'select * from public.claim_om_posts(array[''om-resumen:2031-07-14''])',
+      'select public.release_om_posts(array[''om-resumen:2031-07-15''])',
+      format('select public.record_om_alert_post(%L, %L)', current_setting('test.alert2'), '1'),
+      'select public.record_om_daily_post(''2031-07-14'', ''resumen'', ''1'', null, null, null)',
+      'select * from public.visits_to_publish(10)'
+    ] loop
+      perform test.refuses(v_who, v_sql);
+    end loop;
+  end loop;
+end $$;
+-- The robot's own limits.
+select test.sign_in_as('robot');
+select test.expect_error('select * from public.unposted_om_alerts(0)', '22023');
+select test.expect_error('select * from public.unposted_om_alerts(101)', '22023');
+select test.expect_error('select * from public.om_visits_to_evaluate(501)', '22023');
+do $$
+begin
+  assert (select count(*) from public.evaluate_visit_alerts(gen_random_uuid())) = 0, 'a visit that does not exist: nothing, no error';
+end $$;
+reset role;
+rollback;
+
+\echo '115. a doubtful point is flagged once per point and again after a new point; open, it caps place alerts at medium'
+begin;
+select set_config('klima.test_now', '2031-07-16 15:00:00+00', true);
+select test.alerts_setup();
+-- Otto, on Q902 six weeks ago, confirmed its point (Solarverso's: within 180 days).
+select test.om_visit('a1150000-0000-0000-0000-000000000001', 'otto', '10000000-0000-0000-0000-000000011302', '2031-06-01 08:00-05', '2031-06-01 09:00-05');
+select test.om_fix('a1150000-0000-0000-0000-000000000001', 'durante', '2031-06-01 08:10-05');
+-- Three visits in 30 days, of two technicians, each with a fuera or a cerca and no en_granja.
+select test.om_visit('a1150000-0000-0000-0000-000000000002', 'olivo', '10000000-0000-0000-0000-000000011302', '2031-07-08 08:00-05', '2031-07-08 10:00-05');
+select test.om_fix('a1150000-0000-0000-0000-000000000002', 'apertura', '2031-07-08 08:01-05', 'fuera');
+select test.om_visit('a1150000-0000-0000-0000-000000000003', 'otto', '10000000-0000-0000-0000-000000011302', '2031-07-09 08:00-05', '2031-07-09 10:00-05');
+select test.om_fix('a1150000-0000-0000-0000-000000000003', 'durante', '2031-07-09 09:00-05', 'cerca');
+select test.expect_alerts('a1150000-0000-0000-0000-000000000002', 'fuera_de_la_granja:baja', 'two visits are not yet a doubtful point');
+select test.expect_alerts('a1150000-0000-0000-0000-000000000003', '', 'nor is a visit with cerca a question about him');
+select test.om_visit('a1150000-0000-0000-0000-000000000004', 'olivo', '10000000-0000-0000-0000-000000011302', '2031-07-10 08:00-05', '2031-07-10 10:00-05');
+select test.om_fix('a1150000-0000-0000-0000-000000000004', 'apertura', '2031-07-10 08:01-05', 'fuera');
+select test.expect_alerts('a1150000-0000-0000-0000-000000000004', 'fuera_de_la_granja:baja,punto_dudoso:media',
+  'the third visit, of the second technician, flags the point');
+do $$
+begin
+  assert (select (a.subject_id, a.technician_id, a.detail) from public.om_alerts a where a.rule = 'punto_dudoso')
+    = ('10000000-0000-0000-0000-000000011302'::uuid, null::uuid, '{"visits": 3, "technicians": 2}'::jsonb),
+    'its subject is the farm (Solarverso''s point), it looks at nobody, and says how many';
+end $$;
+-- While it is open, three away readings during a visit on a confirmed point are medium, never high, and say why.
+select test.om_visit('a1150000-0000-0000-0000-000000000005', 'olivo', '10000000-0000-0000-0000-000000011302', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1150000-0000-0000-0000-000000000005', 'apertura', '2031-07-14 08:01-05', 'fuera');
+select test.om_fix('a1150000-0000-0000-0000-000000000005', 'durante', '2031-07-14 09:00-05', 'fuera');
+select test.om_fix('a1150000-0000-0000-0000-000000000005', 'cierre', '2031-07-14 09:59-05', 'fuera');
+select test.expect_alerts('a1150000-0000-0000-0000-000000000005', 'fuera_de_la_granja:media', 'a doubtful point caps place alerts at medium');
+do $$
+begin
+  assert (select (a.detail ->> 'pointMayBeWrong')::boolean from public.om_alerts a where a.visit_id = 'a1150000-0000-0000-0000-000000000005'),
+    'and the alert says the point may be wrong';
+end $$;
+-- Another visit does not flag it again, nor does the sweep's farm pass.
+select test.om_visit('a1150000-0000-0000-0000-000000000006', 'otto', '10000000-0000-0000-0000-000000011302', '2031-07-14 11:00-05', '2031-07-14 12:00-05');
+select test.om_fix('a1150000-0000-0000-0000-000000000006', 'apertura', '2031-07-14 11:01-05', 'cerca');
+select test.eval('a1150000-0000-0000-0000-000000000006');
+select test.sign_in_as('robot');
+select public.evaluate_farm_alerts();
+reset role;
+do $$
+begin
+  assert (select count(*) from public.om_alerts where rule = 'punto_dudoso') = 1, 'once per point';
+end $$;
+-- An auditor finds the point right: «falsa alarma» lifts the cap, and the next such visit is high.
+select test.sign_in_as('ines');
+select public.review_om_alert((select a.id from public.om_alerts a where a.rule = 'punto_dudoso'), 'falsa_alarma', 'Revisé el punto: está bien puesto.');
+reset role;
+select test.om_visit('a1150000-0000-0000-0000-000000000007', 'olivo', '10000000-0000-0000-0000-000000011302', '2031-07-15 08:00-05', '2031-07-15 10:00-05');
+select test.om_fix('a1150000-0000-0000-0000-000000000007', 'apertura', '2031-07-15 08:01-05', 'fuera');
+select test.om_fix('a1150000-0000-0000-0000-000000000007', 'durante', '2031-07-15 09:00-05', 'fuera');
+select test.om_fix('a1150000-0000-0000-0000-000000000007', 'cierre', '2031-07-15 09:59-05', 'fuera');
+select test.om_post('a1150000-0000-0000-0000-000000000007');
+select test.expect_alerts('a1150000-0000-0000-0000-000000000007', 'fuera_de_la_granja:alta', 'a doubt an auditor closed as a false alarm caps nothing');
+-- An admin corrects the point. A visit judged against the old one is capped (it was probably wrong) ...
+insert into public.om_farm_points (id, project_id, latitude, longitude, radius_m, reason, set_by, set_by_name, set_at)
+values ('b1150000-0000-0000-0000-000000000902', '10000000-0000-0000-0000-000000011302', 9.502, -74.502, 500,
+  'Corregido con el plano', '00000000-0000-0000-0000-00000000000d', 'Darío Admin', '2031-07-15 18:00+00');
+select test.om_visit('a1150000-0000-0000-0000-000000000008', 'olivo', '10000000-0000-0000-0000-000000011302', '2031-07-15 07:00-05', '2031-07-15 07:50-05');
+select test.om_fix('a1150000-0000-0000-0000-000000000008', 'apertura', '2031-07-15 07:01-05', 'fuera');
+select test.om_fix('a1150000-0000-0000-0000-000000000008', 'durante', '2031-07-15 07:20-05', 'fuera');
+select test.om_fix('a1150000-0000-0000-0000-000000000008', 'cierre', '2031-07-15 07:49-05', 'fuera');
+select test.expect_alerts('a1150000-0000-0000-0000-000000000008', 'fuera_de_la_granja:media', 'a point corrected after the visit caps it at medium');
+-- ... and three visits of two technicians after the new point flag it again: a new point is a new subject.
+select test.om_visit('a1150000-0000-0000-0000-000000000009', 'olivo', '10000000-0000-0000-0000-000000011302', '2031-07-15 14:00-05', '2031-07-15 15:00-05');
+select test.om_fix('a1150000-0000-0000-0000-000000000009', 'apertura', '2031-07-15 14:01-05', 'cerca');
+select test.om_visit('a1150000-0000-0000-0000-00000000000a', 'otto', '10000000-0000-0000-0000-000000011302', '2031-07-15 16:00-05', '2031-07-15 17:00-05');
+select test.om_fix('a1150000-0000-0000-0000-00000000000a', 'apertura', '2031-07-15 16:01-05', 'fuera');
+select test.om_visit('a1150000-0000-0000-0000-00000000000b', 'olivo', '10000000-0000-0000-0000-000000011302', '2031-07-16 06:00-05', '2031-07-16 07:00-05');
+select test.om_fix('a1150000-0000-0000-0000-00000000000b', 'apertura', '2031-07-16 06:01-05', 'fuera');
+select test.eval('a1150000-0000-0000-0000-00000000000b');
+do $$
+begin
+  assert test.alerts_of('b1150000-0000-0000-0000-000000000902') = 'punto_dudoso:media', 'the new point is flagged on its own';
+  assert (select count(*) from public.om_alerts where rule = 'punto_dudoso') = 2, 'two points, two flags';
+end $$;
+-- A change of point is a question about whoever made it: the sweep raises it, once, for every correction.
+select test.sign_in_as('robot');
+do $$
+begin
+  assert public.evaluate_farm_alerts() = 1, 'Q902''s correction of yesterday (Q907''s of July 5th went in the first pass)';
+  assert public.evaluate_farm_alerts() = 0, 'and nothing the second time';
+end $$;
+reset role;
+do $$
+begin
+  assert test.alerts_of('b1130000-0000-0000-0000-000000000907') = 'punto_cambiado:media', 'a changed point is medium';
+  assert (select (a.technician_id, a.detail) from public.om_alerts a where a.subject_id = 'b1130000-0000-0000-0000-000000000907')
+    = (null::uuid, '{"reason": "El punto de Solarverso estaba en la vía", "radiusM": 400, "setByName": "Darío Admin"}'::jsonb),
+    'it names who changed it, the radius and why: never where';
+end $$;
+rollback;
+
+\echo '116. only auditors read and review alerts, and a technician cannot tell that one exists'
+begin;
+select set_config('klima.test_now', '2031-07-16 15:00:00+00', true);
+select test.alerts_setup();
+select test.om_visit('a1160000-0000-0000-0000-000000000001', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 08:00-05', '2031-07-14 10:00-05');
+select test.om_fix('a1160000-0000-0000-0000-000000000001', 'apertura', '2031-07-14 08:01-05', 'fuera', '{"radiusM": 900}');
+select test.om_fix('a1160000-0000-0000-0000-000000000001', 'cierre', '2031-07-14 09:59-05', 'otra_granja', '{"otherProjectId": "10000000-0000-0000-0000-000000011303"}');
+select test.om_review('a1160000-0000-0000-0000-000000000001', '{"novedades": []}', 1, true);
+select test.om_visit('a1160000-0000-0000-0000-000000000002', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 11:00-05', '2031-07-14 12:00-05');
+select test.om_fix('a1160000-0000-0000-0000-000000000002', 'apertura', '2031-07-14 11:01-05');
+select test.expect_alerts('a1160000-0000-0000-0000-000000000001', 'fuera_de_la_granja:baja,en_otra_granja:media,material_retirado:media,robo_reportado:alta',
+  'four questions about the first visit');
+select test.expect_alerts('a1160000-0000-0000-0000-000000000002', '', 'none about the second');
+select set_config('test.alert', (select a.id::text from public.om_alerts a where a.rule = 'robo_reportado'), true);
+
+-- Inés reads them all, and reviews one: with a note, added, never replacing.
+do $$
+begin
+  assert test.count_as('ines', 'select count(*) from public.om_alerts') = 4, 'the auditor reads every alert';
+end $$;
+select test.sign_in_as('ines');
+select public.review_om_alert(current_setting('test.alert')::uuid, 'sospechosa', '  Cruzar con el inventario del lunes.  ');
+select public.review_om_alert(current_setting('test.alert')::uuid, 'justificada', 'El faltante era de la semana pasada.');
+select test.expect_error(format('select public.review_om_alert(%L, %L, %L)', current_setting('test.alert'), 'justificada', '  '), '22023');
+select test.expect_error(format('select public.review_om_alert(%L, null, %L)', current_setting('test.alert'), 'Una nota'), '22023');
+select test.expect_error(format('select public.review_om_alert(%L, %L, %L)', gen_random_uuid(), 'justificada', 'Una nota'), '22023');
+do $$
+declare
+  v_audit jsonb;
+begin
+  assert (select count(*) from public.om_alert_reviews) = 2, 'two reviews, both kept';
+  assert (select (note, reviewed_by_name) from public.om_alert_reviews order by reviewed_at limit 1)
+    = ('Cruzar con el inventario del lunes.'::text, 'Inés Auditora'::text), 'the note, trimmed, with her name';
+  assert (select count(*) from public.om_alerts_between('2031-07-16', '2031-07-16', false, 100, 0)) = 4, 'the day''s alerts';
+  assert (select count(*) from public.om_alerts_between('2031-07-16', '2031-07-16', true, 100, 0)) = 3, 'the open ones: not the reviewed';
+  assert (select (verdict, reviewed_by_name) from public.om_alerts_between('2031-07-16', '2031-07-16', false, 100, 0) where rule = 'robo_reportado')
+    = ('justificada'::public.om_alert_verdict, 'Inés Auditora'::text), 'with its last review';
+  assert (select rule from public.om_alerts_between('2031-07-16', '2031-07-16', false, 1, 0)) = 'robo_reportado', 'high first';
+  v_audit := public.visit_audit('a1160000-0000-0000-0000-000000000001');
+  assert jsonb_array_length(v_audit -> 'readings') = 2 and jsonb_array_length(v_audit -> 'alerts') = 4
+    and jsonb_array_length(v_audit -> 'reviews') = 1, 'the visit with its readings, its alerts and Claude''s reviews';
+  assert (v_audit -> 'readings' -> 0 ->> 'radiusDiffers')::boolean and v_audit -> 'readings' -> 1 ->> 'otherFarmCode' = 'Q903',
+    'each reading''s fact, with the other farm''s code and the hint of an old catalog';
+  assert v_audit -> 'point' ->> 'source' = 'solarverso' and v_audit -> 'closing' ->> 'inferred' = 'false', 'the point it was judged against';
+  assert v_audit::text !~* 'latitude|longitude|accuracy|distance', 'and never a coordinate, an accuracy or a distance';
+  assert jsonb_array_length(v_audit #> '{alerts,3,reviews}') + jsonb_array_length(v_audit #> '{alerts,2,reviews}')
+    + jsonb_array_length(v_audit #> '{alerts,1,reviews}') + jsonb_array_length(v_audit #> '{alerts,0,reviews}') = 2,
+    'each alert with its reviews';
+end $$;
+select test.expect_error($q$select * from public.om_alerts_between('2031-06-01', '2031-07-16', false, 10, 0)$q$, '22023');
+select test.expect_error($q$select * from public.om_alerts_between('2031-07-16', '2031-07-16', false, 101, 0)$q$, '22023');
+select test.expect_error($q$select public.visit_audit(gen_random_uuid())$q$, '22023');
+reset role;
+
+-- Nobody else reads any of it: the office without the flag, an admin, the technicians, a resident, a leader, a role
+-- nobody defined, the robot. An empty answer, the same as when there is nothing.
+do $$
+declare
+  v_who text;
+  v_table text;
+begin
+  foreach v_who in array array['gina', 'carla', 'dario', 'olivo', 'otto', 'ana', 'lina', 'eva', 'robot'] loop
+    foreach v_table in array array['om_alerts', 'om_alert_reviews', 'om_alert_posts', 'om_daily_posts'] loop
+      assert test.count_as(v_who, format('select count(*) from public.%I', v_table)) = 0, v_who || ' reads none of ' || v_table;
+    end loop;
+    perform test.refuses(v_who, 'select count(*) from public.om_post_claims');
+    perform test.refuses(v_who, $q$select * from public.om_alerts_between('2031-07-16', '2031-07-16', false, 10, 0)$q$);
+    perform test.refuses(v_who, $q$select public.visit_audit('a1160000-0000-0000-0000-000000000001')$q$);
+    perform test.refuses(v_who, format('select public.review_om_alert(%L, %L, %L)', current_setting('test.alert'), 'justificada', 'Una nota'));
+    if v_who <> 'robot' then
+      perform test.refuses(v_who, $q$select * from public.om_day_summary('2031-07-16')$q$);
+      perform test.refuses(v_who, 'select * from public.om_last_published_head()');
+      perform test.refuses(v_who, 'select * from public.verify_om_ledger_since(null, null, 10)');
+    end if;
+  end loop;
+  foreach v_table in array array['om_alerts', 'om_alert_reviews', 'om_alert_posts', 'om_daily_posts', 'om_post_claims'] loop
+    perform test.refuses('anon', format('select count(*) from public.%I', v_table));
+  end loop;
+  perform test.refuses('anon', $q$select * from public.om_alerts_between('2031-07-16', '2031-07-16', false, 10, 0)$q$);
+  perform test.refuses('anon', $q$select public.visit_audit('a1160000-0000-0000-0000-000000000001')$q$);
+end $$;
+
+-- A technician cannot tell an alert exists about him: the same empty table, the same refusals, for his visit with
+-- four alerts, his visit with none, and a visit that does not exist.
+do $$
+begin
+  assert test.count_as('olivo', $q$select count(*) from public.om_alerts where visit_id = 'a1160000-0000-0000-0000-000000000001'$q$)
+       = test.count_as('olivo', $q$select count(*) from public.om_alerts where visit_id = 'a1160000-0000-0000-0000-000000000002'$q$),
+    'the same empty answer';
+  assert test.message_of('olivo', $q$select public.visit_audit('a1160000-0000-0000-0000-000000000001')$q$)
+       = test.message_of('olivo', $q$select public.visit_audit('a1160000-0000-0000-0000-000000000002')$q$)
+     and test.message_of('olivo', $q$select public.visit_audit('a1160000-0000-0000-0000-000000000002')$q$)
+       = test.message_of('olivo', format('select public.visit_audit(%L)', gen_random_uuid())),
+    'the same refusal, word for word';
+  assert test.message_of('olivo', $q$select * from public.evaluate_visit_alerts('a1160000-0000-0000-0000-000000000001')$q$)
+       = test.message_of('olivo', $q$select * from public.evaluate_visit_alerts('a1160000-0000-0000-0000-000000000002')$q$),
+    'and the robot''s functions refuse him the same way whatever there is';
+  assert test.count_as('olivo', $q$select count(*) from public.om_ledger where table_name in ('om_alerts', 'om_alert_reviews')$q$) = 0,
+    'not even the record''s links betray them';
+end $$;
+
+-- Nobody writes the tables directly; nobody changes or deletes a row, not even the tables' owner.
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['ines', 'olivo', 'robot', 'dario'] loop
+    perform test.refuses(v_who, $q$insert into public.om_alerts (rule, severity, subject_id) values ('sin_cerrar', 'baja', gen_random_uuid())$q$);
+    perform test.refuses(v_who, format('insert into public.om_alert_reviews (alert_id, verdict, note, reviewed_by, reviewed_by_name) values (%L, %L, %L, %L, %L)',
+      current_setting('test.alert'), 'justificada', 'Una nota', '00000000-0000-0000-0000-000000001003', 'Inés'));
+    perform test.refuses(v_who, format('insert into public.om_alert_posts (alert_id, discord_message_id) values (%L, %L)', current_setting('test.alert'), '1'));
+    perform test.refuses(v_who, $q$insert into public.om_daily_posts (day, kind, discord_message_id) values ('2031-07-16', 'resumen', '1')$q$);
+    perform test.refuses(v_who, $q$insert into public.om_post_claims (key) values ('om-resumen:2031-07-16')$q$);
+  end loop;
+end $$;
+insert into public.om_alert_posts (alert_id, discord_message_id) values (current_setting('test.alert')::uuid, '42');
+insert into public.om_daily_posts (day, kind, discord_message_id) values ('2031-07-15', 'resumen', '43');
+select test.expect_error('update public.om_alerts set severity = ''alta''', '42501');
+select test.expect_error('delete from public.om_alerts', '42501');
+select test.expect_error('truncate public.om_alerts cascade', '42501');
+select test.expect_error('update public.om_alert_reviews set verdict = ''sospechosa''', '42501');
+select test.expect_error('delete from public.om_alert_reviews', '42501');
+select test.expect_error('update public.om_alert_posts set discord_message_id = ''1''', '42501');
+select test.expect_error('delete from public.om_daily_posts', '42501');
+do $$
+begin
+  assert (select ok from test.verify_as('ines')), 'the alerts and their reviews are in the chain, whole';
+end $$;
+rollback;
+
+-- What the robot would publish, in its order.
+create function test.publishable() returns text language plpgsql as $$
+declare
+  v_rows text;
+begin
+  perform test.sign_in_as('robot');
+  select coalesce(string_agg(p.visit_id::text, ',' order by p.n), '') into v_rows
+  from public.visits_to_publish(50) with ordinality as p(visit_id, payload, n);
+  reset role;
+  return v_rows;
+end;
+$$;
+-- What the sweep closed: `visit@closed_at` (UTC).
+create function test.swept() returns text language plpgsql as $$
+declare
+  v_rows text;
+begin
+  perform test.sign_in_as('robot');
+  select coalesce(string_agg(s.visit_id::text || '@' || to_char(s.closed_at at time zone 'UTC', 'MM-DD HH24:MI') || case when s.capped then '!' else '' end,
+           ',' order by s.closed_at, s.visit_id), '')
+    into v_rows from public.sweep_om_visits() s;
+  reset role;
+  return v_rows;
+end;
+$$;
+grant execute on all functions in schema test to authenticated, anon;
+
+\echo '117. the robot publishes, as text, the closed visits nobody published, and nothing else'
+begin;
+select set_config('klima.test_now', '2031-07-16 15:00:00+00', true);
+select test.alerts_setup();
+-- Closed two hours ago on a farm with a thread, with a photo: yes.
+select test.om_visit('a1170000-0000-0000-0000-000000000001', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-16 06:00-05', '2031-07-16 08:00-05');
+select test.om_media('a1170000-0000-0000-0000-000000000001', 'c1170000-0000-0000-0000-000000000001', '2031-07-16 06:30-05');
+-- Already posted: no. On a farm without a thread: no. Closed half an hour ago: no. Closed 16 days ago: no. Open: no.
+select test.om_visit('a1170000-0000-0000-0000-000000000002', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-16 05:00-05', '2031-07-16 06:00-05');
+select test.om_post('a1170000-0000-0000-0000-000000000002');
+select test.om_visit('a1170000-0000-0000-0000-000000000003', 'otto', '10000000-0000-0000-0000-000000011303', '2031-07-16 06:00-05', '2031-07-16 08:00-05');
+select test.om_visit('a1170000-0000-0000-0000-000000000004', 'otto', '10000000-0000-0000-0000-000000011301', '2031-07-16 09:00-05', '2031-07-16 09:30-05');
+select test.om_visit('a1170000-0000-0000-0000-000000000005', 'otto', '10000000-0000-0000-0000-000000011301', '2031-06-30 08:00-05', '2031-06-30 09:00-05');
+select test.om_visit('a1170000-0000-0000-0000-000000000006', 'otto', '10000000-0000-0000-0000-000000011302', '2031-07-16 08:00-05', null);
+-- A farm deactivated since keeps its thread, and the visit goes there (TOyM.6's decision).
+select test.om_visit('a1170000-0000-0000-0000-000000000007', 'otto', '10000000-0000-0000-0000-000000011305', '2031-07-16 06:00-05', '2031-07-16 07:00-05');
+do $$
+begin
+  assert test.publishable() = 'a1170000-0000-0000-0000-000000000007,a1170000-0000-0000-0000-000000000001',
+    'only the closed visits with no post, past the grace and within 15 days, on a farm with a thread, oldest first: ' || test.publishable();
+end $$;
+select test.sign_in_as('robot');
+do $$
+declare
+  v_payload jsonb := (select p.payload from public.visits_to_publish(50) p where p.visit_id = 'a1170000-0000-0000-0000-000000000001');
+begin
+  assert v_payload -> 'farm' ->> 'discordThreadId' = '113001' and v_payload -> 'closing' ->> 'reason' = 'tecnico'
+    and jsonb_array_length(v_payload -> 'media') = 1 and v_payload -> 'postedMessageId' = 'null'::jsonb
+    and v_payload -> 'text' ->> 'body' = 'Cambié un fusible.' and v_payload ? 'goodReview',
+    'the shape of visit_for_publish: what was said, the farm''s thread, and whether there are files';
+  assert public.record_visit_post('a1170000-0000-0000-0000-000000000001', '777') = '777', 'the robot records its post';
+end $$;
+select test.expect_error('select * from public.visits_to_publish(0)', '22023');
+select test.expect_error('select * from public.visits_to_publish(51)', '22023');
+reset role;
+do $$
+begin
+  assert test.publishable() = 'a1170000-0000-0000-0000-000000000007', 'and a visit posted is not offered again';
+end $$;
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['olivo', 'otto', 'ines', 'gina', 'dario', 'ana', 'lina', 'eva', 'anon'] loop
+    perform test.refuses(v_who, 'select * from public.visits_to_publish(10)');
+  end loop;
+end $$;
+rollback;
+
+\echo '117b. the sweep closes what was left open at least(12 h, the next visit), never what just arrived, and only once'
+begin;
+select set_config('klima.test_now', '2031-07-16 15:00:00+00', true);
+select test.alerts_setup();
+-- Olivo's visit of yesterday morning, left open: closed 12 h after its opening.
+select test.om_visit('a117b000-0000-0000-0000-000000000001', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-15 08:00-05', null, 'tecnico', '{"noReport": true}');
+select test.om_fix('a117b000-0000-0000-0000-000000000001', 'apertura', '2031-07-15 08:01-05');
+-- Otto's two of yesterday, both open (the earlier one arrived after the later one): the earlier closes at the
+-- later one's opening, the later 12 h after its own, which is before his visit of this morning.
+select test.om_visit('a117b000-0000-0000-0000-000000000002', 'otto', '10000000-0000-0000-0000-000000011302', '2031-07-15 09:00-05', null);
+select test.om_visit('a117b000-0000-0000-0000-000000000003', 'otto', '10000000-0000-0000-0000-000000011302', '2031-07-15 10:00-05', null);
+select test.om_visit('a117b000-0000-0000-0000-000000000005', 'otto', '10000000-0000-0000-0000-000000011302', '2031-07-15 23:00-05', null);
+-- A visit of three days ago that reached the server an hour ago: its phone gets time to send its own close.
+select test.om_visit('a117b000-0000-0000-0000-000000000004', 'olivo', '10000000-0000-0000-0000-000000011303', '2031-07-13 08:00-05', null, 'tecnico',
+  '{"receivedAt": "2031-07-16 14:00+00"}');
+do $$
+begin
+  assert test.swept() = 'a117b000-0000-0000-0000-000000000002@07-15 15:00,a117b000-0000-0000-0000-000000000001@07-16 01:00,'
+    || 'a117b000-0000-0000-0000-000000000003@07-16 03:00',
+    'closed at least(12 h, the successor''s opening), and nothing that just arrived or is under 12 h: ' || test.swept();
+  assert test.swept() = '', 'a second run closes nothing';
+  assert (select string_agg(c.reason::text || ':' || coalesce(c.closed_by::text, '-'), ',') from public.om_visit_closings c
+          where c.visit_id::text like 'a117b000%') = 'automatico:-,automatico:-,automatico:-', 'closed by nobody, automatico';
+  assert (select ok from test.verify_as('ines')), 'each closing in the chain';
+end $$;
+-- Evaluated after, an auto-closed visit with nothing said is sin_cerrar, low; never sin_reporte.
+select test.expect_alerts('a117b000-0000-0000-0000-000000000001', 'sin_cerrar:baja', 'an auto-closed visit is never sin_reporte');
+rollback;
+
+\echo '117c. the record is checked from the last head published; the head and the summary go out once a day; the summary counts each alert once'
+begin;
+select set_config('klima.test_now', '2031-07-16 15:00:00+00', true);
+select test.alerts_setup();
+-- This morning's visits: one whose mocked readings escalate an alert, one with a theft, one with an away reading,
+-- and one at the test farm.
+select test.om_visit('a117c000-0000-0000-0000-000000000001', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-16 06:00-05', '2031-07-16 07:00-05');
+select test.om_fix('a117c000-0000-0000-0000-000000000001', 'apertura', '2031-07-16 06:01-05');
+select test.om_fix('a117c000-0000-0000-0000-000000000001', 'durante', '2031-07-16 06:30-05', 'en_granja', '{"mocked": true}');
+select test.om_post('a117c000-0000-0000-0000-000000000001');
+select test.eval('a117c000-0000-0000-0000-000000000001');
+select test.om_fix('a117c000-0000-0000-0000-000000000001', 'cierre', '2031-07-16 06:59-05', 'en_granja', '{"mocked": true}');
+select test.om_visit('a117c000-0000-0000-0000-000000000002', 'otto', '10000000-0000-0000-0000-000000011302', '2031-07-16 06:00-05', '2031-07-16 07:00-05');
+select test.om_fix('a117c000-0000-0000-0000-000000000002', 'apertura', '2031-07-16 06:01-05');
+select test.om_review('a117c000-0000-0000-0000-000000000002', '{"novedades": []}', 0, true);
+select test.om_visit('a117c000-0000-0000-0000-000000000003', 'olivo', '10000000-0000-0000-0000-000000011303', '2031-07-16 07:10-05', '2031-07-16 08:00-05');
+select test.om_fix('a117c000-0000-0000-0000-000000000003', 'apertura', '2031-07-16 07:11-05', 'fuera');
+select test.om_post('a117c000-0000-0000-0000-000000000003');
+select test.om_visit('a117c000-0000-0000-0000-000000000004', 'otto', '10000000-0000-0000-0000-000000011306', '2031-07-16 06:00-05', '2031-07-16 07:00-05');
+select test.om_fix('a117c000-0000-0000-0000-000000000004', 'apertura', '2031-07-16 06:01-05');
+select test.om_review('a117c000-0000-0000-0000-000000000004', '{"novedades": []}', 0, true);
+select test.eval(v) from unnest(array['a117c000-0000-0000-0000-000000000001', 'a117c000-0000-0000-0000-000000000002',
+  'a117c000-0000-0000-0000-000000000003', 'a117c000-0000-0000-0000-000000000004']::uuid[]) v;
+select test.sign_in_as('robot');
+do $$
+declare
+  v_check record;
+  v_head record;
+begin
+  assert (select (s.visits, s.alta, s.media, s.baja, s.low_rules) from public.om_day_summary('2031-07-16') s)
+    = (3, 2, 0, 1, '{"fuera_de_la_granja": 1}'::jsonb),
+    'three visits of real farms; an alert raised medium then high counts once, high; the test farm''s never: '
+    || (select (s.visits, s.alta, s.media, s.baja, s.low_rules)::text from public.om_day_summary('2031-07-16') s);
+  -- The whole record, from its first link: whole, complete, and its head is the last link.
+  select * into v_check from public.verify_om_ledger_since(null, null, 50000);
+  select * into v_head from public.om_ledger_head();
+  assert v_check.ok and v_check.complete and v_check.last_seq = v_head.seq and v_check.last_hash = v_head.hash,
+    'checked from the start, the record is whole up to its head';
+  assert public.record_om_daily_post('2031-07-15', 'registro', '700', v_head.seq, v_head.hash, true) = '700', 'the head is recorded once posted';
+  assert public.record_om_daily_post('2031-07-15', 'registro', '701', v_head.seq, v_head.hash, true) = '700', 'once a day: the first stays';
+  assert (select (h.seq, h.hash) from public.om_last_published_head() h) = (v_head.seq, v_head.hash), 'and it is where the next check starts';
+end $$;
+select test.expect_error($q$select public.record_om_daily_post('2031-07-14', 'registro', '1', 1, repeat('f', 64), true)$q$, '22023');
+select test.expect_error($q$select public.record_om_daily_post('2031-07-14', 'registro', '1', 1, null, false)$q$, '22023');
+select test.expect_error($q$select public.record_om_daily_post('2031-07-14', 'resumen', '1', 1, null, null)$q$, '22023');
+select test.expect_error($q$select public.record_om_daily_post('2031-07-14', 'resumen', 'abc', null, null, null)$q$, '22023');
+select test.expect_error($q$select * from public.verify_om_ledger_since(1, null, 10)$q$, '22023');
+select test.expect_error($q$select * from public.verify_om_ledger_since(null, null, 0)$q$, '22023');
+reset role;
+select set_config('test.head', (select h.seq::text || '|' || h.hash from public.om_ledger_head() h), true);
+-- More happens after the head: checked from it, only the new links.
+select test.om_visit('a117c000-0000-0000-0000-000000000005', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-16 08:00-05', '2031-07-16 09:00-05', 'tecnico', '{"inMyRegions": false}');
+select test.eval('a117c000-0000-0000-0000-000000000005');
+select test.sign_in_as('robot');
+do $$
+declare
+  v_seq bigint := split_part(current_setting('test.head'), '|', 1)::bigint;
+  v_hash text := split_part(current_setting('test.head'), '|', 2);
+  v_check record;
+begin
+  select * into v_check from public.verify_om_ledger_since(v_seq, v_hash, 5000);
+  assert v_check.ok and v_check.complete and v_check.checked = 4 and v_check.last_seq > v_seq,
+    'from the published head, only the four new links (visit, text, closing, alert): ' || v_check::text;
+  select * into v_check from public.verify_om_ledger_since(v_seq, v_hash, 1);
+  assert v_check.ok and not v_check.complete and v_check.checked = 1 and v_check.last_seq > v_seq,
+    'a capped check is whole as far as it went, and says it is not complete';
+  select * into v_check from public.verify_om_ledger_since(v_seq, repeat('e', 64), 5000);
+  assert not v_check.ok and v_check.broken_at = v_seq and v_check.last_seq is null,
+    'a head that no longer has the hash that was published: the record was rewritten from there or before';
+end $$;
+reset role;
+-- Tampering after the head shows where; a row slipped in without its link shows as unlinked.
+alter table public.om_alerts disable trigger om_alerts_immutable;
+update public.om_alerts set severity = 'alta' where visit_id = 'a117c000-0000-0000-0000-000000000005';
+alter table public.om_alerts enable trigger om_alerts_immutable;
+select set_config('test.alert_link', (select max(l.seq)::text from public.om_ledger l where l.table_name = 'om_alerts'), true);
+select test.sign_in_as('robot');
+do $$
+declare
+  v_seq bigint := split_part(current_setting('test.head'), '|', 1)::bigint;
+  v_check record;
+begin
+  select * into v_check from public.verify_om_ledger_since(v_seq, split_part(current_setting('test.head'), '|', 2), 5000);
+  assert not v_check.ok and v_check.broken_at = current_setting('test.alert_link')::bigint,
+    'the changed alert breaks the chain at its own link: ' || v_check::text;
+end $$;
+reset role;
+alter table public.om_alerts disable trigger om_alerts_immutable;
+update public.om_alerts set severity = 'baja' where visit_id = 'a117c000-0000-0000-0000-000000000005';
+alter table public.om_alerts enable trigger om_alerts_immutable;
+alter table public.om_alerts disable trigger om_alerts_chain;
+insert into public.om_alerts (rule, severity, subject_id, project_id) values ('sin_cerrar', 'baja', gen_random_uuid(), '10000000-0000-0000-0000-000000011301');
+alter table public.om_alerts enable trigger om_alerts_chain;
+select test.sign_in_as('robot');
+do $$
+declare
+  v_check record;
+begin
+  select * into v_check from public.verify_om_ledger_since(split_part(current_setting('test.head'), '|', 1)::bigint,
+    split_part(current_setting('test.head'), '|', 2), 5000);
+  assert not v_check.ok and v_check.broken_at is null and v_check.unlinked ~ '^om_alerts:[0-9]+/[0-9]+$'
+    and split_part(split_part(v_check.unlinked, ':', 2), '/', 1)::integer = split_part(v_check.unlinked, '/', 2)::integer + 1,
+    'one more row than links: ' || coalesce(v_check.unlinked, 'none');
+  -- A head that came out broken is recorded with no link, and the next check starts again from the last whole one.
+  assert public.record_om_daily_post('2031-07-16', 'registro', '702', null, null, false) = '702', 'a broken head is recorded, linkless';
+  assert (select h.seq from public.om_last_published_head() h) = split_part(current_setting('test.head'), '|', 1)::bigint,
+    'and the last whole head is still where to start';
+  -- The summary, once a day; a claim on a day already posted is refused.
+  assert public.record_om_daily_post('2031-07-15', 'resumen', '800', null, null, null) = '800', 'the summary is recorded';
+  assert public.record_om_daily_post('2031-07-15', 'resumen', '801', null, null, null) = '800', 'once';
+end $$;
+reset role;
+do $$
+begin
+  assert test.claimed(array['om-resumen:2031-07-15', 'om-registro:2031-07-15', 'om-resumen:2031-07-16']) = 'om-resumen:2031-07-16',
+    'what went out today is not claimed again';
+  assert test.count_as('ines', $q$select count(*) from public.om_day_summary('2031-07-16')$q$) = 1, 'auditors read the summary';
+  assert test.count_as('ines', 'select count(*) from public.om_last_published_head()') = 1, 'and the published head';
+  assert test.count_as('ines', 'select count(*) from public.verify_om_ledger_since(null, null, 10)') = 1, 'and check the record';
+  assert test.count_as('ines', 'select count(*) from public.om_daily_posts') = 3, 'and read the daily posts';
+end $$;
+select test.refuses('ines', $q$select public.record_om_daily_post('2031-07-17', 'resumen', '1', null, null, null)$q$);
+select test.refuses('gina', $q$select * from public.om_day_summary('2031-07-16')$q$);
+select test.refuses('olivo', 'select * from public.verify_om_ledger_since(null, null, 10)');
+select test.refuses('anon', 'select * from public.om_last_published_head()');
+rollback;
+
+\echo '117d. what the alerts migration leaves exposed: functions, privileges, policies, indexes and labels'
+begin;
+do $$
+declare
+  v_api text[] := array['evaluate_visit_alerts', 'sweep_om_visits', 'om_visits_to_evaluate', 'evaluate_farm_alerts',
+    'unposted_om_alerts', 'claim_om_posts', 'release_om_posts', 'record_om_alert_post', 'record_om_daily_post',
+    'om_last_published_head', 'verify_om_ledger_since', 'om_day_summary', 'visits_to_publish', 'om_alerts_between',
+    'review_om_alert', 'visit_audit'];
+  v_internal text[] := array['om_place_severity', 'om_other_farm_severity', 'om_mocked_severity', 'om_clock_rule',
+    'om_hours_severity', 'om_repeat_severity', 'om_at_night', 'om_night_minutes', 'om_outside_workday', 'om_point_at',
+    'om_fix_hints', 'om_raise_alert', 'om_doubtful_point_open', 'om_check_doubtful_point', 'om_evaluate_visit',
+    'om_unposted_alerts'];
+  v_tables text[] := array['om_alerts', 'om_alert_posts', 'om_alert_reviews', 'om_daily_posts', 'om_post_claims'];
+  v_labels text;
+begin
+  assert (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (v_api || v_internal)) = 32,
+    'thirty-two functions, one each';
+  assert not exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (v_api || v_internal)
+                     and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('public', p.oid, 'execute'))),
+    'none runs for anon or for everyone';
+  assert (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (v_api)
+          and has_function_privilege('authenticated', p.oid, 'execute') and p.prosecdef
+          and 'search_path=""' = any (p.proconfig)) = 16,
+    'the sixteen of the API run for authenticated, as definer, with an empty search_path, each checking who calls first';
+  assert not exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (v_internal)
+                     and has_function_privilege('authenticated', p.oid, 'execute')),
+    'the internals are nobody''s to call, the API included';
+  assert not exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (v_internal)
+                     and (p.proconfig is null or not ('search_path=""' = any (p.proconfig)))),
+    'and they have an empty search_path too';
+  assert (select count(*) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname = any (v_tables)
+          and c.relrowsecurity) = 5, 'five tables, all with row-level security';
+  assert (select count(*) from pg_policies where schemaname = 'public' and tablename = any (v_tables) and cmd = 'SELECT'
+          and qual like '%is_auditor()%') = 4
+    and not exists (select 1 from pg_policies where schemaname = 'public' and tablename = any (v_tables) and cmd <> 'SELECT')
+    and not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'om_post_claims'),
+    'one select policy each, for auditors only; none to write; none at all on the claims';
+  assert not exists (
+    select 1 from unnest(v_tables) t, unnest(array['anon', 'authenticated']) r
+    where has_table_privilege(r, 'public.' || t, 'insert') or has_table_privilege(r, 'public.' || t, 'update')
+       or has_table_privilege(r, 'public.' || t, 'delete') or has_table_privilege(r, 'public.' || t, 'truncate')
+       or (r = 'anon' and has_table_privilege(r, 'public.' || t, 'select'))
+       or (t = 'om_post_claims' and has_table_privilege(r, 'public.' || t, 'select'))),
+    'nobody writes straight into them, anon reads none, and nobody reads the claims';
+  assert not exists (
+    select 1 from pg_constraint k
+    where k.contype = 'f' and k.conrelid in (select ('public.' || t)::regclass from unnest(v_tables) t)
+      and not exists (select 1 from pg_index i where i.indrelid = k.conrelid and i.indkey[0] = k.conkey[1])),
+    'every foreign key is indexed';
+  assert exists (select 1 from pg_indexes where tablename = 'om_alerts' and indexdef ilike '%unique%(rule, subject_id, severity)%'),
+    'one alert per rule, subject and severity';
+  assert exists (select 1 from pg_indexes where tablename = 'om_visit_closings' and indexdef ilike '%(received_at)%'),
+    'closings are looked up by when they arrived';
+  select string_agg(e.enumlabel, ',' order by e.enumsortorder) into v_labels
+  from pg_enum e join pg_type t on t.oid = e.enumtypid where t.typname = 'om_daily_post_kind';
+  assert v_labels = 'resumen,registro', 'the daily posts'' kinds are pinned';
+  assert test.columns_of('om_alert_posts') = 'alert_id uuid, discord_message_id text, posted_at timestamp with time zone'
+    and test.columns_of('om_daily_posts') = 'day date, kind om_daily_post_kind, discord_message_id text, ledger_seq bigint, ledger_hash text, ledger_ok boolean, posted_at timestamp with time zone'
+    and test.columns_of('om_post_claims') = 'key text, claimed_at timestamp with time zone',
+    'the columns of the bookkeeping, pinned';
+  assert (select count(*) from pg_trigger tg where tg.tgfoid = 'public.om_ledger_append()'::regprocedure
+          and tg.tgrelid in ('public.om_alerts'::regclass, 'public.om_alert_reviews'::regclass)) = 2
+    and not exists (select 1 from pg_trigger tg where tg.tgfoid = 'public.om_ledger_append()'::regprocedure
+          and tg.tgrelid in ('public.om_alert_posts'::regclass, 'public.om_daily_posts'::regclass, 'public.om_post_claims'::regclass)),
+    'alerts and reviews are chained; the bookkeeping is not';
+  assert (select count(*) from pg_trigger tg where tg.tgfoid = 'public.om_forbid_change()'::regprocedure
+          and tg.tgrelid in ('public.om_alerts'::regclass, 'public.om_alert_reviews'::regclass, 'public.om_alert_posts'::regclass,
+                             'public.om_daily_posts'::regclass)) = 8
+    and not exists (select 1 from pg_trigger tg where tg.tgfoid = 'public.om_forbid_change()'::regprocedure
+          and tg.tgrelid = 'public.om_post_claims'::regclass),
+    'four tables append-only (row and truncate); the claims are the one thing that changes';
 end $$;
 rollback;
 
