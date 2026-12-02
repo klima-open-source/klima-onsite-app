@@ -13123,7 +13123,7 @@ declare
   v_harmless constant text[] := array[
     'approved_name', 'approved_role', 'assigned_residents', 'author_display_name', 'can_read_visitor_report',
     'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_write_visit', 'can_write_visitor_report',
-    'cancel_my_claim', 'choosable_projects', 'delete_push_subscription', 'has_accepted_terms', 'has_app_role',
+    'cancel_my_claim', 'choosable_projects', 'claim_availability', 'delete_push_subscription', 'has_accepted_terms', 'has_app_role',
     'is_admin', 'is_auditor', 'is_demo_account', 'is_om_technician', 'is_open_report_of_author', 'is_project_member',
     'is_recent_report_of_author', 'is_reminder_bot', 'is_report_author', 'is_supervisor', 'jwt_role', 'leads_project', 'leads_region',
     'mark_media_published', 'mark_report_published', 'moment_of', 'my_account_status', 'my_role', 'my_terms_status',
@@ -13576,7 +13576,7 @@ insert into public.account_claims (user_id, project_id, requested_role, kind, ce
 select test.refuses('dario', format($q$select public.reject_claim(%L)$q$, (select id from public.account_claims where claimed_name = 'Una Más')), '54000');
 rollback;
 
-\echo '158. a cédula tied to another account makes a phone-change claim; approving moves the link, the old account loses its role at once, and a transfer needs the destination''s approver'
+\echo '158. a cédula tied to another account makes a phone-change claim; approving moves the link, the old account loses its role at once, and a transfer or a new phone is the office''s'
 begin;
 select test.cedula_setup();
 do $$
@@ -13601,6 +13601,16 @@ begin
   assert (select count(*) from public.pending_claims(10, 0) where kind = 'cambio_de_telefono' and cedula_linked and cedula_last4 = '0001') = 1,
     'the approver is told it is a change and that the cédula already has a phone';
 end $$;
+do $$
+declare
+  v_card jsonb := (select to_jsonb(p) from public.pending_claims(10, 0) p where p.kind = 'cambio_de_telefono');
+begin
+  assert not (v_card ->> 'can_decide')::boolean and v_card ->> 'cannot_decide_reason' like '%oficina%',
+    'the resident is told she cannot decide it, and why';
+end $$;
+reset role;
+select test.refuses('ana', format($q$select public.approve_claim(%L, 'almacenista')$q$, test.claim_of('omar')));
+select test.sign_in_as('dario');
 select public.approve_claim(test.claim_of('omar'), 'almacenista');
 reset role;
 do $$
@@ -13664,9 +13674,11 @@ begin
   assert (select kind::text || '/' || requested_role::text from public.account_claims where status = 'pendiente') = 'traslado/almacenista',
     'it is a transfer, and the role asked is the one she has: that is hers';
 end $$;
--- Ana, of the origin, cannot approve it; Beto, of the destination, can, and asking for another role changes nothing.
+-- Neither Ana, of the origin, nor Beto, of the destination, can approve it: moving a person is the office's. And asking
+-- for another role changes nothing.
 select test.refuses('ana', format($q$select public.approve_claim(%L, 'almacenista')$q$, test.claim_of('nora')));
-select test.sign_in_as('beto');
+select test.refuses('beto', format($q$select public.approve_claim(%L, 'almacenista')$q$, test.claim_of('nora')));
+select test.sign_in_as('dario');
 select public.approve_claim(test.claim_of('nora'), 'sst');
 reset role;
 do $$
@@ -13823,8 +13835,8 @@ begin
           where p.pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', p.oid, 'execute')
             and p.proname = any(array['claim_account', 'cancel_my_claim', 'my_account_status', 'my_role', 'pending_claims', 'approve_claim', 'reject_claim',
                                       'join_code_status', 'rotate_join_code', 'approved_role', 'approved_name', 'retire_person', 'erase_claim',
-                                      'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits', 'people_of_my_project']))
-      = array['approve_claim', 'approved_name', 'approved_role', 'cancel_my_claim', 'claim_account', 'erase_claim', 'erase_claims_of', 'join_code_status',
+                                      'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits', 'people_of_my_project', 'claim_availability', 'claim_limit_ranges']))
+      = array['approve_claim', 'approved_name', 'approved_role', 'cancel_my_claim', 'claim_account', 'claim_availability', 'claim_limit_ranges', 'erase_claim', 'erase_claims_of', 'join_code_status',
               'my_account_status', 'my_role', 'pending_claims', 'people_of_my_project', 'reinstate_person', 'reject_claim', 'retire_person', 'rotate_join_code',
               'set_claim_limits', 'set_claim_settings'],
     'the account''s functions are executable by a session';
@@ -13832,15 +13844,15 @@ begin
           where p.pronamespace = 'public'::regnamespace and has_function_privilege('anon', p.oid, 'execute')
             and p.proname = any(array['claim_account', 'cancel_my_claim', 'my_account_status', 'my_role', 'pending_claims', 'approve_claim', 'reject_claim',
                                       'join_code_status', 'rotate_join_code', 'approved_role', 'approved_name', 'retire_person', 'erase_claim',
-                                      'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits', 'people_of_my_project']))
-      = array['approved_name', 'approved_role'], 'a visitor reaches only the two helpers the role helper needs, which answer null without a session';
+                                      'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits', 'people_of_my_project', 'claim_availability', 'claim_limit_ranges']))
+      = array['approved_name', 'approved_role', 'claim_availability'], 'a visitor reaches only the two helpers the role helper needs, which answer null without a session, and the two booleans of the claims';
   assert (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef
           and p.proname in ('claim_account', 'cancel_my_claim', 'my_account_status', 'pending_claims', 'approve_claim', 'reject_claim',
                             'join_code_status', 'rotate_join_code', 'approved_role', 'approved_name', 'new_join_code', 'check_decider_rate',
                             'retire_person', 'erase_claim', 'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits', 'claims_maintenance', 'account_role',
-                            'account_meta', 'reinstate_person', 'set_claim_limits', 'people_of_my_project')
-          and exists (select 1 from unnest(p.proconfig) c where c like 'search_path=%')) = 22,
-    'the twenty-two that read or write the tables run with the owner''s rights and fix their search path';
+                            'account_meta', 'reinstate_person', 'set_claim_limits', 'people_of_my_project', 'claim_limit_ranges', 'claim_availability')
+          and exists (select 1 from unnest(p.proconfig) c where c like 'search_path=%')) = 24,
+    'the twenty-four that read or write the tables run with the owner''s rights and fix their search path';
   assert not has_function_privilege('authenticated', 'public.new_join_code()', 'execute')
      and not has_function_privilege('authenticated', 'public.check_decider_rate()', 'execute')
      and not has_function_privilege('authenticated', 'public.claims_maintenance()', 'execute')
@@ -14173,11 +14185,11 @@ begin
   -- A stranger who knows her cédula claims her phone, asking for a role that is not hers.
   assert test.claim('omar', '1650000001', 'residente', v_code) = 'recibido';
   v_card := test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(10, 0) p$q$) -> 0;
-  assert v_card ->> 'requested_role' = 'residente' and v_card ->> 'effective_role' = 'almacenista' and (v_card ->> 'can_decide')::boolean,
-    'what she can decide follows the role the person has, not the one asked';
+  assert v_card ->> 'requested_role' = 'residente' and v_card ->> 'effective_role' = 'almacenista' and not (v_card ->> 'can_decide')::boolean,
+    'the role shown is the one the person has, not the one asked, and a resident cannot decide a phone change';
   assert v_card ->> 'claimed_name' = 'Persona paco' and (v_card ->> 'name_differs')::boolean,
     'the card shows the name registered the first time, and says the typed one differs';
-  perform test.sign_in_as('ana');
+  perform test.sign_in_as('dario');
   perform public.approve_claim(test.claim_of('omar'), 'almacenista');
   reset role;
   assert test.json_as('omar', 'select to_jsonb(public.author_display_name())') = '"Persona paco"', 'what she writes carries the registered name';
@@ -14558,6 +14570,106 @@ begin
   assert test.claim('nora', '1740000001', 'almacenista', lower(substr(v_code, 1, 3)) || ' - ' || substr(v_code, 4)) = 'recibido', 'lower case, a space and a hyphen are the same code';
   assert (select count(*) from public.claim_attempts where user_id = '00000000-0000-0000-0000-0000ce0000a1') = 0, 'and no attempt is counted against her';
   assert test.claim('omar', '1740000002', 'almacenista', substr(v_code, 1, 5) || 'Z') = 'obra_desconocida', 'a different code is still wrong';
+end $$;
+rollback;
+
+\echo '175. a resident cannot take over a person of another project with an accomplice account and a known cédula; moving or re-binding an existing person is the office''s'
+begin;
+select test.cedula_setup();
+do $$
+declare
+  v_code1 text := test.code_of('ana');
+  v_code2 text := test.code_of('beto');
+  v_card jsonb;
+begin
+  -- Nora is a storekeeper of project A (Ana's), registered the usual way.
+  assert test.claim('nora', '1750000001', 'almacenista', v_code1) = 'recibido';
+  perform test.sign_in_as('ana');
+  perform public.approve_claim(test.claim_of('nora'), 'almacenista');
+  reset role;
+  -- Beto, resident of project B, has an accomplice (omar) that claims Nora's cédula at B.
+  assert test.claim('omar', '1750000001', 'almacenista', v_code2) = 'recibido';
+  v_card := test.json_as('beto', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(10, 0) p$q$) -> 0;
+  assert not (v_card ->> 'can_decide')::boolean and v_card ->> 'cannot_decide_reason' like '%oficina%', 'Beto is told he cannot decide it, and why';
+  assert v_card ->> 'claimed_name' = 'Persona omar', 'and is shown nothing registered of the person';
+end $$;
+select test.refuses('beto', format($q$select public.approve_claim(%L, 'almacenista')$q$, test.claim_of('omar')));
+select test.refuses('ana', format($q$select public.approve_claim(%L, 'almacenista')$q$, test.claim_of('omar')));
+do $$
+begin
+  assert (select user_id from public.people where cedula_hmac = test.hmac('1750000001')) = '00000000-0000-0000-0000-0000ce0000a1', 'Nora keeps her phone';
+  assert test.json_as('nora', 'select to_jsonb(public.my_role())') = '"almacenista"', 'and her role';
+  assert exists (select 1 from public.project_assignments where user_id = '00000000-0000-0000-0000-0000ce0000a1' and ended_at is null
+                   and project_id = '10000000-0000-0000-0000-000000000001'), 'and her project';
+end $$;
+-- An orphaned person is the office's as well, and a brand-new person is still the resident's.
+do $$
+declare
+  v_code2 text := test.code_of('beto');
+begin
+  assert test.claim('paco', '1750000009', 'almacenista', v_code2) = 'recibido';
+  assert (test.json_as('beto', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(10, 0) p where p.cedula_last4 = '0009'$q$) -> 0 ->> 'can_decide')::boolean,
+    'a new person: the resident decides';
+  assert (test.json_as('beto', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(10, 0) p where p.cedula_last4 = '0009'$q$) -> 0 ->> 'cannot_decide_reason') is null, 'with no reason against it';
+  assert test.claim('rita', '1750000010', 'residente', v_code2) = 'recibido';
+  assert (test.json_as('beto', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(10, 0) p where p.cedula_last4 = '0010'$q$) -> 0 ->> 'cannot_decide_reason') like '%residente%',
+    'a role of the office-level is told as such';
+end $$;
+rollback;
+
+\echo '176. the claims'' two booleans are public; the limit ranges are the office''s and set_claim_limits obeys them; the list counts what the caller may see; a resident lists only storekeepers'
+begin;
+select test.cedula_setup();
+do $$
+declare
+  v_code1 text := test.code_of('ana');
+  v_list jsonb;
+begin
+  -- The availability.
+  update public.claim_settings set claims_open = false;
+  delete from public.account_consent_versions;
+  perform set_config('request.jwt.claims', '', true);
+  perform set_config('role', 'anon', true);
+  assert (select to_jsonb(a) from public.claim_availability() a) = '{"claims_open": false, "consent_published": false}'::jsonb, 'a visitor reads closed and no text';
+  reset role;
+  update public.claim_settings set claims_open = true;
+  insert into public.account_consent_versions (version, text_sha256) values ('2026-12-03', repeat('a', 64));
+  perform set_config('request.jwt.claims', '', true);
+  perform set_config('role', 'anon', true);
+  assert (select to_jsonb(a) from public.claim_availability() a) = '{"claims_open": true, "consent_published": true}'::jsonb, 'open, with a text';
+  reset role;
+  -- The ranges.
+  assert test.json_as('dario', 'select to_jsonb(count(*)) from public.claim_limit_ranges()') = '7', 'the office reads the seven ranges';
+  assert test.json_as('dario', $q$select to_jsonb(r) from public.claim_limit_ranges() r where r.limit_name = 'pending_days'$q$)
+       = '{"limit_name": "pending_days", "min_value": 3, "max_value": 60}'::jsonb, 'with their bounds';
+  perform test.refuses('ana', 'select * from public.claim_limit_ranges()');
+  perform test.refuses('nora', 'select * from public.claim_limit_ranges()');
+  perform test.refuses('anon', 'select * from public.claim_limit_ranges()');
+  -- set_claim_limits obeys exactly them.
+  perform test.sign_in_as('dario');
+  perform public.set_claim_limits(5, 10, 10, 1, 1, 3, 7);
+  perform public.set_claim_limits(100, 1000, 500, 10, 10, 60, 365);
+  reset role;
+  perform test.refuses('dario', 'select public.set_claim_limits(4, 100, 40, 5, 3, 14, 30)', '22023');
+  perform test.refuses('dario', 'select public.set_claim_limits(25, 100, 40, 5, 3, 61, 30)', '22023');
+  perform test.refuses('dario', 'select public.set_claim_limits(25, 100, 40, 5, 3, 14, null)', '22023');
+  -- The total.
+  assert test.claim('nora', '1760000001', 'almacenista', v_code1) = 'recibido';
+  assert test.claim('omar', '1760000002', 'almacenista', v_code1) = 'recibido';
+  assert test.claim('paco', '1760000003', 'almacenista', test.code_of('beto')) = 'recibido';
+  v_list := test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(1, 0) p$q$);
+  assert jsonb_array_length(v_list) = 1 and (v_list -> 0 ->> 'total')::int = 2, 'a resident''s total is what she may see (her project''s two), not the page';
+  v_list := test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(1, 0) p$q$);
+  assert jsonb_array_length(v_list) = 1 and (v_list -> 0 ->> 'total')::int = 3, 'the office''s is all three';
+  -- A resident lists only storekeepers.
+  perform test.sign_in_as('ana');
+  perform public.approve_claim(test.claim_of('nora'), 'almacenista');
+  reset role;
+  update public.people set role = 'sst' where cedula_hmac = test.hmac('1760000001');
+  assert jsonb_array_length(test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(10, 0) p$q$)) = 0,
+    'an SST of her project is not in a resident''s list';
+  assert jsonb_array_length(test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(10, 0) p$q$)) = 1,
+    'the office sees her';
 end $$;
 rollback;
 
