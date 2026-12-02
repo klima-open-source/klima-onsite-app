@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -441,10 +442,27 @@ function statusBarFor(name: string): StatusBarProps | null {
   return null;
 }
 
-/** Paints the status bar for the shell route in front: call it when the navigation is ready and on every change. */
-function useShellStatusBar(): () => void {
+/**
+ * Paints the status bar for the shell route in front: call it when the
+ * navigation is ready and on every change. Attendance as the first screen (a
+ * phone with face profiles and no session) gets its bar earlier, in the commit
+ * that first draws it, so the launch's white never shows over the frozen
+ * screens. The app's own first screens are painted when the container is
+ * ready, as always.
+ */
+function useShellStatusBar(initialRoute: ShellRoute): () => void {
   const entry = useRef<StatusBarProps | null>(null);
   const painted = useRef<StatusBarProps | null>(null);
+  const paint = useCallback((name: string) => {
+    const wanted = statusBarFor(name);
+    if (wanted === painted.current) return;
+    if (entry.current) StatusBar.popStackEntry(entry.current);
+    entry.current = wanted ? StatusBar.pushStackEntry(wanted) : null;
+    painted.current = wanted;
+  }, []);
+  useLayoutEffect(() => {
+    if (initialRoute === ShellRoute.ASISTENCIA) paint(initialRoute);
+  }, [initialRoute, paint]);
   useEffect(
     () => () => {
       if (entry.current) StatusBar.popStackEntry(entry.current);
@@ -455,12 +473,8 @@ function useShellStatusBar(): () => void {
   return useCallback(() => {
     if (!navigationRef.isReady()) return;
     const root = navigationRef.getRootState();
-    const wanted = statusBarFor(root.routes[root.index].name);
-    if (wanted === painted.current) return;
-    if (entry.current) StatusBar.popStackEntry(entry.current);
-    entry.current = wanted ? StatusBar.pushStackEntry(wanted) : null;
-    painted.current = wanted;
-  }, []);
+    paint(root.routes[root.index].name);
+  }, [paint]);
 }
 
 function Shell(): React.JSX.Element {
@@ -481,7 +495,7 @@ function Shell(): React.JSX.Element {
   );
   const signInEditing = useRef(false);
   const renameNotice = useRenameNotice(faceProfiles);
-  const paintStatusBar = useShellStatusBar();
+  const paintStatusBar = useShellStatusBar(initialRoute);
   const gallery = devGallery();
   // Always the latest function, without being a reason to restart the retry timer below.
   const retry = useRef(retryRestore);

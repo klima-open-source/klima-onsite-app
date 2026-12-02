@@ -72,6 +72,8 @@ const mockGate = {
   mounts: 0,
   unmounts: 0,
   props: {} as Record<string, unknown>,
+  /** Called from the gate's first effect: what was already true once its first frame was committed. */
+  onMount: null as (() => void) | null,
 };
 let mockFacialNav: { navigate(name: string): void } | null = null;
 jest.mock('../../src/facial/FacialGate', () => {
@@ -82,6 +84,7 @@ jest.mock('../../src/facial/FacialGate', () => {
     default: function MockGate(props: { children: React.ReactNode }) {
       ReactMock.useEffect(() => {
         mockGate.mounts += 1;
+        mockGate.onMount?.();
         return () => {
           mockGate.unmounts += 1;
         };
@@ -302,6 +305,7 @@ beforeEach(() => {
   mockPresenceOffered = false;
   mockGate.mounts = 0;
   mockGate.unmounts = 0;
+  mockGate.onMount = null;
   mockInicio.renders = 0;
   mockFacialNav = null;
   mockListeners.clear();
@@ -1261,6 +1265,31 @@ describe('RootNavigator: the status bar', () => {
         backgroundColor: '#000000',
       });
     });
+
+    it('when attendance is the first screen its bar is on before its first frame: the launch white never shows over it', async () => {
+      const stack = watchBar();
+      const barWhenAttendanceDrew: unknown[][] = [];
+      mockGate.onMount = () => barWhenAttendanceDrew.push([...stack]);
+      await open(SIGNED_OUT, snapshotWith(1, 'Juan'));
+      // Pushed once, in the commit that first draws attendance — not when the container reports ready.
+      expect(barWhenAttendanceDrew).toEqual([[ATTENDANCE_STATUS_BAR.day]]);
+      expect(StatusBar.pushStackEntry).toHaveBeenCalledTimes(1);
+      expect(stack).toEqual([ATTENDANCE_STATUS_BAR.day]);
+    });
+
+    it.each([
+      ['Inicio', SIGNED_OUT, 'Marca tu entrada y tu salida'],
+      ['Klima', signedIn(UserRole.RESIDENT), 'Por ahora, reporta en la web'],
+    ])(
+      'a first screen of the app’s own (%s) is painted navy once, as before',
+      async (_name, auth, shown) => {
+        const stack = watchBar();
+        const renderer = await open(auth);
+        expect(textsOf(renderer)).toContain(shown);
+        expect(StatusBar.pushStackEntry).toHaveBeenCalledTimes(1);
+        expect(stack).toEqual([BRAND_STATUS_BAR]);
+      },
+    );
   });
 });
 
