@@ -756,7 +756,7 @@ solo el dueño puede hacer»).
 | Horas: el toque de llegada y el de salida; las horas dichas, como texto | Sí | |
 | Si quien reporta lo vio o se lo contaron | Sí | Para no culpar a quien reporta de lejos |
 | Audios, transcripción, fotos | Sí, con acceso restringido | Evidencia |
-| **Cédula, teléfono, dirección, fecha de nacimiento** | **No.** La extracción no tiene dónde ponerlos y se le prohíbe a Claude; la transcripción se guarda con esos números tapados («[número omitido]») cuando siguen a «cédula», «C. C.», «documento», «teléfono» o «celular» | Riesgo sin uso: identificarlos le toca a la entidad o a la policía |
+| **Cédula, teléfono, dirección, fecha de nacimiento** | **No.** La extracción no tiene dónde ponerlos y se le prohíbe a Claude. El servidor tapa («[número omitido]») los números de 6 o más cifras que siguen a «cédula», «C. C.», «documento», «teléfono» o «celular» (`redactIdNumbers`), y **la base, como respaldo, tapa en el texto escrito y en la transcripción que guarda toda serie de 7 o más dígitos** (separados o no por un espacio, punto o guion sueltos), diga lo que diga al lado: también seriales, números de medidor, cantidades de 1.000.000 o más y fechas dd-mm-aaaa; las fechas ISO (aaaa-mm-dd), las horas, las placas y los números de hasta 6 cifras quedan (`om_redact_numbers`). Lo guardado se corta a su tope (4.000 el texto, 20.000 la transcripción) si al taparlo crece | Riesgo sin uso: identificarlos le toca a la entidad o a la policía. Costo: un serial o un medidor dictado no queda en el texto guardado (sí en el audio, y en la extracción solo si Claude lo oyó en otro lado: ver la nota de TOyM.V2) |
 | **Caras como dato** | No se procesan, ni se buscan, ni se comparan: **nunca reconocimiento facial** | Un dato biométrico es sensible (Ley 1581, art. 5) |
 | Ubicación de quien reporta | No | Decisión A; los cruces salen de la visita y la presencia |
 
@@ -1447,7 +1447,11 @@ bucket y sus políticas, y las funciones de la tabla).
 
 **Nota de TOyM.V1:** el servidor tapa los números largos (`redactIdNumbers`) **también en el texto escrito**
 (`PUT .../text`), no solo en las transcripciones; la base vuelve a taparlos como respaldo (7 o más dígitos, con
-espacios, puntos o guiones sueltos; no toca placas, horas, fechas ISO ni cantidades menores). `flaggedUnknown` es
+espacios, puntos o guiones sueltos; no toca placas, horas, fechas ISO ni cantidades menores; sí tapa seriales, números de
+medidor, cantidades de 1.000.000 o más y fechas dd-mm-aaaa: ver la fila de B.2). **La extracción se arma con el mismo
+texto que la base guarda**: la transcripción y el texto escrito ya tapados (`redactIdNumbers` y luego lo que
+`om_redact_numbers` dejaría, o lo leído de vuelta de la base), nunca con lo crudo; así lo que Claude ordena no puede
+llevar un número que la base no conserva. `flaggedUnknown` es
 obligatorio y booleano en `POST /api/visitor-reports` (de lo contrario `22023`): el esquema zod no le da valor por
 omisión.
 
@@ -1560,6 +1564,10 @@ hilo.
 **Nota de TOyM.V1:** `visitantes_de_noche` se vuelve a evaluar al **publicar y al marcar la salida**, no solo al crear el
 reporte: la hora que cuenta es `reported_at`, pero la severidad depende de `not_expected` y `unknown_people`, que
 llegan con la revisión, después de la creación.
+
+**Nota de TOyM.7:** ninguna alerta de visitantes para una granja **inactiva** (`projects.active = false`): un reporte
+guardado allí (la granja se desactivó después de que el teléfono bajó el catálogo) queda para la oficina, pero no
+dispara reglas, como no las disparan las de lugar de las visitas a granjas inactivas (TOyM.7).
 
 **Depende de:** TOyM.7 (enmendado: tipo, `om_alerts.visitor_report_id`, robot, canal privado), TOyM.V3. **Va:**
 después de TOyM.7.

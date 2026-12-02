@@ -650,6 +650,8 @@ grant execute on function public.save_visitor_transcript(uuid, text) to authenti
 -- clears it. The author, on a report under 15 days old. A time ahead of the server is its now
 -- (the claim stays in `client_written_at`). The same id again saves nothing. Long digit runs (ID and
 -- phone numbers) are covered before it is stored: a backstop for what the server already redacted.
+-- Covering can make the text longer than it came (seven digits become «[número omitido]»), so what
+-- is stored is cut to the 4.000 the table keeps: a text is never refused for what was covered in it.
 create function public.save_visitor_text(
   p_report_id uuid, p_text_id uuid, p_body text, p_written_at timestamptz, p_client_written_at timestamptz default null
 ) returns void
@@ -682,7 +684,7 @@ begin
   end if;
 
   insert into public.om_visitor_texts (id, report_id, body, written_at, client_written_at, received_at)
-  values (p_text_id, p_report_id, public.om_redact_numbers(p_body), v_written, v_client, clock_timestamp())
+  values (p_text_id, p_report_id, left(public.om_redact_numbers(p_body), 4000), v_written, v_client, clock_timestamp())
   on conflict (id) do nothing;
 end;
 $$;

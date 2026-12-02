@@ -8936,6 +8936,18 @@ begin
     = 'dice que su cédula es [número omitido] y el teléfono [número omitido], la placa es GXK 123, llegaron a las 9:30 y fueron 12',
     'the same for a transcript: ' || (select transcript from public.om_visitor_transcripts where media_id = 'd1000000-0000-0000-0000-000000013103');
 end $$;
+-- Covering makes a text longer than it came: a full text of numbers is stored cut to what the table keeps, never refused.
+select test.sign_in_as('olivo');
+select public.save_visitor_text('d0000000-0000-0000-0000-000000013103', 'd2000000-0000-0000-0000-000000013152',
+  repeat('1234567, ', 444) || 'fin.', '2031-06-10T14:11:00Z');
+reset role;
+do $$
+begin
+  assert (select char_length(body) from public.om_visitor_texts where id = 'd2000000-0000-0000-0000-000000013152') = 4000
+    and (select body from public.om_visitor_texts where id = 'd2000000-0000-0000-0000-000000013152') like '[número omitido], [número omitido], %'
+    and (select body from public.om_visitor_texts where id = 'd2000000-0000-0000-0000-000000013152') !~ '[0-9]{7}',
+    'a text that grows when covered is kept to 4.000 characters, covered, and not refused';
+end $$;
 rollback;
 
 \echo '132. the office reads visitor reports, the reporter only his own, nobody else anything, and the phone''s claims are not the office''s'
@@ -9373,7 +9385,8 @@ begin
       and p.proname in ('can_report_visitors_at', 'can_write_visitor_report', 'can_read_visitor_report', 'record_visitor_report',
         'record_visitor_departure', 'record_visitor_media', 'save_visitor_transcript', 'save_visitor_text', 'apply_visitor_review',
         'record_visitor_review_failure', 'visitor_report_for_publish', 'record_visitor_post', 'visitor_reports_between',
-        'visitor_report_detail', 'om_normalize_plate', 'om_visitor_review_json', 'om_visitor_text_json', 'om_visitor_media_json')
+        'visitor_report_detail', 'om_normalize_plate', 'om_redact_numbers', 'om_visitor_review_json', 'om_visitor_text_json',
+        'om_visitor_media_json')
       and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('public', p.oid, 'execute'))
   ), 'no function of the visitors runs for anon or for everyone';
   assert not exists (
@@ -9394,7 +9407,7 @@ begin
   assert not exists (
     select 1 from pg_proc p
     where p.pronamespace = 'public'::regnamespace
-      and p.proname in ('om_normalize_plate', 'om_visitor_review_json', 'om_visitor_text_json', 'om_visitor_media_json')
+      and p.proname in ('om_normalize_plate', 'om_redact_numbers', 'om_visitor_review_json', 'om_visitor_text_json', 'om_visitor_media_json')
       and has_function_privilege('authenticated', p.oid, 'execute')
   ), 'the internals are nobody''s to call, the API included';
   -- Row-level security is on in every table, and nobody but the functions writes.
