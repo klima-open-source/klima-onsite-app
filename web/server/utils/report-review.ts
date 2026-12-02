@@ -63,8 +63,12 @@ const REVIEW_MAX_RETRIES = 0
 const MAX_READ_ATTEMPTS = 2
 const MIN_RETRY_MS = 8_000
 
-/** What the database answers when it will not take what a review would save. */
-const REFUSED: readonly ErrorCode[] = ['BAD_REQUEST', 'FORBIDDEN']
+/**
+ * What the database answers when it will not take what a review would save (the
+ * blockers' rule, SQLSTATE 22023). A refusal for lack of access (FORBIDDEN: the
+ * author, the 15-day window) is not this, and goes up as any other error.
+ */
+const REFUSED: ErrorCode = 'BAD_REQUEST'
 
 /** How each type of report is read: its points, its prompt and its parser. */
 const READERS: Record<ReportType, ReportReader> = {
@@ -253,7 +257,7 @@ export async function reviewReport(
     // The database refused what the review would write (the blockers' rule is the one way it can): a review
     // never holds a report back, so it is a failed review, and the report goes out as said. Anything else
     // (the database out of reach) is still an error the phone tries again.
-    if (!REFUSED.includes(normalizeError(err).code)) throw err
+    if (normalizeError(err).code !== REFUSED) throw err
     logger.error('report-review', err)
     return failed()
   }

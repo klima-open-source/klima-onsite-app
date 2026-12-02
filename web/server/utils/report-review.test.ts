@@ -735,6 +735,16 @@ describe('a review the database refuses for its blockers', () => {
     expect(logger.error).toHaveBeenCalledWith('report-review', expect.anything())
   })
 
+  it('a refusal for lack of access (author, 15-day window) is not a failed review: it goes up as before', async () => {
+    holds(report(AFTERNOON_ID, ReportMoment.AFTERNOON, { media: [voiceNote('note-1')] }))
+    transcribe.mockResolvedValue('Terminamos el hincado.')
+    claudeAnswers({ cubiertos: ['trabajo'] })
+    repository.saveExtraction.mockRejectedValue(apiError('FORBIDDEN', 'No tienes acceso a este reporte.'))
+
+    await expect(reviewReport(event, AFTERNOON_ID, USER_ID)).rejects.toMatchObject({ data: { status: 'FORBIDDEN' } })
+    expect(repository.recordReviewFailure).not.toHaveBeenCalled()
+  })
+
   it('a database that is down is still an error to try again, not a failed review', async () => {
     holds(report(AFTERNOON_ID, ReportMoment.AFTERNOON, { media: [voiceNote('note-1')] }))
     transcribe.mockResolvedValue('Terminamos el hincado.')
