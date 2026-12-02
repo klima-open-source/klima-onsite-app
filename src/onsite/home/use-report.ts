@@ -150,6 +150,8 @@ export function useReport(input: {
   const turn = useRef<Promise<unknown>>(Promise.resolve());
   /** Fixed at the tap on AUDIO: the recording belongs to it whatever happens after. */
   const recordingContext = useRef<CaptureContext | null>(null);
+  /** The context of a recording still opening: the hand-over keeps what it caught under it. */
+  const startingContext = useRef<CaptureContext | null>(null);
   const recordingSince = useRef(0);
   const stoppedAt = useRef<number | null>(null);
   const phaseNow = useRef(RecorderPhase.IDLE);
@@ -234,7 +236,7 @@ export function useReport(input: {
 
   // Going away while recording: `useRecorder` stops it and hands the recording here, to be kept.
   const recorder = useRecorder(audio => {
-    const context = recordingContext.current;
+    const context = startingContext.current ?? recordingContext.current;
     if (!context) return;
     keepAudio(audio, context).catch(err => logger.error(LOG_SCOPE, err));
   }, deps.recorder);
@@ -243,6 +245,8 @@ export function useReport(input: {
   const stopAndKeep = () => {
     if (stopping.current) return stopping.current;
     const context = recordingContext.current;
+    // Collected now: no later hand-over may carry this recording's context.
+    recordingContext.current = null;
     moveTo(RecorderPhase.STOPPING);
     // What was said about the recording (leaving while it ran) is over with it.
     if (mounted.current) setProblem(null);
@@ -302,9 +306,11 @@ export function useReport(input: {
       startedAt: new Date(tappedAt),
     };
     setProblem(null);
+    startingContext.current = context;
     moveTo(RecorderPhase.STARTING);
     try {
       await recorder.start();
+      startingContext.current = null;
       recordingContext.current = context;
       recordingSince.current = Date.now();
       startFailed.current = false;
@@ -312,6 +318,7 @@ export function useReport(input: {
       // A new report starts: the one just sent leaves the screen.
       if (mounted.current) setSentId(null);
     } catch (err) {
+      startingContext.current = null;
       moveTo(RecorderPhase.IDLE);
       const line = startProblemLine(err);
       startFailed.current = !(
@@ -322,8 +329,9 @@ export function useReport(input: {
   };
 
   const toggleRecording = () => {
-    if (pendings.length > 0 || finishing) return;
     if (phaseNow.current === RecorderPhase.IDLE) {
+      // Only starting waits for a pending capture or a send: stopping never does.
+      if (pendings.length > 0 || finishing) return;
       startRecording().catch(err => logger.error(LOG_SCOPE, err));
       return;
     }

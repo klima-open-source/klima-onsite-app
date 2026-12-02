@@ -15,7 +15,7 @@ import React, {
 } from 'react';
 import { BackHandler } from 'react-native';
 import { logger } from '~/core/logger';
-import { useSignOut } from './use-sign-out';
+import { SIGN_OUT_SCREEN_DEADLINE_MS, useSignOut } from './use-sign-out';
 
 const LOG_SCOPE = 'sign-out';
 
@@ -61,10 +61,11 @@ export function SignOutProvider(props: {
   const [before] = useState(() => new Set<() => Promise<void>>());
   const latest = useRef(props.signOut);
   latest.current = props.signOut;
+  // The band holds for what is finished first and for the sign-out itself: it never lifts early.
   const state = useSignOut(async () => {
     await finishFirst(before);
     await latest.current();
-  });
+  }, PREPARE_SIGN_OUT_MS + SIGN_OUT_SCREEN_DEADLINE_MS);
   const { signingOut } = state;
   useEffect(() => {
     if (!signingOut) return undefined;

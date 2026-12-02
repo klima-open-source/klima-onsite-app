@@ -20,14 +20,25 @@ import {
   CASA_CARDS_TEST_ID,
 } from '../../../src/onsite/home/ReporterHomeView';
 import type { ReporterHomeProps } from '../../../src/onsite/home/ReporterHome';
-import { PendingCapturesProvider } from '../../../src/onsite/home/pending-captures';
+import {
+  PendingCapturesProvider,
+  usePendingCaptures,
+} from '../../../src/onsite/home/pending-captures';
+import type { PendingCaptures } from '../../../src/onsite/home/pending-captures';
 import {
   SignOutProvider,
   useSignOutState,
 } from '../../../src/onsite/home/sign-out';
 import type { ReportDeps } from '../../../src/onsite/home/use-report';
 import { CaptureExtension } from '../../../src/onsite/outbox/files';
-import { createCaptureKeeper } from '../../../src/onsite/report/capture-keeper';
+import {
+  createCaptureKeeper,
+  DiscardOutcome,
+  KeepStatus,
+  PendingReason,
+} from '../../../src/onsite/report/capture-keeper';
+import type { PendingCapture } from '../../../src/onsite/report/capture-keeper';
+import { CaptureFailure } from '~/features/reports/report-screen';
 import { CAPTURE_TEXTS } from '../../../src/onsite/report/texts';
 import { OutboxProblemKind } from '../../../src/onsite/outbox/outbox-controller';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
@@ -83,6 +94,15 @@ jest.mock('../../../src/onsite/outbox/useOutbox', () => {
     },
   };
 });
+
+// --- the project hold: what the home asks of the project provider -----------
+const mockHold = { held: [] as boolean[], now: jest.fn() };
+jest.mock('../../../src/onsite/home/use-my-project', () => ({
+  useProjectHold: (held: boolean) => {
+    mockHold.held.push(held);
+    return mockHold.now;
+  },
+}));
 
 // --- the camera: the real one is the photo task's; here, its props ---------
 const mockCamera: { props: Record<string, unknown> | null } = { props: null };
@@ -223,6 +243,8 @@ beforeEach(() => {
   mockSnapshot = QUIET;
   mockOutboxListeners.clear();
   mockCamera.props = null;
+  mockHold.held = [];
+  mockHold.now.mockClear();
   mockSendNow.mockReset().mockResolvedValue(undefined);
   mockAfterCapture.mockReset().mockResolvedValue(undefined);
   sound.__reset();
@@ -1017,5 +1039,139 @@ describe('ReporterHome: signing out', () => {
     await settle();
     expect(sound.__isRecording()).toBe(false);
     expect(order).toEqual(['signOut:1']);
+  });
+});
+
+describe('ReporterHome: fix round 2', () => {
+  it('a capture from an earlier home landing pending mid-recording never blocks stopping the recording', async () => {
+    let holder: PendingCaptures | null = null;
+    function Inject(): null {
+      holder = usePendingCaptures(OWNER).holder;
+      return null;
+    }
+    const renderer = render(
+      <PendingCapturesProvider>
+        <Inject />
+        <ReporterHome
+          user={USER}
+          project={PROJECT}
+          attendance={null}
+          signingOut={false}
+          onOpenAttendance={jest.fn()}
+          onOpenGuide={jest.fn()}
+          onOpenAvisos={jest.fn()}
+          onOpenRecord={jest.fn()}
+          deps={deps()}
+        />
+      </PendingCapturesProvider>,
+    );
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(4_000);
+    const earlier: PendingCapture = {
+      status: KeepStatus.PENDING,
+      failure: CaptureFailure.STORAGE,
+      reason: PendingReason.NOT_KEPT,
+      message: 'No se pudo guardar en el teléfono. Toca «Reintentar».',
+      capture: {
+        kind: MediaKind.AUDIO,
+        mediaId: 'anterior',
+        tmpPath: phone.files.tmpPathFor('anterior', CaptureExtension.M4A),
+        mime: 'audio/mp4',
+        durationS: 3,
+      },
+      retry: async () => earlier,
+      discard: async () => DiscardOutcome.DISCARDED,
+    };
+    act(() => {
+      holder?.hold(OWNER, earlier);
+    });
+    expect(isDisabled(renderer, '0:04')).toBe(false);
+    press(renderer, '0:04');
+    await settle();
+    expect(sound.__isRecording()).toBe(false);
+    expect((await storedEntries())[0].media).toHaveLength(1);
+    // Starting another one now waits for the pending capture.
+    expect(isDisabled(renderer, 'AUDIO')).toBe(true);
+  });
+
+  it('the camera open holds the project, and the tap that opens it holds at once', async () => {
+    const { renderer } = home();
+    await settle();
+    expect(mockHold.held.at(-1)).toBe(false);
+    press(renderer, 'FOTO');
+    expect(mockHold.now).toHaveBeenCalledTimes(1);
+    expect(mockHold.held.at(-1)).toBe(true);
+    act(() => {
+      (mockCamera.props?.onClose as () => void)();
+    });
+    expect(mockHold.held.at(-1)).toBe(false);
+  });
+
+  it('the tap on AUDIO holds the project at once, before the recording says so', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'AUDIO');
+    expect(mockHold.now).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(mockHold.held.at(-1)).toBe(true);
+  });
+
+  it('a sign-out past the 10 s wait still keeps the recording under its author, and the next person never sees it', async () => {
+    const signOut = jest.fn(async () => undefined);
+    const runner: { run: () => Promise<void> } = { run: async () => undefined };
+    function Trigger(): null {
+      runner.run = useSignOutState(signOut).run;
+      return null;
+    }
+    const casa = (shown: boolean, user: User) => (
+      <PendingCapturesProvider>
+        <SignOutProvider signOut={signOut}>
+          <Trigger />
+          {shown ? (
+            <ReporterHome
+              user={user}
+              project={PROJECT}
+              attendance={null}
+              signingOut={false}
+              onOpenAttendance={jest.fn()}
+              onOpenGuide={jest.fn()}
+              onOpenAvisos={jest.fn()}
+              onOpenRecord={jest.fn()}
+              deps={deps()}
+            />
+          ) : null}
+        </SignOutProvider>
+      </PendingCapturesProvider>
+    );
+    const renderer = render(casa(true, USER));
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    // The native stop will not answer for a long while.
+    sound.__stopLate(true);
+
+    await act(async () => {
+      const done = runner.run();
+      await jest.advanceTimersByTimeAsync(10_500);
+      await done;
+    });
+    expect(signOut).toHaveBeenCalledTimes(1);
+    expect(await storedEntries()).toEqual([]);
+
+    // Signed out: the home goes, and someone else signs in on the phone.
+    rerender(renderer, casa(false, USER));
+    rerender(renderer, casa(true, { ...USER, id: 'otra' }));
+    await settle();
+    await wait(60_000);
+    await wait(2_000);
+
+    const kept = await storedEntries();
+    expect(kept).toHaveLength(1);
+    expect(kept[0].ownerId).toBe(OWNER);
+    expect(await phone.as('otra').list()).toEqual([]);
+    expect(hasButton(renderer, 'Reintentar')).toBe(false);
   });
 });

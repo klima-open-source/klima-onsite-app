@@ -8,7 +8,11 @@ import { logger } from '~/core/logger';
 export const SIGN_OUT_SCREEN_DEADLINE_MS = 20_000;
 
 /** Sign-out with progress: it can take ~16 s, and the screen is never left stuck whatever happens. */
-export function useSignOut(signOut: () => Promise<void>): {
+export function useSignOut(
+  signOut: () => Promise<void>,
+  /** The net for the whole of `signOut` (longer when it first finishes something). */
+  deadlineMs: number = SIGN_OUT_SCREEN_DEADLINE_MS,
+): {
   signingOut: boolean;
   run: () => Promise<void>;
 } {
@@ -30,7 +34,7 @@ export function useSignOut(signOut: () => Promise<void>): {
       await Promise.race([
         signOut(),
         new Promise<void>(resolve => {
-          timer = setTimeout(resolve, SIGN_OUT_SCREEN_DEADLINE_MS);
+          timer = setTimeout(resolve, deadlineMs);
         }),
       ]);
     } catch (err) {

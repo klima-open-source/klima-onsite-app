@@ -69,9 +69,11 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
   const { tell, phase } = report;
 
   useBeforeSignOut(report.finishCaptures);
-  // A report on screen holds the project: a change the server made waits until it is sent or let go.
-  useProjectHold(
-    report.busy ||
+  // A report on screen (or the camera open for one) holds the project: a change the
+  // server made waits until it is sent or let go. A tap that starts a capture holds at once.
+  const holdNow = useProjectHold(
+    camera ||
+      report.busy ||
       phase !== RecorderPhase.IDLE ||
       report.pendings.length > 0 ||
       (report.inProgress?.media.length ?? 0) > 0,
@@ -114,10 +116,19 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
       project={project}
       attendance={props.attendance}
       snapshot={outbox.snapshot}
-      report={report}
+      report={{
+        ...report,
+        toggleRecording: () => {
+          if (phase === RecorderPhase.IDLE) holdNow();
+          report.toggleRecording();
+        },
+      }}
       signingOut={props.signingOut}
       notice={props.notice}
-      onOpenCamera={() => setCamera(true)}
+      onOpenCamera={() => {
+        holdNow();
+        setCamera(true);
+      }}
       onSendNow={() => {
         outbox.sendNow().catch(err => logger.error(LOG_SCOPE, err));
       }}

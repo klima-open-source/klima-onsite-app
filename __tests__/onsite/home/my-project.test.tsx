@@ -23,7 +23,14 @@ import {
   useProjectHold,
 } from '../../../src/onsite/home/use-my-project';
 import type { OnsiteApi } from '../../../src/onsite/net/api';
-import { flush, render, rerender, textsOf } from '../../../test-support/screen';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import {
+  flush,
+  PHONE,
+  render,
+  rerender,
+  textsOf,
+} from '../../../test-support/screen';
 
 jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
 
@@ -67,9 +74,11 @@ function signedIn(role: UserRole, reportScreen: boolean, id = 'u1'): AuthState {
   };
 }
 
+const tapped: { holdNow: () => void } = { holdNow: () => undefined };
+
 function Probe(props: { held?: boolean }): React.JSX.Element {
   const { project, status, offline } = useMyProject();
-  useProjectHold(props.held === true);
+  tapped.holdNow = useProjectHold(props.held === true);
   return (
     <Text>{`${status}:${project?.code ?? 'none'}${
       offline ? ':offline' : ''
@@ -220,6 +229,49 @@ describe('MyProjectProvider', () => {
     rerender(renderer, tree(signedIn(UserRole.RESIDENT, true), false));
     await flush();
     expect(textsOf(renderer)).toEqual(['known:0099']);
+  });
+
+  it('a tap that starts a capture holds at once: an answer landing before the next render waits too', async () => {
+    await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
+    let answer: (value: unknown) => void = () => undefined;
+    mockRequest.mockReturnValue(
+      new Promise(resolve => {
+        answer = resolve;
+      }),
+    );
+    const renderer = open(signedIn(UserRole.RESIDENT, true));
+    await flush();
+    // The tap, the answer landing, and the render where the capture has started — in one batch.
+    await act(async () => {
+      tapped.holdNow();
+      answer([{ ...PROJECT, id: 'p9', code: '0099' }]);
+      await Promise.resolve();
+      renderer.update(
+        <SafeAreaProvider initialMetrics={PHONE}>
+          {tree(signedIn(UserRole.RESIDENT, true), true)}
+        </SafeAreaProvider>,
+      );
+    });
+    await flush();
+    expect(textsOf(renderer)).toEqual(['known:0054']);
+
+    rerender(renderer, tree(signedIn(UserRole.RESIDENT, true), false));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['known:0099']);
+  });
+
+  it('a tap that held at once and started nothing lets go at the next render', async () => {
+    await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
+    mockRequest.mockReturnValue(new Promise(() => undefined));
+    const renderer = open(signedIn(UserRole.RESIDENT, true));
+    await flush();
+    await act(async () => {
+      tapped.holdNow();
+      await Promise.resolve();
+    });
+    rerender(renderer, tree(signedIn(UserRole.RESIDENT, true), false));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['known:0054']);
   });
 
   it('no copy: it keeps looking — never «no project» — until the server answers', async () => {

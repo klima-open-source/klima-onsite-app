@@ -20,6 +20,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useRef,
@@ -105,8 +106,12 @@ export function MyProjectProvider(props: {
     next: null,
   });
   const [held, setHeld] = useState(false);
+  /** Read by a late answer: set at once by `hold`, not a render later. */
   const heldNow = useRef(false);
-  heldNow.current = held;
+  const hold = useCallback((value: boolean) => {
+    heldNow.current = value;
+    setHeld(value);
+  }, []);
 
   // The copy is its owner's: it goes with a real sign-out — a person the service
   // itself had signed in, then signed out. A cold start that shows signed out
@@ -240,7 +245,7 @@ export function MyProjectProvider(props: {
 
   // Safe again: what the server said meanwhile is applied now.
   useEffect(() => {
-    if (held || view.next === null) return;
+    if (held || heldNow.current || view.next === null) return;
     const { project } = view.next;
     setView(current =>
       current.next === null
@@ -255,13 +260,13 @@ export function MyProjectProvider(props: {
           project: view.project,
           status: view.status,
           offline: view.offline,
-          hold: setHeld,
+          hold,
         }
       : {
           ...NOT_NEEDED,
           status:
             userId === null ? ProjectStatus.NOT_NEEDED : ProjectStatus.READING,
-          hold: setHeld,
+          hold,
         };
   return (
     <MyProjectContext.Provider value={value}>
@@ -276,11 +281,17 @@ export function useMyProject(): MyProjectView {
   return { project, status, offline };
 }
 
-/** While `held`, a project the server changed is not applied: the home has a report on screen. */
-export function useProjectHold(held: boolean): void {
+/**
+ * While `held`, a project the server changed is not applied: the home has a
+ * report on screen. The returned `holdNow` holds at once, from the tap that
+ * starts a capture, before the render that would say so.
+ */
+export function useProjectHold(held: boolean): () => void {
   const { hold } = useContext(MyProjectContext);
+  // Every render says what is true now: a tap that held at once and started nothing lets go here.
   useEffect(() => {
     hold(held);
-  }, [hold, held]);
+  });
   useEffect(() => () => hold(false), [hold]);
+  return useCallback(() => hold(true), [hold]);
 }

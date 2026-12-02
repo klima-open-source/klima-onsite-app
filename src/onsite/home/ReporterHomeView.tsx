@@ -387,10 +387,10 @@ export function ReporterHomeView(
               : PHASE_LINE[phase]
           }
           disabled={
-            blocked ||
             phase === RecorderPhase.STARTING ||
             phase === RecorderPhase.STOPPING ||
-            (!recording && report.busy)
+            // Stopping a recording is never held back; starting one waits.
+            (phase === RecorderPhase.IDLE && (blocked || report.busy))
           }
           onPress={report.toggleRecording}
         />
