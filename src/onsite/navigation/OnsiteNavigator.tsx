@@ -12,7 +12,7 @@ import type { OnsiteStackParams } from './types';
 
 const Stack = createNativeStackNavigator<OnsiteStackParams>();
 
-export type OnsiteNavigatorProps = Omit<KlimaCasaProps, 'homeNavigation'>;
+type OnsiteNavigatorProps = Omit<KlimaCasaProps, 'homeNavigation'>;
 
 /**
  * Klima's stack, mounted inside the shell's single NavigationContainer. The

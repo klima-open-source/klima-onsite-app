@@ -59,7 +59,7 @@ export async function fetchMyProject(
   return project;
 }
 
-export interface MyProjectCache {
+interface MyProjectCache {
   /** The copy for `userId`; null when there is none, or it is someone else's. */
   read(userId: string): Promise<HomeProject | null>;
   write(userId: string, project: HomeProject | null): Promise<void>;

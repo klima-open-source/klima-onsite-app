@@ -56,8 +56,10 @@ import type { SentState } from './casa';
 
 const LOG_SCOPE = 'report';
 
-/** How often the screen's clock moves: the recording's seconds, and a report left half an hour. */
-const TICK_MS = 1_000;
+/** While recording, the clock moves every second. */
+const RECORDING_TICK_MS = 1_000;
+/** Otherwise every few seconds (the web's `DAY_CHECK_MS`): a report left half an hour stops being the one in progress. */
+const IDLE_TICK_MS = 15_000;
 
 export enum RecorderPhase {
   IDLE = 'idle',
@@ -76,7 +78,7 @@ export interface ReportDeps {
 
 const APP_DEPS: ReportDeps = { open: openOutboxDb, freeBytes: phoneFreeBytes };
 
-export interface ReportView {
+interface ReportView {
   /** The report being recorded on this phone for the project, if any. */
   inProgress: OutboxEntry | undefined;
   /** The report ENVIAR just finished, and how it stands; null once a new one starts. */
@@ -168,11 +170,15 @@ export function useReport(input: {
     reload().catch(() => undefined);
   }, [reload, snapshot]);
 
-  // While recording, the clock moves every second; otherwise every few, for a report left half an hour.
+  const recordingNow = phase === RecorderPhase.RECORDING;
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), TICK_MS);
+    setNow(Date.now());
+    const timer = setInterval(
+      () => setNow(Date.now()),
+      recordingNow ? RECORDING_TICK_MS : IDLE_TICK_MS,
+    );
     return () => clearInterval(timer);
-  }, []);
+  }, [recordingNow]);
 
   function inTurn<T>(work: () => Promise<T>): Promise<T> {
     const next = turn.current.then(work, work);

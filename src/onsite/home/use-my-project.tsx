@@ -19,7 +19,7 @@ const LOG_SCOPE = 'my-project';
 /** The copy on the phone never holds the home longer than this: past it, the home opens as if there were none. */
 export const PROJECT_READ_DEADLINE_MS = 1_000;
 
-export interface MyProjectView {
+interface MyProjectView {
   project: HomeProject | null;
   /** False only while the copy on the phone is being read for someone whose home it decides. */
   settled: boolean;
