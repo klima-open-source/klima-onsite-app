@@ -222,9 +222,16 @@ funciones `claim_account`, `pending_claims`, `approve_claim`, `reject_claim`, `c
 ### B.1 La cédula nunca en claro
 
 La cédula viaja del teléfono al servidor por TLS en el cuerpo de `POST /api/auth/native/claim`; `server/utils/cedula.ts`
-(único lugar que la ve) la normaliza a dígitos (5 a 12), calcula `HMAC-SHA256(NUXT_CEDULA_PEPPER, dígitos)` y los
-últimos 4. Solo el HMAC y los 4 dígitos llegan a la base. No se registra (ni en `logger.error`, ni en el cuerpo de
+(único lugar que la ve) la normaliza con `normalizeCedula` (`web/app/features/auth/cedula.ts`, el mismo módulo compartido
+que usa el teléfono para precargarla), calcula `HMAC-SHA256(NUXT_CEDULA_PEPPER, dígitos)` y los últimos 4. Solo el HMAC y los 4 dígitos llegan a la base. No se registra (ni en `logger.error`, ni en el cuerpo de
 errores). Único por persona: `people.cedula_hmac unique`. Pimienta, costo de perderla y razones: §2.6, sin cambios.
+
+**Regla de normalización (decidida; irreversible una vez que exista el primer reclamo real, porque solo se guarda la
+huella y cambiarla equivale a perder la pimienta):** se quitan espacios (también el espacio duro), puntos, comas,
+guiones y apóstrofes; se quitan los **ceros a la izquierda** (ninguna cédula de ciudadanía, tarjeta de identidad ni de
+extranjería empieza en 0, así que no se fusionan dos personas); deben quedar de 5 a 12 dígitos ASCII (`00000` no es una
+cédula). `0123456` y `123456` son la misma persona; `1.234.567` es `1234567`. **Cualquier letra la rechaza** con
+«La cédula no es válida.» (sin repetir lo escrito): **un pasaporte alfanumérico no puede reclamar en la v1.**
 
 ### B.2 La obra
 

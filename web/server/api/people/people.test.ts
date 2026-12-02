@@ -6,6 +6,7 @@ import { ClaimableRole } from '~/features/people/types'
 import { UserRole } from '~/types/user'
 import { createPermissionGuard } from '~~/server/utils/guard'
 import claims from './claims.get'
+import people from './index.get'
 import approve from './claims/[id]/approve.post'
 import reject from './claims/[id]/reject.post'
 import reinstate from './[id]/reinstate.post'
@@ -24,6 +25,7 @@ const repository = vi.hoisted(() => ({
   listPendingClaims: vi.fn<typeof PeopleRepository.listPendingClaims>(),
   approveClaim: vi.fn<typeof PeopleRepository.approveClaim>(),
   rejectClaim: vi.fn<typeof PeopleRepository.rejectClaim>(),
+  listPeople: vi.fn<typeof PeopleRepository.listPeople>(),
   retirePerson: vi.fn<typeof PeopleRepository.retirePerson>(),
   reinstatePerson: vi.fn<typeof PeopleRepository.reinstatePerson>(),
   rotateJoinCode: vi.fn<typeof PeopleRepository.rotateJoinCode>(),
@@ -100,6 +102,7 @@ describe('who is let through each door', () => {
     ],
     ['POST approve', approve, CLAIM, RESIDENT_AND_OFFICE, () => (body = { role: 'almacenista' })],
     ['POST reject', reject, CLAIM, RESIDENT_AND_OFFICE, () => (body = { reason: 'no_es_de_aqui' })],
+    ['GET people', people, undefined, RESIDENT_AND_OFFICE, () => repository.listPeople.mockResolvedValue({ items: [], hasMore: false })],
     ['POST retire', retire, PERSON, RESIDENT_AND_OFFICE, () => undefined],
     ['POST reinstate', reinstate, PERSON, OFFICE, () => undefined],
     [
@@ -188,6 +191,26 @@ describe('GET /api/people/claims', () => {
   })
 })
 
+describe('GET /api/people', () => {
+  it('lists the people the caller may retire, a page at a time, asking for retiring', async () => {
+    repository.listPeople.mockResolvedValue({ items: [], hasMore: false })
+    const event = eventFor(UserRole.RESIDENT)
+
+    await expect(people(event)).resolves.toEqual({ items: [], hasMore: false })
+    expect(repository.listPeople).toHaveBeenLastCalledWith(event, 1)
+    query = { page: '2' }
+    await people(event)
+    expect(repository.listPeople).toHaveBeenLastCalledWith(event, 2)
+  })
+
+  it.each(['0', 'x'])('refuses the page %s', async (page) => {
+    query = { page }
+
+    expect(await statusOf(() => people(eventFor(UserRole.ADMIN)))).toBe(400)
+    expect(repository.listPeople).not.toHaveBeenCalled()
+  })
+})
+
 describe('POST /api/people/claims/[id]/approve', () => {
   it('approves with the role given and answers with nothing', async () => {
     body = { role: 'sst' }
@@ -239,12 +262,12 @@ describe('POST /api/people/claims/[id]/approve', () => {
 })
 
 describe('POST /api/people/claims/[id]/reject', () => {
-  it('rejects, checking the reason is one of the list and passing none on', async () => {
+  it('rejects with the reason, which is one of the list, for the database to keep', async () => {
     body = { reason: 'no_lo_conozco' }
     const event = eventFor(UserRole.RESIDENT, CLAIM)
 
     await expect(reject(event)).resolves.toBeNull()
-    expect(repository.rejectClaim).toHaveBeenCalledExactlyOnceWith(event, CLAIM)
+    expect(repository.rejectClaim).toHaveBeenCalledExactlyOnceWith(event, CLAIM, 'no_lo_conozco')
     expect(setResponseStatus).toHaveBeenCalledWith(event, 204)
   })
 

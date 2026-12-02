@@ -34,7 +34,11 @@ describe('pageAccess', () => {
   it('keeps the two doors of a phone\'s account closed, though they sit under /api/auth', () => {
     // The claim and its status are asked by a phone's account, which has a session and no role: the session is
     // resolved for them (the handler needs to know whose it is), while the rest of /api/auth stays the way in.
-    for (const path of ['/api/auth/native/claim', '/api/auth/native/claim-status']) {
+    for (const path of [
+      '/api/auth/native/claim',
+      '/api/auth/native/claim-status',
+      '/api/auth/native/claim/cancel',
+    ]) {
       expect(isPublicRoute(path)).toBe(false)
       expect(pageAccess(null, path)).toBe('unauthenticated')
     }

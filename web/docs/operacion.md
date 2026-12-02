@@ -671,14 +671,14 @@ servidor, los reclamos están cerrados en la base y la migración del paso 10 so
 cada punto es condición del siguiente.
 
 0. **Antes de empezar (ya hechos):** la migración del paso 10 aplicada; el servidor desplegado con estas rutas
-   (`/api/auth/native/device`, `/claim`, `/claim-status` y `/api/people/*`); y **`drop_legacy` aplicado primero** (o el
-   `REVOKE` de `reporting_ranking` confirmado): el registro anónimo da una sesión a cualquiera, y el ranking viejo de
-   residentes era legible por toda sesión.
+   (`/api/auth/native/device`, `/claim`, `/claim/cancel`, `/claim-status` y `/api/people/*`); y **`drop_legacy` aplicado
+   primero** (o el `REVOKE` de `reporting_ranking` confirmado): el registro anónimo da una sesión a cualquiera, y el ranking
+   viejo de residentes era legible por toda sesión.
 1. **Variables en Vercel** (nombres en `web/.env.example`; ninguna con valor en el repositorio):
    - `NUXT_CEDULA_PEPPER`: al menos 32 caracteres al azar, **con respaldo en el gestor de secretos**. Si falta o es más
      corta, `/claim` responde 500 y lo deja en el registro (`[cedula] NUXT_CEDULA_PEPPER is missing or shorter than 32
      characters.`, sin su valor). Perderla obliga a todos a reclamar de nuevo; cambiarla deja de reconocer a quien ya
-     está aprobado.
+     está aprobado. **La regla con que se normaliza la cédula tampoco se cambia después** (ver «Para el dueño»).
    - `NUXT_DEVICE_ACCOUNTS_ENABLED`: **vacía o `false`** hasta el punto 5. Solo el valor literal `true` abre
      `/api/auth/native/device`; apagada, la ruta responde 404 como si no existiera.
    - `NUXT_DEVICE_CAPTCHA_REQUIRED`: se deja **vacía** (la ruta exige el token del CAPTCHA). Solo `false` lo deja de exigir
@@ -694,36 +694,69 @@ cada punto es condición del siguiente.
    llamadas por 10 minutos por IP a `/api/auth/native/device` y a `/api/auth/native/claim` (una cuadrilla en la misma antena
    comparte IP; si estorba, se sube sin publicar versión). El servidor **no tiene limitador propio** (la aplicación no tiene
    ninguno que reutilizar): lo acotan el CAPTCHA, los límites de Supabase, la regla del WAF y, en la base, los topes por
-   cuenta, por cédula y por obra.
-5. **Encender la cuenta del teléfono:** `NUXT_DEVICE_ACCOUNTS_ENABLED=true` y volver a desplegar. Prueba con `curl`: sin
-   token de CAPTCHA responde 400 «Falta la verificación de seguridad.»; con uno bueno, una sesión con `user.role` vacío y
-   `client.account = "sin_reclamar"`; `GET /auth/v1/user` con ese token dice `is_anonymous: true`; y con ese mismo token
-   `GET /api/projects` responde 403 (sin rol no hay permisos).
-6. **Códigos de obra puestos y entregados:** cada residente abre `/personas` (o llama `POST /api/people/join-code`), pone
-   el código de su obra y lo entrega: se muestra **una sola vez**. Hay que decirle que **rotarlo corta de golpe a todas las
-   cuentas de una oleada** que lo tuviera.
-7. **Prueba de recordatorios y de la tabla semanal con un aprobado** (solo hay equivalencia por diff y por las pruebas del
-   implementador): con la primera persona aprobada de verdad, comprobar al cierre de esa semana que le llegan los
-   recordatorios y que aparece en la tabla.
+   cuenta, por cédula y por obra. **La cuota de Supabase para cuentas anónimas se cuenta por la IP de quien llama a
+   Supabase, y quien llama es este servidor** (las IP de Vercel), no el teléfono: es una sola cuota para todos los
+   teléfonos y se aplica antes de verificar el CAPTCHA, así que alguien con un token falso repetido puede agotarla. **El
+   servidor no reenvía ninguna cabecera de IP del cliente a Supabase** (una cabecera que manda el cliente se puede falsear
+   y habría que confiar en ella): evaluar con Supabase, **antes de salir en vivo**, cómo cuenta su límite anónimo y si
+   alcanza para el uso esperado. Si la cuota se agota, `/device` responde 429 con `Retry-After` y el teléfono espera;
+   si Supabase dice que el registro anónimo está apagado, responde 503 y deja en el registro la línea «Supabase refused an
+   anonymous sign-up because anonymous sign-ins are off», que es un ajuste y no una caída.
+5. **Encender la cuenta del teléfono:** `NUXT_DEVICE_ACCOUNTS_ENABLED=true` y volver a desplegar. Pruebas con `curl`:
+   - sin token de CAPTCHA responde 400 «Falta la verificación de seguridad.»;
+   - **con un token FALSO (`{"captchaToken":"falso"}`) `/device` debe FALLAR** con 400 «La verificación de seguridad no es
+     válida.»: si crea la cuenta, el CAPTCHA de Supabase no se está aplicando al registro anónimo y no se sigue;
+   - con un token bueno, una sesión con `user.role` vacío y `client.account = "sin_reclamar"`;
+   - `GET <URL de Supabase>/auth/v1/user` con ese token (cabeceras `Authorization: Bearer <token>` **y `apikey: <llave
+     pública>`**) dice `is_anonymous: true`;
+   - con ese mismo token `GET /api/projects` responde 403 (sin rol no hay permisos).
+6. **Códigos de obra puestos y entregados:** hasta que exista la pantalla `/personas` (S5), cada residente (o la oficina)
+   llama `POST /api/people/join-code` con su sesión de la web (`{}` como cuerpo, `Content-Type: application/json`) o, en
+   el editor SQL, `select public.rotate_join_code('<id de la obra>')` como operador. El código se muestra **una sola vez**:
+   se entrega y no se guarda. Hay que decirle que **rotarlo corta de golpe a todas las cuentas de una oleada** que lo
+   tuviera. El código se lee sin importar mayúsculas, espacios ni guiones.
+7. **Abrir los reclamos primero en lo mínimo:** `select public.set_claim_settings(true, true);` (o `PUT /api/people/settings`
+   con `{"claimsOpen": true, "claimRequiresCode": true}`). **Nunca** `claimRequiresCode` en `false` en producción: el id
+   del lugar no es secreto y cualquiera con la app podría apuntar un reclamo a una obra. Cada cambio queda en
+   `claim_settings_log`, con quién lo hizo. Abrir solo después de los puntos 1 a 6 y del 8.
 8. **El dueño confirma el fin de la gracia de 15 días** de `can_report_in` para cuentas sin ningún rol.
-9. **Solo entonces abrir los reclamos:** `select public.set_claim_settings(true, true);` (o `PUT /api/people/settings` con
-   `{"claimsOpen": true, "claimRequiresCode": true}`). **Nunca** `claimRequiresCode` en `false` en producción: el id del
-   lugar no es secreto y cualquiera con la app podría apuntar un reclamo a una obra. Cada cambio queda en
-   `claim_settings_log`, con quién lo hizo.
+9. **Prueba de punta a punta con una persona aprobada de verdad** (solo hay equivalencia por diff y por las pruebas del
+   implementador): con los reclamos ya abiertos, un residente aprueba a un almacenista de prueba; comprobar que el
+   teléfono pasa de `pendiente` a `activa` (`GET /api/auth/native/claim-status`, luego `/refresh` trae `user.role`), que
+   puede reportar y, al cierre de esa semana, que le llegan los recordatorios y aparece en la tabla. Si algo falla se cierra
+   con `set_claim_settings(false, true)`.
 10. **Quien aprueba se retira, no se borra:** una cuenta con `project_assignments.assigned_by` o con reportes no se puede
     borrar del panel (llaves anteriores sin `on delete set null`). Para quitarle el rol a un residente que aprobaba:
-    `retire_person` (o `POST /api/people/<id>/retire`); `reinstate_person` (`POST /api/people/<id>/reinstate`, solo la
-    oficina) le devuelve el rol pero **no su obra**: la oficina se la asigna de nuevo. Para borrar datos de un extraño:
-    `erase_claim` / `erase_claims_of` (paso 10, puntos 6 y 7).
+    `retire_person` (o `POST /api/people/<id>/retire`; el id lo da `GET /api/people`); `reinstate_person`
+    (`POST /api/people/<id>/reinstate`, solo la oficina) le devuelve el rol pero **no su obra**: la oficina se la asigna de
+    nuevo. Para borrar datos de un extraño: `erase_claim` / `erase_claims_of` (paso 10, puntos 6 y 7).
+11. **Cuentas anónimas sin reclamar se acumulan en `auth.users`** (cada teléfono que abre la app y no reclama deja una).
+    No hay limpieza automática; la limpieza admitida es manual, como operador, en el editor SQL, fuera de hora pico y cada
+    cierto tiempo (primero contar, luego borrar; nunca toca una cuenta con rol, persona, reclamo, obra o reportes):
+
+    ```sql
+    select count(*) from auth.users u
+    where u.is_anonymous and u.created_at < now() - interval '14 days'
+      and coalesce(u.raw_app_meta_data ->> 'role', '') = ''
+      and not exists (select 1 from public.people p where p.user_id = u.id)
+      and not exists (select 1 from public.account_claims c where c.user_id = u.id)
+      and not exists (select 1 from public.project_assignments a where a.user_id = u.id);
+    -- el mismo `where` en un `delete from auth.users u where …` cuando el conteo sea el esperado.
+    ```
 
 **Para apagarlo de golpe:** `select public.set_claim_settings(false, true);` cierra los reclamos al instante (lo que ya se
 aprobó sigue valiendo); `NUXT_DEVICE_ACCOUNTS_ENABLED` vacía y un nuevo despliegue cierra la ruta de las cuentas; y
 «Allow anonymous sign-ins» apagado en Supabase cierra el registro directo (el único que el servidor no controla).
 
-**Lo que las rutas no cubren aún** (para quien arme la pantalla, S5): quien aprueba ve solicitudes, no personas; para
-retirar a alguien un residente necesita el identificador de la persona, que ninguna lista le da hoy (`pending_claims`
-solo trae solicitudes y `people` lo lee solo la oficina). Hace falta una función de lectura de las personas de la obra
-antes de que el botón «Retirar» exista para el residente.
+**Para el dueño:**
+- **La cédula se normaliza así, y no se podrá cambiar después:** se quitan espacios, puntos, comas, guiones y los ceros
+  de la izquierda, y deben quedar de 5 a 12 dígitos; cambiar esa regla después equivale a perder la pimienta (nadie se
+  reconoce). **Un pasaporte con letras no puede reclamar en esta versión**: esa persona no entra por esta puerta.
+- Con todo apagado nada cambia hoy: la cuenta del teléfono responde «no disponible» y los reclamos siguen cerrados.
+- La cuota de cuentas anónimas de Supabase es una sola para todos los teléfonos: hay que confirmar con Supabase que
+  alcanza antes de salir en vivo.
+- El residente ya puede ver a las personas de su obra (`GET /api/people`) para retirar a su almacenista, y el rechazo
+  guarda su motivo para la oficina (la persona solo ve «no aprobada»).
 
 ### Lo que no se puede cambiar después de aplicar por primera vez
 

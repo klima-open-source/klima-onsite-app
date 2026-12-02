@@ -10,9 +10,15 @@
 import type { H3Event } from 'h3'
 import type { ApiError } from '~~/server/utils/api-error'
 import type { Page } from '~/features/assignments/types'
-import type { ClaimLimits, ClaimSettings, PendingClaim } from '~/features/people/types'
+import type {
+  ClaimLimits,
+  ClaimSettings,
+  PendingClaim,
+  PersonOfProject,
+  RejectReason,
+} from '~/features/people/types'
 import { z } from 'zod'
-import { ClaimableRole, ClaimKind, ClaimOutcome } from '~/features/people/types'
+import { ClaimableRole, ClaimKind, ClaimOutcome, PersonStatus } from '~/features/people/types'
 import { apiError, tooManyRequestsError } from '~~/server/utils/api-error'
 import { databaseRefusal, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
 
@@ -21,6 +27,8 @@ enum Rpc {
   PENDING_CLAIMS = '/rpc/pending_claims',
   APPROVE_CLAIM = '/rpc/approve_claim',
   REJECT_CLAIM = '/rpc/reject_claim',
+  CANCEL_MY_CLAIM = '/rpc/cancel_my_claim',
+  PEOPLE_OF_MY_PROJECT = '/rpc/people_of_my_project',
   RETIRE_PERSON = '/rpc/retire_person',
   REINSTATE_PERSON = '/rpc/reinstate_person',
   ROTATE_JOIN_CODE = '/rpc/rotate_join_code',
@@ -208,8 +216,63 @@ export async function approveClaim(
   await call(event, Rpc.APPROVE_CLAIM, { p_claim_id: claimId, p_role: role })
 }
 
-export async function rejectClaim(event: H3Event, claimId: string): Promise<void> {
-  await call(event, Rpc.REJECT_CLAIM, { p_claim_id: claimId })
+/** Turns a claim down and keeps why, with the decision, for the office. The claimant never reads it. */
+export async function rejectClaim(
+  event: H3Event,
+  claimId: string,
+  reason: RejectReason,
+): Promise<void> {
+  await call(event, Rpc.REJECT_CLAIM, { p_claim_id: claimId, p_reason: reason })
+}
+
+/** «Corregir mis datos»: the caller withdraws her own pending claim (the database looks no further than her own). */
+export async function cancelMyClaim(event: H3Event): Promise<void> {
+  await call(event, Rpc.CANCEL_MY_CLAIM, {})
+}
+
+const PersonRowSchema = z.object({
+  id: z.string(),
+  full_name: z.string(),
+  cedula_last4: z.string(),
+  company: z.string(),
+  role: z.enum(ClaimableRole),
+  status: z.enum(PersonStatus),
+  project_id: z.string().nullable(),
+  project_code: z.string().nullable(),
+  project_name: z.string().nullable(),
+  since: z.string(),
+  can_retire: z.boolean(),
+})
+
+/**
+ * The people of the caller's project — the office's, everyone — a page at a time, so that a resident has the id
+ * `retirePerson` takes. The fields are the card's: no digest, only the last four digits of the cédula.
+ */
+export async function listPeople(event: H3Event, page: number): Promise<Page<PersonOfProject>> {
+  const rows = z.array(PersonRowSchema).parse(
+    await call(event, Rpc.PEOPLE_OF_MY_PROJECT, {
+      p_limit: PEOPLE_PAGE_SIZE + 1,
+      p_offset: (page - 1) * PEOPLE_PAGE_SIZE,
+    }),
+  )
+
+  return {
+    hasMore: rows.length > PEOPLE_PAGE_SIZE,
+    items: rows.slice(0, PEOPLE_PAGE_SIZE).map((row) => ({
+      id: row.id,
+      name: row.full_name,
+      cedulaLast4: row.cedula_last4,
+      company: row.company,
+      role: row.role,
+      status: row.status,
+      project:
+        row.project_id !== null && row.project_code !== null && row.project_name !== null
+          ? { id: row.project_id, code: row.project_code, name: row.project_name }
+          : null,
+      since: row.since,
+      canRetire: row.can_retire,
+    })),
+  }
 }
 
 /** Ends a person's role. Her project assignment ends with it, in the same statement. */

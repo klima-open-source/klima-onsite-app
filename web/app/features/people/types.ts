@@ -43,11 +43,32 @@ export enum ClaimKind {
   TRANSFER = 'traslado',
 }
 
-/** Why an approver turns a claim down. The database keeps no reason; the answer only has to be one of these. */
+/** Why an approver turns a claim down. The database keeps it with the decision, for the office; the claimant is told only that it was not approved. */
 export enum RejectReason {
   NOT_FROM_HERE = 'no_es_de_aqui',
   WRONG_DATA = 'datos_incorrectos',
   NOT_KNOWN = 'no_lo_conozco',
+}
+
+export enum PersonStatus {
+  ACTIVE = 'activo',
+  RETIRED = 'retirado',
+}
+
+/** A person of a project as the one who may retire her sees her: no cédula, only its last four digits. */
+export interface PersonOfProject {
+  id: string
+  name: string
+  cedulaLast4: string
+  company: string
+  role: ClaimableRole
+  status: PersonStatus
+  /** Null for a person with no place on a project (retired, or her account is gone). */
+  project: ProjectOption | null
+  /** Since when she works on the project (or, with none, since she was registered). */
+  since: string
+  /** Whether the caller may retire her: a resident only a storekeeper. The database decides again when she does. */
+  canRetire: boolean
 }
 
 /**

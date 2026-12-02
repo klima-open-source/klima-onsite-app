@@ -2,9 +2,17 @@ import type { H3Event } from 'h3'
 import { isError } from 'h3'
 import { FetchError } from 'ofetch'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ClaimableRole, ClaimKind, ClaimOutcome } from '~/features/people/types'
+import {
+  ClaimableRole,
+  ClaimKind,
+  ClaimOutcome,
+  PersonStatus,
+  RejectReason,
+} from '~/features/people/types'
 import {
   approveClaim,
+  cancelMyClaim,
+  listPeople,
   joinCodeStatus,
   listPendingClaims,
   loadClaimSettings,
@@ -223,7 +231,8 @@ describe("the approvers' functions", () => {
     fetcher.mockResolvedValue(null)
 
     await approveClaim(event, CARD.id, ClaimableRole.SAFETY_OFFICER)
-    await rejectClaim(event, CARD.id)
+    await rejectClaim(event, CARD.id, RejectReason.NOT_KNOWN)
+    await cancelMyClaim(event)
     await retirePerson(event, 'person-1')
     await reinstatePerson(event, 'person-2')
 
@@ -233,7 +242,8 @@ describe("the approvers' functions", () => {
     ])
     expect(sent).toEqual([
       ['/rest/v1/rpc/approve_claim', { p_claim_id: CARD.id, p_role: 'sst' }],
-      ['/rest/v1/rpc/reject_claim', { p_claim_id: CARD.id }],
+      ['/rest/v1/rpc/reject_claim', { p_claim_id: CARD.id, p_reason: 'no_lo_conozco' }],
+      ['/rest/v1/rpc/cancel_my_claim', {}],
       ['/rest/v1/rpc/retire_person', { p_person_id: 'person-1' }],
       ['/rest/v1/rpc/reinstate_person', { p_person_id: 'person-2' }],
     ])
@@ -261,9 +271,69 @@ describe("the approvers' functions", () => {
   it("does not put anything else in the approver's mouth: an outage is the transport's generic answer", async () => {
     fetcher.mockRejectedValue(failure(500, { message: 'relation "people" does not exist' }))
 
-    const { data } = await refusalOf(() => rejectClaim(event, CARD.id))
+    const { data } = await refusalOf(() => rejectClaim(event, CARD.id, RejectReason.WRONG_DATA))
 
     expect(JSON.stringify(data)).not.toContain('people')
+  })
+})
+
+const PERSON_ROW = {
+  id: '00000000-0000-4000-8000-00000000000a',
+  full_name: 'Nora Almacén',
+  cedula_last4: '0001',
+  company: 'Solé',
+  role: 'almacenista',
+  status: 'activo',
+  project_id: '10000000-0000-4000-8000-000000000001',
+  project_code: '0054',
+  project_name: 'Magangué',
+  since: '2026-12-03T10:00:00.000Z',
+  can_retire: true,
+}
+
+describe('listPeople', () => {
+  it('asks for a page and one row more, and gives the card of each person with no digest', async () => {
+    fetcher.mockResolvedValue([{ ...PERSON_ROW, cedula_hmac: 'leaked' }])
+
+    const page = await listPeople(event, 2)
+
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ body: { p_limit: 51, p_offset: 50 } })
+    expect(page).toEqual({
+      hasMore: false,
+      items: [
+        {
+          id: PERSON_ROW.id,
+          name: 'Nora Almacén',
+          cedulaLast4: '0001',
+          company: 'Solé',
+          role: ClaimableRole.STOREKEEPER,
+          status: PersonStatus.ACTIVE,
+          project: { id: PERSON_ROW.project_id, code: '0054', name: 'Magangué' },
+          since: '2026-12-03T10:00:00.000Z',
+          canRetire: true,
+        },
+      ],
+    })
+    expect(JSON.stringify(page)).not.toContain('leaked')
+  })
+
+  it('a person with no project has none, and an extra row says there is more', async () => {
+    fetcher.mockResolvedValue([
+      { ...PERSON_ROW, project_id: null, project_code: null, project_name: null, status: 'retirado' },
+      ...Array.from({ length: 50 }, () => PERSON_ROW),
+    ])
+
+    const page = await listPeople(event, 1)
+
+    expect(page.items[0]).toMatchObject({ project: null, status: PersonStatus.RETIRED })
+    expect(page.hasMore).toBe(true)
+    expect(page.items).toHaveLength(50)
+  })
+
+  it('refuses a card that is not what the database promises', async () => {
+    fetcher.mockResolvedValue([{ ...PERSON_ROW, role: 'admin' }])
+
+    await expect(listPeople(event, 1)).rejects.toThrow()
   })
 })
 
