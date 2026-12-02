@@ -7,6 +7,7 @@
  * test: the app going to the background, the library's timer ticks.
  */
 import fs from 'fs';
+import path from 'path';
 import { AppState, Platform, Vibration } from 'react-native';
 import type { AppStateStatus } from 'react-native';
 import { MAX_VOICE_NOTE_SECONDS } from '~/features/reports/media';
@@ -24,8 +25,12 @@ import {
   STALL_WHILE_ACTIVE_MS,
   START_DEADLINE_MS,
   STOP_DEADLINE_MS,
+  LATE_ANSWER_BOUND_MS,
 } from '../../../src/onsite/report/recorder';
-import type { RecorderDeps } from '../../../src/onsite/report/recorder';
+import type {
+  RecordedAudioFile,
+  RecorderDeps,
+} from '../../../src/onsite/report/recorder';
 import {
   createCaptureKeeper,
   KeepStatus,
@@ -49,6 +54,8 @@ interface SoundFake {
   __hangStart(value: boolean): void;
   __releaseStart(): void;
   __hangStop(value: boolean): void;
+  __stopLate(value: boolean): void;
+  __finishStop(tail?: string): void;
   __created(): number;
   __isRecording(): boolean;
   __calls(): SoundCall[];
@@ -587,12 +594,22 @@ describe('a native call that never answers ends at its deadline', () => {
 
     const stopping = rec.stop();
     await jest.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
-    const audio = await stopping;
-
-    expect(audio).toMatchObject({ mediaId: 'm1', durationS: 5 });
-    expect(fs.existsSync(audio?.tmpPath ?? '')).toBe(true);
+    // The screen and the meter are let go at once; the recorder stays busy.
     expect(keepAwake.__isOn()).toBe(false);
     expect(calls('removeRecordBackListener')).toHaveLength(1);
+    await expect(rec.start()).rejects.toMatchObject({
+      problem: RecorderProblem.BUSY,
+    });
+    await jest.advanceTimersByTimeAsync(LATE_ANSWER_BOUND_MS);
+    const audio = await stopping;
+
+    // Handed over marked unsettled: the keeper attaches it only once its size holds.
+    expect(audio).toMatchObject({
+      mediaId: 'm1',
+      durationS: 5,
+      unsettled: true,
+    });
+    expect(fs.existsSync(audio?.tmpPath ?? '')).toBe(true);
     // Free again, on a fresh Sound: the stuck one is left behind.
     sound.__hangStop(false);
     await rec.start();
@@ -617,10 +634,87 @@ describe('a native call that never answers ends at its deadline', () => {
     await jest.advanceTimersByTimeAsync(4_000);
 
     const stopping = rec.stop();
+    await jest.advanceTimersByTimeAsync(
+      STOP_DEADLINE_MS + LATE_ANSWER_BOUND_MS,
+    );
+
+    // Kept for the keeper to read again (it holds an unsettled file pending).
+    expect(await stopping).toMatchObject({
+      mediaId: 'm1',
+      durationS: 4,
+      unsettled: true,
+    });
+    expect(discarded).toEqual([]);
+  });
+
+  it('a stop that answers after its deadline: busy until the file is finished, then the whole file is handed over and kept readable', async () => {
+    sound.__stopLate(true);
+    const rec = recorder();
+    await rec.start();
+    await jest.advanceTimersByTimeAsync(6_000);
+    let handedOver = false;
+    const stopping = rec.stop().then(audio => {
+      handedOver = true;
+      return audio;
+    });
+
     await jest.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
 
-    // Kept for the keeper to read again (it refuses an empty file and keeps it pending).
-    expect(await stopping).toMatchObject({ mediaId: 'm1', durationS: 4 });
+    // Not handed over while the native stop may still be writing (MPEG-4 writes its index last).
+    expect(handedOver).toBe(false);
+    expect(keepAwake.__isOn()).toBe(false);
+    await expect(rec.start()).rejects.toMatchObject({
+      problem: RecorderProblem.BUSY,
+    });
+
+    sound.__finishStop('+moov');
+    const audio = await stopping;
+    expect(audio).toEqual({
+      mediaId: 'm1',
+      tmpPath: phone.files.tmpPathFor('m1', CaptureExtension.M4A),
+      mime: 'audio/mp4',
+      durationS: 6,
+    });
+    const kept = await createCaptureKeeper({
+      open: () => ({ store: phone.unbound, files: phone.files }),
+      afterCapture: async () => undefined,
+      freeBytes: async () => null,
+    }).keep(
+      { kind: MediaKind.AUDIO, ...(audio as RecordedAudioFile) },
+      {
+        ownerId: OWNER,
+        projectId: 'p1',
+        location: null,
+        startedAt: new Date(Date.now()),
+      },
+    );
+    expect(kept.status).toBe(KeepStatus.KEPT);
+    const blob = await phone.as(OWNER).readBlob('m1');
+    expect(blob).not.toBeNull();
+    expect(
+      fs.readFileSync(blob?.uri.replace('file://', '') ?? '', 'utf8'),
+    ).toBe('aac audio bytes+moov');
+  });
+
+  it('a short recording whose stop answers late is dropped as too short, and nothing is deleted', async () => {
+    sound.__stopLate(true);
+    const discarded: string[] = [];
+    const rec = recorder({
+      files: {
+        ...phone.files,
+        discardTemp: async file => {
+          discarded.push(file);
+        },
+      },
+    });
+    await rec.start();
+    await jest.advanceTimersByTimeAsync(500);
+    const stopping = rec.stop();
+    await jest.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
+    sound.__finishStop();
+
+    expect(await stopping).toBeNull();
+    expect(rec.lastDrop()).toBe(RecordingDrop.TOO_SHORT);
     expect(discarded).toEqual([]);
   });
 
@@ -644,6 +738,11 @@ describe('a native call that never answers ends at its deadline', () => {
     expect(keepAwake.__calls()).toEqual([]);
     expect(discarded).toEqual([]);
     expect(calls('stopRecorder')).toHaveLength(1);
+    // Until the stuck start answers, a new tap is BUSY: the abandoned Sound
+    // finishing late (iOS deactivates the shared audio session) must not stop it.
+    await expect(rec.start()).rejects.toMatchObject({
+      problem: RecorderProblem.BUSY,
+    });
     // The stuck start finishes late: the microphone is stopped again, not left on.
     sound.__releaseStart();
     await settle();
@@ -656,6 +755,58 @@ describe('a native call that never answers ends at its deadline', () => {
     expect(sound.__created()).toBe(2);
     await jest.advanceTimersByTimeAsync(2_000);
     expect(await rec.stop()).toMatchObject({ mediaId: 'm2' });
+  });
+});
+
+describe('a late answer from an abandoned Sound never touches the next recording', () => {
+  it('a tick from the Sound left behind after a stuck start is ignored by the recording that followed', async () => {
+    /** Two native recorders; the first one's start is stuck until released. */
+    const added: Array<(meta: { currentPosition: number }) => void> = [];
+    let releaseFirst: () => void = () => undefined;
+    let made = 0;
+    const fake = () => {
+      made += 1;
+      const stuck = made === 1;
+      return {
+        setSubscriptionDuration: () => undefined,
+        // Kept even after removal: a library that ticks late into an old callback.
+        addRecordBackListener: (
+          cb: (meta: { currentPosition: number }) => void,
+        ) => {
+          added.push(cb);
+        },
+        removeRecordBackListener: () => undefined,
+        startRecorder: (uri: string) =>
+          stuck
+            ? new Promise<string>(resolve => {
+                releaseFirst = () => resolve(uri);
+              })
+            : Promise.resolve(uri),
+        stopRecorder: async () => {
+          const at = phone.files.tmpPathFor(`m${made}`, CaptureExtension.M4A);
+          fs.mkdirSync(path.dirname(at), { recursive: true });
+          fs.writeFileSync(at, 'aac');
+          return at;
+        },
+      };
+    };
+    const rec = recorder({
+      sound: fake as unknown as RecorderDeps['sound'],
+    });
+    const first = rec.start().catch((err: unknown) => err);
+    await jest.advanceTimersByTimeAsync(START_DEADLINE_MS);
+    expect((await first) as RecorderError).toMatchObject({
+      problem: RecorderProblem.FAILED,
+    });
+    releaseFirst();
+    await settle();
+
+    await rec.start();
+    await jest.advanceTimersByTimeAsync(2_000);
+    // The abandoned Sound's callback fires late, with its own idea of time.
+    added[0]({ currentPosition: 99_000 });
+
+    expect(await rec.stop()).toMatchObject({ mediaId: 'm2', durationS: 2 });
   });
 });
 

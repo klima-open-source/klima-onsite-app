@@ -10,7 +10,11 @@
 //   stops — the bytes, '' for an empty file, or null for no file at all;
 // - `__emit(meta)`: the library's timer tick (position in ms, metering in dB);
 // - `__hangStart(true)` / `__hangStop(true)`: a native call that never answers
-//   (`__releaseStart()` lets a held start finish late).
+//   (`__releaseStart()` lets a held start finish late);
+// - `__stopLate(true)`: the stop writes part of the file, blocks (an encoder
+//   flush), and `__finishStop(tail)` later appends the rest — the MPEG-4
+//   index (`moov`) goes last — through the descriptor it kept open, so the
+//   bytes land in the file even after it was moved (as on a phone).
 //
 // Like the native code, the file goes exactly where `startRecorder` was told:
 // written with Node's fs, so a test can look at it. Plain functions, not
@@ -31,6 +35,8 @@ let hangStart = false;
 let hangStop = false;
 let releaseStart = null;
 let created = 0;
+let stopLate = false;
+let finishStop = null;
 
 function reset() {
   startFailure = null;
@@ -43,6 +49,8 @@ function reset() {
   hangStop = false;
   releaseStart = null;
   created = 0;
+  stopLate = false;
+  finishStop = null;
 }
 
 function createSound() {
@@ -75,6 +83,17 @@ function createSound() {
       // A native stop that never answers (MediaRecorder.stop() blocking):
       // what was written so far is on disk.
       if (hangStop) return new Promise(() => undefined);
+      if (stopLate && at) {
+        const fd = fs.openSync(at, 'a');
+        return new Promise(resolve => {
+          finishStop = tail => {
+            fs.writeSync(fd, tail);
+            fs.closeSync(fd);
+            finishStop = null;
+            resolve(`file://${at}`);
+          };
+        });
+      }
       if (stopFailure) throw stopFailure;
       if (!at) throw new Error('Recorder not started or path is unavailable.');
       return `file://${at}`;
@@ -128,6 +147,13 @@ module.exports = {
   },
   __hangStop(value) {
     hangStop = value;
+  },
+  __stopLate(value) {
+    stopLate = value;
+  },
+  /** The late stop finishes: `tail` is appended to the file it was writing, wherever it is now. */
+  __finishStop(tail = '+moov') {
+    if (finishStop) finishStop(tail);
   },
   /** How many Sound objects were made: a fresh one after a call that never answered. */
   __created: () => created,

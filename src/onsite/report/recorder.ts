@@ -102,8 +102,17 @@ export const STALL_WHILE_ACTIVE_MS = 8_000;
 const STALL_CHECK_EVERY_MS = 500;
 /** The native start answers within this (iOS retries up to 3 times, ~0.6 s of waits); past it, FAILED. */
 export const START_DEADLINE_MS = 10_000;
-/** The native stop answers within this (Android's `MediaRecorder.stop()` can block); past it, the file is judged as it is. */
+/** The native stop answers within this (Android's `MediaRecorder.stop()` can block); past it, the screen is let go. */
 export const STOP_DEADLINE_MS = 5_000;
+/**
+ * How long a native call that missed its deadline is still waited for, the
+ * recorder busy meanwhile (`BUSY`). A late stop may still be writing the file
+ * (an MPEG-4 file gets its index last), so the recording is handed over only
+ * once it answers; and a late answer from a Sound left behind — iOS
+ * deactivates the shared audio session when it stops — must not land on the
+ * next recording. Past this bound the recording is handed over `unsettled`.
+ */
+export const LATE_ANSWER_BOUND_MS = 60_000;
 /** Room a voice note needs: 180 s at 32 kbps is about 720 KB, plus its row and the database's journal. */
 export const AUDIO_NEEDS_BYTES = 2 * 1024 * 1024;
 /** Speech sits well below full scale; stretched so the meter moves (as the web's `LEVEL_GAIN`). */
@@ -186,6 +195,11 @@ export interface RecordedAudioFile {
   tmpPath: string;
   mime: typeof AUDIO_MIME;
   durationS: number;
+  /**
+   * The native stop never answered, even after `LATE_ANSWER_BOUND_MS`: the file
+   * may still change. The keeper attaches it only once its size holds.
+   */
+  unsettled?: true;
 }
 
 export interface Recorder {
@@ -325,6 +339,10 @@ export function createRecorder(
   let lastTickAt = 0;
   /** At least one tick arrived: only then can their stopping mean the recorder went silent. */
   let ticking = false;
+  /** Bumped by each start: a callback of an earlier Sound is never this recording's. */
+  let generation = 0;
+  /** A Sound left behind after a call that missed its deadline, until it answers or the bound passes: `BUSY`. */
+  let lingering: Promise<void> | null = null;
   let lastPosition = 0;
   /** The system paused the recorder: what it counted is what was recorded. */
   let silenced = false;
@@ -347,8 +365,8 @@ export function createRecorder(
     });
   }
 
-  function onTick(meta: RecordBackType): void {
-    if (phase !== Phase.RECORDING) return;
+  function onTick(meta: RecordBackType, of: number): void {
+    if (of !== generation || phase !== Phase.RECORDING) return;
     ticking = true;
     lastTickAt = deps.now();
     if (Number.isFinite(meta.currentPosition)) {
@@ -370,11 +388,29 @@ export function createRecorder(
    * if the start answers late, so it is never left on with nobody listening.
    */
   function giveUpOn(used: Sound, started: Promise<string>): void {
-    const stopIt = () => {
-      used.stopRecorder().catch(err => logger.error(LOG_SCOPE, err));
-    };
-    stopIt();
-    started.then(stopIt, () => undefined);
+    const stopIt = () =>
+      used.stopRecorder().then(
+        () => undefined,
+        err => logger.error(LOG_SCOPE, err),
+      );
+    const now = stopIt();
+    const later = started.then(stopIt, () => undefined);
+    lingerUntil(Promise.all([now, later]).then(() => undefined));
+  }
+
+  /** Busy until `work` (a Sound left behind) settles, or `LATE_ANSWER_BOUND_MS` passes. */
+  function lingerUntil(work: Promise<void>): void {
+    const bounded = withinDeadline(
+      work,
+      LATE_ANSWER_BOUND_MS,
+      'a Sound left behind',
+    ).catch(err => {
+      logger.error(LOG_SCOPE, err);
+    });
+    lingering = bounded;
+    bounded.then(() => {
+      if (lingering === bounded) lingering = null;
+    });
   }
 
   async function discard(tmpPath: string): Promise<void> {
@@ -403,7 +439,8 @@ export function createRecorder(
       sound = sound ?? deps.sound();
       const used = sound;
       used.setSubscriptionDuration(LEVEL_EVERY_S);
-      used.addRecordBackListener(onTick);
+      const of = (generation += 1);
+      used.addRecordBackListener(meta => onTick(meta, of));
       const started = used.startRecorder(
         current.tmpPath,
         RECORDING_OPTIONS,
@@ -466,14 +503,12 @@ export function createRecorder(
     file: { mediaId: string; tmpPath: string },
     stoppedAt: number,
   ): Promise<RecordedAudioFile | null> {
+    const stopping = sound ? sound.stopRecorder() : null;
     let unanswered = false;
+    let unsettled = false;
     try {
-      if (sound) {
-        await withinDeadline(
-          sound.stopRecorder(),
-          STOP_DEADLINE_MS,
-          'stopRecorder',
-        );
+      if (stopping) {
+        await withinDeadline(stopping, STOP_DEADLINE_MS, 'stopRecorder');
       }
     } catch (err) {
       // What was written may still hold what was said: judged by the file.
@@ -485,6 +520,20 @@ export function createRecorder(
       // A stop that never answered leaves that Sound behind: the next start makes a fresh one.
       if (unanswered) sound = null;
     }
+    if (unanswered && stopping) {
+      // Still stopping (a start answers BUSY): the native stop may still be
+      // writing the file, so it is waited for before anything is handed over.
+      try {
+        await withinDeadline(
+          stopping,
+          LATE_ANSWER_BOUND_MS,
+          'stopRecorder, late',
+        );
+      } catch (err) {
+        unsettled = err instanceof NoAnswer;
+        logger.error(LOG_SCOPE, err);
+      }
+    }
     const durationMs = silenced
       ? lastPosition
       : Math.max(lastPosition, stoppedAt - startedAt);
@@ -493,6 +542,11 @@ export function createRecorder(
       // Nothing anyone said; deleted only when the phone answered the stop.
       if (!unanswered) await discard(file.tmpPath);
       return null;
+    }
+    if (unsettled) {
+      // Never answered at all: handed over for the keeper, which attaches it
+      // only once its size holds; nothing is deleted.
+      return keptAs(file, durationMs, true);
     }
     let size: number | null;
     try {
@@ -503,15 +557,10 @@ export function createRecorder(
       logger.error(LOG_SCOPE, err);
       return keptAs(file, durationMs);
     }
-    if (unanswered) {
-      // The native stop may still be finishing the file: kept whatever it
-      // holds now; keeping it reads the size again (an empty one stays
-      // pending, never deleted).
-      return keptAs(file, durationMs);
-    }
     if (size === null || size <= 0) {
       drop = RecordingDrop.EMPTY;
-      await discard(file.tmpPath);
+      // Deleted only when the phone answered the stop in time.
+      if (!unanswered) await discard(file.tmpPath);
       return null;
     }
     return keptAs(file, durationMs);
@@ -520,12 +569,14 @@ export function createRecorder(
   function keptAs(
     file: { mediaId: string; tmpPath: string },
     durationMs: number,
+    unsettled = false,
   ): RecordedAudioFile {
     return {
       mediaId: file.mediaId,
       tmpPath: file.tmpPath,
       mime: AUDIO_MIME,
       durationS: Math.round(durationMs / 1_000),
+      ...(unsettled ? { unsettled: true as const } : {}),
     };
   }
 
@@ -573,9 +624,10 @@ export function createRecorder(
       if (phase === Phase.STARTING && starting) return starting;
       // Recording: the recording goes on; the next stop gives all of it.
       if (phase === Phase.RECORDING) return Promise.resolve();
-      // The last one is being saved, or ended and nobody has it yet: never
-      // replaced, and never a start that looks like it happened.
-      if (phase !== Phase.IDLE || !collected) {
+      // The last one is being saved, ended and nobody has it yet, or a Sound
+      // left behind has not answered: never replaced, and never a start that
+      // looks like it happened.
+      if (phase !== Phase.IDLE || !collected || lingering) {
         return Promise.reject(new RecorderError(RecorderProblem.BUSY));
       }
       phase = Phase.STARTING;
