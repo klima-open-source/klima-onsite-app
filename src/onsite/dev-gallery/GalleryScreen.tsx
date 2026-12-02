@@ -74,6 +74,7 @@ import {
   SAMPLE_RESOLVED,
   SAMPLE_PROJECT,
   SAMPLE_USER_OF,
+  WAITING_OUTBOX,
   SAMPLE_REPORTS,
   SAMPLE_STORE_ATTENDANCE,
   SAMPLE_USER,
@@ -139,7 +140,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SCREEN_GUTTER,
     paddingBottom: JORNADA_SPACE.xs,
     borderBottomWidth: JORNADA_BORDER.control,
-    borderBottomColor: JORNADA_COLORS.avisoTinta,
+    borderBottomColor: JORNADA_COLORS.avisoBorde,
   },
   fill: { flex: 1 },
 });
@@ -284,6 +285,10 @@ const STATES: ReadonlyArray<{
   {
     title: 'Casa · capturado sin enviar',
     render: () => home(SAMPLE_REPORTS.captured),
+  },
+  {
+    title: 'Casa · por enviar (banner de sincronización)',
+    render: () => home(SAMPLE_REPORTS.captured, WAITING_OUTBOX),
   },
   {
     title: 'Casa · enviado, sin señal',

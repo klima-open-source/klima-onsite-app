@@ -210,6 +210,35 @@ describe('the development gallery', () => {
     expect(mockTouched).not.toHaveBeenCalled();
   });
 
+  it('shows the facial look on the home: the pending banner, the week under the pill and the floating bar', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    const shown = (state: string) => {
+      press(renderer, state);
+      const texts = textsOf(renderer);
+      const buttons = buttonLabels(renderer);
+      press(renderer, 'Volver a la galería');
+      return { texts, buttons };
+    };
+    const waiting = shown('Casa · por enviar (banner de sincronización)');
+    expect(waiting.texts).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Por enviar',
+        '1 reporte guardado. Sale solo cuando haya señal.',
+      ]),
+    );
+    expect(waiting.buttons).toEqual(
+      expect.arrayContaining(['Avisos', 'Mi registro']),
+    );
+    // With marks to read, the week strip: Monday to Sunday, the day of the month under each initial.
+    const running = shown('Casa · Jornada corriendo, con el tiempo extra del mes');
+    expect(running.texts).toEqual(
+      expect.arrayContaining(['L', 'M', 'J', 'V', 'S', 'D', '10']),
+    );
+    // Without marks to read, no strip.
+    expect(shown('Casa · en reposo').texts).not.toContain('10');
+  });
+
   it('shows the hours: the home with and without marks, and «Jornada» running, closed, empty and with no face', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     const shown = (state: string) => {

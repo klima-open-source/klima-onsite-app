@@ -261,6 +261,12 @@ export const UNREAD_OUTBOX: OutboxSnapshot = {
   countsKnown: false,
 };
 
+/** One report kept on the phone, nothing wrong: the attendance's pending banner. */
+export const WAITING_OUTBOX: OutboxSnapshot = {
+  ...QUIET_OUTBOX,
+  pendingMine: 1,
+};
+
 export const STUCK_OUTBOX: OutboxSnapshot = {
   ...QUIET_OUTBOX,
   pendingMine: 2,
