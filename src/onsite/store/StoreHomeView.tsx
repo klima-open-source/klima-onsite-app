@@ -33,6 +33,7 @@ import { HomeCards } from '../home/HomeCards';
 import type { HomeProject } from '../home/my-project';
 import { ReportBands, SentCards } from '../home/ReportPanel';
 import type { ReportView } from '../home/use-report';
+import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import { STORE_TEXTS } from './texts';
@@ -58,6 +59,8 @@ interface StoreHomeViewProps {
   /** The hours of this phone's marks, for the Jornada and «Mi registro» cards. */
   jornada: Jornada | null;
   snapshot: OutboxSnapshot;
+  /** The requests resolved since the person last opened «Avisos», for its card. */
+  resolved: readonly MyBlocker[];
   report: ReportView;
   /** Signing out: «Cerrando sesión…», and nothing on the home takes a tap. */
   signingOut: boolean;
@@ -113,6 +116,7 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
           attendance={props.attendance}
           jornada={props.jornada}
           snapshot={props.snapshot}
+          resolved={props.resolved}
           disabled={signingOut}
           onOpenJornada={props.onOpenJornada}
           onOpenAvisos={props.onOpenAvisos}

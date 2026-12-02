@@ -19,6 +19,9 @@ import { OutboxProblemKind } from '../outbox/outbox-controller';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import { useOutbox } from '../outbox/useOutbox';
 import { logger } from '~/core/logger';
+import { RequestsSection } from '../notices/RequestsSection';
+import { useMyRequests } from '../notices/use-my-requests';
+import type { RequestsView } from '../notices/use-my-requests';
 import { CASA_COPIED_TEXTS, CASA_TEXTS } from './texts';
 
 const LOG_SCOPE = 'outbox';
@@ -101,15 +104,18 @@ function noticesOf(snapshot: OutboxSnapshot): Notice[] {
 }
 
 /**
- * «Avisos», for now only what is real: how the reports of this phone stand,
- * read from the outbox — and «Enviar ahora» while some wait. No messages
- * from the office yet.
+ * «Avisos», only what is real: how the reports of this phone stand, read from
+ * the outbox — and «Enviar ahora» while some wait — then «Lo que pediste»,
+ * what became of what the person asked for in her reports (marked as seen as
+ * it shows). No messages from the office yet.
  */
 export function AvisosScreen(props: { onBack: () => void }): React.JSX.Element {
   const { snapshot, sendNow } = useOutbox();
+  const requests = useMyRequests({ seeing: true });
   return (
     <AvisosView
       snapshot={snapshot}
+      requests={requests}
       onSendNow={() => {
         sendNow().catch(err => logger.error(LOG_SCOPE, err));
       }}
@@ -118,9 +124,10 @@ export function AvisosScreen(props: { onBack: () => void }): React.JSX.Element {
   );
 }
 
-/** How «Avisos» looks for a given outbox. */
+/** How «Avisos» looks for a given outbox and requests. */
 export function AvisosView(props: {
   snapshot: OutboxSnapshot;
+  requests: RequestsView;
   onSendNow: () => void;
   onBack: () => void;
 }): React.JSX.Element {
@@ -162,6 +169,7 @@ export function AvisosView(props: {
             onPress={props.onSendNow}
           />
         ) : null}
+        <RequestsSection view={props.requests} />
       </ScrollView>
     </View>
   );

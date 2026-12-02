@@ -6,7 +6,10 @@ import { StatusBar, StyleSheet, Text } from 'react-native';
 import { Card, CARD_TEST_ID, CARD_TEXT, CardVariant } from '../../src/ui/Card';
 import { RecordButton } from '../../src/ui/RecordButton';
 import { SCREEN_HEADER_TEST_ID, ScreenHeader } from '../../src/ui/ScreenHeader';
-import { StatusCard } from '../../src/ui/StatusCard';
+import {
+  STATUS_CARD_BADGE_TEST_ID,
+  StatusCard,
+} from '../../src/ui/StatusCard';
 import {
   JORNADA_BORDER,
   JORNADA_COLORS as C,
@@ -186,6 +189,50 @@ describe('StatusCard', () => {
     const card = findButton(renderer, 'Avisos');
     expect(card.props.accessibilityState).toMatchObject({ disabled: true });
     expect(card.props.disabled).toBe(true);
+  });
+});
+
+describe('StatusCard: its count of what is new', () => {
+  it('a navy circle of 32 dp with the number at 18 sp, which a screen reader hears in words', () => {
+    const renderer = render(
+      <StatusCard
+        variant={CardVariant.PLAIN}
+        title="Avisos"
+        line="Resuelto: cable 4 mm"
+        badge={{ count: 2, label: '2 nuevos' }}
+        onPress={jest.fn()}
+      />,
+    );
+    expect(buttonLabels(renderer)).toEqual([
+      'Avisos. 2 nuevos. Resuelto: cable 4 mm',
+    ]);
+    const badge = byTestId(renderer, STATUS_CARD_BADGE_TEST_ID);
+    const style = flat(badge);
+    expect(style.backgroundColor).toBe(C.marca);
+    expect(Number(style.minWidth)).toBeGreaterThanOrEqual(32);
+    expect(Number(style.height)).toBe(32);
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining(['Avisos', '2', 'Resuelto: cable 4 mm']),
+    );
+    expect(
+      contrast(TONE_COLOR.on_brand, String(style.backgroundColor)),
+    ).toBeGreaterThanOrEqual(7);
+  });
+
+  it('nothing new, no circle: never a dot without a number', () => {
+    const renderer = render(
+      <StatusCard
+        variant={CardVariant.PLAIN}
+        title="Avisos"
+        line="Todo enviado"
+        onPress={jest.fn()}
+      />,
+    );
+    expect(
+      renderer.root.findAll(
+        node => node.props.testID === STATUS_CARD_BADGE_TEST_ID,
+      ),
+    ).toEqual([]);
   });
 });
 

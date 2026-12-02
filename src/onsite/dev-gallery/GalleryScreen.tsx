@@ -32,6 +32,7 @@ import {
   TextRole,
   TextTone,
 } from '../../ui/tokens';
+import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import { JornadaView } from '../day/JornadaScreen';
 import { AvisosView } from '../home/AvisosScreen';
@@ -62,6 +63,8 @@ import {
   SAMPLE_ATTENDANCE,
   SAMPLE_DAY,
   SAMPLE_JORNADAS,
+  SAMPLE_REQUESTS,
+  SAMPLE_RESOLVED,
   SAMPLE_PROJECT,
   SAMPLE_REPORTS,
   SAMPLE_USER,
@@ -138,6 +141,7 @@ function home(
   signingOut = false,
   type: ReporterType = ReportType.SITE,
   jornada: Jornada | null = null,
+  resolved: readonly MyBlocker[] = [],
 ): React.JSX.Element {
   return (
     <ReporterHomeView
@@ -146,6 +150,7 @@ function home(
       attendance={SAMPLE_ATTENDANCE}
       jornada={jornada}
       snapshot={snapshot}
+      resolved={resolved}
       report={report}
       signingOut={signingOut}
       onOpenCamera={noop}
@@ -168,6 +173,7 @@ function storeHome(
       attendance={SAMPLE_ATTENDANCE}
       jornada={jornada}
       snapshot={QUIET_OUTBOX}
+      resolved={[]}
       report={report}
       signingOut={false}
       onOpenReport={noop}
@@ -378,20 +384,69 @@ const STATES: ReadonlyArray<{
   {
     title: 'Avisos · por enviar',
     render: () => (
-      <AvisosView snapshot={STUCK_OUTBOX} onSendNow={noop} onBack={noop} />
+      <AvisosView
+        snapshot={STUCK_OUTBOX}
+        requests={SAMPLE_REQUESTS.fresh}
+        onSendNow={noop}
+        onBack={noop}
+      />
     ),
   },
   {
     title: 'Avisos · todo enviado',
     render: () => (
-      <AvisosView snapshot={QUIET_OUTBOX} onSendNow={noop} onBack={noop} />
+      <AvisosView
+        snapshot={QUIET_OUTBOX}
+        requests={SAMPLE_REQUESTS.fresh}
+        onSendNow={noop}
+        onBack={noop}
+      />
     ),
   },
   {
     title: 'Avisos · sin leer todavía',
     render: () => (
-      <AvisosView snapshot={UNREAD_OUTBOX} onSendNow={noop} onBack={noop} />
+      <AvisosView
+        snapshot={UNREAD_OUTBOX}
+        requests={SAMPLE_REQUESTS.looking}
+        onSendNow={noop}
+        onBack={noop}
+      />
     ),
+  },
+  {
+    title: 'Avisos · lo que pediste, sin señal (la copia guardada)',
+    render: () => (
+      <AvisosView
+        snapshot={QUIET_OUTBOX}
+        requests={SAMPLE_REQUESTS.kept}
+        onSendNow={noop}
+        onBack={noop}
+      />
+    ),
+  },
+  {
+    title: 'Avisos · todavía no ha pedido nada',
+    render: () => (
+      <AvisosView
+        snapshot={QUIET_OUTBOX}
+        requests={SAMPLE_REQUESTS.empty}
+        onSendNow={noop}
+        onBack={noop}
+      />
+    ),
+  },
+  {
+    title: 'Casa · Avisos con dos resueltos nuevos',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        SAMPLE_RESOLVED,
+      ),
   },
   {
     title: 'Mi registro',

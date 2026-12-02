@@ -27,6 +27,7 @@ import {
   SCREEN_GUTTER,
   TextRole,
 } from '../../ui/tokens';
+import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import {
@@ -59,6 +60,8 @@ export interface ReporterHomeViewProps {
   /** The hours of this phone's marks, for the Jornada and «Mi registro» cards. */
   jornada: Jornada | null;
   snapshot: OutboxSnapshot;
+  /** The requests resolved since the person last opened «Avisos», for its card. */
+  resolved: readonly MyBlocker[];
   report: ReportView;
   /** Signing out: «Cerrando sesión…», and nothing on the home takes a tap. */
   signingOut: boolean;
@@ -137,6 +140,7 @@ export function ReporterHomeView(
             attendance={props.attendance}
             jornada={props.jornada}
             snapshot={props.snapshot}
+            resolved={props.resolved}
             disabled={signingOut}
             guide={{
               line: guideLine(type),

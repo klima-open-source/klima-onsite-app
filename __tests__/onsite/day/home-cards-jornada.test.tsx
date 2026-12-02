@@ -39,6 +39,7 @@ function labels(hours: Jornada | null): string[] {
       attendance={ANA}
       jornada={hours}
       snapshot={QUIET}
+      resolved={[]}
       disabled={false}
       onOpenJornada={jest.fn()}
       onOpenAvisos={jest.fn()}

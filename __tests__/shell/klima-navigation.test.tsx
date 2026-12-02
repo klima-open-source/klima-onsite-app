@@ -54,6 +54,15 @@ let mockPhone: Phone;
 jest.mock('../../src/onsite/outbox/outbox-db', () => ({
   openOutboxDb: () => ({ store: mockPhone.unbound, files: mockPhone.files }),
 }));
+// «Lo que pediste»: its copy on this test's own phone.
+jest.mock('../../src/onsite/notices/requests-db', () => ({
+  openRequestsStore: () => {
+    const { createRequestsStore } = jest.requireActual(
+      '../../src/onsite/notices/requests-store',
+    );
+    return createRequestsStore(mockPhone.db);
+  },
+}));
 
 // --- attendance: a stub module with a real nested stack ----------------------
 jest.mock('../../src/facial/FacialGate', () => {
@@ -262,11 +271,17 @@ function later() {
   jest.spyOn(Date, 'now').mockReturnValue(now + 5_000);
 }
 
+/** What the server answers for «Lo que pediste». */
+let mockMine: unknown = { items: [], hasMore: false };
+
 beforeEach(async () => {
   jest.clearAllMocks();
   mockPhone = newPhone();
   mockAuth = resident();
-  mockRequest.mockResolvedValue([PROJECT]);
+  mockMine = { items: [], hasMore: false };
+  mockRequest.mockImplementation(async (path: string) =>
+    path === '/api/blockers/mine' ? mockMine : [PROJECT],
+  );
   mockMarks.mockResolvedValue([]);
   mockSignOut.mockResolvedValue(undefined);
   backHandlers.length = 0;
@@ -490,6 +505,46 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
         ),
       ]),
     );
+  });
+
+  it('«Lo que pediste»: the card counts what was resolved since she last looked, and «Avisos» shows it, after what waits', async () => {
+    mockMine = {
+      items: [
+        {
+          id: 'b1',
+          description: 'Falta cable de 35 mm',
+          category: 'materiales',
+          status: 'cerrado',
+          openedAt: '2026-12-01T12:10:00.123456+00:00',
+          closedAt: '2026-12-02T15:20:00+00:00',
+          closedByName: 'Ana',
+        },
+      ],
+      hasMore: false,
+    };
+    const renderer = await openHome();
+    await settle();
+    expect(mockRequest).toHaveBeenCalledWith(
+      '/api/blockers/mine',
+      expect.objectContaining({ sentAs: 'ana', query: { page: 1 } }),
+    );
+    expect(frontLabels(renderer)).toContain(
+      'Avisos. 1 nuevo. Resuelto: Falta cable de 35 mm',
+    );
+
+    tap(renderer, 'Avisos');
+    await settle();
+    expect(frontTexts(renderer)).toEqual(
+      expect.arrayContaining([
+        'Todo enviado',
+        'Lo que pediste',
+        'Falta cable de 35 mm',
+        'Resuelto el 2 de diciembre por Ana',
+      ]),
+    );
+    tap(renderer, 'Volver');
+    await flush();
+    expect(frontLabels(renderer)).toContain('Avisos. Todo enviado');
   });
 
   it('signing out from Mi cuenta: no way back while it runs, and the home under it is held too', async () => {

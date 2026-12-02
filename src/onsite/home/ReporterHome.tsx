@@ -10,6 +10,7 @@ import React from 'react';
 import type { ReportMoment, ReportType } from '~/features/reports/types';
 import type { User } from '~/types/user';
 import { useJornada } from '../day/use-jornada';
+import { useMyRequests } from '../notices/use-my-requests';
 import type { AttendanceSummary } from './casa';
 import type { ReporterType } from './homes';
 import type { HomeProject } from './my-project';
@@ -48,6 +49,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
     deps: props.deps,
   });
   const { jornada } = useJornada();
+  const { changed } = useMyRequests();
 
   if (home.cameraOpen) {
     return <ReportCamera report={home.report} onDone={home.closeCamera} />;
@@ -60,6 +62,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
       attendance={props.attendance}
       jornada={jornada}
       snapshot={home.snapshot}
+      resolved={changed}
       report={home.report}
       signingOut={props.signingOut}
       notice={props.notice}

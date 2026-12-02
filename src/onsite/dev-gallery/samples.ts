@@ -18,7 +18,12 @@ import {
   storageFailureLine,
 } from '~/features/reports/report-screen';
 import { ReviewStatus } from '~/features/reports/review';
-import { MediaKind } from '~/features/reports/types';
+import {
+  BlockerStatus,
+  MediaKind,
+  VarianceReason,
+} from '~/features/reports/types';
+import type { MyBlocker } from '~/features/reports/types';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
 import { todayIn } from '~/utils/date';
@@ -29,6 +34,7 @@ import type { DayMark } from '../../day/types';
 import { sentStateOf } from '../home/casa';
 import type { AttendanceSummary } from '../home/casa';
 import type { HomeProject } from '../home/my-project';
+import type { RequestsView } from '../notices/use-my-requests';
 import { RecorderPhase } from '../home/use-report';
 import type { ReportView } from '../home/use-report';
 import { OutboxProblemKind } from '../outbox/outbox-controller';
@@ -109,6 +115,80 @@ export const SAMPLE_JORNADAS = {
     '18:00',
   ),
 } satisfies Record<string, Jornada>;
+
+/** What the sample person asked for in her reports: one still open, two resolved. */
+const SAMPLE_REQUEST_ITEMS: MyBlocker[] = [
+  {
+    id: 'muestra-pedido-1',
+    description: 'Prensaestopas BT de prueba',
+    category: VarianceReason.MATERIALS,
+    status: BlockerStatus.OPEN,
+    openedAt: '2026-12-08T12:10:00.000Z',
+    closedAt: null,
+    closedByName: null,
+  },
+  {
+    id: 'muestra-pedido-2',
+    description: 'Cable de 4 mm de prueba',
+    category: VarianceReason.MATERIALS,
+    status: BlockerStatus.CLOSED,
+    openedAt: '2026-12-07T12:20:00.000Z',
+    closedAt: '2026-12-09T22:05:00.000Z',
+    closedByName: 'Coordinador de prueba',
+  },
+  {
+    id: 'muestra-pedido-3',
+    description: 'Permiso de prueba del predio 3',
+    category: VarianceReason.PERMITS,
+    status: BlockerStatus.CLOSED,
+    openedAt: '2026-12-01T13:00:00.000Z',
+    closedAt: '2026-12-04T21:30:00.000Z',
+    closedByName: SAMPLE_USER.name ?? null,
+  },
+];
+
+const SAMPLE_COPY = {
+  items: SAMPLE_REQUEST_ITEMS,
+  fetchedAt: '2026-12-10T15:20:00.000Z',
+};
+
+/** «Lo que pediste» in each state «Avisos» shows. */
+export const SAMPLE_REQUESTS = {
+  fresh: {
+    available: true,
+    copy: SAMPLE_COPY,
+    changed: [],
+    fresh: true,
+    failed: false,
+  },
+  /** No signal: the copy kept on the phone. */
+  kept: {
+    available: true,
+    copy: SAMPLE_COPY,
+    changed: [],
+    fresh: false,
+    failed: true,
+  },
+  looking: {
+    available: true,
+    copy: null,
+    changed: [],
+    fresh: false,
+    failed: false,
+  },
+  empty: {
+    available: true,
+    copy: { items: [], fetchedAt: SAMPLE_COPY.fetchedAt },
+    changed: [],
+    fresh: true,
+    failed: false,
+  },
+} satisfies Record<string, RequestsView>;
+
+/** The two resolutions the sample person has not seen yet: the Avisos card counts them. */
+export const SAMPLE_RESOLVED: readonly MyBlocker[] = SAMPLE_REQUEST_ITEMS.filter(
+  item => item.status === BlockerStatus.CLOSED,
+);
 
 export const QUIET_OUTBOX: OutboxSnapshot = {
   pendingMine: 0,

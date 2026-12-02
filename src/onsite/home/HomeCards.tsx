@@ -2,20 +2,24 @@
  * The cards under a home's main action, each telling its state in one line
  * and opening its screen: «Qué contar» on a home that records a report there,
  * then «Jornada», «Avisos» and «Mi registro» on every home. Every line comes
- * from something real (`casa.ts`, this phone's marks); none carries a number
- * without a source — «Mi registro» shows the month's estimated overtime only
- * once a day of the month has an entry and an exit.
+ * from something real (`casa.ts`, this phone's marks, «Lo que pediste»);
+ * none carries a number without a source — «Mi registro» shows the month's
+ * estimated overtime only once a day of the month has an entry and an exit,
+ * and «Avisos» counts only the requests resolved since the person last
+ * looked.
  */
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { CardVariant } from '../../ui/Card';
 import { StatusCard } from '../../ui/StatusCard';
 import { JORNADA_SPACE } from '../../ui/tokens';
+import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import { JornadaCard } from '../day/JornadaCard';
 import { recordLine } from '../day/jornada-lines';
+import { avisosCardLine } from '../notices/requests';
+import { REQUESTS_TEXTS } from '../notices/texts';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
-import { avisosLine } from './casa';
 import type { AttendanceSummary } from './casa';
 import { CASA_TEXTS } from './texts';
 
@@ -34,6 +38,8 @@ export function HomeCards(props: {
   /** The hours of this phone's marks; null while unread or with nobody's to read. */
   jornada: Jornada | null;
   snapshot: OutboxSnapshot;
+  /** The requests resolved since the person last opened «Avisos», newest first. */
+  resolved: readonly MyBlocker[];
   disabled: boolean;
   /** «Qué contar», on a home whose report is recorded right there: its line and where it leads. */
   guide?: { line: string; onPress: () => void };
@@ -66,7 +72,15 @@ export function HomeCards(props: {
       <StatusCard
         variant={CardVariant.PLAIN}
         title={CASA_TEXTS.avisosTitle}
-        line={avisosLine(props.snapshot)}
+        line={avisosCardLine(props.snapshot, props.resolved)}
+        badge={
+          props.resolved.length > 0
+            ? {
+                count: props.resolved.length,
+                label: REQUESTS_TEXTS.newCount(props.resolved.length),
+              }
+            : undefined
+        }
         disabled={disabled}
         onPress={props.onOpenAvisos}
       />

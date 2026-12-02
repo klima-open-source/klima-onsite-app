@@ -361,6 +361,7 @@ describe('the words of the new screens', () => {
       'src/onsite/home/texts.ts',
       'src/onsite/store/texts.ts',
       'src/onsite/day/texts.ts',
+      'src/onsite/notices/texts.ts',
       'src/shell/texts.ts',
     ].flatMap(file =>
       [

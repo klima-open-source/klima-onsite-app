@@ -12,6 +12,7 @@ import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { BackHandler } from 'react-native';
 import { NavigationContext } from '@react-navigation/native';
 import { useJornada } from '../day/use-jornada';
+import { useMyRequests } from '../notices/use-my-requests';
 import type { ReporterHomeProps } from '../home/ReporterHome';
 import { ReportCamera, useReportHome } from '../home/use-report-home';
 import { StoreHomeView } from './StoreHomeView';
@@ -29,6 +30,7 @@ export function StoreHome(props: StoreHomeProps): React.JSX.Element {
   });
   const { report, leaveLine } = home;
   const { jornada } = useJornada();
+  const { changed } = useMyRequests();
   const { tell } = report;
 
   const leaveReport = useCallback(() => {
@@ -76,6 +78,7 @@ export function StoreHome(props: StoreHomeProps): React.JSX.Element {
       attendance={props.attendance}
       jornada={jornada}
       snapshot={home.snapshot}
+      resolved={changed}
       report={report}
       signingOut={props.signingOut}
       notice={props.notice}

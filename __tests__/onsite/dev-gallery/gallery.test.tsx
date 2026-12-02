@@ -216,6 +216,46 @@ describe('the development gallery', () => {
     expect(mockTouched).not.toHaveBeenCalled();
   });
 
+  it('shows «Avisos» with what waits and what she asked for, open and resolved, kept without signal, empty — and the card’s count', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    const shown = (state: string) => {
+      press(renderer, state);
+      const texts = textsOf(renderer);
+      const buttons = buttonLabels(renderer);
+      press(renderer, 'Volver a la galería');
+      return { texts, buttons };
+    };
+    const pending = shown('Avisos · por enviar').texts;
+    expect(pending).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Por enviar',
+        'Lo que pediste',
+        'Prensaestopas BT de prueba',
+        'Abierto desde el 8 de diciembre',
+        'Resuelto el 9 de diciembre por Coordinador de prueba',
+      ]),
+    );
+    expect(pending.indexOf('Por enviar')).toBeLessThan(
+      pending.indexOf('Lo que pediste'),
+    );
+    expect(
+      shown('Avisos · lo que pediste, sin señal (la copia guardada)').texts,
+    ).toEqual(
+      expect.arrayContaining([
+        'Copia del 10 de diciembre, 10:20 a. m.',
+        'Se actualiza cuando haya señal.',
+      ]),
+    );
+    expect(shown('Avisos · todavía no ha pedido nada').texts).toContain(
+      'Cuando pidas algo en un reporte, aquí ves en qué va.',
+    );
+    expect(shown('Casa · Avisos con dos resueltos nuevos').buttons).toContain(
+      'Avisos. 2 nuevos. Resuelto: Cable de 4 mm de prueba',
+    );
+    expect(mockTouched).not.toHaveBeenCalled();
+  });
+
   it('shows «Antes de empezar» and the farm-entry row of «Qué registra la app» in each of their states', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     const shown = (state: string) => {

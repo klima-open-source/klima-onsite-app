@@ -3,6 +3,7 @@ import { BackHandler } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { JornadaScreen } from '../day/JornadaScreen';
 import { JornadaProvider } from '../day/use-jornada';
+import { canOpen } from '../auth/access';
 import { AvisosScreen } from '../home/AvisosScreen';
 import { GuideScreen } from '../home/GuideScreen';
 import { KlimaCasa } from '../home/KlimaCasa';
@@ -11,11 +12,13 @@ import { MyAccountScreen } from '../home/MyAccountScreen';
 import { SignOutProvider, useSignOutState } from '../home/sign-out';
 import { MyRecordScreen } from '../home/MyRecordScreen';
 import { MenuEntry } from '../menu/menu';
+import { RequestsProvider } from '../notices/use-my-requests';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
 import { PresenceIntroStep } from '../presence/presence-controller';
 import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
 import { usePresenceChoice, usePresenceIntro } from '../presence/usePresence';
 import type { PresenceIntro } from '../presence/usePresence';
+import { OnsiteScreen } from './screens';
 import { OnsiteRoute } from './types';
 import type { OnsiteStackParams } from './types';
 
@@ -29,17 +32,23 @@ type OnsiteNavigatorProps = Omit<KlimaCasaProps, 'homeNavigation'>;
  * after the first render changes what it shows without remounting anything.
  * Every pushed screen has the header's back arrow; the phone's back does the
  * same (the stack handles it). Nothing is more than two levels deep. The
- * hours of this phone's marks are read once for the whole stack.
+ * hours of this phone's marks, and «Lo que pediste» for whoever reports, are
+ * read once for the whole stack.
  */
 export default function OnsiteNavigator(
   props: OnsiteNavigatorProps,
 ): React.JSX.Element {
+  const { user } = props;
   return (
     <SignOutProvider signOut={props.actions.signOut}>
       <JornadaProvider
         ownerPersonaId={props.attendance?.ownerPersonaId ?? null}
       >
-        <Screens {...props} />
+        <RequestsProvider
+          userId={user && canOpen(user, OnsiteScreen.HOY) ? user.id : null}
+        >
+          <Screens {...props} />
+        </RequestsProvider>
       </JornadaProvider>
     </SignOutProvider>
   );
