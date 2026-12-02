@@ -76,7 +76,7 @@ export interface OnsiteFiles {
   sizeOfUri(uri: string): Promise<number | null>;
   /** Puts a stored file back in the capture folder. */
   moveBack(relPath: string, tmpPath: string): Promise<void>;
-  /** Removes a temporary file if it is there. */
+  /** Removes a capture's temporary file if it is there; refuses (`UNKNOWN`) any path `isCaptureTmp` does not accept. */
   discardTemp(tmpPath: string): Promise<void>;
   /** Removes the file if it is there; nothing if it is not. */
   remove(relPath: string): Promise<void>;

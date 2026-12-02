@@ -49,10 +49,13 @@ export const SHRINK = {
 } as const;
 
 /**
- * Room a photo needs before the shutter: the sensor's full-size JPEG (up to
- * ~10 MB on a recent phone), its shrunk copy and the row that records it.
+ * Room a photo needs before the shutter: the camera's full-size JPEG (3–6 MB
+ * on the phones in use), its shrunk copy and the row that records it. Kept
+ * low on purpose: iOS reports free space without what it would purge on
+ * demand, so a higher bar would refuse FOTO on a phone that has room; a shot
+ * that still does not fit fails as «No se pudo tomar la foto. Toma otra.».
  */
-export const PHOTO_NEEDS_BYTES = 16 * 1024 * 1024;
+export const PHOTO_NEEDS_BYTES = 8 * 1024 * 1024;
 
 export enum PhotoProblem {
   /** The shot could not be moved out of the camera's place. */

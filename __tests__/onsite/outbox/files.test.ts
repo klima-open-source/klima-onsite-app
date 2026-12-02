@@ -111,4 +111,32 @@ describe('createOnsiteFiles', () => {
       jest.useRealTimers();
     }
   });
+
+  it('discardTemp deletes only a capture’s own temporary file: a stored file, a folder or another path is refused untouched', async () => {
+    const docs = path.join(tempDir(), 'Documents');
+    const files = createOnsiteFiles(nodeFileSystem, () => docs);
+    const tmp = files.tmpPathFor('m1');
+    writeTemp(path.dirname(tmp), path.basename(tmp), 'jpeg!');
+    const stored = path.join(docs, 'onsite', 'media', 'm2.m4a');
+    writeTemp(path.dirname(stored), path.basename(stored), 'aac');
+    const libraryName = path.join(docs, 'onsite', 'tmp', 'mrousavy1.jpg');
+    writeTemp(path.dirname(libraryName), path.basename(libraryName), 'jpeg');
+
+    for (const bad of [
+      stored,
+      path.join(docs, 'onsite', 'media'),
+      path.join(docs, 'onsite', 'tmp'),
+      libraryName,
+      `${path.join(docs, 'onsite', 'tmp')}/../media/m2.m4a`,
+    ]) {
+      await expect(files.discardTemp(bad)).rejects.toMatchObject({
+        code: 'UNKNOWN',
+      });
+    }
+    expect(fs.readFileSync(stored, 'utf8')).toBe('aac');
+    expect(fs.existsSync(libraryName)).toBe(true);
+
+    await files.discardTemp(tmp);
+    expect(fs.existsSync(tmp)).toBe(false);
+  });
 });

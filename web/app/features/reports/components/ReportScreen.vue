@@ -23,6 +23,7 @@ import {
   leaveBlockReason,
   microphoneHelpOf,
   microphoneLine,
+  missingStatus,
   opensElsewhere,
   PrimaryAction,
   savedLine,
@@ -44,7 +45,7 @@ import { reportSentProps, reviewShownProps, UsageEvent } from '~/features/usage/
 /**
  * The resident's one screen, the same for every report of the day. Top to
  * bottom, and nothing ever changes place: the project and ☰; when this is;
- * the four things to tell, marked by the review where they are; one status
+ * the five things to tell, marked by the review where they are; one status
  * line; AUDIO; what is saved; FOTO and ENVIAR. After ENVIAR, and when it opens
  * with reports already sent, today's reports take the list's place until AUDIO
  * starts the next one.
@@ -235,6 +236,7 @@ const status = computed(() =>
     nothingRecorded: nothingRecorded.value,
     reviewing: isReviewing.value,
     inaudible: marks.value?.inaudible === true,
+    missing: missingStatus(marks.value, moment.value),
     photosFull: photosFull.value,
   }),
 )
@@ -495,7 +497,7 @@ watch(
 </script>
 
 <template>
-  <div class="flex min-h-dvh flex-col" @pointerdown.capture="onPhotoClosed">
+  <div class="flex h-dvh flex-col" @pointerdown.capture="onPhotoClosed">
     <header class="flex min-h-[60px] items-center gap-2 border-b-2 py-0.5 pr-2 pl-4">
       <!--
         The person's one project, never a choice, and under it the rest of its terrain. A name
@@ -595,23 +597,26 @@ watch(
     </Sheet>
 
     <div class="flex min-h-0 flex-1 flex-col px-4 pt-1.5 pb-2">
-      <!-- The list of what to tell, or today's reports, in the same room: AUDIO never moves. -->
-      <div class="relative">
+      <!--
+        The list of what to tell, or today's reports, in the same room. On a small screen this
+        is what gives way — it scrolls — so AUDIO, FOTO and ENVIAR are never covered or pushed off.
+        The screen has a fixed height (`h-dvh`) so that something has to give; what still does not
+        fit (the keyboard open) spills to the page, which scrolls. The rows stick out by 6 px, which
+        the padding here takes back so nothing is clipped.
+      -->
+      <div
+        :class="[
+          'relative -mx-1.5 min-h-0 shrink overflow-x-hidden px-1.5',
+          // Today's list scrolls on its own: this one stays still then. Otherwise a soft shadow
+          // at the bottom edge says there is more below; it goes when scrolled to the end.
+          listingToday
+            ? 'overflow-y-hidden'
+            : 'overflow-y-auto [background:linear-gradient(var(--color-background),var(--color-background))_bottom/100%_0.5rem_no-repeat_local,radial-gradient(farthest-side_at_50%_100%,rgb(0_0_0/0.2),transparent)_bottom/100%_0.5rem_no-repeat_scroll]',
+        ]"
+      >
         <div :class="listingToday && 'invisible'">
           <p class="text-lg leading-6 font-medium text-foreground/80">{{ when }}</p>
-          <PointsList class="mt-1.5" :review="marks" />
-          <!-- Two lines tall whatever it says, empty included: the buttons below never move. -->
-          <p
-            role="status"
-            class="mt-1.5 flex min-h-12 items-center gap-2 text-lg leading-6 font-semibold"
-          >
-            <LoaderCircleIcon
-              v-if="status.spins"
-              class="size-[22px] shrink-0 motion-safe:animate-spin"
-              aria-hidden="true"
-            />
-            {{ status.text }}
-          </p>
+          <PointsList class="mt-1.5" :review="marks" :moment="moment" />
         </div>
         <TodayList
           v-if="listingToday"
@@ -623,8 +628,28 @@ watch(
         />
       </div>
 
-      <!-- Held to the bottom, not centred: what changes above it never moves AUDIO. -->
-      <div class="flex min-h-0 flex-1 flex-col items-center justify-end gap-1 pt-2">
+      <!--
+        Outside what scrolls: what the review found, a microphone problem or a notice must never
+        be hidden below the cut. Two lines tall whatever it says, empty included: the buttons
+        below never move.
+      -->
+      <p
+        role="status"
+        :class="[
+          'mt-1.5 flex min-h-12 shrink-0 items-center gap-2 text-lg leading-6 font-semibold',
+          listingToday && 'invisible',
+        ]"
+      >
+        <LoaderCircleIcon
+          v-if="status.spins"
+          class="size-[22px] shrink-0 motion-safe:animate-spin"
+          aria-hidden="true"
+        />
+        {{ status.text }}
+      </p>
+
+      <!-- Held to the bottom, not centred, and never shrunk: what changes above it never moves AUDIO. -->
+      <div class="mt-auto flex shrink-0 flex-col items-center gap-1 pt-2">
         <!-- A voice note the phone could not keep: «Reintentar» and «Descartar audio» in AUDIO's place. -->
         <div
           v-if="unsaved"
@@ -746,7 +771,7 @@ watch(
       </div>
 
       <!-- Within reach of the thumb, and always in the same place. -->
-      <div class="grid gap-2">
+      <div class="grid shrink-0 gap-2">
         <PhotoButton
           :count="photoCount"
           :processing="isAddingPhoto"

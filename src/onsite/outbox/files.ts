@@ -50,6 +50,7 @@ function isCaptureName(name: string): boolean {
 
 const MESSAGE_BAD_NAME = 'El archivo no tiene un nombre válido.';
 const MESSAGE_NOTHING_TO_SAVE = 'La grabación ya no está en el teléfono.';
+const MESSAGE_NOT_A_CAPTURE = 'Esa ruta no es la de una captura.';
 const MESSAGE_PROBE_LATE =
   'El teléfono no respondió a tiempo al buscar un archivo. Se intenta de nuevo.';
 
@@ -118,6 +119,16 @@ export function createOnsiteFiles(
   const exists = (file: string) => probe(fs.exists(file));
   const stat = (file: string) => probe(fs.stat(file));
 
+  function isCaptureTmp(file: string): boolean {
+    // Exactly `<Documents>/onsite/tmp/<one safe name>[.m4a]`, written the
+    // plain way: no dot segments, no doubled or trailing slash, no
+    // sub-folder, and not an alias of the folder (`/private/var/...`) —
+    // anything else is not a capture.
+    const dir = absolute(TMP_DIR);
+    if (file !== normalized(file) || !file.startsWith(`${dir}/`)) return false;
+    return isCaptureName(file.slice(dir.length + 1));
+  }
+
   async function removeIfThere(target: string): Promise<void> {
     if (await exists(target)) await fs.unlink(target);
   }
@@ -143,16 +154,7 @@ export function createOnsiteFiles(
       const name = extension ? `${mediaId}.${extension}` : mediaId;
       return `${absolute(TMP_DIR)}/${name}`;
     },
-    isCaptureTmp(file) {
-      // Exactly `<Documents>/onsite/tmp/<one safe name>[.m4a]`, written the
-      // plain way: no dot segments, no doubled or trailing slash, no
-      // sub-folder, and not an alias of the folder (`/private/var/...`) —
-      // anything else is not a capture.
-      const dir = absolute(TMP_DIR);
-      if (file !== normalized(file) || !file.startsWith(`${dir}/`))
-        return false;
-      return isCaptureName(file.slice(dir.length + 1));
-    },
+    isCaptureTmp,
     hasTemp: file => isFileThere(file),
     async saveFrom(tmpPath, mediaId, extension) {
       const relPath = `${MEDIA_DIR}/${mediaId}.${extension}`;
@@ -194,6 +196,11 @@ export function createOnsiteFiles(
       await fs.moveFile(absolute(relPath), tmpPath);
     },
     async discardTemp(tmpPath) {
+      // Only a capture's own temporary file: a stored file, a folder or any
+      // other path handed here is a caller's mistake, never ours to delete.
+      if (!isCaptureTmp(tmpPath)) {
+        throw new AppError('UNKNOWN', MESSAGE_NOT_A_CAPTURE);
+      }
       // Only a regular file: a folder here is a caller's mistake, not ours to delete.
       if (await isFileThere(tmpPath)) await fs.unlink(tmpPath);
     },

@@ -31,6 +31,7 @@ let cacheDir;
 let shots;
 let photos;
 let mountedCameras = 0;
+let holdInit = false;
 
 function reset() {
   permissions = {
@@ -41,6 +42,7 @@ function reset() {
   device = BACK;
   takeFailure = null;
   ignorePath = false;
+  holdInit = false;
   cacheDir = null;
   shots = 0;
   photos = [];
@@ -90,7 +92,7 @@ const Camera = React.forwardRef(function Camera(props, ref) {
   const { isActive, onInitialized } = props;
   // The session starts when the camera is made active, as on a phone.
   React.useEffect(() => {
-    if (isActive && onInitialized) onInitialized();
+    if (isActive && onInitialized && !holdInit) onInitialized();
   }, [isActive, onInitialized]);
   return React.createElement('Camera', props);
 });
@@ -114,6 +116,10 @@ module.exports = {
   },
   __ignorePath(value) {
     ignorePath = value;
+  },
+  /** A session that is slow to start again: `onInitialized` waits until released. */
+  __holdInit(value) {
+    holdInit = value;
   },
   __cacheDir: cache,
   __photos: () => photos,

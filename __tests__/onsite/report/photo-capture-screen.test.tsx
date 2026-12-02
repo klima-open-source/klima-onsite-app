@@ -70,6 +70,7 @@ interface CameraFake {
   __failTakePhoto(error: object | null): void;
   __photos(): Array<Record<string, unknown>>;
   __mountedCameras(): number;
+  __holdInit(value: boolean): void;
   __reset(): void;
 }
 interface ResizerFake {
@@ -372,6 +373,9 @@ describe('PhotoCaptureScreen', () => {
 
     act(() => appStateHandlers.forEach(handler => handler('background')));
     expect(cameraNode(tree)?.props.isActive).toBe(false);
+    expect(shutter(tree).props.accessibilityState).toMatchObject({
+      disabled: true,
+    });
     act(() => appStateHandlers.forEach(handler => handler('active')));
     expect(cameraNode(tree)?.props.isActive).toBe(true);
 
@@ -379,6 +383,27 @@ describe('PhotoCaptureScreen', () => {
     expect(camera.__mountedCameras()).toBe(0);
     expect(backHandlers).toEqual([]);
     expect(appStateHandlers).toEqual([]);
+  });
+
+  it('back on screen, the shutter waits for the camera to start again: no shot into a session that is not running', async () => {
+    const { tree } = await open();
+    expect(shutter(tree).props.accessibilityState).toMatchObject({
+      disabled: false,
+    });
+    camera.__holdInit(true);
+
+    act(() => appStateHandlers.forEach(handler => handler('background')));
+    act(() => appStateHandlers.forEach(handler => handler('active')));
+
+    expect(cameraNode(tree)?.props.isActive).toBe(true);
+    expect(shutter(tree).props.accessibilityState).toMatchObject({
+      disabled: true,
+    });
+    camera.__holdInit(false);
+    act(() => cameraNode(tree)?.props.onInitialized());
+    expect(shutter(tree).props.accessibilityState).toMatchObject({
+      disabled: false,
+    });
   });
 
   it('never loads attendance’s face model: nothing of src/facial, tflite or onnx is imported', () => {

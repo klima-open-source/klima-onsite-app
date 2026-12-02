@@ -1,4 +1,6 @@
 /**
+ * @jest-environment node
+ *
  * The phone's side of a capture: asking for the camera or the microphone at
  * the tap, holding the screen on while recording, and how much room is left.
  */
@@ -86,6 +88,34 @@ describe('keepScreenOn', () => {
   it('never throws: a missing native module must not stop a recording', () => {
     keepAwake.__failNext();
     expect(() => keepScreenOn(true)).not.toThrow();
+  });
+
+  it('a build without the native module: importing never crashes (the app, attendance included, still opens); the screen may sleep, said once in the log', () => {
+    jest.isolateModules(() => {
+      jest.doMock('@sayem314/react-native-keep-awake', () => {
+        // What the library does at import when its TurboModule is missing.
+        throw new Error(
+          "TurboModuleRegistry.getEnforcing(...): 'ReactNativeKCKeepAwake' could not be found.",
+        );
+      });
+      const { logger } = require('~/core/logger');
+      jest.mocked(logger.error).mockClear();
+      let awake: typeof import('../../src/platform/screen-awake') | undefined;
+      expect(() => {
+        awake = require('../../src/platform/screen-awake');
+        // The recorder imports it too: still nothing loaded at import.
+        require('../../src/onsite/report/recorder');
+      }).not.toThrow();
+      expect(logger.error).not.toHaveBeenCalled();
+
+      expect(() => awake?.keepScreenOn(true)).not.toThrow();
+      expect(() => awake?.keepScreenOn(false)).not.toThrow();
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      expect(jest.mocked(logger.error).mock.calls[0][1]).toMatchObject({
+        message:
+          'Este teléfono no tiene el módulo para mantener la pantalla encendida: puede apagarse mientras graba.',
+      });
+    });
   });
 });
 

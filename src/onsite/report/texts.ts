@@ -28,6 +28,15 @@ export const CAPTURE_TEXTS = {
   /** UX §4.11 and spec §5.1. */
   microphoneDenied:
     'Sin permiso para el micrófono: abre Ajustes → Klima Onsite → Micrófono y actívalo.',
+  /** A recording whose native stop never answered, still growing on disk. */
+  stillWriting:
+    'El teléfono todavía está terminando de guardar este audio. Toca «Reintentar» en un momento.',
+  /** A pending capture whose temporary file is gone, with nothing kept. */
+  captureGone:
+    'Esta captura ya no está en el teléfono: descártala y vuelve a grabar o a tomar la foto.',
+  /** AUDIO tapped while the last recording is still being saved. */
+  stillSaving:
+    'Todavía se está guardando el audio anterior. Toca AUDIO otra vez en un momento.',
   /** Said before recording, so nothing said is lost to a full phone. */
   noSpaceToRecord:
     'El teléfono no tiene espacio para grabar. Libera espacio (fotos o videos viejos) y toca AUDIO otra vez.',
