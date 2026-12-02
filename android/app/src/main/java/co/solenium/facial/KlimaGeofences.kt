@@ -63,6 +63,11 @@ object KlimaGeofences {
   private const val PREFS = "klima_geofences"
   private const val KEY_REGIONS = "regions"
   private const val KEY_DWELL_MS = "dwell_ms"
+  /**
+   * A removal was asked for and Play services has not confirmed it: at the next boot (or update) the
+   * list is forgotten and the boot receiver switches itself off, and nothing is put back.
+   */
+  private const val KEY_REMOVE_PENDING = "remove_pending"
   private const val WATCH_PREFS = "klima_geofence_watch"
   private const val KEY_WATCH_EPOCH = "epoch"
   /** The boot count when the epoch last moved: a reboot breaks the watch even if nothing here ran. */
@@ -246,8 +251,10 @@ object KlimaGeofences {
 
   private fun hasStored(context: Context): Boolean {
     val kept = prefs(context)
-    return kept.contains(KEY_REGIONS) || kept.contains(KEY_DWELL_MS)
+    return kept.contains(KEY_REGIONS) || kept.contains(KEY_DWELL_MS) || kept.contains(KEY_REMOVE_PENDING)
   }
+
+  private fun removePending(context: Context): Boolean = prefs(context).getBoolean(KEY_REMOVE_PENDING, false)
 
   private fun forgetStored(context: Context) {
     if (hasStored(context)) prefs(context).edit().clear().apply()
@@ -385,7 +392,13 @@ object KlimaGeofences {
       val error = stepError ?: if (drops != dropsAtStart) IllegalStateException("dropped") else null
       if (error == null) {
         synced = true
-        if (regions.isEmpty()) forgetStored(context) else store(context, regions, dwellMs)
+        if (regions.isEmpty()) {
+          forgetStored(context)
+        } else {
+          store(context, regions, dwellMs)
+          // A new set from nothing replaced whatever a removal left pending.
+          if (removePending(context)) prefs(context).edit().remove(KEY_REMOVE_PENDING).apply()
+        }
         bootRestore(context, regions.isNotEmpty())
       } else {
         // The system's state is unknown now: the next call starts from nothing. The list is kept
@@ -422,8 +435,10 @@ object KlimaGeofences {
    * to the system here (nothing kept, none sent or delivered in this process, the boot receiver as it
    * shipped), it does nothing at all: no file, no epoch, no component state, no call to Play services.
    * The kept list is forgotten only once Play services confirms the removal: after a failure it stays,
-   * so a clear in any later process tries again (the boot receiver is off, so a reboot never puts
-   * them back).
+   * so a clear in any later process tries again. Until that confirmation the removal is marked
+   * pending and the boot receiver stays on, but only to finish it: at the next boot (when Play
+   * services has dropped every geofence anyway, and no transition would ever come to retry) it
+   * forgets the list and switches itself off, and puts nothing back.
    */
   fun clear(context: Context, onDone: (Exception?) -> Unit) {
     enqueue { finished ->
@@ -432,14 +447,17 @@ object KlimaGeofences {
         finished()
         return@enqueue
       }
-      bootRestore(context, false)
+      if (!removePending(context)) prefs(context).edit().putBoolean(KEY_REMOVE_PENDING, true).apply()
+      bootRestore(context, true)
       bumpWatch(context)
       // Nothing registered by this process any more: the next plan starts from nothing.
       synced = false
       try {
         LocationServices.getGeofencingClient(context).removeGeofences(pendingIntent(context)).addOnCompleteListener { task ->
           if (task.isSuccessful) {
+            // The list and the pending mark go together; the boot receiver back to the manifest's off.
             forgetStored(context)
+            bootRestore(context, false)
             touched = false
           }
           onDone(if (task.isSuccessful) null else task.exception)
@@ -467,6 +485,24 @@ object KlimaGeofences {
   /** After a reboot (or an update of the app) every geofence is gone: the kept ones go back. */
   fun restore(context: Context, onDone: (Exception?) -> Unit) {
     enqueue { finished ->
+      if (removePending(context)) {
+        // A removal that never got its answer: nothing goes back. Forgotten either way, the receiver
+        // off; anything that survived (an update keeps them) is removed by the next transition's clear.
+        val settle = { error: Exception? ->
+          forgetStored(context)
+          bootRestore(context, false)
+          onDone(error)
+          finished()
+        }
+        try {
+          LocationServices.getGeofencingClient(context).removeGeofences(pendingIntent(context)).addOnCompleteListener { task ->
+            settle(if (task.isSuccessful) null else task.exception)
+          }
+        } catch (e: Exception) {
+          settle(e)
+        }
+        return@enqueue
+      }
       val regions = stored(context)
       if (regions == null) {
         bootRestore(context, false)

@@ -8,7 +8,9 @@ import android.util.Log
 /**
  * A reboot (or an update of the app) clears every geofence: the kept ones go back. Shipped disabled
  * (android:enabled="false"): KlimaGeofences enables it only while there are geofences to put back,
- * so a phone without the record (attendance only, signed out, «Ahora no») is never woken at boot.
+ * or a removal Play services never confirmed (then it only forgets the list and switches itself
+ * off), so a phone without the record (attendance only, signed out, «Ahora no») is never woken at
+ * boot for long.
  */
 class KlimaGeofenceBootReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
