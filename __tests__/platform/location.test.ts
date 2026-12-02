@@ -5,6 +5,7 @@
 import { PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from 'react-native-geolocation-service';
 import {
+  askBackgroundLocationAccess,
   askLocationAccess,
   currentReading,
   hasLocationAccess,
@@ -34,17 +35,55 @@ function onPlatform(os: 'android' | 'ios'): void {
 
 let check: jest.SpyInstance;
 let requestMultiple: jest.SpyInstance;
+let request: jest.SpyInstance;
+
+function onAndroidVersion(version: number): void {
+  Object.defineProperty(Platform, 'Version', {
+    configurable: true,
+    get: () => version,
+  });
+}
 
 beforeEach(() => {
   jest.clearAllMocks();
   check = jest.spyOn(PermissionsAndroid, 'check');
   requestMultiple = jest.spyOn(PermissionsAndroid, 'requestMultiple');
+  request = jest.spyOn(PermissionsAndroid, 'request');
 });
 
 afterEach(() => {
   check.mockRestore();
   requestMultiple.mockRestore();
+  request.mockRestore();
   onPlatform('ios');
+});
+
+describe('«all the time»', () => {
+  const BACKGROUND = PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION;
+
+  it('Android 10+ asks for it on its own; below, the permission while in use already is it', async () => {
+    onPlatform('android');
+    onAndroidVersion(30);
+    request.mockResolvedValue(GRANTED);
+    expect(await askBackgroundLocationAccess()).toBe(true);
+    expect(request).toHaveBeenCalledWith(BACKGROUND);
+    request.mockResolvedValue(DENIED);
+    expect(await askBackgroundLocationAccess()).toBe(false);
+
+    request.mockClear();
+    onAndroidVersion(28);
+    expect(await askBackgroundLocationAccess()).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('iOS asks for «always»; a failure is a no', async () => {
+    onPlatform('ios');
+    requestAuthorization.mockResolvedValue('granted');
+    expect(await askBackgroundLocationAccess()).toBe(true);
+    expect(requestAuthorization).toHaveBeenCalledWith('always');
+    requestAuthorization.mockRejectedValue(new Error('x'));
+    expect(await askBackgroundLocationAccess()).toBe(false);
+  });
 });
 
 describe('Android', () => {

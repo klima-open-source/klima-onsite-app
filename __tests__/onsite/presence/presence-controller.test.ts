@@ -494,3 +494,119 @@ describe('storage that fails', () => {
     expect(() => h.controller.decline()).not.toThrow();
   });
 });
+
+describe('the system’s geofences (the app closed)', () => {
+  function fences(available = true) {
+    return {
+      available,
+      slots: 90,
+      askBackground: jest.fn(async () => true),
+      replace: jest.fn(async () => true),
+      clear: jest.fn(async () => true),
+    };
+  }
+
+  it('«continuar» asks «all the time» only after the permission while in use was granted', async () => {
+    const geofences = fences();
+    const h = harness({ geofences });
+    h.controller.sessionChanged();
+    const order: string[] = [];
+    h.location.ask.mockImplementation(async () => {
+      order.push('while in use');
+      return true;
+    });
+    geofences.askBackground.mockImplementation(async () => {
+      order.push('all the time');
+      return true;
+    });
+    await h.controller.accept();
+    expect(order).toEqual(['while in use', 'all the time']);
+
+    const denied = fences();
+    const d = harness({ geofences: denied });
+    d.controller.sessionChanged();
+    d.location.ask.mockResolvedValue(false);
+    await d.controller.accept();
+    expect(denied.askBackground).not.toHaveBeenCalled();
+  });
+
+  it('each reading hands the nearest farms to the system, as a plan of farms’ points only', async () => {
+    const geofences = fences();
+    const h = harness({ geofences });
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(geofences.replace).toHaveBeenCalledWith([
+      {
+        farmId: 'a',
+        latitude: FARM_POINT.latitude,
+        longitude: FARM_POINT.longitude,
+        radiusM: 300,
+        watch: 'arrival',
+      },
+    ]);
+  });
+
+  it('whatever stops the record removes them: sign-out, «Ahora no», a permission taken back, a refused account, the terms', async () => {
+    const signOut = fences();
+    const a = harness({ geofences: signOut });
+    a.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    a.controller.sessionChanged();
+    await a.settle();
+    a.setOwner(null);
+    a.controller.sessionChanged();
+    expect(signOut.clear).toHaveBeenCalled();
+
+    const notNow = fences();
+    const b = harness({ geofences: notNow });
+    b.controller.sessionChanged();
+    b.controller.decline();
+    expect(notNow.clear).toHaveBeenCalled();
+
+    const revoked = fences();
+    const c = harness({ geofences: revoked });
+    c.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    c.location.granted.mockResolvedValue(false);
+    c.controller.sessionChanged();
+    await c.settle();
+    expect(revoked.clear).toHaveBeenCalled();
+    expect(revoked.replace).not.toHaveBeenCalled();
+
+    const refused = fences();
+    const d = harness({ geofences: refused });
+    d.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    d.sync.mockResolvedValue({ ...QUIET, forbidden: true });
+    d.controller.sessionChanged();
+    await d.settle();
+    expect(refused.clear).toHaveBeenCalled();
+
+    const terms = fences();
+    const e = harness({ geofences: terms });
+    e.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    e.sync.mockResolvedValue({ ...QUIET, noTerms: true });
+    e.controller.sessionChanged();
+    await e.settle();
+    expect(terms.clear).toHaveBeenCalled();
+  });
+
+  it('a phone without a person removes any left, and opens nothing', async () => {
+    const geofences = fences();
+    const h = harness({ geofences }, { owner: null });
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(geofences.clear).toHaveBeenCalledTimes(1);
+    expect(h.opened).not.toHaveBeenCalled();
+  });
+
+  it('a build without them asks nothing of them', async () => {
+    const geofences = fences(false);
+    const h = harness({ geofences });
+    h.controller.sessionChanged();
+    await h.controller.accept();
+    h.controller.decline();
+    await h.settle();
+    expect(geofences.askBackground).not.toHaveBeenCalled();
+    expect(geofences.replace).not.toHaveBeenCalled();
+    expect(geofences.clear).not.toHaveBeenCalled();
+  });
+});

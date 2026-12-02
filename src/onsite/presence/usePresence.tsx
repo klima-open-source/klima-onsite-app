@@ -31,6 +31,7 @@ import { randomUuid } from '../../platform/polyfills';
 import { SessionStatus } from '../auth/auth-service';
 import type { AuthState } from '../auth/auth-service';
 import { useSession } from '../auth/SessionProvider';
+import { platformGeofences } from './platform-geofences';
 import { createPresenceController } from './presence-controller';
 import type { PresenceController } from './presence-controller';
 import { openPresenceStore } from './presence-db';
@@ -69,6 +70,7 @@ export function PresenceProvider(props: {
         ask: askLocationAccess,
         fix: currentReading,
       },
+      geofences: platformGeofences(),
       ownerId: () => owner.current,
       isActive: () => AppState.currentState === 'active',
       newId: randomUuid,

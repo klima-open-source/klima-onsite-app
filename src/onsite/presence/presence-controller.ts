@@ -24,6 +24,12 @@
  *   pauses the record for `PRESENCE_TERMS_PAUSE_MS`, quietly: no reading, no
  *   new fact, nothing on screen. Then it tries again — at most one refused
  *   batch a day until the terms are accepted, never a storm.
+ * - **With the app closed** (Android: `geofences.available`): after each
+ *   reading the nearest farms go to the system's geofences
+ *   (`geofencePlan`), and «all the time» is asked right after the permission
+ *   while in use. A transition is judged by `background.ts`. Anything that
+ *   stops the record — no person, «Ahora no», a permission taken back, an
+ *   account refused, the terms pause — removes them.
  * - **Sign-out** stops the timers and forgets what the tracker remembered;
  *   the person's facts wait in the queue for their return.
  */
@@ -31,6 +37,8 @@ import { logger } from '~/core/logger';
 import { createCoalescingRunner } from '~/features/reports/sync-lock';
 import { retryWaitMs, RETRY_MAX_TRIES } from '../outbox/outbox-controller';
 import { usableFarms } from './catalog';
+import { geofencePlan } from './geofence-plan';
+import type { GeofenceRegion } from './geofence-plan';
 import { PresenceConsent } from './presence-store';
 import type { PresenceOwnerStore, PresenceStore } from './presence-store';
 import type { PresenceSyncOutcome } from './presence-sync';
@@ -56,6 +64,25 @@ export interface PresenceLocation {
   fix(): Promise<Fix | null>;
 }
 
+/** The system's geofences, as the controller needs them (`src/platform/geofences.ts`). */
+export interface PresenceGeofences {
+  /** Whether this build can watch farms with the app closed. */
+  available: boolean;
+  /** How many farms fit (`ANDROID_GEOFENCE_SLOTS`, `IOS_GEOFENCE_SLOTS`). */
+  slots: number;
+  /** The system's «all the time». Only right after the permission while in use was granted. */
+  askBackground(): Promise<boolean>;
+  replace(regions: readonly GeofenceRegion[]): Promise<boolean>;
+  clear(): Promise<boolean>;
+}
+
+/** Whether a pause kept at `pausedAt` (terms not accepted) still holds at `now`. */
+export function termsPauseHolds(pausedAt: number | null, now: number): boolean {
+  if (pausedAt === null) return false;
+  const age = now - pausedAt;
+  return age >= 0 && age < PRESENCE_TERMS_PAUSE_MS;
+}
+
 export interface PresenceSnapshot {
   /** «Antes de empezar» is to be shown. */
   intro: boolean;
@@ -67,6 +94,8 @@ export interface PresenceControllerDeps {
   /** This runtime's server pass (`createPresenceSync(…).run`). Never rejects. */
   sync: () => Promise<PresenceSyncOutcome>;
   location: PresenceLocation;
+  /** The system's geofences; without them the record works with the app on screen only. */
+  geofences?: PresenceGeofences;
   /** The signed-in person whose role records entries, or null. */
   ownerId: () => string | null;
   /** Whether the app is on screen. */
@@ -154,6 +183,12 @@ export function createPresenceController(
     }
   }
 
+  /** Removes the record's geofences, if this build has them. Never waited for, never throws. */
+  function clearFences(): void {
+    if (!deps.geofences?.available) return;
+    deps.geofences.clear().catch(err => logger.error(LOG_SCOPE, err));
+  }
+
   function stopTimers(): void {
     if (fixTimer) clearInterval(fixTimer);
     if (retryTimer) clearTimeout(retryTimer);
@@ -178,6 +213,7 @@ export function createPresenceController(
     if (outcome.forbidden) {
       forbidden = true;
       stopTimers();
+      clearFences();
       publish();
       return;
     }
@@ -187,6 +223,7 @@ export function createPresenceController(
       } catch (err) {
         logger.error(LOG_SCOPE, err);
       }
+      clearFences();
     }
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = null;
@@ -205,15 +242,12 @@ export function createPresenceController(
 
   /** Whether the record is quiet because the terms were not accepted (see `PRESENCE_TERMS_PAUSE_MS`). */
   function paused(store: PresenceOwnerStore): boolean {
-    let at: number | null = null;
     try {
-      at = store.pausedAt();
+      return termsPauseHolds(store.pausedAt(), now());
     } catch (err) {
       logger.error(LOG_SCOPE, err);
+      return false;
     }
-    if (at === null) return false;
-    const age = now() - at;
-    return age >= 0 && age < PRESENCE_TERMS_PAUSE_MS;
   }
 
   /** One reading, if the person said yes and the system allows it; judged at once and dropped. Then a pass. */
@@ -224,8 +258,11 @@ export function createPresenceController(
     const store = storeOf(ownerId);
     if (!store) return;
     const accepted = consent === PresenceConsent.ACCEPTED;
-    if (accepted && !paused(store) && (await deps.location.granted())) {
-      if (asked !== generation) return;
+    const recording =
+      accepted && !paused(store) && (await deps.location.granted());
+    if (asked !== generation) return;
+    if (!recording) clearFences();
+    if (recording) {
       if (usableFarms(store, now()).length === 0) await runSync(asked);
       const farms = usableFarms(store, now());
       if (asked !== generation || forbidden || farms.length === 0) return;
@@ -234,6 +271,18 @@ export function createPresenceController(
       if (!fix || asked !== generation || deps.ownerId() !== ownerId) return;
       try {
         store.track(state => trackFix(state, fix, farms), deps.newId);
+        if (deps.geofences?.available) {
+          // The reading ranks the farms here, and is dropped with this call.
+          const plan = geofencePlan(
+            farms,
+            store.tracker(),
+            fix,
+            deps.geofences.slots,
+          );
+          deps.geofences
+            .replace(plan)
+            .catch(err => logger.error(LOG_SCOPE, err));
+        }
       } catch (err) {
         logger.error(LOG_SCOPE, err);
       }
@@ -299,7 +348,11 @@ export function createPresenceController(
         }
       }
       publish();
-      if (next === null) return;
+      if (next === null) {
+        // No person: nothing of the record may keep waking the app.
+        clearFences();
+        return;
+      }
       startFixTimer();
       check().catch(() => undefined);
     },
@@ -339,6 +392,9 @@ export function createPresenceController(
       const asked = generation;
       const granted = await deps.location.ask();
       if (!granted || asked !== generation) return;
+      // Still the flow «Antes de empezar» opened: «all the time», separately, as Android 11+ requires.
+      if (deps.geofences?.available) await deps.geofences.askBackground();
+      if (asked !== generation) return;
       startFixTimer();
       await check();
     },
@@ -355,6 +411,7 @@ export function createPresenceController(
       }
       consent = PresenceConsent.DECLINED;
       reoffered = false;
+      clearFences();
       if (fixTimer) clearInterval(fixTimer);
       fixTimer = null;
       publish();

@@ -147,6 +147,11 @@ dependencies {
     } else {
         implementation jscFlavor
     }
+
+    // The farm-entry record's geofences (KlimaGeofences.kt). Already in the APK through
+    // react-native-geolocation-service (its default, 18.0.0): declared here only so the app's own
+    // code can compile against GeofencingClient. Same version, no new library.
+    implementation("com.google.android.gms:play-services-location:18.0.0")
 }
 
 // Only the release tasks a person runs (`:app:assembleRelease`, `bundleRelease`, `packageRelease`, `installRelease`; the

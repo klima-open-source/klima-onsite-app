@@ -1,0 +1,35 @@
+package co.solenium.facial
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+
+/**
+ * A reboot (or an update of the app) clears every geofence: the kept ones go back. Only if JS left
+ * some — after a sign-out, «Ahora no» or a refused account there are none, and nothing happens.
+ */
+class KlimaGeofenceBootReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
+      intent.action != Intent.ACTION_MY_PACKAGE_REPLACED
+    ) {
+      return
+    }
+    val pending = goAsync()
+    try {
+      KlimaGeofences.restore(context.applicationContext) { error ->
+        if (error != null) Log.w(TAG, "No se pudieron volver a poner las geocercas: ${error.javaClass.simpleName}")
+        pending.finish()
+      }
+    } catch (e: Exception) {
+      // Without the permission any more: nothing to put back.
+      Log.w(TAG, "No se pudieron volver a poner las geocercas: ${e.javaClass.simpleName}")
+      pending.finish()
+    }
+  }
+
+  companion object {
+    private const val TAG = "KlimaGeofence"
+  }
+}

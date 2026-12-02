@@ -86,6 +86,34 @@ export async function askLocationAccess(): Promise<boolean> {
   }
 }
 
+/** Android 10 (API 29) is where «all the time» became a permission of its own. */
+const ANDROID_BACKGROUND_PERMISSION_FROM_API = 29;
+const IOS_ALWAYS = 'always';
+
+/**
+ * The system's «all the time» (Android: «Permitir todo el tiempo», which
+ * Android 11+ shows as its settings page; iOS: «Siempre»). Only after the
+ * position while in use was granted, right after «Antes de empezar». True
+ * when granted; below Android 10 the permission while in use already is.
+ */
+export async function askBackgroundLocationAccess(): Promise<boolean> {
+  try {
+    if (Platform.OS === 'ios') {
+      return (await Geolocation.requestAuthorization(IOS_ALWAYS)) === IOS_GRANTED;
+    }
+    if (Number(Platform.Version) < ANDROID_BACKGROUND_PERMISSION_FROM_API) {
+      return true;
+    }
+    return (
+      (await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION,
+      )) === PermissionsAndroid.RESULTS.GRANTED
+    );
+  } catch {
+    return false;
+  }
+}
+
 function readingOf(position: GeoPosition, arrivedAt: number): LocationReading {
   const { latitude, longitude, accuracy } = position.coords;
   return {

@@ -1,0 +1,304 @@
+/**
+ * @jest-environment node
+ *
+ * A geofence transition with the app closed: the reading the system handed
+ * over is judged like one taken on screen, the facts are queued, the
+ * geofences follow, one pass tries to send — and nothing happens without the
+ * person, their «yes», a catalog, or with the terms pause. Real `onsite.db`
+ * (node:sqlite) and tracker; the platform and the server pass are stand-ins.
+ */
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import path from 'path';
+import * as Keychain from 'react-native-keychain';
+import { PresenceKind } from '~/features/presence/types';
+import { UserRole } from '~/types/user';
+import { OnsiteStorageKey } from '../../../src/onsite/auth/profile-cache';
+import { SESSION_KEYCHAIN_SERVICE } from '../../../src/onsite/auth/session-store';
+import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
+import type { SqlDb } from '../../../src/onsite/outbox/sql';
+import {
+  BACKGROUND_TASK_DEADLINE_MS,
+  createTransitionHandler,
+  handlePresenceTransition,
+} from '../../../src/onsite/presence/background';
+import type { TransitionDeps } from '../../../src/onsite/presence/background';
+import { GeofenceWatch } from '../../../src/onsite/presence/geofence-plan';
+import {
+  createPresenceStore,
+  PresenceConsent,
+} from '../../../src/onsite/presence/presence-store';
+import type { PresenceStore } from '../../../src/onsite/presence/presence-store';
+import type { PresenceSyncOutcome } from '../../../src/onsite/presence/presence-sync';
+import { ARRIVAL_DWELL_MS, FarmPhase } from '../../../src/onsite/presence/tracker';
+import { openNodeSqlite, tempDir } from '../../../test-support/node-sqlite';
+
+const mockLogError = jest.fn();
+jest.mock('~/core/logger', () => ({
+  logger: { error: (...args: unknown[]) => mockLogError(...args) },
+}));
+
+const mockClearGeofences = jest.fn(async () => true);
+const mockReplaceGeofences = jest.fn(async () => true);
+jest.mock('../../../src/platform/geofences', () => ({
+  geofencesAvailable: () => true,
+  clearGeofences: () => mockClearGeofences(),
+  replaceGeofences: (...args: unknown[]) => mockReplaceGeofences(...args),
+}));
+
+let mockDb: SqlDb | null = null;
+jest.mock('../../../src/onsite/outbox/db', () => ({
+  ...jest.requireActual('../../../src/onsite/outbox/db'),
+  openOnsiteDb: () => {
+    if (!mockDb) throw new Error('no database for this test');
+    return mockDb;
+  },
+}));
+
+const T0 = Date.parse('2026-12-02T14:00:00.000Z');
+const FARM_POINT = { latitude: 9.24, longitude: -74.75 };
+
+const QUIET: PresenceSyncOutcome = {
+  ownerId: 'tec',
+  skipped: null,
+  upload: { sent: 0, dropped: 0, stoppedBy: null, noTerms: false },
+  forbidden: false,
+  retryLater: false,
+  noTerms: false,
+};
+
+function reading(at: number, point = FARM_POINT) {
+  return { ...point, accuracyM: 12, at };
+}
+
+interface Harness {
+  handle: (payload: unknown) => Promise<void>;
+  store: PresenceStore;
+  owner: jest.Mock;
+  opened: jest.Mock;
+  replace: jest.Mock;
+  clear: jest.Mock;
+  sync: jest.Mock;
+  setNow(at: number): void;
+}
+
+function harness(options: { consent?: PresenceConsent | null; catalog?: boolean } = {}): Harness {
+  const { db } = openNodeSqlite(path.join(tempDir(), 'onsite.db'));
+  migrateOnsiteDb(db);
+  const store = createPresenceStore(db);
+  const tec = store.forOwner('tec');
+  if (options.catalog !== false) {
+    tec.replaceCatalog([{ id: 'a', code: '0054', site: FARM_POINT, radiusM: 300 }], '"v1"', T0);
+  }
+  const consent = options.consent === undefined ? PresenceConsent.ACCEPTED : options.consent;
+  if (consent) tec.saveConsent(consent);
+  let now = T0 + 60_000;
+  const owner = jest.fn(async () => 'tec');
+  const opened = jest.fn(() => store);
+  const replace = jest.fn(async () => true);
+  const clear = jest.fn(async () => true);
+  const sync = jest.fn(async (): Promise<PresenceSyncOutcome> => QUIET);
+  let n = 0;
+  const deps: TransitionDeps = {
+    owner,
+    open: opened,
+    geofences: { slots: 90, replace, clear },
+    sync,
+    newId: () => `e${(n += 1)}`,
+    now: () => now,
+  };
+  return {
+    handle: createTransitionHandler(deps),
+    store,
+    owner,
+    opened,
+    replace,
+    clear,
+    sync,
+    setNow: at => {
+      now = at;
+    },
+  };
+}
+
+beforeEach(() => {
+  mockLogError.mockClear();
+  mockClearGeofences.mockClear();
+  mockReplaceGeofences.mockClear();
+});
+
+describe('a transition with the app closed', () => {
+  it('an arrival and the system’s dwell two minutes later make an entry, and the farm is then watched for the departure', async () => {
+    const h = harness();
+    await h.handle(reading(T0 + 60_000));
+    expect(h.store.forOwner('tec').tracker().farms).toEqual({
+      a: { phase: FarmPhase.ARRIVING, since: T0 + 60_000 },
+    });
+    expect(h.replace).toHaveBeenLastCalledWith([
+      expect.objectContaining({ farmId: 'a', watch: GeofenceWatch.ARRIVAL, radiusM: 300 }),
+    ]);
+
+    h.setNow(T0 + 60_000 + ARRIVAL_DWELL_MS);
+    await h.handle(reading(T0 + 60_000 + ARRIVAL_DWELL_MS));
+
+    expect(
+      h.store
+        .forOwner('tec')
+        .pending(10)
+        .map(event => [event.kind, event.occurredAt]),
+    ).toEqual([[PresenceKind.ARRIVAL, new Date(T0 + 60_000).toISOString()]]);
+    expect(h.replace).toHaveBeenLastCalledWith([
+      expect.objectContaining({ farmId: 'a', watch: GeofenceWatch.DEPARTURE, radiusM: 1050 }),
+    ]);
+    expect(h.sync).toHaveBeenCalledWith('tec');
+  });
+
+  it('something that is not a reading changes nothing and asks for nobody', async () => {
+    const h = harness();
+    for (const payload of [null, 'x', {}, { latitude: 9, longitude: -74 }, { ...reading(T0), at: 'ayer' }]) {
+      await h.handle(payload);
+    }
+    expect(h.owner).not.toHaveBeenCalled();
+    expect(h.opened).not.toHaveBeenCalled();
+  });
+
+  it('without the person: the geofences go, and nothing is opened', async () => {
+    const h = harness();
+    h.owner.mockResolvedValue(null);
+    await h.handle(reading(T0));
+    expect(h.clear).toHaveBeenCalledTimes(1);
+    expect(h.opened).not.toHaveBeenCalled();
+  });
+
+  it('without the person’s «yes», with the terms pause or without a catalog: the geofences go, nothing is kept', async () => {
+    const cases: Array<[string, Harness]> = [
+      ['not answered', harness({ consent: null })],
+      ['«Ahora no»', harness({ consent: PresenceConsent.DECLINED })],
+      ['no catalog', harness({ catalog: false })],
+    ];
+    const paused = harness();
+    paused.store.forOwner('tec').pause(T0);
+    cases.push(['paused', paused]);
+    for (const [name, h] of cases) {
+      await h.handle(reading(T0 + 60_000));
+      expect([name, h.clear.mock.calls.length]).toEqual([name, 1]);
+      expect([name, h.store.forOwner('tec').tracker().lastFixAt]).toEqual([name, null]);
+      expect(h.sync).not.toHaveBeenCalled();
+    }
+  });
+
+  it('terms not accepted: the record pauses and its geofences go; a refused account loses them too', async () => {
+    const terms = harness();
+    terms.sync.mockResolvedValue({ ...QUIET, noTerms: true });
+    await terms.handle(reading(T0 + 60_000));
+    expect(terms.store.forOwner('tec').pausedAt()).toBe(T0 + 60_000);
+    expect(terms.clear).toHaveBeenCalled();
+
+    const refused = harness();
+    refused.sync.mockResolvedValue({ ...QUIET, forbidden: true });
+    await refused.handle(reading(T0 + 60_000));
+    expect(refused.clear).toHaveBeenCalled();
+  });
+
+  it('a reading dated after it arrived is dated when it arrived', async () => {
+    const h = harness();
+    await h.handle(reading(T0 + 10 * 60_000));
+    expect(h.store.forOwner('tec').tracker().lastFixAt).toBe(T0 + 60_000);
+  });
+
+  it('never outlives its deadline, whatever it waits for', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = harness();
+      h.sync.mockImplementation(() => new Promise(() => undefined));
+      let done = false;
+      const running = h.handle(reading(T0 + 60_000)).then(() => {
+        done = true;
+      });
+      await jest.advanceTimersByTimeAsync(BACKGROUND_TASK_DEADLINE_MS - 1);
+      expect(done).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      await running;
+      expect(done).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a failure is logged without the reading, and never thrown', async () => {
+    const h = harness();
+    h.opened.mockImplementation(() => {
+      throw new Error('disco lleno');
+    });
+    await expect(h.handle(reading(T0 + 60_000))).resolves.toBeUndefined();
+    expect(mockLogError).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(mockLogError.mock.calls)).not.toMatch(/9\.24|74\.75/);
+  });
+});
+
+describe('the real task: who it is for, from what the phone keeps', () => {
+  function token(sub: string): string {
+    const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    return `${part({ alg: 'HS256' })}.${part({ sub })}.sig`;
+  }
+
+  async function keep(role: UserRole, sub: string): Promise<void> {
+    await AsyncStorage.setItem(
+      OnsiteStorageKey.PROFILE,
+      JSON.stringify({
+        user: { id: 'tec', email: 'tec@example.com', role, created_at: 'x', updated_at: 'x' },
+        client: { reportScreen: false, minVersion: null },
+        savedAt: '2026-12-01T12:00:00.000Z',
+      }),
+    );
+    await Keychain.setGenericPassword(
+      'session',
+      JSON.stringify({ accessToken: token(sub), refreshToken: 'r' }),
+      { service: SESSION_KEYCHAIN_SERVICE },
+    );
+  }
+
+  // Offline: the real task's pass is skipped, so no request leaves the test.
+  const netInfo = jest.requireMock<{ __setConnected(value: boolean): void }>(
+    '@react-native-community/netinfo',
+  );
+  afterEach(() => netInfo.__setConnected(true));
+
+  beforeEach(async () => {
+    netInfo.__setConnected(false);
+    await AsyncStorage.clear();
+    await Keychain.resetGenericPassword({ service: SESSION_KEYCHAIN_SERVICE });
+    const { db } = openNodeSqlite(path.join(tempDir(), 'onsite.db'));
+    migrateOnsiteDb(db);
+    mockDb = db;
+  });
+
+  it('nobody kept: the geofences go', async () => {
+    await handlePresenceTransition(reading(T0));
+    expect(mockClearGeofences).toHaveBeenCalledTimes(1);
+  });
+
+  it('a sign-out mark, a session of someone else, or a role not in the record: the geofences go', async () => {
+    await keep(UserRole.OM_TECHNICIAN, 'tec');
+    await AsyncStorage.setItem(OnsiteStorageKey.SIGNED_OUT, '1');
+    await handlePresenceTransition(reading(T0));
+    await AsyncStorage.removeItem(OnsiteStorageKey.SIGNED_OUT);
+    await keep(UserRole.OM_TECHNICIAN, 'otra-persona');
+    await handlePresenceTransition(reading(T0));
+    await keep(UserRole.RESIDENT, 'tec');
+    await handlePresenceTransition(reading(T0));
+    expect(mockClearGeofences).toHaveBeenCalledTimes(3);
+  });
+
+  it('the technician kept, who said yes: the reading is judged', async () => {
+    await keep(UserRole.OM_TECHNICIAN, 'tec');
+    const store = createPresenceStore(mockDb as SqlDb).forOwner('tec');
+    store.saveConsent(PresenceConsent.ACCEPTED);
+    store.replaceCatalog([{ id: 'a', code: '0054', site: FARM_POINT, radiusM: 300 }], null, Date.now());
+    await handlePresenceTransition(reading(Date.now()));
+    expect(store.tracker().farms.a?.phase).toBe(FarmPhase.ARRIVING);
+    expect(mockReplaceGeofences).toHaveBeenCalledWith(
+      [expect.objectContaining({ farmId: 'a', watch: GeofenceWatch.ARRIVAL })],
+      ARRIVAL_DWELL_MS,
+    );
+  });
+});

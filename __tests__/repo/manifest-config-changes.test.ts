@@ -112,3 +112,42 @@ describe('what the captures of a report need from the phone', () => {
     );
   });
 });
+
+describe('what the farm-entry record needs from the phone', () => {
+  const plistText = fs.readFileSync(
+    path.resolve(__dirname, '..', '..', 'ios', 'Facial', 'Info.plist'),
+    'utf8',
+  );
+  const permissions = [
+    ...manifest.matchAll(/<uses-permission android:name="android\.permission\.([A-Z_]+)"\s*\/>/g),
+  ].map(match => match[1]);
+
+  it('declares only what the record uses: location (already for attendance), all the time, boot, and the wake lock of its task', () => {
+    for (const used of [
+      'ACCESS_FINE_LOCATION',
+      'ACCESS_COARSE_LOCATION',
+      'ACCESS_BACKGROUND_LOCATION',
+      'RECEIVE_BOOT_COMPLETED',
+      'WAKE_LOCK',
+    ]) {
+      expect(permissions).toContain(used);
+    }
+    // No continuous location in the background: no location service in the foreground.
+    expect(manifest).not.toMatch(/FOREGROUND_SERVICE_LOCATION|foregroundServiceType="location"/);
+    expect(manifest).not.toContain('FOREGROUND_SERVICE');
+  });
+
+  it('its receivers and task: the transitions’ receiver and the task are private; only the boot receiver listens to the system', () => {
+    const block = (name: string) =>
+      new RegExp(`<(receiver|service)\\s+android:name="\\.${name}"\\s+android:exported="(true|false)"`).exec(manifest);
+    expect(block('KlimaGeofenceReceiver')?.[2]).toBe('false');
+    expect(block('KlimaPresenceTaskService')?.[2]).toBe('false');
+    expect(block('KlimaGeofenceBootReceiver')?.[2]).toBe('true');
+    expect(manifest).toContain('android.intent.action.BOOT_COMPLETED');
+    expect(manifest).toContain('android.intent.action.MY_PACKAGE_REPLACED');
+  });
+
+  it('iOS needs no background mode for it: region monitoring wakes the app without one', () => {
+    expect(plistText).not.toMatch(/<string>location<\/string>/);
+  });
+});
