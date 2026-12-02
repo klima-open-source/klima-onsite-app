@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   approveSummary,
+  CLAIM_LIMIT_LABELS,
   claimNotes,
   elapsedSince,
   PEOPLE_TEXTS,
@@ -48,5 +49,35 @@ describe('the approver’s texts', () => {
     expect(elapsedSince('2026-12-03T12:00:00Z', now)).toBe('Hace 3 h')
     expect(elapsedSince('2026-12-02T14:00:00Z', now)).toBe('Hace 1 día')
     expect(elapsedSince('2026-11-30T14:00:00Z', now)).toBe('Hace 3 días')
+  })
+
+  it('says what a phone change really does: the person moves to this phone and keeps her role', () => {
+    const change = claim({ kind: ClaimKind.PHONE_CHANGE, cedulaLinked: true, effectiveRole: ClaimableRole.STOREKEEPER })
+    expect(approveSummary(change, ClaimableRole.RESIDENT)).toBe(
+      'Vas a pasar a Juan Pérez a este teléfono. Sigue como almacenista de Solé.',
+    )
+  })
+
+  it('describes the limits as the database applies them', () => {
+    expect(CLAIM_LIMIT_LABELS.retentionDays.label).toBe(
+      'Días que se guardan los datos de una solicitud rechazada o vencida',
+    )
+    expect(CLAIM_LIMIT_LABELS.retentionDays.hint).toBe(
+      'Pasado este plazo se borran de esa solicitud el nombre, la empresa y la cédula (su huella).',
+    )
+    expect(CLAIM_LIMIT_LABELS.maxClaimsPerDigestAccountDay.label).toBe(
+      'Solicitudes por teléfono con la misma cédula en 24 horas',
+    )
+    expect(CLAIM_LIMIT_LABELS.maxClaimsPerDigestAccountDay.hint).toContain('No se cuenta entre teléfonos distintos')
+  })
+
+  it('names what must be ready before the claims are opened', () => {
+    expect(PEOPLE_TEXTS.claimsOpenOpenWarning).toContain('autorización de datos')
+    expect(PEOPLE_TEXTS.claimsOpenOpenWarning).toContain('CAPTCHA')
+    expect(PEOPLE_TEXTS.claimsOpenOpenWarning).toContain('Acceso por cédula: encendido')
+  })
+
+  it('tells a lost rotation that the previous code may no longer work', () => {
+    expect(PEOPLE_TEXTS.codeRotateFailed).toContain('código anterior ya no funcione')
   })
 })

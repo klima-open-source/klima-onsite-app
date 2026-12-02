@@ -10,7 +10,7 @@ import { PersonStatus } from '~/features/people/types'
  * goes through a confirmation; the list is read again from the server once it has said yes.
  */
 export function usePeopleOfProject(service: PeopleService = new PeopleService()) {
-  const people = usePagedList<PersonOfProject>((page) => service.listPeople(page))
+  const people = usePagedList<PersonOfProject>((page) => service.listPeople(page), (person) => person.id)
   const retirement = useConfirmation<PersonOfProject>()
   const reinstatement = useConfirmation<PersonOfProject>()
   const notice = ref<string | null>(null)

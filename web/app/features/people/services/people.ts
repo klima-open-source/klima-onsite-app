@@ -69,9 +69,15 @@ export class PeopleService extends BaseService {
     return this.api<JoinCodeStatus>(PeopleEndpoint.JOIN_CODE)
   }
 
-  /** Puts a new code on the caller's own project. The answer is the only time the code is seen. */
-  rotateJoinCode() {
-    return this.api<RotatedJoinCode>(PeopleEndpoint.JOIN_CODE, { method: 'POST', body: {} })
+  /**
+   * Puts a new code on a project: the caller's own without an id (a resident's only choice), or the one the
+   * office names. The answer is the only time the code is seen.
+   */
+  rotateJoinCode(projectId?: string) {
+    return this.api<RotatedJoinCode>(PeopleEndpoint.JOIN_CODE, {
+      method: 'POST',
+      body: projectId ? { projectId } : {},
+    })
   }
 
   loadSettings() {

@@ -48,7 +48,7 @@ const isOffice = computed(() => user.value?.role === UserRole.ADMIN)
         <PeopleOfProject :can-reinstate="can('people:reinstate')" />
       </GTabsContent>
       <GTabsContent v-if="can('people:code')" :value="Tab.CODE">
-        <JoinCodePanel />
+        <JoinCodePanel :is-office="isOffice" />
       </GTabsContent>
       <GTabsContent v-if="can('people:settings')" :value="Tab.SETTINGS">
         <ClaimSettingsPanel />

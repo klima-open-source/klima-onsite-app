@@ -10,6 +10,7 @@ import {
   REJECT_REASON_LABELS,
   rejectSummary,
 } from '~/features/people/labels'
+import { claimKeepsRole } from '~/features/people/claims'
 import { ClaimableRole, RejectReason } from '~/features/people/types'
 
 const props = defineProps<{
@@ -63,10 +64,10 @@ onMounted(() => void decisions.claims.reload())
         <div class="flex flex-col gap-1">
           <p class="text-lg font-bold">{{ claim.claimedName }}</p>
           <p class="text-sm text-muted-foreground">
-            Cédula terminada en {{ claim.cedulaLast4 }} · {{ claim.company }}
+            {{ PEOPLE_TEXTS.cedulaEndsIn }} {{ claim.cedulaLast4 }} · {{ claim.company }}
           </p>
           <p class="text-sm">
-            Dice ser: <strong>{{ CLAIMABLE_ROLE_LABELS[claim.requestedRole] }}</strong> en
+            {{ PEOPLE_TEXTS.claimsRole }} <strong>{{ CLAIMABLE_ROLE_LABELS[claim.requestedRole] }}</strong> en
             {{ claim.project.name }}
           </p>
           <p class="text-sm text-muted-foreground">{{ elapsedSince(claim.createdAt, now) }}</p>
@@ -122,7 +123,13 @@ onMounted(() => void decisions.claims.reload())
       @confirm="decisions.approve"
       @cancel="decisions.approval.cancel"
     >
-      <label v-if="decisions.roleChoices.length > 1" class="flex flex-col gap-1 text-sm font-medium">
+      <p
+        v-if="decisions.approval.target && claimKeepsRole(decisions.approval.target)"
+        class="text-sm font-medium"
+      >
+        {{ PEOPLE_TEXTS.keepsRole(CLAIMABLE_ROLE_LABELS[decisions.approval.target.effectiveRole]) }}
+      </p>
+      <label v-else-if="decisions.roleChoices.length > 1" class="flex flex-col gap-1 text-sm font-medium">
         {{ PEOPLE_TEXTS.roleChoiceLabel }}
         <NativeSelect
           :model-value="decisions.role"
@@ -156,7 +163,7 @@ onMounted(() => void decisions.claims.reload())
           :disabled="decisions.rejection.busy"
           @update:model-value="decisions.reason = reason($event)"
         >
-          <NativeSelectOption value="" disabled>Elige un motivo</NativeSelectOption>
+          <NativeSelectOption value="" disabled>{{ PEOPLE_TEXTS.chooseReason }}</NativeSelectOption>
           <NativeSelectOption v-for="choice in REASONS" :key="choice" :value="choice">
             {{ REJECT_REASON_LABELS[choice] }}
           </NativeSelectOption>

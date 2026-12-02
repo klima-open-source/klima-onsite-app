@@ -52,9 +52,11 @@ describe('PeopleService', () => {
     const service = new PeopleService()
     await service.joinCodeStatus()
     await service.rotateJoinCode()
+    await service.rotateJoinCode(ID)
     expect(request.mock.calls).toEqual([
       ['/api/people/join-code'],
       ['/api/people/join-code', { method: 'POST', body: {} }],
+      ['/api/people/join-code', { method: 'POST', body: { projectId: ID } }],
     ])
   })
 

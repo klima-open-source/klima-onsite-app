@@ -1,4 +1,5 @@
 import type { ClaimLimits, PendingClaim, PersonOfProject } from '~/features/people/types'
+import { claimKeepsRole } from '~/features/people/claims'
 import { ClaimableRole, ClaimKind, PersonStatus, RejectReason } from '~/features/people/types'
 
 export const CLAIMABLE_ROLE_LABELS: Record<ClaimableRole, string> = {
@@ -25,27 +26,27 @@ export const CLAIM_LIMIT_LABELS: Record<keyof ClaimLimits, { label: string; hint
   },
   maxPendingPerProject: {
     label: 'Solicitudes esperando por obra',
-    hint: 'Con más, esa obra no recibe solicitudes nuevas.',
+    hint: 'Con más esperando, esa obra no recibe solicitudes nuevas hasta que se decidan.',
   },
   maxClaimsPerProjectDay: {
-    label: 'Solicitudes por obra al día',
-    hint: 'Tope diario de solicitudes nuevas de una obra.',
+    label: 'Solicitudes por obra en 24 horas',
+    hint: 'Tope de solicitudes nuevas de una obra, las que esperan y las aprobadas, en las últimas 24 horas.',
   },
   maxClaimsPerAccountDay: {
-    label: 'Solicitudes por teléfono al día',
-    hint: 'Cuántas veces puede enviar un mismo teléfono.',
+    label: 'Solicitudes por teléfono en 24 horas',
+    hint: 'Cuántas veces puede enviar solicitud un mismo teléfono en las últimas 24 horas.',
   },
   maxClaimsPerDigestAccountDay: {
-    label: 'Solicitudes por cédula al día',
-    hint: 'Cuántas veces se puede enviar una misma cédula.',
+    label: 'Solicitudes por teléfono con la misma cédula en 24 horas',
+    hint: 'Cuántas veces puede un mismo teléfono enviar la misma cédula. No se cuenta entre teléfonos distintos.',
   },
   pendingDays: {
     label: 'Días que espera una solicitud',
     hint: 'Pasado este plazo sin decisión, la solicitud vence.',
   },
   retentionDays: {
-    label: 'Días que se guardan los intentos',
-    hint: 'Después se borran los registros de intentos.',
+    label: 'Días que se guardan los datos de una solicitud rechazada o vencida',
+    hint: 'Pasado este plazo se borran de esa solicitud el nombre, la empresa y la cédula (su huella).',
   },
 }
 
@@ -98,6 +99,10 @@ export const PEOPLE_TEXTS = {
   retiredNotice: (name: string) => `Retirada: ${name}.`,
   reinstatedNotice: (name: string) => `Reintegrada: ${name}.`,
   noProject: 'Sin obra',
+  cedulaEndsIn: 'Cédula terminada en',
+  claimsRole: 'Dice ser:',
+  chooseReason: 'Elige un motivo',
+  keepsRole: (role: string) => `Conserva su cargo: ${role}.`,
 
   codeDescription:
     'La persona lo escribe al pedir su cuenta. Solo se muestra una vez, cuando lo generas.',
@@ -113,6 +118,14 @@ export const PEOPLE_TEXTS = {
   codeCopy: 'Copiar código',
   codeCopied: 'Copiado',
   codeClose: 'Listo, ya lo entregué',
+  codeRotateFailed:
+    'Es posible que el código anterior ya no funcione y que el nuevo no se haya mostrado. Genera uno nuevo para estar seguro.',
+  codeProjectLabel: 'Obra',
+  codeOwnProject: 'Mi obra',
+  codeProjectsError: 'No pudimos cargar las obras.',
+  codeConfirmProject: (name: string) => `El código anterior de ${name} deja de funcionar ahora mismo. ¿Generar uno nuevo?`,
+  settingsChanged:
+    'Otra persona cambió los ajustes mientras los editabas. Los mostramos como están ahora: vuelve a hacer el cambio.',
   codeStatusError: 'No pudimos saber cuándo se generó el último código.',
 
   settingsLoadError: 'No pudimos cargar los ajustes.',
@@ -124,7 +137,7 @@ export const PEOPLE_TEXTS = {
     'Nadie podrá pedir su cuenta en ninguna obra hasta que las abras de nuevo. Las que ya esperan siguen esperando.',
   claimsOpenOpenTitle: 'Abrir las solicitudes',
   claimsOpenOpenWarning:
-    'Cualquier persona con el código de una obra podrá pedir su cuenta, y los residentes empezarán a recibir solicitudes.',
+    'Cualquier persona con el código de una obra podrá pedir su cuenta y los residentes empezarán a recibir solicitudes. Antes de abrir confirma que el texto de autorización de datos está publicado, que el CAPTCHA está activo y que el instructivo «Acceso por cédula: encendido» está hecho en orden.',
   requiresCodeLabel: 'Exigir el código de la obra',
   requiresCodeOn: 'Solo entra a pedir quien tiene el código.',
   requiresCodeOff: 'No se exige el código: cualquiera puede pedir entrar a cualquier obra.',
@@ -143,6 +156,10 @@ export const PEOPLE_TEXTS = {
 
 /** «Vas a aprobar a Juan Pérez como almacenista de Solé. Podrá enviar reportes de esta obra.» */
 export function approveSummary(claim: PendingClaim, role: ClaimableRole): string {
+  if (claimKeepsRole(claim)) {
+    const kept = CLAIMABLE_ROLE_LABELS[claim.effectiveRole].toLowerCase()
+    return `Vas a pasar a ${claim.claimedName} a este teléfono. Sigue como ${kept} de ${claim.project.name}.`
+  }
   const roleName = CLAIMABLE_ROLE_LABELS[role].toLowerCase()
   return `Vas a aprobar a ${claim.claimedName} como ${roleName} de ${claim.project.name}. Podrá enviar reportes de esta obra.`
 }

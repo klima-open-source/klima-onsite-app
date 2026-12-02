@@ -1,6 +1,7 @@
 import type { PeopleService } from '~/features/people/services/people'
 import type { ClaimSettings } from '~/features/people/types'
 import { describe, expect, it, vi } from 'vitest'
+import { ClaimSwitch } from '~/features/people/types'
 import { useClaimSettings } from '~/composables/useClaimSettings'
 
 const SETTINGS: ClaimSettings = {
@@ -33,12 +34,12 @@ describe('useClaimSettings', () => {
     const flow = useClaimSettings(typed)
     await flow.load()
 
-    flow.askSwitch('claimsOpen', true)
+    flow.askSwitch(ClaimSwitch.CLAIMS_OPEN, true)
     expect(service.saveSwitches).not.toHaveBeenCalled()
     await flow.applySwitch()
 
     expect(service.saveSwitches).toHaveBeenCalledExactlyOnceWith({ claimsOpen: true, claimRequiresCode: true })
-    expect(service.loadSettings).toHaveBeenCalledTimes(2)
+    expect(service.loadSettings).toHaveBeenCalledTimes(3)
     expect(flow.notice).toBe('Ajuste guardado.')
   })
 
@@ -46,7 +47,7 @@ describe('useClaimSettings', () => {
     const { typed } = serviceWith({ saveSwitches: vi.fn().mockRejectedValue(new Error('Solo la oficina cambia esto.')) })
     const flow = useClaimSettings(typed)
     await flow.load()
-    flow.askSwitch('claimRequiresCode', false)
+    flow.askSwitch(ClaimSwitch.REQUIRES_CODE, false)
 
     await flow.applySwitch()
 
@@ -76,5 +77,44 @@ describe('useClaimSettings', () => {
 
     expect(service.saveLimits).toHaveBeenCalledExactlyOnceWith({ ...SETTINGS.limits, approverWindow: 30 })
     expect(flow.notice).toBe('Límites guardados.')
+  })
+
+  it('saves only the switch asked and keeps the other as the server has it now', async () => {
+    const { service, typed } = serviceWith()
+    const flow = useClaimSettings(typed)
+    await flow.load()
+
+    flow.askSwitch(ClaimSwitch.CLAIMS_OPEN, true)
+    await flow.applySwitch()
+
+    expect(service.loadSettings).toHaveBeenCalledTimes(3)
+    expect(service.saveSwitches).toHaveBeenCalledExactlyOnceWith({ claimsOpen: true, claimRequiresCode: true })
+  })
+
+  it('saves nothing over a change another office account made, says so and shows the settings as they are', async () => {
+    const { service, typed } = serviceWith()
+    const flow = useClaimSettings(typed)
+    await flow.load()
+    service.loadSettings.mockResolvedValue({ ...SETTINGS, claimRequiresCode: false })
+
+    flow.askSwitch(ClaimSwitch.CLAIMS_OPEN, true)
+    await flow.applySwitch()
+
+    expect(service.saveSwitches).not.toHaveBeenCalled()
+    expect(flow.change.error?.message).toContain('Otra persona cambió los ajustes')
+    expect(flow.settings.data?.claimRequiresCode).toBe(false)
+  })
+
+  it('does not save limits over a stale snapshot either', async () => {
+    const { service, typed } = serviceWith()
+    const flow = useClaimSettings(typed)
+    await flow.load()
+    service.loadSettings.mockResolvedValue({ ...SETTINGS, limits: { ...SETTINGS.limits, pendingDays: 20 } })
+
+    if (flow.limitsDraft) flow.limitsDraft.approverWindow = 30
+    await flow.saveLimits()
+
+    expect(service.saveLimits).not.toHaveBeenCalled()
+    expect(flow.limitsSave.error?.message).toContain('Otra persona cambió los ajustes')
   })
 })

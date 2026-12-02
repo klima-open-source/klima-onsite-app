@@ -3,7 +3,7 @@ import { FetchError } from 'ofetch'
 import { describe, expect, it, vi } from 'vitest'
 import { useClaimDecisions } from '~/composables/useClaimDecisions'
 import { claim } from '~/features/people/test-fixtures'
-import { ClaimableRole, RejectReason } from '~/features/people/types'
+import { ClaimableRole, ClaimKind, RejectReason } from '~/features/people/types'
 
 // The approver's flow: ask, confirm, and only then does the server hear of it. Nothing happens on screen
 // before the server says yes.
@@ -143,5 +143,25 @@ describe('useClaimDecisions', () => {
 
     expect(flow.approval.target).toBeNull()
     expect(service.approve).not.toHaveBeenCalled()
+  })
+
+  it('offers the office no role for a phone change or a person without an account: the person keeps hers', async () => {
+    const { service, typed } = serviceWith()
+    const flow = useClaimDecisions(true, typed)
+    const change = claim({
+      kind: ClaimKind.PHONE_CHANGE,
+      cedulaLinked: true,
+      requestedRole: ClaimableRole.RESIDENT,
+      effectiveRole: ClaimableRole.STOREKEEPER,
+    })
+
+    flow.askApprove(change)
+    expect(flow.roleChoices).toEqual([ClaimableRole.STOREKEEPER])
+    await flow.approve()
+
+    expect(service.approve).toHaveBeenCalledExactlyOnceWith(change.id, ClaimableRole.STOREKEEPER)
+
+    flow.askApprove(claim({ personOrphaned: true, effectiveRole: ClaimableRole.SAFETY_OFFICER }))
+    expect(flow.roleChoices).toEqual([ClaimableRole.SAFETY_OFFICER])
   })
 })

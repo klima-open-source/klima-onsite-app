@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import type { ClaimLimits, ClaimSwitches } from '~/features/people/types'
+import type { ClaimLimits } from '~/features/people/types'
 import { BadgeCheckIcon } from '@lucide/vue'
 import { CLAIM_LIMIT_RANGES } from '~/features/people/limits'
 import { CLAIM_LIMIT_LABELS, PEOPLE_TEXTS } from '~/features/people/labels'
+import { ClaimSwitch } from '~/features/people/types'
 
 const flow = useClaimSettings()
 
@@ -12,7 +13,7 @@ const LIMIT_NAMES = Object.keys(CLAIM_LIMIT_RANGES) as (keyof ClaimLimits)[]
 const question = computed(() => {
   const change = flow.change.target
   if (change === null) return null
-  if (change.name === 'claimsOpen') {
+  if (change.name === ClaimSwitch.CLAIMS_OPEN) {
     return change.value
       ? [PEOPLE_TEXTS.claimsOpenOpenTitle, PEOPLE_TEXTS.claimsOpenOpenWarning]
       : [PEOPLE_TEXTS.claimsOpenCloseTitle, PEOPLE_TEXTS.claimsOpenCloseWarning]
@@ -22,7 +23,7 @@ const question = computed(() => {
     : [PEOPLE_TEXTS.requiresCodeOffTitle, PEOPLE_TEXTS.requiresCodeOffWarning]
 })
 
-function askSwitch(name: keyof ClaimSwitches, value: unknown) {
+function askSwitch(name: ClaimSwitch, value: unknown) {
   flow.askSwitch(name, value === true)
 }
 
@@ -55,7 +56,7 @@ onMounted(() => void flow.load())
               id="claims-open"
               class="mt-1"
               :model-value="data.claimsOpen"
-              @update:model-value="askSwitch('claimsOpen', $event)"
+              @update:model-value="askSwitch(ClaimSwitch.CLAIMS_OPEN, $event)"
             />
             <label for="claims-open" class="flex flex-col gap-1">
               <span class="text-base font-bold">{{ PEOPLE_TEXTS.claimsOpenLabel }}</span>
@@ -70,7 +71,7 @@ onMounted(() => void flow.load())
               id="claim-requires-code"
               class="mt-1"
               :model-value="data.claimRequiresCode"
-              @update:model-value="askSwitch('claimRequiresCode', $event)"
+              @update:model-value="askSwitch(ClaimSwitch.REQUIRES_CODE, $event)"
             />
             <label for="claim-requires-code" class="flex flex-col gap-1">
               <span class="text-base font-bold">{{ PEOPLE_TEXTS.requiresCodeLabel }}</span>
@@ -89,7 +90,7 @@ onMounted(() => void flow.load())
           >
             <h2 class="text-base font-bold">{{ PEOPLE_TEXTS.limitsTitle }}</h2>
             <div v-for="name in LIMIT_NAMES" :key="name" class="flex flex-col gap-1">
-              <Label :for="`limit-${name}`">{{ CLAIM_LIMIT_LABELS[name].label }}</Label>
+              <GLabel :for="`limit-${name}`">{{ CLAIM_LIMIT_LABELS[name].label }}</GLabel>
               <Input
                 :id="`limit-${name}`"
                 type="number"

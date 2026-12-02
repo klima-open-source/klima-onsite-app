@@ -1,6 +1,7 @@
 import type { PendingClaim , RejectReason } from '~/features/people/types'
 import { useConfirmation } from '~/composables/useConfirmation'
 import { usePagedList } from '~/composables/usePagedList'
+import { claimKeepsRole } from '~/features/people/claims'
 import { PeopleService } from '~/features/people/services/people'
 import { ClaimableRole } from '~/features/people/types'
 import { PEOPLE_TEXTS } from '~/features/people/labels'
@@ -14,7 +15,7 @@ import { PEOPLE_TEXTS } from '~/features/people/labels'
  * the server says approving gives, and the database refuses anything else.
  */
 export function useClaimDecisions(isOffice: boolean, service: PeopleService = new PeopleService()) {
-  const claims = usePagedList<PendingClaim>((page) => service.listClaims(page))
+  const claims = usePagedList<PendingClaim>((page) => service.listClaims(page), (claim) => claim.id)
   const approval = useConfirmation<PendingClaim>()
   const rejection = useConfirmation<PendingClaim>()
   const role = ref<ClaimableRole>(ClaimableRole.STOREKEEPER)
@@ -25,7 +26,7 @@ export function useClaimDecisions(isOffice: boolean, service: PeopleService = ne
   const roleChoices = computed<ClaimableRole[]>(() => {
     const claim = approval.target
     if (claim === null) return []
-    return isOffice ? Object.values(ClaimableRole) : [claim.effectiveRole]
+    return isOffice && !claimKeepsRole(claim) ? Object.values(ClaimableRole) : [claim.effectiveRole]
   })
   const canReject = computed(() => reason.value !== null)
 

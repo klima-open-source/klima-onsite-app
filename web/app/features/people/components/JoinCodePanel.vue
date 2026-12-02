@@ -4,7 +4,9 @@ import { useClipboard } from '@vueuse/core'
 import { logger } from '~/core/logger'
 import { PEOPLE_TEXTS } from '~/features/people/labels'
 
-const flow = useJoinCode()
+const props = defineProps<{ isOffice: boolean }>()
+
+const flow = useJoinCode(props.isOffice)
 const { copy, copied } = useClipboard({ copiedDuring: 2000 })
 
 const rotatedAt = computed(() => {
@@ -34,6 +36,23 @@ onMounted(() => void flow.load())
       {{ rotatedAt ? PEOPLE_TEXTS.codeRotatedAt(rotatedAt) : PEOPLE_TEXTS.codeNever }}
     </p>
 
+    <p v-if="flow.projects.error" role="alert" class="text-sm text-destructive">
+      {{ PEOPLE_TEXTS.codeProjectsError }} {{ flow.projects.error.message }}
+    </p>
+    <label v-if="flow.projects.data" class="flex flex-col gap-1 text-sm font-medium">
+      {{ PEOPLE_TEXTS.codeProjectLabel }}
+      <NativeSelect
+        :model-value="flow.projectId ?? ''"
+        class="h-12"
+        @update:model-value="flow.projectId = String($event) || null"
+      >
+        <NativeSelectOption value="">{{ PEOPLE_TEXTS.codeOwnProject }}</NativeSelectOption>
+        <NativeSelectOption v-for="project in flow.projects.data" :key="project.id" :value="project.id">
+          {{ project.name }}
+        </NativeSelectOption>
+      </NativeSelect>
+    </label>
+
     <Button type="button" class="h-12 self-start text-base" @click="flow.askRotate">
       {{ PEOPLE_TEXTS.codeGenerate }}
     </Button>
@@ -41,10 +60,18 @@ onMounted(() => void flow.load())
     <ConfirmDialog
       :open="flow.rotation.target !== null"
       :title="PEOPLE_TEXTS.codeConfirmTitle"
-      :description="PEOPLE_TEXTS.codeConfirmDescription"
+      :description="
+        flow.rotation.target?.project
+          ? PEOPLE_TEXTS.codeConfirmProject(flow.rotation.target.project.name)
+          : PEOPLE_TEXTS.codeConfirmDescription
+      "
       :confirm-label="PEOPLE_TEXTS.codeConfirm"
       :busy="flow.rotation.busy"
-      :error="flow.rotation.error?.message"
+      :error="
+        flow.rotation.error
+          ? `${flow.rotation.error.message} ${PEOPLE_TEXTS.codeRotateFailed}`
+          : null
+      "
       @confirm="flow.rotate"
       @cancel="flow.rotation.cancel"
     />

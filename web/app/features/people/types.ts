@@ -122,6 +122,21 @@ export interface ClaimSettings {
 /** The two switches of the claims, as the settings screen sends them. */
 export type ClaimSwitches = Pick<ClaimSettings, 'claimsOpen' | 'claimRequiresCode'>
 
+/** Which of the two switches. The values are the names the settings travel with. */
+export enum ClaimSwitch {
+  CLAIMS_OPEN = 'claimsOpen',
+  REQUIRES_CODE = 'claimRequiresCode',
+}
+
+/** A switch the office asked to turn, waiting for her confirmation. */
+export interface ClaimSwitchChange {
+  name: ClaimSwitch
+  value: boolean
+}
+
+/** The limits as a form holds them: a field may be empty while it is typed. */
+export type ClaimLimitsDraft = Record<keyof ClaimLimits, number | null>
+
 /** When the caller's project got its join code; the code itself can never be read again. */
 export interface JoinCodeStatus {
   rotatedAt: string | null
