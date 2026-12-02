@@ -273,14 +273,28 @@ describe('migrateOnsiteDb', () => {
   it('a migration cut half-way leaves the version before it, and runs whole the next time', () => {
     // A phone killed in the middle of a migration: SQLite rolls the open
     // transaction back. Here every statement of it is the one that fails once.
-    const statementCount = (() => {
-      const { db, statements } = recording(freshDb());
-      migrateOnsiteDb(db);
-      return statements.length;
+    const statements = (() => {
+      const watched = recording(freshDb());
+      migrateOnsiteDb(watched.db);
+      return watched.statements;
     })();
+    /** The version a database is left at when the statement at `failAt` (1-based) fails: the last bump sent before it. */
+    const versionBefore = (failAt: number): number =>
+      statements
+        .slice(0, failAt - 1)
+        .map(sql => /^PRAGMA user_version = (\d+)$/.exec(sql)?.[1])
+        .filter((bump): bump is string => bump !== undefined)
+        .map(Number)
+        .reduce((last, bump) => Math.max(last, bump), 0);
+    /** The schema of a database migrated whole up to `version`. */
+    const schemaAt = (version: number): string[] => {
+      const db = freshDb();
+      if (version > 0) migrateOnsiteDb(db, version);
+      return schemaOf(db);
+    };
 
-    // The last statement is the version bump: failing exactly there is covered too.
-    for (let failAt = 1; failAt <= statementCount; failAt += 1) {
+    // The last statement of each migration is its version bump: failing exactly there is covered too.
+    for (let failAt = 1; failAt <= statements.length; failAt += 1) {
       const db = freshDb();
       let sent = 0;
       const dying: SqlDb = {
@@ -293,8 +307,9 @@ describe('migrateOnsiteDb', () => {
       };
 
       expect(() => migrateOnsiteDb(dying)).toThrow('el teléfono se apagó');
-      expect(versionOf(db)).toBe(0);
-      expect(schemaOf(db)).toEqual([]);
+      const left = versionBefore(failAt);
+      expect(versionOf(db)).toBe(left);
+      expect(schemaOf(db)).toEqual(schemaAt(left));
 
       migrateOnsiteDb(db);
       expect(versionOf(db)).toBe(latestVersion());

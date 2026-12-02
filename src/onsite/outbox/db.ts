@@ -76,6 +76,33 @@ const MIGRATIONS: readonly Migration[] = [
       'CREATE TABLE IF NOT EXISTS onsite_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
     ],
   },
+  {
+    // The farm-entry record (`src/onsite/presence/`). The queue keeps the fact
+    // and nothing else: who, which farm, which way, when — never a position
+    // (`presence-store.test.ts` pins its columns). The kinds are
+    // `PresenceKind`'s values, frozen here. The catalog keeps each farm's own
+    // point (company data, not a person's), per person, as the server gave it.
+    version: 2,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS presence_events (
+        id          TEXT PRIMARY KEY,
+        owner_id    TEXT NOT NULL,
+        farm_id     TEXT NOT NULL,
+        kind        TEXT NOT NULL CHECK (kind IN ('entered', 'left')),
+        occurred_at TEXT NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS presence_events_owner_occurred_idx ON presence_events (owner_id, occurred_at)',
+      `CREATE TABLE IF NOT EXISTS presence_farms (
+        owner_id  TEXT NOT NULL,
+        farm_id   TEXT NOT NULL,
+        code      TEXT NOT NULL,
+        latitude  REAL NOT NULL,
+        longitude REAL NOT NULL,
+        radius_m  REAL NOT NULL,
+        PRIMARY KEY (owner_id, farm_id)
+      )`,
+    ],
+  },
 ];
 
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

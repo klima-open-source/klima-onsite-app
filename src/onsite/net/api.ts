@@ -1,4 +1,5 @@
 import { createFetch, FetchError } from 'ofetch';
+import type { FetchResponse } from 'ofetch';
 import type { ErrorCode } from '~/core/errors';
 import { AppError, normalizeError } from '~/core/errors';
 import { jwtClaims } from './jwt';
@@ -11,6 +12,8 @@ export enum HttpMethod {
 }
 
 const HTTP_UNAUTHORIZED = 401;
+/** Compared lower-cased: HTTP header names are case-insensitive. */
+const AUTHORIZATION_HEADER = 'authorization';
 const MESSAGE_CANCELLED = 'Se canceló el envío. Se intentará de nuevo.';
 const MESSAGE_NOT_THEIR_SESSION =
   'La sesión de este teléfono no es de quien grabó el reporte: no se envía.';
@@ -47,10 +50,21 @@ export interface OnsiteRequest {
    * UNAUTHORIZED (retry later). A token whose `sub` cannot be read is not sent.
    */
   sentAs?: string;
+  /** Headers of the call's own (`If-None-Match`); the bearer token is always the client's. */
+  headers?: Readonly<Record<string, string>>;
+}
+
+/** A call's answer with its status and headers: a 304 is an answer like a 200, with no body. */
+export interface OnsiteResponse<T> {
+  status: number;
+  headers: Headers;
+  body: T | undefined;
 }
 
 export interface OnsiteApi {
   request<T>(path: string, init: OnsiteRequest): Promise<T>;
+  /** The same call, with the same rules, answered with its status and headers (a conditional request). */
+  requestRaw<T>(path: string, init: OnsiteRequest): Promise<OnsiteResponse<T>>;
 }
 
 /**
@@ -124,12 +138,19 @@ export function createOnsiteApi(deps: {
     init: OnsiteRequest,
     accessToken: string,
     signal: AbortSignal,
-  ): Promise<T> {
-    return client<T>(path, {
+  ): Promise<FetchResponse<T>> {
+    // The caller's headers first, without any spelling of `Authorization`:
+    // the token on the wire is always the one checked here.
+    const own = Object.fromEntries(
+      Object.entries(init.headers ?? {}).filter(
+        ([name]) => name.toLowerCase() !== AUTHORIZATION_HEADER,
+      ),
+    );
+    return client.raw<T>(path, {
       method: init.method ?? HttpMethod.GET,
       body: init.body,
       query: init.query,
-      headers: { Authorization: `Bearer ${accessToken}` },
+      headers: { ...own, Authorization: `Bearer ${accessToken}` },
       signal,
     });
   }
@@ -138,7 +159,7 @@ export function createOnsiteApi(deps: {
     path: string,
     init: OnsiteRequest,
     signal: AbortSignal,
-  ): Promise<T> {
+  ): Promise<FetchResponse<T>> {
     const epoch = tokens.epoch();
     // Another person signed in while this call waited: its token is not ours to send.
     const sameEpoch = () => {
@@ -179,19 +200,38 @@ export function createOnsiteApi(deps: {
     return send<T>(path, init, next, signal);
   }
 
+  async function call<T>(
+    path: string,
+    init: OnsiteRequest,
+  ): Promise<FetchResponse<T>> {
+    try {
+      return await withDeadline(
+        signal => attempt<T>(path, init, signal),
+        init.timeoutMs,
+        () => new AppError(init.timeoutCode ?? 'NETWORK', init.timeoutMessage),
+        init.signal,
+      );
+    } catch (err) {
+      throw scrubError(err);
+    }
+  }
+
   return {
     async request<T>(path: string, init: OnsiteRequest): Promise<T> {
-      try {
-        return await withDeadline(
-          signal => attempt<T>(path, init, signal),
-          init.timeoutMs,
-          () =>
-            new AppError(init.timeoutCode ?? 'NETWORK', init.timeoutMessage),
-          init.signal,
-        );
-      } catch (err) {
-        throw scrubError(err);
-      }
+      // As ofetch's plain call returns it: the parsed body.
+      return (await call<T>(path, init))._data as T;
+    },
+
+    async requestRaw<T>(
+      path: string,
+      init: OnsiteRequest,
+    ): Promise<OnsiteResponse<T>> {
+      const response = await call<T>(path, init);
+      return {
+        status: response.status,
+        headers: response.headers,
+        body: response._data,
+      };
     },
   };
 }

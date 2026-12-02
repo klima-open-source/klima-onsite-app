@@ -487,6 +487,67 @@ describe('what an error carries', () => {
   });
 });
 
+describe('a call answered with its status and headers', () => {
+  it('gives the status, the headers and the body, and sends the caller’s headers', async () => {
+    const { api, seen } = setup([
+      new Response(JSON.stringify([{ id: 'a' }]), {
+        status: 200,
+        headers: { 'content-type': 'application/json', etag: '"v2"' },
+      }),
+    ]);
+
+    const answer = await api.requestRaw<unknown>('/api/presence/farms', {
+      headers: { 'If-None-Match': '"v1"' },
+      timeoutMs: 1000,
+    });
+
+    expect(answer.status).toBe(200);
+    expect(answer.headers.get('etag')).toBe('"v2"');
+    expect(answer.body).toEqual([{ id: 'a' }]);
+    expect(headerOf(seen[0].init, 'if-none-match')).toBe('"v1"');
+    expect(headerOf(seen[0].init, 'authorization')).toBe('Bearer access-1');
+  });
+
+  it('a 304 is an answer, not an error, and has no body', async () => {
+    const { api } = setup([new Response(null, { status: 304 })]);
+
+    const answer = await api.requestRaw<unknown>('/api/presence/farms', {
+      headers: { 'If-None-Match': '"v1"' },
+      timeoutMs: 1000,
+    });
+
+    expect(answer.status).toBe(304);
+    expect(answer.body).toBeUndefined();
+  });
+
+  it('a caller’s header can never replace the bearer token', async () => {
+    const { api, seen } = setup([json(200, {})]);
+
+    await api.requestRaw('/api/x', {
+      headers: { Authorization: 'Bearer someone-else', authorization: 'x' },
+      timeoutMs: 1000,
+    });
+
+    expect(headerOf(seen[0].init, 'authorization')).toBe('Bearer access-1');
+  });
+
+  it('keeps the renewal and the refusals of a plain call', async () => {
+    const { api, seen } = setup([
+      json(401, { status: 'UNAUTHORIZED' }),
+      json(200, { ok: true }),
+      json(403, { status: 'FORBIDDEN', message: 'No registra ingresos.' }),
+    ]);
+
+    const renewed = await api.requestRaw('/api/a', { timeoutMs: 1000 });
+    expect(renewed.status).toBe(200);
+    expect(headerOf(seen[1].init, 'authorization')).toBe('Bearer access-2');
+
+    await expect(
+      api.requestRaw('/api/b', { timeoutMs: 1000 }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'No registra ingresos.' });
+  });
+});
+
 describe('withDeadline', () => {
   it('aborts the work and rejects with onTimeout at the deadline', async () => {
     jest.useFakeTimers();

@@ -1,0 +1,386 @@
+/**
+ * @jest-environment node
+ */
+import path from 'path';
+import type { PresenceFarm } from '~/features/visits/presence';
+import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
+import type { SqlDb } from '../../../src/onsite/outbox/sql';
+import {
+  createPresenceStore,
+  PresenceConsent,
+} from '../../../src/onsite/presence/presence-store';
+import {
+  EMPTY_TRACKER,
+  FarmPhase,
+  PresenceKind,
+} from '../../../src/onsite/presence/tracker';
+import type {
+  PresenceEvent,
+  TrackerState,
+} from '../../../src/onsite/presence/tracker';
+import { openNodeSqlite, tempDir } from '../../../test-support/node-sqlite';
+
+const mockLogError = jest.fn();
+jest.mock('~/core/logger', () => ({
+  logger: { error: (...args: unknown[]) => mockLogError(...args) },
+}));
+
+const ANA = 'ana';
+const BETO = 'beto';
+const T0 = Date.parse('2026-12-02T14:00:00.000Z');
+
+function freshDb(file = path.join(tempDir(), 'onsite.db')): SqlDb {
+  const { db } = openNodeSqlite(file);
+  migrateOnsiteDb(db);
+  return db;
+}
+
+function counter(prefix = 'e'): () => string {
+  let n = 0;
+  return () => {
+    n += 1;
+    return `${prefix}${n}`;
+  };
+}
+
+const entered = (farmId: string, occurredAt: number): PresenceEvent => ({
+  farmId,
+  kind: PresenceKind.ENTERED,
+  occurredAt,
+});
+const left = (farmId: string, occurredAt: number): PresenceEvent => ({
+  farmId,
+  kind: PresenceKind.LEFT,
+  occurredAt,
+});
+
+/** A step that records `events` and moves the state to `next`. */
+function recording(
+  events: readonly PresenceEvent[],
+  next: TrackerState = { lastFixAt: T0, farms: {} },
+) {
+  return () => ({ state: next, events });
+}
+
+function columnsOf(db: SqlDb, table: string): string[] {
+  return db
+    .execute(`PRAGMA table_info(${table})`)
+    .rows.map(row => String(row.name));
+}
+
+const FARM_A: PresenceFarm = {
+  id: 'a',
+  code: '0054',
+  site: { latitude: 9.24, longitude: -74.75 },
+  radiusM: 300,
+};
+const FARM_B: PresenceFarm = {
+  id: 'b',
+  code: '0071',
+  site: { latitude: 9.5, longitude: -75.1 },
+  radiusM: 450,
+};
+
+beforeEach(() => mockLogError.mockClear());
+
+describe('the presence tables', () => {
+  it('the queue keeps only who, which farm, which way and when: no column for a position', () => {
+    const db = freshDb();
+    expect(columnsOf(db, 'presence_events')).toEqual([
+      'id',
+      'owner_id',
+      'farm_id',
+      'kind',
+      'occurred_at',
+    ]);
+  });
+
+  it('only the farm catalog has coordinates, and they are the farms’ own points', () => {
+    const db = freshDb();
+    const tables = db
+      .execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'presence_%' ORDER BY name",
+      )
+      .rows.map(row => String(row.name));
+    expect(tables).toEqual(['presence_events', 'presence_farms']);
+    expect(columnsOf(db, 'presence_farms')).toEqual([
+      'owner_id',
+      'farm_id',
+      'code',
+      'latitude',
+      'longitude',
+      'radius_m',
+    ]);
+  });
+
+  it('a kind the tracker does not make cannot be queued', () => {
+    const db = freshDb();
+    expect(() =>
+      db.execute(
+        'INSERT INTO presence_events (id, owner_id, farm_id, kind, occurred_at) VALUES (?, ?, ?, ?, ?)',
+        ['x', ANA, 'a', 'visto', '2026-12-02T14:00:00.000Z'],
+      ),
+    ).toThrow(/CHECK/);
+    Object.values(PresenceKind).forEach((kind, i) =>
+      db.execute(
+        'INSERT INTO presence_events (id, owner_id, farm_id, kind, occurred_at) VALUES (?, ?, ?, ?, ?)',
+        [`k${i}`, ANA, 'a', kind, '2026-12-02T14:00:00.000Z'],
+      ),
+    );
+  });
+});
+
+describe('the presence store: tracking and the queue', () => {
+  it('the state and the events of one reading are kept together', () => {
+    const store = createPresenceStore(freshDb()).forOwner(ANA);
+    const next: TrackerState = {
+      lastFixAt: T0 + 120_000,
+      farms: { a: { phase: FarmPhase.INSIDE, since: T0 } },
+    };
+
+    store.track(recording([entered('a', T0)], next), counter());
+
+    expect(store.tracker()).toEqual(next);
+    expect(store.pending(50)).toEqual([
+      {
+        id: 'e1',
+        farmId: 'a',
+        kind: PresenceKind.ENTERED,
+        occurredAt: '2026-12-02T14:00:00.000Z',
+      },
+    ]);
+  });
+
+  it('a step that throws keeps neither the state nor any event', () => {
+    const store = createPresenceStore(freshDb()).forOwner(ANA);
+    let ids = 0;
+    const failingId = () => {
+      ids += 1;
+      if (ids === 2) throw new Error('el teléfono se apagó');
+      return `e${ids}`;
+    };
+
+    expect(() =>
+      store.track(
+        recording([entered('a', T0), entered('b', T0)], {
+          lastFixAt: T0,
+          farms: { a: { phase: FarmPhase.INSIDE, since: T0 } },
+        }),
+        failingId,
+      ),
+    ).toThrow('el teléfono se apagó');
+
+    expect(store.tracker()).toEqual(EMPTY_TRACKER);
+    expect(store.pending(50)).toEqual([]);
+  });
+
+  it('the step sees the state as it is kept', () => {
+    const store = createPresenceStore(freshDb()).forOwner(ANA);
+    const first: TrackerState = { lastFixAt: T0, farms: {} };
+    store.track(recording([], first), counter());
+    const seen: TrackerState[] = [];
+    store.track(state => {
+      seen.push(state);
+      return { state, events: [] };
+    }, counter());
+    expect(seen).toEqual([first]);
+  });
+
+  it('the queue comes out oldest first, at most as many as asked', () => {
+    const store = createPresenceStore(freshDb()).forOwner(ANA);
+    store.track(
+      recording([
+        left('a', T0 + 3_000),
+        entered('b', T0 + 1_000),
+        entered('c', T0 + 2_000),
+      ]),
+      counter(),
+    );
+    expect(store.pending(2).map(event => event.farmId)).toEqual(['b', 'c']);
+    expect(store.pending(50).map(event => event.farmId)).toEqual([
+      'b',
+      'c',
+      'a',
+    ]);
+  });
+
+  it('removing takes out exactly the ids given', () => {
+    const store = createPresenceStore(freshDb()).forOwner(ANA);
+    store.track(
+      recording([entered('a', T0), entered('b', T0 + 1), left('a', T0 + 2)]),
+      counter(),
+    );
+    store.remove(['e1', 'e3', 'missing']);
+    expect(store.pending(50).map(event => event.id)).toEqual(['e2']);
+    store.remove([]);
+    expect(store.pending(50)).toHaveLength(1);
+  });
+
+  it('events older than the cutoff are dropped, counted and logged without their content', () => {
+    const store = createPresenceStore(freshDb()).forOwner(ANA);
+    store.track(
+      recording([entered('a', T0 - 1), entered('b', T0), entered('c', T0 + 1)]),
+      counter(),
+    );
+
+    expect(store.dropOlderThan(T0)).toBe(1);
+
+    expect(store.pending(50).map(event => event.farmId)).toEqual(['b', 'c']);
+    expect(mockLogError).toHaveBeenCalledTimes(1);
+    const [scope, error] = mockLogError.mock.calls[0] as [string, Error];
+    expect(scope).toBe('presence');
+    expect(error.message).toBe(
+      'Se descartaron 1 ingresos sin enviar por antiguos.',
+    );
+    // Nothing old: nothing logged.
+    expect(store.dropOlderThan(T0)).toBe(0);
+    expect(mockLogError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the presence store: one person never sees another’s', () => {
+  it('queues, states, catalogs and decisions are per person', () => {
+    const phone = createPresenceStore(freshDb());
+    const ana = phone.forOwner(ANA);
+    const beto = phone.forOwner(BETO);
+    ana.track(
+      recording([entered('a', T0)], {
+        lastFixAt: T0,
+        farms: { a: { phase: FarmPhase.INSIDE, since: T0 } },
+      }),
+      counter('ana'),
+    );
+    ana.replaceCatalog([FARM_A], 'etag-ana', T0);
+    ana.saveConsent(PresenceConsent.ACCEPTED);
+
+    expect(beto.pending(50)).toEqual([]);
+    expect(beto.tracker()).toEqual(EMPTY_TRACKER);
+    expect(beto.farms()).toEqual([]);
+    expect(beto.catalogMeta()).toBeNull();
+    expect(beto.consent()).toBeNull();
+    // Removing someone else's id touches nothing of theirs.
+    beto.remove(['ana1']);
+    expect(ana.pending(50)).toHaveLength(1);
+    // Dropping by age is per person too.
+    beto.dropOlderThan(T0 + 1);
+    expect(ana.pending(50)).toHaveLength(1);
+  });
+
+  it('forgetting a person’s tracker keeps their queue and leaves others alone', () => {
+    const phone = createPresenceStore(freshDb());
+    const inside: TrackerState = {
+      lastFixAt: T0,
+      farms: { a: { phase: FarmPhase.INSIDE, since: T0 } },
+    };
+    phone.forOwner(ANA).track(recording([entered('a', T0)], inside), counter());
+    phone.forOwner(BETO).track(recording([], inside), counter('b'));
+
+    phone.forOwner(ANA).forgetTracker();
+
+    expect(phone.forOwner(ANA).tracker()).toEqual(EMPTY_TRACKER);
+    expect(phone.forOwner(ANA).pending(50)).toHaveLength(1);
+    expect(phone.forOwner(BETO).tracker()).toEqual(inside);
+  });
+});
+
+describe('the presence store: the farm catalog', () => {
+  it('keeps the farms with their version and when they came', () => {
+    const store = createPresenceStore(freshDb()).forOwner(ANA);
+    store.replaceCatalog([FARM_B, FARM_A], '"v1"', T0);
+    expect(store.farms()).toEqual([FARM_A, FARM_B]);
+    expect(store.catalogMeta()).toEqual({ etag: '"v1"', fetchedAt: T0 });
+  });
+
+  it('a new catalog replaces the old one whole', () => {
+    const store = createPresenceStore(freshDb()).forOwner(ANA);
+    store.replaceCatalog([FARM_A, FARM_B], '"v1"', T0);
+    store.replaceCatalog([FARM_B], null, T0 + 1);
+    expect(store.farms()).toEqual([FARM_B]);
+    expect(store.catalogMeta()).toEqual({ etag: null, fetchedAt: T0 + 1 });
+  });
+
+  it('an unchanged catalog only moves its time', () => {
+    const store = createPresenceStore(freshDb()).forOwner(ANA);
+    store.replaceCatalog([FARM_A], '"v1"', T0);
+    store.touchCatalog(T0 + 5);
+    expect(store.farms()).toEqual([FARM_A]);
+    expect(store.catalogMeta()).toEqual({ etag: '"v1"', fetchedAt: T0 + 5 });
+  });
+
+  it('an unreadable version note reads as no catalog yet', () => {
+    const db = freshDb();
+    db.execute('INSERT INTO onsite_kv (key, value) VALUES (?, ?)', [
+      `presence_catalog:${ANA}`,
+      '{roto',
+    ]);
+    expect(createPresenceStore(db).forOwner(ANA).catalogMeta()).toBeNull();
+  });
+});
+
+describe('the presence store: what survives', () => {
+  it('everything is read back by a new connection (the app killed and opened again)', () => {
+    const file = path.join(tempDir(), 'onsite.db');
+    const first = createPresenceStore(freshDb(file)).forOwner(ANA);
+    const state: TrackerState = {
+      lastFixAt: T0,
+      farms: { a: { phase: FarmPhase.ARRIVING, since: T0 } },
+    };
+    first.track(recording([entered('b', T0)], state), counter());
+    first.replaceCatalog([FARM_A], '"v1"', T0);
+    first.saveConsent(PresenceConsent.DECLINED);
+
+    const again = createPresenceStore(freshDb(file)).forOwner(ANA);
+    expect(again.tracker()).toEqual(state);
+    expect(again.pending(50)).toHaveLength(1);
+    expect(again.farms()).toEqual([FARM_A]);
+    expect(again.consent()).toBe(PresenceConsent.DECLINED);
+  });
+
+  it('an unreadable tracker state starts over, and says so', () => {
+    const db = freshDb();
+    for (const bad of [
+      '{roto',
+      '{"lastFixAt":"ayer","farms":{}}',
+      '{"lastFixAt":null,"farms":{"a":{"phase":"volando","since":1}}}',
+      '{"lastFixAt":null,"farms":{"a":{"phase":"inside","since":"x"}}}',
+    ]) {
+      db.execute(
+        `INSERT INTO onsite_kv (key, value) VALUES (?, ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+        [`presence_tracker:${ANA}`, bad],
+      );
+      mockLogError.mockClear();
+      expect([bad, createPresenceStore(db).forOwner(ANA).tracker()]).toEqual([
+        bad,
+        EMPTY_TRACKER,
+      ]);
+      expect(mockLogError).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('an unknown decision reads as none', () => {
+    const db = freshDb();
+    db.execute('INSERT INTO onsite_kv (key, value) VALUES (?, ?)', [
+      `presence_consent:${ANA}`,
+      'quizas',
+    ]);
+    expect(createPresenceStore(db).forOwner(ANA).consent()).toBeNull();
+  });
+});
+
+describe('the presence store: the phone’s id', () => {
+  it('is made once per phone, the same for every person and every connection', () => {
+    const file = path.join(tempDir(), 'onsite.db');
+    const phone = createPresenceStore(freshDb(file));
+    let made = 0;
+    const newId = () => {
+      made += 1;
+      return `device-${made}`;
+    };
+    const id = phone.deviceId(newId);
+    expect(id).toBe('device-1');
+    expect(phone.deviceId(newId)).toBe(id);
+    expect(createPresenceStore(freshDb(file)).deviceId(newId)).toBe(id);
+    expect(made).toBe(1);
+  });
+});
