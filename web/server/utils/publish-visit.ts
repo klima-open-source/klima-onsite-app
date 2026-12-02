@@ -41,10 +41,10 @@ import { FetchError } from 'ofetch'
 import { AppError, normalizeError } from '~/core/errors'
 import { logger } from '~/core/logger'
 import { MEDIA_KIND_LABELS } from '~/features/reports/labels'
-import { baseMime, mediaExtension, mediaMime, PHOTO_MIME } from '~/features/reports/media'
 import { MediaKind } from '~/features/reports/types'
 import { formatVisitFilesCaption, formatVisitMessage } from '~/features/visits/discord-message'
 import { storedVisitExtraction } from '~/features/visits/extraction'
+import { hasAudioSignature, visitMediaExtension, visitMediaMime } from '~/features/visits/media'
 import { apiError } from '~~/server/utils/api-error'
 import {
   deleteMessage,
@@ -133,7 +133,7 @@ interface FileToPost {
  * and the extension of its path must agree by the server's own table (a photo is a JPEG), or a photo
  * could be recorded as a voice note and walk past the clean-up. Then the bytes, read from Storage:
  * their SHA-256 must be the row's; a photo must come out of the strip exactly as it went in (and
- * it is the stripped bytes that are posted); anything else must not be a JPEG at all. A technician
+ * it is the stripped bytes that are posted); a voice note must carry the signature of its container. A technician
  * who wrote a file past the server fails one of these. A file that is gone is left out as well; any
  * other failure to read it is thrown, to be tried again.
  */
@@ -144,12 +144,8 @@ async function verifiedFile(
 ): Promise<FileToPost | null> {
   const isPhoto = media.kind === MediaKind.PHOTO
   const extension = extensionOf(media.storagePath)
-  const mime = mediaMime(media.kind, extension)
-  if (
-    mime === null ||
-    mediaExtension(media.kind, media.mime) !== extension ||
-    (isPhoto && baseMime(media.mime) !== PHOTO_MIME)
-  ) {
+  const mime = visitMediaMime(media.kind, extension)
+  if (mime === null || visitMediaExtension(media.kind, media.mime) !== extension) {
     logLeftOut(visitId, media, media.byteSize, 'its kind, type and extension do not agree')
     return null
   }
@@ -167,15 +163,16 @@ async function verifiedFile(
     logLeftOut(visitId, media, bytes.length, 'its hash is not the one the server recorded')
     return null
   }
-  const clean = stripPhotoMetadata(bytes)
   if (!isPhoto) {
-    // Whatever it is called, a JPEG is a photo and goes through the clean-up as one: not as this.
-    if (clean !== null) {
-      logLeftOut(visitId, media, bytes.length, 'it is declared as a voice note but it is a photo')
+    // A voice note must carry its container's signature: a photo of any format (its GPS with it)
+    // named .m4a is not audio, and is not posted as one.
+    if (!hasAudioSignature(extension, bytes)) {
+      logLeftOut(visitId, media, bytes.length, 'it is declared as a voice note but its bytes are not audio')
       return null
     }
     return { bytes, extension, mime }
   }
+  const clean = stripPhotoMetadata(bytes)
   if (clean === null) {
     logLeftOut(visitId, media, bytes.length, 'it cannot be read as a photo')
     return null
@@ -288,13 +285,15 @@ async function postFiles(
 ): Promise<void> {
   const visitId = visit.visit.id
   const numbered = visit.media.map((media, index) => ({ media, index }))
-  const beyond = numbered.filter(({ media, index }) => index >= MAX_FILES_PER_VISIT_POST && media.postedMessageId === null)
-  if (beyond.length > 0) {
-    logger.error('visits', new Error(`Files of a visit left out of its post (visit ${visitId}): ${beyond.length} beyond the first ${MAX_FILES_PER_VISIT_POST}`))
+  // The first files are those the SERVER received first (then by id), never by the time the phone
+  // claims: a phone cannot put its files ahead of the others. They are still posted in the order taken.
+  const received = [...visit.media].sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id))
+  const kept = new Set(received.slice(0, MAX_FILES_PER_VISIT_POST).map((media) => media.id))
+  const beyond = numbered.filter(({ media }) => !kept.has(media.id) && media.postedMessageId === null).length
+  if (beyond > 0) {
+    logger.error('visits', new Error(`Files of a visit left out of its post (visit ${visitId}): ${beyond} beyond the first ${MAX_FILES_PER_VISIT_POST}`))
   }
-  const pending = numbered
-    .slice(0, MAX_FILES_PER_VISIT_POST)
-    .filter(({ media }) => media.postedMessageId === null)
+  const pending = numbered.filter(({ media }) => kept.has(media.id) && media.postedMessageId === null)
   if (pending.length === 0) return
 
   const caption = formatVisitFilesCaption(visit.visit.openedAt, visit.visit.technicianName)

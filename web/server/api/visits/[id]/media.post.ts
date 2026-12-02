@@ -1,7 +1,8 @@
 import { logger } from '~/core/logger'
 import { correctedCapturedAt } from '~/features/reports/moments'
-import { MAX_MEDIA_BYTES, baseMime, mediaExtension, PHOTO_MIME } from '~/features/reports/media'
+import { MAX_MEDIA_BYTES, baseMime } from '~/features/reports/media'
 import { MediaKind } from '~/features/reports/types'
+import { hasAudioSignature, visitMediaExtension } from '~/features/visits/media'
 import { VisitMediaUploadSchema } from '~/features/visits/schemas'
 import { apiError } from '~~/server/utils/api-error'
 import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
@@ -48,16 +49,22 @@ export default defineEventHandler(async (event) => {
   if (!file || file.data.length === 0) throw apiError('BAD_REQUEST', 'Falta el archivo.')
   if (file.data.length > MAX_MEDIA_BYTES) throw apiError('BAD_REQUEST', 'El archivo es demasiado grande.')
 
-  // The type is checked against what a report may carry, not trusted as sent; a photo is a JPEG,
-  // which is what the phone makes and the one format whose metadata is rewritten here.
+  // The type is checked against what a visit may carry, not trusted as sent: a photo is a JPEG, which
+  // is what the phone makes and the one format whose metadata is rewritten here, and a voice note is
+  // what the native app records (`features/visits/media.ts`).
   const mime = baseMime(file.type ?? '')
-  const extension = mediaExtension(upload.kind, mime)
+  const extension = visitMediaExtension(upload.kind, mime)
   const isPhoto = upload.kind === MediaKind.PHOTO
-  if (!extension || (isPhoto && mime !== PHOTO_MIME)) {
+  if (!extension) {
     throw apiError('BAD_REQUEST', 'Este tipo de archivo no se puede adjuntar.')
   }
 
   let bytes = new Uint8Array(file.data)
+  // A voice note must BE audio: a photo (its GPS with it) named .m4a is not one. Id, size and stage only.
+  if (!isPhoto && !hasAudioSignature(extension, bytes)) {
+    logger.error('visits', new Error(`Not audio (media ${upload.id}, ${bytes.length} bytes, stage signature)`))
+    throw apiError('BAD_REQUEST', 'Ese archivo no es válido.')
+  }
   if (isPhoto) {
     const clean = stripPhotoMetadata(bytes)
     if (clean === null) {

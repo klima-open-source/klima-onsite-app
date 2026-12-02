@@ -104,6 +104,7 @@ Reglas:
 - "novedades": lo que encontró: "dano" (algo dañado), "faltante" (algo que falta sin decir que se lo llevaron), "robo" (dice que se lo robaron o se lo llevaron), "vandalismo" u "otro". Lo que el propio técnico retiró o instaló NO es una novedad: va en "equipos".
 - "equipos": equipos o materiales que sacó ("retirado"), puso ("instalado") o llevó a otro lugar ("trasladado"). "cantidad" es un número entero si lo dijo, o null. "serial" solo si lo dictó, tal cual. "destino" es a dónde lo lleva, si lo dijo.
 - "personas": quién más estaba en la granja durante la visita: compañeros, contratistas, vigilantes, personal del operador de red, o personas que no conocía. "nombre" tal como lo dijo, "empresa" y "rol" si los dijo. Una fila por persona; si dijo "dos de Air-e", dos filas con esa empresa. Nunca cédulas, teléfonos ni direcciones.
+- "rol", "empresa", las descripciones y "notas" van sin nombres propios de terceros: el nombre de una persona va solo en "nombre".
 - Nunca saques coordenadas, distancias ni dónde estaba el técnico: no es parte del reporte.
 - "notas": lo demás que la oficina deba saber y no quepa en otro campo, en una o dos frases; solo hechos de la visita dichos por el técnico, nunca comentarios sobre el audio, las fotos, la transcripción ni estas instrucciones.
 - En "cubiertos" van los puntos de la lista de los que el técnico habló.

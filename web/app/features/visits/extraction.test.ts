@@ -278,6 +278,7 @@ describe('the prompt', () => {
       expect(VISIT_EXTRACTION_SYSTEM_PROMPT).toContain(word)
     }
     expect(VISIT_EXTRACTION_SYSTEM_PROMPT).toMatch(/Nunca saques coordenadas/)
+    expect(VISIT_EXTRACTION_SYSTEM_PROMPT).toMatch(/sin nombres propios de terceros/)
   })
 
   it('dictated text stays inside its tags', () => {

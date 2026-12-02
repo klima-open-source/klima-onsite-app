@@ -7769,6 +7769,9 @@ select test.refuses('olivo', $$select public.record_visit_media(test.media('6100
 select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'foto', 'png', '{"mime":"image/png"}'))$$, '22023');
 select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'foto', 'jpg', '{"mime":"audio/webm"}'))$$, '22023');
 select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'wav', '{"mime":"audio/wav"}'))$$, '22023');
+-- Audio is only what the native app records: ogg and mp3 are consistent in themselves, and still not a visit's.
+select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'ogg'))$$, '22023');
+select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'mp3'))$$, '22023');
 -- What the server measured is required and well formed: 64 lowercase hex digits and a whole size above zero.
 select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'webm', '{"contentSha256":null}'))$$, '22023');
 select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'webm', '{"contentSha256":"abc"}'))$$, '22023');
@@ -7820,7 +7823,7 @@ end $$;
 select test.sign_in_as('olivo');
 select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011004', '60000000-0000-0000-0000-000000011001', 'audio', 'm4a',
   '{"capturedAt":"mañana","clientCapturedAt":"x","durationS":9000}'));
-select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011005', '60000000-0000-0000-0000-000000011001', 'audio', 'ogg',
+select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011005', '60000000-0000-0000-0000-000000011001', 'audio', 'webm',
   '{"capturedAt":"2031-06-10T23:00:00Z"}'));
 reset role;
 do $$
@@ -7849,7 +7852,7 @@ select test.refuses('anon', $$insert into storage.objects (bucket_id, name) valu
 do $$
 begin
   assert (select (public, file_size_limit, allowed_mime_types) from storage.buckets where id = 'visit-media')
-    = (false, 4194304::bigint, array['image/jpeg', 'audio/webm', 'audio/mp4', 'audio/ogg', 'audio/mpeg']),
+    = (false, 4194304::bigint, array['image/jpeg', 'audio/webm', 'audio/mp4']),
     'the visit bucket is private, limited to 4 MB and to the types the server writes';
 end $$;
 -- Only a name the server writes: the file's own uuid and one of its extensions, nothing else.

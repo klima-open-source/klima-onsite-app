@@ -34,12 +34,12 @@ grant execute on function public.om_try_uuid(text) to authenticated;
 
 -- The bucket: files live at <visit_id>/<media_id>.<ext>, so the first folder is what the
 -- policies check against. Private, 4 MB a file (the server's own limit), and only the types the
--- server writes: a photo (always a JPEG, rewritten without metadata by the server) and the audio
--- types of `features/reports/media.ts`. An existing bucket of that name is made private too.
+-- server writes: a photo (always a JPEG, rewritten without metadata by the server) and the two
+-- audio types the native app records (`features/visits/media.ts`). An existing bucket of that name is made private too.
 -- Never overwritten: no update policy exists.
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('visit-media', 'visit-media', false, 4194304,
-        array['image/jpeg', 'audio/webm', 'audio/mp4', 'audio/ogg', 'audio/mpeg'])
+        array['image/jpeg', 'audio/webm', 'audio/mp4'])
 on conflict (id) do update
   set file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
 update storage.buckets set public = false where id = 'visit-media';
@@ -47,12 +47,11 @@ update storage.buckets set public = false where id = 'visit-media';
 -- Upload: only the author, only into his own visit's folder (one level, no more), only a name
 -- the server writes (`<visit>/<file>.<ext>`, both uuids, one of the extensions it uses), only
 -- while the visit is under 15 days old. `case` keeps one bucket's rules from ever running on
--- another bucket's objects. The extensions are those of `mediaExtension` for a JPEG photo and
--- the audio types (a test keeps them in step).
+-- another bucket's objects. The extensions are those of `visitMediaExtension` (a test keeps them in step).
 create policy visit_media_objects_insert on storage.objects for insert to authenticated
   with check (
     case when bucket_id = 'visit-media'
-      then name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|webm|m4a|ogg|mp3)$'
+      then name ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|webm|m4a)$'
         and public.can_write_visit(public.om_try_uuid((storage.foldername(name))[1]))
       else false
     end

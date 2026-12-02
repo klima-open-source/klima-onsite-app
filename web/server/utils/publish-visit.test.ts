@@ -67,7 +67,11 @@ const event = { context: {} } as H3Event
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 /** A photo that is already clean: stripping it again changes nothing. */
 const CLEAN = stripPhotoMetadata(PHOTO_WITH_GPS) as Uint8Array<ArrayBuffer>
-const VOICE = new Uint8Array([1, 2, 3, 4, 5])
+/** A voice note as Android records it: it begins as a WebM does. */
+const VOICE = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4, 5])
+const ascii = (text: string) => [...text].map((char) => char.charCodeAt(0))
+const HEIC = new Uint8Array([0, 0, 0, 0x18, ...ascii('ftyp'), ...ascii('heic'), 0, 0, 0, 0, ...ascii('GPS-SECRET')])
+const PNG = new Uint8Array([0x89, ...ascii('PNG'), 0x0d, 0x0a, 0x1a, 0x0a, 0, 0])
 
 const mediaId = (n: number) => `61000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 
@@ -485,7 +489,7 @@ describe('publishVisit', () => {
           file(4, MediaKind.PHOTO, new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0x00, 0x30, 1, 2, 3])),
           note(5),
           // An audio is posted as it is stored, as long as it is what was recorded.
-          file(6, MediaKind.AUDIO, new Uint8Array([9, 9, 9]), VOICE),
+          file(6, MediaKind.AUDIO, new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 9]), VOICE),
         ],
       })
 
@@ -555,7 +559,7 @@ describe('publishVisit', () => {
           // The same, with a JPEG that is already clean.
           asAudio(3, CLEAN),
           // A type that is not its extension's.
-          asAudio(4, VOICE, { mime: 'audio/ogg' }),
+          asAudio(4, VOICE, { mime: 'audio/mp4' }),
           // A photo whose row says png.
           { ...photo(5), mime: 'image/png', storagePath: `${VISIT}/${mediaId(5)}.png` },
           note(6),
@@ -568,10 +572,53 @@ describe('publishVisit', () => {
       expect(held.media.map((item) => item.postedMessageId !== null)).toEqual([false, false, false, false, false, true])
       const reasons = vi.mocked(logger.error).mock.calls.map(([, err]) => String((err as Error).message))
       expect(reasons[0]).toContain('do not agree')
-      expect(reasons[1]).toContain('declared as a voice note but it is a photo')
-      expect(reasons[2]).toContain('declared as a voice note but it is a photo')
+      expect(reasons[1]).toContain('its bytes are not audio')
+      expect(reasons[2]).toContain('its bytes are not audio')
       expect(reasons[3]).toContain('do not agree')
       expect(reasons[4]).toContain('do not agree')
+    })
+
+    it('a HEIC or a PNG recorded as a voice note is not posted, in either format it may claim', async () => {
+      const asM4a = (id: number, bytes: Uint8Array) => ({
+        ...file(id, MediaKind.AUDIO, bytes),
+        mime: 'audio/mp4',
+        storagePath: `${VISIT}/${mediaId(id)}.m4a`,
+      })
+      held = visit({ media: [asM4a(1, HEIC), asM4a(2, PNG), file(3, MediaKind.AUDIO, PNG), asM4a(4, new Uint8Array([0, 0, 0, 0x18, ...ascii('ftyp'), ...ascii('M4A '), 0, 0]) ), note(5)] })
+
+      await publishVisit(event, VISIT)
+
+      expect(discord.postToThread.mock.calls.at(-1)?.[3].map((item) => item.filename)).toEqual(['nota-de-voz-4.m4a', 'nota-de-voz-5.webm'])
+      expect(held.media.map((item) => item.postedMessageId !== null)).toEqual([false, false, false, true, true])
+      const logged = vi.mocked(logger.error).mock.calls.map(([, err]) => String((err as Error).message))
+      expect(logged).toHaveLength(3)
+      expect(logged.join(' ')).toContain('its bytes are not audio')
+      expect(logged.join(' ')).not.toContain('GPS-SECRET')
+    })
+
+    it('ogg and mp3 are not audio of a visit, whatever the row says', async () => {
+      held = visit({
+        media: [
+          { ...note(1), mime: 'audio/ogg', storagePath: `${VISIT}/${mediaId(1)}.ogg` },
+          { ...note(2), mime: 'audio/mpeg', storagePath: `${VISIT}/${mediaId(2)}.mp3` },
+        ],
+      })
+      await publishVisit(event, VISIT)
+      expect(withFiles()).toHaveLength(0)
+    })
+
+    it('the 40 files that go are those the server received first, not those the phone says were taken first', async () => {
+      const media = Array.from({ length: 41 }, (_, index) => photo(index + 1))
+      // The phone says its last file was taken first, but the server received it last.
+      media[40] = { ...media[40]!, capturedAt: '2026-12-01T00:00:00.000Z', receivedAt: '2026-12-01T14:50:00.000Z' }
+      held = visit({ media: media.sort((a, b) => a.capturedAt.localeCompare(b.capturedAt)) })
+
+      await publishVisit(event, VISIT)
+
+      expect(held.media.find((item) => item.id === mediaId(41))?.postedMessageId).toBeNull()
+      expect(held.media.filter((item) => item.postedMessageId !== null)).toHaveLength(40)
+      const logged = vi.mocked(logger.error).mock.calls.filter(([, err]) => String((err as Error).message).includes('beyond'))
+      expect(logged).toHaveLength(1)
     })
 
     it('what is posted is named and typed by the server\'s own table, not by the row', async () => {
@@ -587,7 +634,7 @@ describe('publishVisit', () => {
     })
 
     it('a message of files carries at most 8 MiB: bigger ones are split by size, not only by count', async () => {
-      const big = (id: number) => file(id, MediaKind.AUDIO, new Uint8Array(5 * 1024 * 1024))
+      const big = (id: number) => file(id, MediaKind.AUDIO, Uint8Array.from({ length: 5 * 1024 * 1024 }, (_, at) => [0x1a, 0x45, 0xdf, 0xa3][at] ?? 0))
       held = visit({ media: [big(1), big(2), big(3)] })
 
       await publishVisit(event, VISIT)

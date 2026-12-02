@@ -48,8 +48,9 @@ create type public.om_visit_point as enum ('motivo', 'trabajo', 'novedades', 'eq
 -- ─── What a file may be ──────────────────────────────────────────────────────
 
 -- Whether a file's kind, type and extension say the same thing. The same table as the code's
--- (`EXTENSIONS` in `features/reports/media.ts`, with the one photo type a visit takes): a photo is
--- image/jpeg and .jpg; a voice note is webm, mp4, ogg or mpeg audio, with the extension of its type.
+-- (`features/visits/media.ts`: the one photo type a visit takes and the two audio ones): a photo is
+-- image/jpeg and .jpg; a voice note is audio/webm (.webm) or audio/mp4 (.m4a): the two formats the
+-- native app records (`features/visits/media.ts`).
 -- Nothing else is a file of a visit. A photo recorded as a voice note, or a type that is not its
 -- extension's, is how a file would get past the photo clean-up before it is posted, so neither the
 -- function that records a file nor the table accepts one. A constraint is not a column.
@@ -60,7 +61,7 @@ as $$
   select case p_kind
     when 'foto' then lower(btrim(split_part(p_mime, ';', 1))) = 'image/jpeg' and p_path ~* '\.jpg$'
     else (lower(btrim(split_part(p_mime, ';', 1))), lower(substring(p_path from '\.([a-z0-9]+)$')))
-         in (('audio/webm', 'webm'), ('audio/mp4', 'm4a'), ('audio/ogg', 'ogg'), ('audio/mpeg', 'mp3'))
+         in (('audio/webm', 'webm'), ('audio/mp4', 'm4a'))
   end
 $$;
 

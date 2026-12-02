@@ -685,6 +685,8 @@ antes de publicarla.»); `ensureVisitReviewed`; armar el texto; publicar con la 
 - [x] `bun run lint && bun run typecheck && bun run test`.
 - [x] Commit: `feat(oym): cada visita sale en el hilo de su granja, sin ubicación`
 
+> El audio de una visita es solo lo que graba la app nativa: `audio/mp4` (`.m4a`) y `audio/webm` (`.webm`), cada uno con la firma de su contenedor verificada al subir y al publicar (`features/visits/media.ts`); no cambian los tipos que aceptan los reportes de los residentes.
+
 > Decisiones tomadas al implementar TOyM.6: una granja desactivada después de la visita **publica** en su hilo si lo
 > tiene (`visit_for_publish` no filtra por `active`; bloque 111 de `access.sql`); una granja sin hilo o un hilo donde el
 > bot no puede escribir responde `NO_CHANNEL` sin reintentos y la oficina la ve «no publicada» (TOyM.8, sin columna
@@ -964,8 +966,10 @@ una visita con sus lecturas, verificación de la cadena), sin imprimir correos.
 
 **Pasos**
 
-- [ ] **Antes de OyM 1:** neutralizar las cajas de ubicación `©xyz` y `loci` de `audio/mp4` (renombrar a `free`, mismo
-  tamaño) al subir y al publicar un audio, con prueba: un `m4a` con `©xyz` sale sin ella y con el mismo hash recalculado.
+- [ ] **Antes de OyM 1:** neutralizar la ubicación de los audios, al subir y al publicar, con prueba. En `audio/mp4`:
+  renombrar **toda** caja `udta` y `meta` a `free` (mismo tamaño, sin mover ningún otro byte): las grabaciones del iPhone
+  pueden guardar la ubicación en `meta`/`keys` (`com.apple.quicktime.location.ISO6709`), no solo en `©xyz`/`loci`. En
+  `audio/webm`: neutralizar los `Tags` de Matroska. Un audio con ubicación sale sin ella y con el hash recalculado.
 - [ ] Escribir el ADR y la documentación contra el código, no contra este plan.
 - [ ] Cuando jurídica entregue el texto: llenarlo, fijar `TERMS_VERSION`, escribir la migración con su hash y sus
   pruebas.
@@ -1215,7 +1219,7 @@ export function useDuringFixes(visitId: string | null): void
 permiso en segundo plano (no hace falta la declaración de Play), sin pantallas de oficina: la oficina lee los
 hilos de Discord y auditoría el canal privado y las consultas de `operacion.md`.
 
-**Pruebas:** Apéndice OyM-B, O1–O10 y O18 (el `m4a` de iPhone no trae `©xyz` ni `loci`), en un Android de gama baja y, si hay técnicos con iPhone, en un iPhone.
+**Pruebas:** Apéndice OyM-B, O1–O10 y O18 (el `m4a` de iPhone y el `webm` de Android no traen ubicación: ni `©xyz`, `loci`, `udta`, `meta`/`keys` ni `Tags`), en un Android de gama baja y, si hay técnicos con iPhone, en un iPhone.
 
 **Pasos**
 
@@ -1481,7 +1485,7 @@ con el dueño presente.
 | O15 | (OyM 2) Reiniciar el teléfono | Las geocercas vuelven (≤ 6 h en Android, al primer cambio significativo en iOS) |
 | O16 | (OyM 2) Estar 30 min en una granja sin abrir visita | `presencia_sin_visita` en el canal privado |
 | O17 | (OyM 2) Cerrar sesión | Ninguna geocerca queda registrada (comprobado en el registro del sistema) |
-| O18 | Grabar una nota de voz en iPhone y abrir el `m4a` que sube la app (con `xxd` o `exiftool`) | No tiene las cajas `©xyz` ni `loci`: la grabadora nunca fija una ubicación |
+| O18 | Grabar una nota de voz en iPhone y en Android y abrir el `m4a` y el `webm` que sube la app (con `xxd` o `exiftool`) | Ninguno trae ubicación: ni `©xyz`, `loci`, `udta`, `meta`/`keys` (`com.apple.quicktime.location.ISO6709`) en el `m4a`, ni `Tags` en el `webm`: la grabadora nunca fija una ubicación |
 
 ## Enmiendas del 2 de diciembre
 

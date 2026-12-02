@@ -677,7 +677,9 @@ function upload(fileOf: Part, fields: Record<string, string> = {}): Part[] {
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
-const VOICE = file(new Uint8Array([1, 2, 3, 4]), 'audio/webm;codecs=opus')
+/** A voice note as Android records it: it begins as a WebM does, and nothing is read of the rest. */
+const VOICE_BYTES = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4])
+const VOICE = file(VOICE_BYTES, 'audio/webm;codecs=opus')
 const PHOTO = file(PHOTO_WITH_GPS, 'image/jpeg')
 /** How many bytes the server stores of that photo: what is left after the strip. */
 const strippedLength = () => stripPhotoMetadata(PHOTO_WITH_GPS)?.length
@@ -714,8 +716,8 @@ describe('POST /api/visits/[id]/media', () => {
         storagePath: `${VISIT}/${MEDIA_ID}.webm`,
         mime: 'audio/webm',
         // What the server measured of the bytes it stored: the phone never sends these.
-        contentSha256: sha256(new Uint8Array([1, 2, 3, 4])),
-        byteSize: 4,
+        contentSha256: sha256(VOICE_BYTES),
+        byteSize: 8,
         durationS: 42,
         capturedAt: '2026-12-02T14:50:00.000Z',
         clientCapturedAt: '2026-12-02T14:40:00Z',
@@ -811,6 +813,43 @@ describe('POST /api/visits/[id]/media', () => {
     expect(supabase.supabaseRequest).not.toHaveBeenCalled()
   })
 
+  it('a HEIC, a PNG or a photo recorded as a voice note is refused at upload, and logged by id and size only', async () => {
+    const ascii = (text: string) => [...text].map((char) => char.charCodeAt(0))
+    const heic = new Uint8Array([0, 0, 0, 0x18, ...ascii('ftyp'), ...ascii('heic'), 0, 0, 0, 0, ...ascii('GPS-SECRET')])
+    const png = new Uint8Array([0x89, ...ascii('PNG'), 0x0d, 0x0a, 0x1a, 0x0a, 0, 0])
+    const cases: Array<[string, Uint8Array, string]> = [
+      ['a HEIC as m4a', heic, 'audio/mp4'],
+      ['a PNG as webm', png, 'audio/webm'],
+      ['a JPEG as m4a', new Uint8Array(PHOTO_WITH_GPS), 'audio/mp4'],
+      ['an m4a with nothing in it', new Uint8Array([0, 0, 0, 0x18, ...ascii('ftyp')]), 'audio/mp4'],
+    ]
+    for (const [name, bytes, type] of cases) {
+      vi.mocked(logger.error).mockClear()
+      parts = [field('id', MEDIA_ID), field('kind', 'audio'), file(bytes, type)]
+
+      const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+      expect(await statusOf(media(event)), name).toBe(400)
+      expect(await messageOf(media(event)), name).toBe('Ese archivo no es válido.')
+      expect(logger.error, name).toHaveBeenCalledWith('visits', expect.objectContaining({ message: `Not audio (media ${MEDIA_ID}, ${bytes.length} bytes, stage signature)` }))
+    }
+    expect(supabase.supabaseRequest).not.toHaveBeenCalled()
+  })
+
+  it('an m4a that is audio is stored; ogg and mp3 are not a visit\'s', async () => {
+    allWell()
+    const m4a = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20, 0, 0])
+    parts = [field('id', MEDIA_ID), field('kind', 'audio'), file(m4a, 'audio/mp4')]
+    expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
+    expect(calls()[0]?.path).toBe(`/object/visit-media/${VISIT}/${MEDIA_ID}.m4a`)
+
+    supabase.supabaseRequest.mockClear()
+    for (const type of ['audio/ogg', 'audio/mpeg']) {
+      parts = [field('id', MEDIA_ID), field('kind', 'audio'), file(m4a, type)]
+      expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT))), type).toBe(400)
+    }
+    expect(supabase.supabaseRequest).not.toHaveBeenCalled()
+  })
+
   it('refuses what is empty, too large, or has no id or a kind of its own, before the database', async () => {
     const big = file(new Uint8Array(4 * 1024 * 1024 + 1), 'audio/webm')
     for (const bad of [
@@ -849,7 +888,7 @@ describe('POST /api/visits/[id]/media', () => {
   }
 
   it('the same file sent again is one more call that answers the same: Storage finding it in place is success', async () => {
-    storageHolds(new Uint8Array([1, 2, 3, 4]))
+    storageHolds(VOICE_BYTES)
     parts = upload(VOICE)
 
     expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
@@ -913,7 +952,7 @@ describe('POST /api/visits/[id]/media', () => {
     })
     const [scope, logged] = vi.mocked(logger.error).mock.calls[0] ?? []
     expect(scope).toBe('visits')
-    expect(String((logged as Error).message)).toBe(`Stored audio differs from what was sent (media ${MEDIA_ID}, stored 6 bytes, sent 4 bytes)`)
+    expect(String((logged as Error).message)).toBe(`Stored audio differs from what was sent (media ${MEDIA_ID}, stored 6 bytes, sent 8 bytes)`)
   })
 
   it('a failure after the file went in leaves a retry that finds the file and writes the row', async () => {
@@ -922,7 +961,7 @@ describe('POST /api/visits/[id]/media', () => {
       if (path === '/rpc/record_visit_media' && attempt++ === 0) {
         throw Object.assign(new FetchError('down'), { response: { status: 503 } })
       }
-      if (String(path).startsWith('/object/authenticated/')) return new Blob([new Uint8Array([1, 2, 3, 4])])
+      if (String(path).startsWith('/object/authenticated/')) return new Blob([VOICE_BYTES])
       if (String(path).startsWith('/object/') && attempt > 0) {
         const err = Object.assign(new FetchError('exists'), { data: { statusCode: '409' } })
         if (request?.tolerate?.(err)) return null
