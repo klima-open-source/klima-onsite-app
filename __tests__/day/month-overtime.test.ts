@@ -189,6 +189,27 @@ describe('today', () => {
     });
     expect(today).toMatchObject({ minutes: 660, running: true, extraMinutes: 0 });
   });
+
+  it('a national holiday is like a Sunday: no estimated extra — and the month does not add it', () => {
+    const holiday = '2026-12-08';
+    const isHoliday = (date: string) => date === holiday;
+    const { today, month } = jornadaOf({
+      marks: [entry(holiday, '06:00'), exit(holiday, '18:00')],
+      today: holiday,
+      now: bogota(holiday, '19:00'),
+      isHoliday,
+    });
+    expect(today).toMatchObject({ minutes: 720, extraMinutes: 0 });
+    expect(month).toEqual({ completeDays: 1, extraMinutes: 0 });
+    // The same day, told of no holiday, is an ordinary one.
+    expect(
+      jornadaOf({
+        marks: [entry(holiday, '06:00'), exit(holiday, '18:00')],
+        today: holiday,
+        now: bogota(holiday, '19:00'),
+      }).today.extraMinutes,
+    ).toBe(240);
+  });
 });
 
 describe('the month', () => {

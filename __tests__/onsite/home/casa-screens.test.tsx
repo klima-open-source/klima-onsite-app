@@ -250,6 +250,7 @@ describe('«Mi registro»', () => {
     const renderer = render(
       <MyRecordScreen
         record={null}
+        onTime={null}
         onBack={jest.fn()}
         onOpenWhatWeRecord={onOpenWhatWeRecord}
         onOpenAccount={onOpenAccount}
@@ -272,6 +273,7 @@ describe('«Mi registro»', () => {
     const renderer = render(
       <MyRecordScreen
         record="Tiempo extra estimado de Ana en diciembre: 2 h 30 min."
+        onTime={null}
         onBack={jest.fn()}
         onOpenWhatWeRecord={jest.fn()}
         onOpenAccount={jest.fn()}
@@ -282,6 +284,49 @@ describe('«Mi registro»', () => {
       'Con las marcas de este teléfono.',
       'Lo aprueba tu líder.',
     ]);
+  });
+
+  it('with her reports on time, first: the count and how it is counted, then the overtime', () => {
+    const renderer = render(
+      <MyRecordScreen
+        record="Tiempo extra estimado de Ana en diciembre: 2 h 30 min."
+        onTime={{
+          line: 'Reportes a tiempo en diciembre: 38 de 40.',
+          copy: null,
+        }}
+        onBack={jest.fn()}
+        onOpenWhatWeRecord={jest.fn()}
+        onOpenAccount={jest.fn()}
+      />,
+    );
+    expect(textsOf(renderer).slice(1, 4)).toEqual([
+      'Reportes a tiempo en diciembre: 38 de 40.',
+      'Cuenta la hora en que grabaste, aunque se haya enviado después.',
+      'Tiempo extra estimado de Ana en diciembre: 2 h 30 min.',
+    ]);
+  });
+
+  it('without signal, the count kept on the phone says the date of its copy', () => {
+    const renderer = render(
+      <MyRecordScreen
+        record={null}
+        onTime={{
+          line: 'Reportes a tiempo en diciembre: 38 de 40.',
+          copy: 'Copia del 2 de diciembre, 10:20 a. m.',
+        }}
+        onBack={jest.fn()}
+        onOpenWhatWeRecord={jest.fn()}
+        onOpenAccount={jest.fn()}
+      />,
+    );
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Reportes a tiempo en diciembre: 38 de 40.',
+        'Copia del 2 de diciembre, 10:20 a. m.',
+        'Se actualiza cuando haya señal.',
+      ]),
+    );
+    expect(textsOf(renderer)).not.toContain('Lo aprueba tu líder.');
   });
 });
 

@@ -21,6 +21,8 @@ import {
   lenientList,
   listAssignedProjects,
   listMyBlockers,
+  listMyMonthAssignments,
+  listMyMonthReports,
   listOperatingFarmCodes,
   listOperatingFarmIds,
   loadDayBoard,
@@ -631,5 +633,129 @@ describe('the board\'s pending items of safety', () => {
 
     supabaseRequest.mockResolvedValueOnce([boardRow])
     expect((await loadDayBoard(event, '2026-11-30'))[0]?.safetyPendings).toEqual([])
+  })
+})
+
+describe('reportes a tiempo: one person’s month, as she may read it', () => {
+  const REAL = { is_test: false }
+
+  const reportRow = (id: string, overrides: Record<string, unknown> = {}) => ({
+    id,
+    report_date: '2026-12-01',
+    moment: ReportMoment.MORNING,
+    report_type: ReportType.SITE,
+    extracted_at: '2026-12-01T15:00:00+00:00',
+    resident_text: null,
+    extraction_failed: false,
+    project: REAL,
+    ...overrides,
+  })
+
+  it('her assignments that touch the month, and which were on a real project', async () => {
+    supabaseRequest.mockResolvedValue([
+      { assigned_at: '2026-11-20T13:00:00+00:00', ended_at: null, project: REAL },
+      {
+        assigned_at: '2026-11-01T13:00:00+00:00',
+        ended_at: '2026-12-02T17:00:00+00:00',
+        project: { is_test: true },
+      },
+      // A project she left long ago is no longer hers to read.
+      {
+        assigned_at: '2026-10-01T13:00:00+00:00',
+        ended_at: '2026-12-01T17:00:00+00:00',
+        project: null,
+      },
+    ])
+
+    expect(await listMyMonthAssignments(event, 'ana', '2026-12')).toEqual([
+      { from: '2026-11-20T13:00:00+00:00', until: null, realProject: true },
+      { from: '2026-11-01T13:00:00+00:00', until: '2026-12-02T17:00:00+00:00', realProject: false },
+      { from: '2026-10-01T13:00:00+00:00', until: '2026-12-01T17:00:00+00:00', realProject: false },
+    ])
+    expect(supabaseRequest.mock.calls[0]![2]).toBe('/project_assignments')
+    expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({
+      select: 'assigned_at,ended_at,project:projects(is_test)',
+      user_id: 'eq.ana',
+      assigned_at: 'lt.2027-01-01T00:00:00-05:00',
+      or: '(ended_at.is.null,ended_at.gte."2026-12-01T00:00:00-05:00")',
+    })
+  })
+
+  it('her reports of the month, by the day and the moment they were recorded in, never another person’s', async () => {
+    supabaseRequest.mockResolvedValueOnce([
+      reportRow('r1'),
+      reportRow('r2', {
+        moment: ReportMoment.MIDDAY,
+        extracted_at: null,
+        resident_text: 'Se fundieron las bases.',
+      }),
+      reportRow('r3', { report_type: ReportType.SAFETY, project: { is_test: true } }),
+      // Reviewed, and nothing heard: silence or noise.
+      reportRow('r4', { moment: ReportMoment.AFTERNOON, extracted_at: null }),
+    ])
+
+    expect(await listMyMonthReports(event, 'ana', '2026-12')).toEqual([
+      {
+        date: '2026-12-01',
+        moment: ReportMoment.MORNING,
+        type: ReportType.SITE,
+        realProject: true,
+        heard: true,
+      },
+      {
+        date: '2026-12-01',
+        moment: ReportMoment.MIDDAY,
+        type: ReportType.SITE,
+        realProject: true,
+        heard: true,
+      },
+      {
+        date: '2026-12-01',
+        moment: ReportMoment.MORNING,
+        type: ReportType.SAFETY,
+        realProject: false,
+        heard: true,
+      },
+      {
+        date: '2026-12-01',
+        moment: ReportMoment.AFTERNOON,
+        type: ReportType.SITE,
+        realProject: true,
+        heard: false,
+      },
+    ])
+    // Nothing hangs on a transcript: no second read.
+    expect(supabaseRequest).toHaveBeenCalledTimes(1)
+    expect(supabaseRequest.mock.calls[0]![2]).toBe('/reports')
+    expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({
+      select:
+        'id,report_date,moment,report_type,extracted_at,resident_text,extraction_failed,project:projects(is_test)',
+      author_id: 'eq.ana',
+      and: '(report_date.gte.2026-12-01,report_date.lte.2026-12-31)',
+    })
+  })
+
+  it('the voice notes are read only for the reports whose review could not be done', async () => {
+    supabaseRequest
+      .mockResolvedValueOnce([
+        reportRow('r1'),
+        reportRow('r2', { extracted_at: null, extraction_failed: true }),
+        reportRow('r3', { extracted_at: null, extraction_failed: true }),
+      ])
+      .mockResolvedValueOnce([
+        { report_id: 'r2', transcript: 'Hoy se tendió el cable de la fila tres.' },
+        { report_id: 'r3', transcript: 'Eh… sí.' },
+        { report_id: 'r3', transcript: null },
+      ])
+
+    const reports = await listMyMonthReports(event, 'ana', '2026-12')
+
+    expect(reports.map((report) => report.heard)).toEqual([true, true, false])
+    expect(supabaseRequest.mock.calls[1]![2]).toBe('/report_media')
+    expect(supabaseRequest.mock.calls[1]![3]?.query).toMatchObject({
+      select: 'report_id,transcript',
+      kind: `eq.${MediaKind.AUDIO}`,
+      report_id: 'in.(r2,r3)',
+    })
   })
 })

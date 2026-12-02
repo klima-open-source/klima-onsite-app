@@ -17,6 +17,9 @@ export function requireUser(event: H3Event): User {
 /** A `YYYY-MM-DD` day that exists in the calendar: `2026-13-45` is refused, not a 500 later on. */
 export const CalendarDateSchema = z.iso.date('Fecha inválida.')
 
+/** A `YYYY-MM` month of the calendar: `2026-13` is refused. */
+export const CalendarMonthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Mes inválido.')
+
 /** The `:id` of the route, as a UUID — it goes into a database filter next. */
 export function requireIdParam(event: H3Event): string {
   const parsed = z.guid('Identificador inválido.').safeParse(getRouterParam(event, 'id'))

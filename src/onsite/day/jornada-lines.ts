@@ -111,8 +111,8 @@ export function weekLegend(): string {
     .join(JORNADA_TEXTS.legendSeparator);
 }
 
-/** «diciembre», from `YYYY-MM-DD`. */
-function monthName(date: string): string {
+/** «diciembre», from `YYYY-MM-DD` or `YYYY-MM`. */
+export function monthName(date: string): string {
   return JORNADA_TEXTS.months[
     Number(date.slice(MONTH_AT.start, MONTH_AT.end)) - 1
   ];

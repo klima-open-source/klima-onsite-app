@@ -15,6 +15,7 @@
     "web/app/utils/string.ts",
     "web/app/utils/duration.ts",
     "web/app/utils/date.ts",
+    "web/app/utils/holidays.ts",
     "web/app/features/auth/schemas.ts",
     "web/app/features/auth/types.ts",
     "web/app/features/assignments/home.ts",

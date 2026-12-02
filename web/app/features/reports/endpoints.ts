@@ -10,6 +10,8 @@ export enum ReportsEndpoint {
   PUSH_SUBSCRIPTIONS = '/api/push-subscriptions',
   /** «Lo que pediste»: the blockers the caller opened, and what became of them. */
   MY_BLOCKERS = '/api/blockers/mine',
+  /** «Reportes a tiempo»: the caller's own count of the month. */
+  MY_ON_TIME = '/api/reports/on-time/mine',
 }
 
 export function reportMediaPath(reportId: string): string {

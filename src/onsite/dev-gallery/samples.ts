@@ -35,6 +35,7 @@ import { sentStateOf } from '../home/casa';
 import type { AttendanceSummary } from '../home/casa';
 import type { HomeProject } from '../home/my-project';
 import type { RequestsView } from '../notices/use-my-requests';
+import type { OnTimeView } from '../on-time/use-my-on-time';
 import { RecorderPhase } from '../home/use-report';
 import type { ReportView } from '../home/use-report';
 import { OutboxProblemKind } from '../outbox/outbox-controller';
@@ -190,6 +191,39 @@ export const SAMPLE_REQUESTS = {
     failed: false,
   },
 } satisfies Record<string, RequestsView>;
+
+/** «Reportes a tiempo» in each state «Mi registro» shows: this session's count, the copy kept without signal, nothing expected yet. */
+export const SAMPLE_ON_TIME = {
+  fresh: {
+    copy: {
+      count: { month: '2026-12', onTime: 23, expected: 24 },
+      fetchedAt: '2026-12-10T15:20:00.000Z',
+    },
+    fresh: true,
+  },
+  kept: {
+    copy: {
+      count: { month: '2026-12', onTime: 22, expected: 23 },
+      fetchedAt: '2026-12-09T22:40:00.000Z',
+    },
+    fresh: false,
+  },
+  /** The storekeeper's: one report a day. */
+  store: {
+    copy: {
+      count: { month: '2026-12', onTime: 7, expected: 8 },
+      fetchedAt: '2026-12-10T15:20:00.000Z',
+    },
+    fresh: true,
+  },
+  nothingExpected: {
+    copy: {
+      count: { month: '2026-12', onTime: 0, expected: 0 },
+      fetchedAt: '2026-12-10T15:20:00.000Z',
+    },
+    fresh: true,
+  },
+} satisfies Record<string, OnTimeView>;
 
 /** The two resolutions the sample person has not seen yet: the Avisos card counts them. */
 export const SAMPLE_RESOLVED: readonly MyBlocker[] = SAMPLE_REQUEST_ITEMS.filter(
