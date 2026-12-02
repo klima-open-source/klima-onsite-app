@@ -109,7 +109,7 @@ const SENT_VARIANT: Record<SentState, CardVariant> = {
   [SentState.ATTENTION]: CardVariant.WARN,
 };
 
-/** «2 fotos guardadas» under FOTO, as the web's photo button says it. */
+/** «2 fotos guardadas», as the web's photo button says it: what FOTO tells a screen reader. */
 function photosSavedLine(count: number): string | undefined {
   if (count === 0) return undefined;
   return `${count} ${
@@ -433,8 +433,16 @@ export function ReporterHomeView(
             <View style={styles.row}>
               <View style={styles.half}>
                 <BigActionButton
-                  label={CASA_COPIED_TEXTS.photo}
-                  sublabel={photosSavedLine(photos)}
+                  label={
+                    photos > 0
+                      ? CASA_TEXTS.photoWithCount(
+                          CASA_COPIED_TEXTS.photo,
+                          photos,
+                        )
+                      : CASA_COPIED_TEXTS.photo
+                  }
+                  accessibilityHint={photosSavedLine(photos)}
+                  singleLine
                   icon="camera"
                   variant={ButtonVariant.OUTLINE}
                   size={ButtonSize.XL}
@@ -446,6 +454,7 @@ export function ReporterHomeView(
               <View style={styles.half}>
                 <BigActionButton
                   label={CASA_COPIED_TEXTS.send}
+                  singleLine
                   icon="send"
                   variant={
                     report.canSend && primary === PrimaryAction.SEND

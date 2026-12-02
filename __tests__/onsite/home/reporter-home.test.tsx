@@ -542,7 +542,10 @@ describe('ReporterHome: FOTO', () => {
       );
     });
     await settle();
-    expect(hasButton(renderer, 'FOTO. 1 foto guardada')).toBe(true);
+    // On one line with its count; the count read out in words.
+    expect(findButton(renderer, 'FOTO · 1').props.accessibilityHint).toBe(
+      '1 foto guardada',
+    );
     // A photo alone is not something said: ENVIAR still waits.
     expect(isDisabled(renderer, 'ENVIAR')).toBe(true);
   });
@@ -1173,5 +1176,31 @@ describe('ReporterHome: fix round 2', () => {
     expect(kept[0].ownerId).toBe(OWNER);
     expect(await phone.as('otra').list()).toEqual([]);
     expect(hasButton(renderer, 'Reintentar')).toBe(false);
+  });
+});
+
+describe('ReporterHome: what fits on a small phone (emulator run 6)', () => {
+  /** The props of the host Text that draws `text`. */
+  function textNode(renderer: TestRenderer.ReactTestRenderer, text: string) {
+    return renderer.root.find(
+      node =>
+        typeof node.type === 'string' &&
+        node.type === 'Text' &&
+        node.props.children === text,
+    ).props;
+  }
+
+  it('FOTO and ENVIAR keep to one line each, shrinking rather than breaking a word, and carry no second line', async () => {
+    const { renderer } = home();
+    await settle();
+    for (const verb of ['FOTO', 'ENVIAR']) {
+      expect(textNode(renderer, verb)).toMatchObject({
+        numberOfLines: 1,
+        adjustsFontSizeToFit: true,
+      });
+    }
+    expect(buttonLabels(renderer)).toEqual(
+      expect.arrayContaining(['FOTO', 'ENVIAR']),
+    );
   });
 });

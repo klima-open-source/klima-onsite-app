@@ -111,6 +111,8 @@ export interface BigActionButtonProps {
   disabled?: boolean;
   onPress: () => void;
   accessibilityHint?: string;
+  /** The verb keeps to one line, shrinking rather than breaking a word (two buttons side by side). */
+  singleLine?: boolean;
 }
 
 /**
@@ -175,6 +177,7 @@ export function BigActionButton(
           role={LABEL_ROLE[size]}
           tone={tone}
           underline={variant === ButtonVariant.QUIET}
+          fitLines={props.singleLine ? 1 : undefined}
         >
           {label}
         </JText>

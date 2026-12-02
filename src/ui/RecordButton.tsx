@@ -4,11 +4,15 @@ import Feather from 'react-native-vector-icons/Feather';
 import { JText } from './JText';
 import { JORNADA_COLORS, JORNADA_SPACE, TextRole, TextTone } from './tokens';
 
-/** UX §3.1: AUDIO is at least 144 dp; this one leaves room for its text at 140 %. */
-const SIZE = 168;
+/** UX §3.1: AUDIO is 144 to 208 dp; this one leaves room for its two centred lines at 130 %. */
+const SIZE = 184;
+/** The widest the lines may be: what a circle of `SIZE` leaves at their height. */
+const TEXT_WIDTH = Math.round(SIZE * 0.72);
+/** A line of the round button, at most this many characters; longer words never come (see the tests). */
+export const ROUND_LINE_CHARS = 14;
 const RING = 4;
 const HALO = 8;
-const ICON_SIZE = 32;
+const ICON_SIZE = 28;
 const DISABLED_OPACITY = 0.4;
 const PRESSED_OPACITY = 0.85;
 
@@ -40,7 +44,7 @@ const styles = StyleSheet.create({
     backgroundColor: JORNADA_COLORS.grabando,
     borderColor: JORNADA_COLORS.sobreMarca,
   },
-  texts: { alignItems: 'center' },
+  texts: { alignItems: 'center', width: TEXT_WIDTH },
   disabled: { opacity: DISABLED_OPACITY },
   pressed: { opacity: PRESSED_OPACITY },
 });
@@ -92,10 +96,12 @@ export function RecordButton(props: {
           <JText
             role={recording ? TextRole.TITLE_XL : TextRole.TITLE}
             tone={tone}
+            centered
+            fitLines={1}
           >
             {label}
           </JText>
-          <JText role={TextRole.BODY} tone={tone}>
+          <JText role={TextRole.BODY} tone={tone} centered fitLines={2}>
             {sublabel}
           </JText>
         </View>

@@ -4,7 +4,10 @@
 import { SyncStage } from '~/features/reports/outbox';
 import { MediaKind, ReportMoment } from '~/features/reports/types';
 import { PendingReason } from '../../../src/onsite/report/capture-keeper';
+import { ROUND_LINE_CHARS } from '../../../src/ui/RecordButton';
+import { CASA_COPIED_TEXTS, CASA_TEXTS } from '../../../src/onsite/home/texts';
 import { ChecklistItem } from '~/features/reports/checklist';
+import { audioHint, PrimaryAction } from '~/features/reports/report-screen';
 import { ReviewStatus } from '~/features/reports/review';
 import {
   avisosLine,
@@ -323,5 +326,45 @@ describe('a capture the phone could not keep', () => {
   it('one without a reason is read by its failure', () => {
     expect(pendingChoices(undefined, true).retry).toBe(false);
     expect(pendingChoices(undefined, false).retry).toBe(true);
+  });
+});
+
+describe('the lines of the round button', () => {
+  /** How a line breaks at spaces, filling each line up to `width` characters. */
+  function wrap(text: string, width: number): string[] {
+    return text.split(' ').reduce<string[]>((lines, word) => {
+      const last = lines.at(-1);
+      if (last !== undefined && `${last} ${word}`.length <= width) {
+        return [...lines.slice(0, -1), `${last} ${word}`];
+      }
+      return [...lines, word];
+    }, []);
+  }
+
+  it('every line the home can put under AUDIO fits in two lines of the circle', () => {
+    const lines = [
+      ...[
+        PrimaryAction.RECORD,
+        PrimaryAction.SEND,
+        PrimaryAction.RECORD_MISSING,
+      ].flatMap(primary =>
+        [0, 1, 2].flatMap(audios =>
+          [false, true].map(listingToday =>
+            audioHint({ primary, audios, listingToday }),
+          ),
+        ),
+      ),
+      CASA_TEXTS.stopHint,
+      CASA_COPIED_TEXTS.openingMicrophone,
+      CASA_COPIED_TEXTS.savingAudio,
+    ];
+    const tooLong = [...new Set(lines)].filter(
+      line =>
+        wrap(line, ROUND_LINE_CHARS).length > 2 ||
+        wrap(line, ROUND_LINE_CHARS).some(
+          part => part.length > ROUND_LINE_CHARS,
+        ),
+    );
+    expect(tooLong).toEqual([]);
   });
 });

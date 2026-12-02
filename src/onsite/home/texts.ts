@@ -106,6 +106,8 @@ export const CASA_TEXTS = {
   recordTitle: 'Mi registro',
   recordLine: 'Lo que registra la app y tu cuenta',
   sentTo: (project: string) => `a ${project}`,
+  /** FOTO and how many are in the report, on one line: «FOTO · 2». */
+  photoWithCount: (photo: string, count: number) => `${photo} · ${count}`,
   audios: (count: number) => (count === 1 ? '1 audio' : `${count} audios`),
   photos: (count: number) => (count === 1 ? '1 foto' : `${count} fotos`),
   /** After sending, what the review heard: the points told, and what it missed (titles only). */

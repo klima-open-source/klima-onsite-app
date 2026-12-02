@@ -208,7 +208,9 @@ function SampleFrame(props: {
   const insets = useSafeAreaInsets();
   return (
     <View style={styles.screen}>
-      <View style={[styles.banner, { paddingTop: insets.top }]}>
+      <View
+        style={[styles.banner, { paddingTop: insets.top + JORNADA_SPACE.sm }]}
+      >
         <JText role={TextRole.LABEL} tone={TextTone.WARNING}>
           {GALLERY_TEXTS.banner}
         </JText>

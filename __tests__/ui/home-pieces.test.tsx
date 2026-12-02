@@ -247,6 +247,33 @@ describe('RecordButton', () => {
     expect(colors.every(color => contrast(color, C.fondo) >= 7)).toBe(true);
   });
 
+  it('its two texts stay inside the circle: centred, the verb on one line and the hint on two, shrinking rather than spilling', () => {
+    const renderer = render(
+      <RecordButton
+        recording={false}
+        label="AUDIO"
+        sublabel="Grabar segundo audio"
+        onPress={jest.fn()}
+      />,
+    );
+    const text = (children: string) =>
+      renderer.root.find(
+        node =>
+          typeof node.type === 'string' &&
+          node.type === 'Text' &&
+          node.props.children === children,
+      );
+    expect(text('AUDIO').props).toMatchObject({
+      numberOfLines: 1,
+      adjustsFontSizeToFit: true,
+    });
+    expect(text('Grabar segundo audio').props).toMatchObject({
+      numberOfLines: 2,
+      adjustsFontSizeToFit: true,
+    });
+    expect(flat(text('Grabar segundo audio')).textAlign).toBe('center');
+  });
+
   it('disabled refuses the press', () => {
     const onPress = jest.fn();
     const renderer = render(

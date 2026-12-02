@@ -123,5 +123,11 @@ export const JORNADA_SHADOW = {
   },
 } as const;
 export const MAX_FONT_SCALE = 1.4;
+/**
+ * How far a text that must keep its lines (a button's verb, the round
+ * button's line) may shrink to fit on a narrow phone or at a large font scale:
+ * a 24 sp verb never goes under 18 sp.
+ */
+export const MIN_FIT_SCALE = 0.75;
 /** The web's SCREEN_SETTLE_MS (web/app/features/reports/recording.ts), copied: src/ui cannot import ~/. */
 export const PRESS_SETTLE_MS = 1000;

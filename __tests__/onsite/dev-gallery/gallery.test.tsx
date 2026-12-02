@@ -8,6 +8,7 @@ import { act } from 'react-test-renderer';
 import { GalleryScreen } from '../../../src/onsite/dev-gallery/GalleryScreen';
 import {
   buttonLabels,
+  PHONE,
   press,
   render,
   textsOf,
@@ -98,6 +99,29 @@ describe('the development gallery', () => {
     expect(textsOf(renderer)).toEqual(
       expect.arrayContaining([BANNER, '1:12', 'Toca para parar']),
     );
+  });
+
+  it('the banner starts below the status bar, never flush under it', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    press(renderer, 'Mi registro');
+    const bannerText = renderer.root.find(
+      node =>
+        typeof node.type === 'string' &&
+        node.type === 'Text' &&
+        node.props.children === BANNER,
+    );
+    let banner = bannerText.parent;
+    while (
+      banner &&
+      !(typeof banner.type === 'string' && banner.type === 'View')
+    ) {
+      banner = banner.parent;
+    }
+    const style = Object.assign(
+      {},
+      ...[banner?.props.style].flat(Infinity).filter(Boolean),
+    );
+    expect(style.paddingTop).toBeGreaterThanOrEqual(PHONE.insets.top + 8);
   });
 
   it("the phone's back returns from a sample to the list, then leaves the gallery", () => {
