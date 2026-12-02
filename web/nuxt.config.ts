@@ -73,6 +73,9 @@ export default defineNuxtConfig({
     discordBotToken: '',
     // Discord's API. Only overridden to point at a stand-in during local tests.
     discordApiUrl: 'https://discord.com/api/v10',
+    // The auditors' private channel (`#oym-seguridad`, at most three people): O&M alerts, the day's summary
+    // and the record's daily head. Never a farm's thread. Empty: alerts are stored and nothing is posted.
+    discordSecurityChannelId: '',
     // Solarverso (Sun Factory): read-only, with one account. Empty credentials
     // turn the integration off; the app works without it.
     solarversoApiUrl: 'https://sunfactory.sole.tech/api',

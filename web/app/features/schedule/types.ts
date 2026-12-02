@@ -109,6 +109,28 @@ export interface SolarversoSyncItem {
   snapshot: SolarversoProject
 }
 
+/**
+ * One project as the daily read hands it to the database to say whether it
+ * already operates. Unlike `SolarversoSyncItem`, every project goes, not only
+ * the ones under construction: the ones that operate are how O&M finds its farms.
+ */
+export interface OperatingFarmItem {
+  solarversoId: number
+  code: string
+  name: string
+  discordThreadId: string | null
+  site: LatLng | null
+  inOperation: boolean
+  snapshot: SolarversoProject
+}
+
+/** What a copy of Solarverso did: the projects, and the farms that operate (null when that second call failed). */
+export interface SolarversoSyncResult {
+  updated: number
+  added: number
+  farms: { updated: number; added: number } | null
+}
+
 export interface ScheduleOverview {
   /** When the app last copied Solarverso (ISO), or null when it never has. */
   syncedAt: string | null

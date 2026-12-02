@@ -5,6 +5,7 @@
     { "path": "/cron/reminders/manana", "schedule": "30 13 * * 1-6" },
     { "path": "/cron/reminders/mediodia", "schedule": "30 17 * * 1-6" },
     { "path": "/cron/reminders/tarde", "schedule": "0 22 * * 1-6" },
-    { "path": "/cron/office-reminders", "schedule": "0 20 * * 1,3,5" }
+    { "path": "/cron/office-reminders", "schedule": "0 20 * * 1,3,5" },
+    { "path": "/cron/oym-sweep", "schedule": "30 10 * * *" }
   ]
 }

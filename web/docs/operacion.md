@@ -782,6 +782,230 @@ o después de esta.
    - **El código:** el despliegue anterior funciona con esta migración (comprobado con el código de
      hoy), así que basta volver a él; la migración se queda.
 
+## Desplegar las granjas en operación (visitas de O&M, `20261202010000_oym_farms`)
+
+Las granjas que Solarverso ya tiene en operación entran a `projects` en la primera copia después del
+despliegue (`in_operation = true`, `under_construction = false`; con el robot, sin hilo de Discord:
+cuando un admin las trae de nuevo con `POST /api/projects/sync` desde la consola del navegador, como se describe en «El sello de ubicación», reciben el hilo si no tienen y nadie más lo usa; las obras nunca: su hilo lo pone una persona).
+Los residentes no las ven: no se ofrecen en «¿Cuál es tu obra?», no reciben recordatorios y no salen
+en el tablero ni en los avisos si no tienen gente.
+
+**Antes de desplegar este código** (solo lectura):
+
+1. Cuenta las granjas de Solarverso en estado «Operación y Mantenimiento» o fase «Operación» que
+   todavía no están en `projects` (N), y las que hay hoy: `select count(*) from public.projects;`
+   (77 en producción hoy). Varias lecturas topan en 500 filas (estado de campo, copias de
+   Solarverso, tablero, destinos de avisos, granjas en operación). **Si 77 + N se acerca a 450, no
+   despliegues:** sube primero esos topes. Si algún tope se alcanza, el servidor lo dice en el
+   registro con el ámbito `capacity`.
+
+**Orden:** migración primero, código después (el código nuevo lee `projects.in_operation`).
+Esta migración y la de TOyM.3 (visitas) van **juntas** a producción: no se corrige ningún punto
+(`set_farm_point`) antes de que exista TOyM.3, porque TOyM.3 es quien engancha `om_farm_points` a la
+cadena del registro, y debe encadenar las filas que ya existan.
+
+**Cómo se aplican las tres migraciones de O&M** (`20261202000000_oym_role_terms`, `20261202010000_oym_farms`,
+`20261202020000_oym_visits`): en este orden, **cada una en su propia transacción** (tres llamadas), cada una con
+`set local lock_timeout = '5s';` al principio, y mientras `terms_acceptances` y `om_farm_points` siguen vacías
+(nadie ha aceptado términos ni corregido un punto). Nada de `set_farm_point` antes de que la tercera esté dentro.
+
+**El registro encadenado:** las columnas de `terms_acceptances`, `om_farm_points`, `om_visits`,
+`om_visit_closings` y `om_visit_fixes` **no pueden cambiar nunca después del primer despliegue** (un campo nuevo
+cambia el hash de todas las filas viejas y la cadena deja de verificar); una prueba fija la lista exacta. Si hace
+falta más, va en una tabla nueva. Un hueco en `om_ledger.seq` es una transacción deshecha, no un borrado: lo que se
+borra o se cambia aparece como un eslabón roto (`verify_om_ledger`). Ninguna coordenada de una persona se guarda en
+estas tablas: el teléfono manda solo si está dentro del radio de una granja.
+
+**La excepción a «nunca se bloquea una visita»:** una visita cuya hora de apertura corregida tenga más de 15 días
+se rechaza (ya no podría reportarse). Las negativas son exactamente: no ser técnico, términos sin aceptar, esa regla de 15 días, no ser el autor, ids obligatorios mal formados, una granja desconocida o de la otra clase (prueba/real) y más de 50 lecturas. Una granja desactivada después de que el teléfono bajó su catálogo sí recibe la visita. Un identificador del teléfono (`deviceId`) o una versión de la app ilegibles se guardan vacíos y la visita abre.
+
+## Desplegar el reporte de la visita (TOyM.5: `20261202029000_oym_visit_storage` y `20261202030000_oym_visit_report`)
+
+**Orden de todas las migraciones de O&M**, cada una en su propia llamada, una a la vez y de menor a mayor número:
+`20261202000000_oym_role_terms`, `20261202010000_oym_farms`, `20261202020000_oym_visits`,
+`20261202025000_oym_catalog_fetches`, **`20261202029000_oym_visit_storage`**, **`20261202030000_oym_visit_report`**,
+**`20261202034000_oym_visitor_storage`**, **`20261202035000_oym_visitors`** (reutilizan `public.om_try_uuid`, que crea la
+029000; no la vuelven a crear), `20261202040000_oym_alerts`. Cada migración nueva se aplica **sola**: nunca dos en una
+misma llamada, y las de visitantes nunca junto con las del reporte.
+
+**Cómo se aplica cada una** (nunca con `apply_migration`, que no deja poner el tiempo de espera): una llamada
+`begin; set local lock_timeout = '3s'; <el archivo completo>; commit;`.
+
+**Por qué la 029000 va aparte y con cuidado.** `create policy` sobre `storage.objects` toma ACCESS EXCLUSIVE sobre
+esa tabla: espera a lo que esté leyendo o escribiendo archivos y detiene detrás de sí toda lectura y escritura de
+Storage, **también las fotos y audios de los residentes**, hasta que la transacción termina. Por eso esa migración es
+mínima (el bucket, `om_try_uuid` y dos políticas) y el bloqueo dura milisegundos. La 030000 no toca `storage.objects`
+(solo `om_visits` y `projects`, con SHARE ROW EXCLUSIVE por las llaves foráneas).
+
+1. **Fuera de hora pico** (no a las horas de los reportes de inicio, mediodía y cierre).
+2. **Antes de la 029000,** mira quién tiene o espera un candado sobre `storage.objects` (solo lectura). Es la consulta
+   que cuenta, porque `create policy` espera a todo el que toque esa tabla, aunque su consulta no la nombre:
+
+   ```sql
+   select l.pid, l.mode, l.granted, now() - a.xact_start as dura, a.state, left(a.query, 80) as consulta
+   from pg_locks l
+   join pg_stat_activity a on a.pid = l.pid
+   where l.relation = 'storage.objects'::regclass
+     and l.pid <> pg_backend_pid()
+   order by a.xact_start;
+   ```
+
+   Si hay alguna fila con `granted` en `t` y una `dura` de más de unos segundos, espera a que termine; las de `granted`
+   en `f` ya están esperando detrás de otra. Con `lock_timeout = '3s'` la migración falla sin dejar nada y se reintenta.
+3. Aplica la 029000; luego, en otra llamada, la 030000.
+4. **Después, comprueba que un residente sigue subiendo y viendo su foto:** con una cuenta de residente, envía un
+   reporte con una foto y ábrelo en la oficina (o desde el hilo de Discord). Si falla, no sigas: el bucket
+   `report-media` y sus políticas no se tocan en estas migraciones, así que mira primero
+   `select polname from pg_policy where polrelid = 'storage.objects'::regclass;`.
+
+## Desplegar los visitantes (TOyM.V1: `20261202034000_oym_visitor_storage` y `20261202035000_oym_visitors`)
+
+Dos migraciones, **cada una sola, en su propia transacción** (`begin; set local lock_timeout = '3s'; <el archivo>; commit;`),
+**la 034000 y la 035000 una justo después de la otra**, fuera de hora pico.
+
+1. **Antes de la 034000** (igual que la 029000: `create policy` sobre `storage.objects` toma ACCESS EXCLUSIVE):
+   - Mira quién tiene o espera un candado sobre `storage.objects` con la misma consulta de `pg_locks` de arriba; si hay
+     una `dura` de más de unos segundos, espera.
+   - Comprueba que el bucket no tiene archivos: `select count(*) from storage.objects where bucket_id = 'visitor-media';`
+     debe dar **0** (si no es 0, no sigas: alguien lo creó y lo usó a mano).
+2. **Aplica la 034000.** Entre ella y la 035000 las dos funciones de rutas (`can_read_visitor_report`,
+   `can_write_visitor_report`) responden `false` mientras la tabla no exista: subir a ese bucket se **niega**, no falla.
+   Aun así, aplica la 035000 enseguida.
+3. **Aplica la 035000** (toma SHARE ROW EXCLUSIVE sobre `projects`, `auth.users` y `om_visits` solo mientras crea las
+   llaves foráneas; no toca `storage.objects`).
+4. **Después, comprueba que un residente sigue subiendo y viendo su foto** (reporte con foto, ábrelo en la oficina o en el
+   hilo de Discord). Si falla, no sigas: mira `select polname from pg_policy where polrelid = 'storage.objects'::regclass;`.
+5. **Las columnas de las seis tablas encadenadas de visitantes no cambian nunca después del primer despliegue**
+   (`om_visitor_reports`, `om_visitor_departures`, `om_visitor_media`, `om_visitor_transcripts`, `om_visitor_texts`,
+   `om_visitor_reviews`); una prueba fija la lista exacta. El aviso de privacidad de la entrada de cada granja va
+   **antes** de encender el reporte de visitantes ahí.
+
+**Quién escribe qué.** La transcripción, la revisión (y su fallo) y el registro de lo publicado los escribe solo el
+robot de recordatorios (`NUXT_REMINDER_BOT_EMAIL` / `NUXT_REMINDER_BOT_PASSWORD` deben estar puestos en el
+entorno del despliegue; sin ellos la revisión responde «no disponible» y queda en el registro con el ámbito
+`visit-review`, y el reporte se guarda igual). El token del técnico recibe `42501` en esas cinco funciones. Cada archivo
+guarda `content_sha256` y `byte_size`, calculados por el servidor; **las columnas de `om_visit_media`,
+`om_media_transcripts`, `om_visit_texts` y `om_visit_reviews` no cambian nunca después del primer despliegue.**
+
+**El robot de recordatorios, en el reporte y en la publicación de la visita.** Cada revisión o publicación que deriva
+filas (transcripciones, revisión, registro de lo publicado) abre **una sesión del robot y la cierra al terminar**
+(un inicio y un cierre de sesión por petición; las revisiones que no derivan nada no la abren). Antes de OyM 1,
+comprueba en Supabase (Authentication → Rate Limits) que el límite de inicios de sesión alcance para el uso esperado
+de los técnicos. Las variables de Vercel que hacen falta son `NUXT_REMINDER_BOT_EMAIL` y `NUXT_REMINDER_BOT_PASSWORD`, y la
+cuenta debe tener `app_metadata.role = 'robot_recordatorios'`: si el rol falta o es otro, la base responde que
+solo el servidor puede escribir esas filas; el servidor lo registra con el ámbito `visits` y le contesta al técnico
+«no disponible» (reintentable), nunca un mensaje que lo culpe. **La contraseña del robot ahora también puede falsificar
+transcripciones, revisiones y publicaciones de O&M:** protégela igual que antes (solo Vercel, rotación como en el ADR 0002) y,
+más adelante, considera una cuenta robot propia para O&M, con su propio rol.
+
+**Publicar la visita en el hilo de la granja** (`POST /api/visits/[id]/publish`, lo dispara el teléfono al cerrar y
+revisar). Un mensaje por visita y sus archivos debajo, de a 10, con
+llaves propias (`visit:<id>`, `visit-media:<ids>`); lo publicado queda registrado por el robot, y un reintento solo
+publica lo que falta. Cada foto se vuelve a limpiar y se verifica contra su huella antes de publicarse: una que no
+coincide o que ya no se limpia **no se publica** y queda en el registro (ámbito `visits`, solo id y tamaño); el resto sale.
+Una granja sin hilo (o un hilo donde el bot no puede escribir, códigos de Discord 50001, 50013 y 10003) responde
+`no_channel`: no se publica nada y la visita queda guardada; la oficina la ve «no publicada». **Quién reintenta cuando
+se le pone hilo a la granja:** el barrido diario del robot (TOyM.7, «Publicar lo no publicado», solo el texto) y el teléfono
+(una vez al día durante 7 días, TOyM.9). **Hasta que TOyM.7 exista, nadie:** un admin la vuelve a disparar pidiéndole al técnico
+que abra la visita en la app. Una granja desactivada después de la visita publica en su hilo si lo tiene. El mensaje no
+nombra a terceros (solo rol y empresa). El mensaje nunca lleva lugar, lecturas, reloj ni alertas.
+
+**Después de la primera copia:** entra como admin a `/asignaciones` → Obras y ponle **región** a cada
+granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los técnicos.
+
+**Al desplegar, anota el instante** (`select now();`, en UTC): lo necesita la reversión de abajo, que solo debe tocar las granjas que creó este despliegue.
+
+**Volver atrás.** Si se revierte el código después de la primera copia, el tablero viejo, «Asignaciones»
+y los avisos muestran las granjas sin filtrar. Si hay que quitarlas (solo con autorización del dueño,
+nunca como rutina), desactívalas, sin borrar nada; son las que ya operan, no están en obra y no tienen
+reportes, personas, correcciones de punto ni visitas:
+
+```sql
+update public.projects p set active = false
+where p.in_operation and not p.under_construction
+  and p.created_at >= '<instante del despliegue>'
+  and not exists (select 1 from public.reports r where r.project_id = p.id)
+  and not exists (select 1 from public.project_assignments a where a.project_id = p.id)
+  and not exists (select 1 from public.om_farm_points f where f.project_id = p.id)
+  and not exists (select 1 from public.om_visits v where v.project_id = p.id);
+```
+
+## Desplegar el registro de ingreso a las minigranjas (`20261202050000_site_presence`)
+
+El teléfono de cada cuenta avisa «entré / salí de la granja X a la hora T» (`POST /api/presence/events`) y baja el
+catálogo de granjas que vigila (`GET /api/presence/farms`). **Ninguna coordenada de una persona llega al servidor**: el
+teléfono decide adentro si está en el área de una granja y manda solo el hecho.
+
+**Va con las migraciones de O&M, no antes.** Usa objetos de `20261202000000_oym_role_terms` (`has_app_role`,
+`is_auditor`, `is_demo_account`, `is_om_technician`, `has_accepted_terms`, `terms_versions.covers_site_presence`),
+`20261202010000_oym_farms` (`projects.in_operation`, `om_effective_point`, `om_regions`) y `20261202020000_oym_visits`
+(`om_forbid_change`, `om_try_timestamptz`). Ninguna está en producción todavía; cuándo salen lo decide el dueño. No usa
+ni toca nada de 025000–040000.
+
+**Orden:** las de O&M como dice arriba (de menor a mayor, cada una sola), y esta **después de la 040000**, también
+sola. Aplicarla antes de 025000–040000 funciona, pero deja el historial de migraciones fuera de orden (la CLI pedirá
+`--include-all` para las saltadas).
+
+1. **Fuera de hora pico.** Una llamada `begin; <el archivo completo>; commit;` (o `psql --single-transaction`), nunca
+   `apply_migration`. La primera sentencia del archivo pone `lock_timeout = '3s'` para esa transacción. Toma SHARE ROW
+   EXCLUSIVE sobre `projects` y `auth.users` solo mientras crea las llaves foráneas (las lecturas siguen; las escrituras
+   esperan ese momento). Si responde `canceling statement due to lock timeout`, **no se aplicó nada**: espera un momento
+   y vuelve a enviar la misma llamada.
+2. **Comprobar** (las dos dan `true`):
+
+   ```sql
+   select to_regprocedure('public.record_presence_events(jsonb)') is not null
+      and to_regprocedure('public.presence_farms()') is not null;
+   select relrowsecurity from pg_class where oid = 'public.site_presence_events'::regclass;
+   ```
+
+3. **Después, desplegar el código.** Antes de la migración las rutas responden 404 y el teléfono guarda los ingresos
+   para reenviarlos, así que el orden contrario no pierde nada; aun así, este es el orden.
+4. **El «Max rows» de la API de Supabase** (Settings → API) debe ser al menos 1000: el catálogo sirve hasta 1000
+   granjas, y con un tope menor saldría cortado sin aviso. Si alguna vez llega a 1000, el servidor lo deja en el
+   registro con el ámbito `presence`.
+
+**Antes de encender el registro en el teléfono para cualquier rol que no sea técnico de O&M:** la base guarda los
+ingresos de esas cuentas **solo** si la persona aceptó un texto de términos marcado como que cubre el registro de
+ingreso de todas las cuentas (`terms_versions.covers_site_presence = true`); si no, cada ingreso responde
+`sin_terminos` y no se guarda nada. El texto vigente (`2026-12-01`) cubre solo al técnico (su cláusula de la sección 2),
+así que sus ingresos se guardan con lo que ya aceptó. Cuando jurídica apruebe el texto con la cláusula de registro de
+ingreso (§R.6.4 del diseño), su migración lo publica con la marca, en el mismo despliegue que lo pone en
+`app/features/terms/text.ts` (`TERMS_VERSION`, `TERMS_TEXT`) y con `TERMS_REQUIRED_ROLES` para todos en la app nativa:
+
+```sql
+insert into public.terms_versions (version, text_sha256, covers_site_presence)
+values ('<AAAA-MM-DD>', '<sha256 del texto, en hex>', true);
+```
+
+**Granjas sin punto:** las que Solarverso no ubica (sitio vacío o en (0, 0)) y nadie corrigió **no entran al
+catálogo**: ningún teléfono las vigila. Para verlas, solo lectura:
+
+```sql
+select p.code, p.name from public.projects p
+where p.active and not p.is_test and (p.under_construction or p.in_operation)
+  and not exists (select 1 from public.om_effective_point(p.id))
+order by p.code;
+```
+
+Hoy un punto se corrige solo desde la base (`select public.set_farm_point(<id>, <lat>, <lon>, <radio>, '<motivo>')`,
+con la sesión de un admin); no hay pantalla.
+
+**Quién lee los ingresos:** cada persona los suyos y auditoría (`app_metadata.auditor = true`) todos; nadie más, ni la
+oficina sin la bandera. Nadie los cambia ni los borra (la retención llegará en su propia migración).
+
+**Cómo leer una salida** (para quien consulte `site_presence_events`). Una `llegada` lleva la hora en que el teléfono
+entró al área. Una `salida` es de dos clases, y `exit_observed` las separa:
+
+- `exit_observed = true`: el teléfono vio la salida (el sistema avisó que salió mientras la vigilaba sin cortes, o una
+  lectura precisa afuera llegó poco después). `occurred_at` es la hora en que salió.
+- `exit_observed = false`: «visto en la granja por última vez a esa hora». No se sabe cuándo salió de verdad; **nunca
+  prueba que la persona salió a esa hora**. Un teléfono viejo que no lo dice queda en `false`: nunca se supone que la
+  salida se vio.
+
+En una `llegada` el valor es vacío (`null`), y la base no deja escribirlo de otra forma. Una revisión, una alerta o
+un cálculo de horas que use la hora de salida debe decir cuál de las dos clases usó.
+
 ## El día del lanzamiento: qué decirle a la gente
 
 Dos mensajes listos para reenviar, antes de las 6:00 a. m.

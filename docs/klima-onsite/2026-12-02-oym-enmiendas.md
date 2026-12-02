@@ -330,7 +330,7 @@ una prueba**. Las reglas viven en la base (`evaluate_visit_alerts`, `sweep_om_vi
 | `enviada_tarde` | «Llegó tarde al servidor» | Visita | `received_at − opened_at > 24 h` | baja | Sin señal en zona rural |
 | `visita_larga` | «Visita muy larga» | Visita | `closed_at − opened_at > 8 h`, cierre no `automatico` | baja | — |
 | `material_retirado` | «Material retirado» | Visita · revisión | Última revisión con `removed_items > 0` | media | Cambiar un módulo es trabajo: es para cruzarlo con lo que falta |
-| `robo_reportado` | «Robo o faltante reportado» | Visita · revisión | Última revisión con `reported_theft` | alta | No acusa a quien lo reporta (`technician_id` va nulo: es un hecho de la granja) |
+| `robo_reportado` | «Robo o faltante reportado» | Visita · revisión | Última revisión con `reported_theft` | alta | No acusa a quien lo reporta (`technician_id` —hoy `person_id`— va nulo: es un hecho de la granja) |
 | `fuera_de_su_zona` | «Fuera de su zona» | Visita | `in_my_regions = false` | baja | Reemplazos |
 | `punto_cambiado` | «Punto de granja cambiado» | Punto | Cada fila nueva de `om_farm_points` | media | Mira al admin que lo cambió, con su motivo escrito |
 | `punto_dudoso` | «¿Punto de la granja equivocado?» | Punto efectivo (o la granja, si es el de Solarverso) | En 30 días, ≥ 3 visitas de ≥ 2 técnicos a esa granja, cada una con ≥ 1 lectura usable `fuera` o `cerca` y ninguna `en_granja` | media | No mira personas. Mientras esté abierta, las alertas de lugar de esa granja son media como máximo y llevan «Ojo: el punto de esta granja puede estar mal.» |
@@ -371,7 +371,7 @@ create table public.om_alerts (
   subject_id uuid not null,            -- visita, punto, granja, llegada o reporte de visitantes
   visit_id uuid references public.om_visits (id),
   project_id uuid references public.projects (id),
-  technician_id uuid references auth.users (id),   -- solo si la regla mira la conducta de un técnico
+  technician_id uuid references auth.users (id),   -- solo si la regla mira la conducta de un técnico (construido como person_id, con occurred_at: «Como se construyó» 16)
   visitor_report_id uuid references public.om_visitor_reports (id),   -- NUEVA (B)
   detail jsonb not null default '{}' check (jsonb_typeof(detail) = 'object' and pg_column_size(detail) <= 4096),
   raised_at timestamptz not null default now(),
@@ -380,7 +380,7 @@ create table public.om_alerts (
 create index om_alerts_visitor_report_idx on public.om_alerts (visitor_report_id);
 ```
 
-Por eso la migración de visitantes es `20261202025000` (antes de `040000`): la llave foránea necesita la tabla.
+Por eso las migraciones de visitantes (`20261202034000` el bucket, `20261202035000` las tablas) van antes de `040000` (alertas) y de `045000` (alertas de visitantes, TOyM.V4): la llave foránea necesita la tabla.
 
 **Cuándo se evalúa**
 
@@ -422,6 +422,108 @@ alta`; `no usable reading is sin_ubicacion and never more than medium`; `a clock
 reloj_corrido and a manual clock alone is low`; `a visit that runs 29 minutes into the night is low, 30 is high, and
 an emergency is medium`; `a second missing report in 14 days is still medium and the third is high`; `an
 auto-closed visit is never sin_reporte`; `the grace counts from when the closing arrived`.
+
+**Como se construyó (TOyM.7; lo que difiere de lo de arriba, o lo decide donde calla, siempre hacia «nunca
+acusar»).**
+
+1. **La severidad sube agregando una fila:** `unique (rule, subject_id, severity)` en lugar de
+   `unique (rule, subject_id)`. Una evaluación posterior que sabe más agrega la fila más alta; nunca se agrega una más
+   baja después de una más alta, y nada se cambia ni se borra. La severidad de una alerta es la de su fila más alta;
+   lo que se publica y `om_alerts_between` muestran solo esa.
+2. **`fuera_de_horario` al abrir** da a lo sumo **media** (todavía no se sabe si fue emergencia; llega igual al canal
+   al instante); la **alta** llega al publicar o en el barrido si la última revisión que no falló no dice
+   emergencia. Con reporte y sin revisión legible: «no se sabe» → media; sin reporte: alta.
+3. **El fin de una visita cerrada por `siguiente_visita` o `automatico`** es lo último que registró el teléfono
+   (lectura, archivo o texto), nunca la cota: no la alarga ni la mete en la noche (y el detalle dice
+   `inferredEnd`).
+4. **Las reglas que leen todas las lecturas** (`fuera_de_la_granja`, `en_otra_granja`, `sin_ubicacion`,
+   `granja_sin_punto`, `ubicacion_simulada`) solo corren con la visita completa: publicada, o 26 h después de que su
+   cierre **llegó al servidor**. El barrido vuelve a evaluar las visitas cuyo cierre llegó en las últimas 72 h.
+5. **Un punto corregido después de la visita** también tapa sus alertas de lugar en media (el anterior
+   probablemente estaba mal), igual que un `punto_dudoso` abierto. Un `punto_dudoso` deja de tapar cuando auditoría
+   lo revisa como «falsa alarma».
+6. **`en_otra_granja` con una granja que el servidor no reconoce** (el id se descartó: catálogo viejo): **baja**.
+7. **`sin_ubicacion` sin ninguna lectura** (no llegó ninguna): media, con el detalle en ceros. **«La granja no tiene
+   punto» dicho de una granja que tenía un punto corregido** en ese momento: `sin_ubicacion` media con
+   `farmWithoutPoint`; de una granja con solo el punto de Solarverso (cuya historia no se guarda) queda como pista en
+   `visit_audit`, porque no se puede saber si el teléfono lo tenía.
+8. **Pistas de catálogo viejo o manipulación** (`om_fix_hints`): un radio distinto del que tenía la granja nombrada
+   en ese momento (la de la visita para `en_granja` y `fuera`; la otra cuando se nombra; se saltan la otra granja
+   descartada y el `cerca` sin otra, que no se distinguen) y «sin punto» con punto corregido. Van en el detalle de
+   `fuera_de_la_granja` (`staleCatalog`) y en `visit_audit`; nunca alertan solas.
+9. **Granjas inactivas:** ninguna regla de lugar ni `punto_dudoso` (sí las del teléfono, el reloj, las horas y el
+   reporte). **`punto_cambiado`:** sin técnico; el detalle trae quién lo cambió, el radio y el motivo; el mensaje no
+   dice el radio.
+10. **Robo y material** leen cualquier revisión que no falló (nota del plan); **emergencia**, la última que no falló.
+11. **Sin `p_now`:** el reloj que decide es siempre el del servidor (`report_clock()`), nunca el del robot.
+12. **Más funciones que las de arriba:** `om_visits_to_evaluate`, `evaluate_farm_alerts`, `unposted_om_alerts`,
+    `claim_om_posts` / `release_om_posts` (reclamos antes de publicar, como los recordatorios),
+    `record_om_alert_post`, `record_om_daily_post`, `om_last_published_head`, `verify_om_ledger_since`,
+    `om_day_summary`, `visits_to_publish`; para auditoría, `om_alerts_between`, `review_om_alert` y `visit_audit`
+    (TOyM.8 hace sus rutas). Tablas además de `om_alerts` y `om_alert_reviews` (encadenadas): `om_alert_posts` y
+    `om_daily_posts` (de solo agregar, sin cadena) y `om_post_claims` (la única que cambia: reclamos).
+13. **La verificación diaria es incremental:** desde la última cabeza publicada entera (primero comprueba que ese
+    eslabón conserva el hash publicado), hasta 5.000 eslabones por corrida, y compara filas con eslabones en cada tabla
+    encadenada. Límite honesto: una fila cambiada por detrás de los disparadores **antes** de esa cabeza solo la
+    encuentra `verify_om_ledger()` entero (auditoría, en Integridad). La cabeza sale cada día con su hash completo;
+    si no cuadra, sale dónde no cuadra («Avisa a jurídica.») y se registra sin eslabón, para que el día siguiente vuelva
+    a empezar desde la última entera.
+14. **Las conclusiones de auditoría** son las tres del plan (`justificada`, `sospechosa`, `falsa_alarma`), cada una con
+    nota; «vista» no es una conclusión.
+15. **Pruebas:** `access.sql`, bloques 113–117d (TOyM.8 numera el suyo desde 117e).
+
+**Corrección 1 de TOyM.7 (revisión; migración `040000` corregida en su sitio: nunca se aplicó).**
+
+16. **Columnas antes de congelar:** `om_alerts.technician_id` pasa a **`person_id`** (la presencia cubrirá a cualquier
+    rol) y entra **`occurred_at`** (cuándo pasó el hecho: la apertura de la visita para sus reglas, el `set_at` del punto
+    para `punto_cambiado`, la última visita para `punto_dudoso`); `raised_at` sigue siendo cuándo la levantó la base.
+    Las funciones devuelven `person_name`.
+17. **El fin inferido sale solo de LECTURAS** (no de textos ni notas de voz, que se hacen en cualquier parte y después),
+    y **los minutos de noche hasta un fin no probado en la granja dan a lo sumo media** (fin inferido, o un cierre del
+    técnico cuya lectura `cierre` no fue un `en_granja` usable); abrir de noche sigue siendo alta. El detalle trae
+    `endUnproven` y `boundNightMinutes` (los minutos hasta la cota: para auditoría, nunca en la severidad).
+18. **«Publicada» sola ya no es «completa»:** para un cierre del técnico hace falta además su lectura `cierre` (o las
+    26 h); un cierre del servidor espera solo las 26 h. Requisito para el teléfono en TOyM.13/15: el cierre no sale
+    antes de encolar su lectura. El barrido reevalúa los cierres de los últimos **7 días** (antes 72 h).
+19. **Un motivo de punto relleno de espacios** ya no suprime nada: `om_farm_points` guarda el motivo recortado y cortado
+    a 300 (disparador nuevo), la alerta lo recorta igual, `om_raise_alert` deja fuera con aviso una fila que su tabla
+    rechace, y el pase de granjas aísla cada punto y cada granja.
+20. **Quien reporta** solo se nombra en `robo_reportado`; `punto_dudoso` y los demás hechos de una granja no nombran a
+    nadie.
+21. **Las alertas al abrir y al publicar corren después de responder** (corrección 2; la 1 las esperaba 1,5 s fijos, y
+    se quitó): la petición responde de inmediato y entrega la evaluación a la plataforma (`afterResponse` →
+    `event.waitUntil`), que en Vercel es su propio `waitUntil` de `@vercel/functions` (plugin
+    `server/plugins/vercel-wait-until.ts`; Nitro no lo conecta solo). La respuesta, sus errores y su tiempo no dependen
+    de las alertas; fuera de Vercel corre sin esperar, con sus errores registrados; el barrido sigue de respaldo. El
+    reclamo guarda el mensaje una vez publicado y solo se devuelve si el envío falló: la petición y el barrido nunca
+    publican dos veces.
+22. **Un hilo que rechaza al bot no frena la cola:** se anota (`om_thread_refusals`, de solo agregar, la leen los
+    auditores), sus visitas esperan 1, 2, 4 y luego cada 8 días, un hilo nuevo se intenta de una vez, y el barrido pasa
+    de página (hasta 3).
+23. **Auditoría:** una auditora no revisa una alerta sobre sí misma (`42501`); la revisión que cuenta en
+    `om_alerts_between` es la de la fila mostrada (revisar la media no cierra su escalada a alta); `visit_audit` separa
+    las granjas de prueba como la lista; una alerta sin granja también se publica.
+24. **Menores:** `sin_ubicacion` pide un punto **en el momento** de la visita (no uno puesto después); el conteo de
+    filas contra eslabones es una sola pasada por el registro; si nunca se publicó una cabeza y la comprobación no
+    termina, el barrido avisa que está atascada; el canal privado no puede ser el hilo de una granja (`claim_om_posts`
+    lo rechaza); una fila de alerta que el código no entiende se salta sola; las tres funciones de hora son `stable`.
+25. **Decisiones del dueño tomadas del lado que no acusa** (para que las confirme): un cierre tocado en casa después de
+    una visita de día es media, no alta (17); un correctivo de noche cuenta como urgente, igual que una emergencia
+    (media); el olvido habitual de cerrar sube a media una vez cada 14 días, no en cada visita; los minutos de noche que
+    daría la cota van en el detalle sin subir la severidad.
+
+**Corrección 2 de TOyM.7 (segunda revisión; migración `040000` corregida en su sitio).**
+
+26. **La espera del hilo que rechaza al bot no desborda:** 1, 2, 4 y luego 8 días salen de una tabla acotada
+    (`(array[1, 2, 4, 8])[least(rechazos, 4)]`), nunca de una potencia convertida a entero (a los 32 rechazos
+    desbordaba y detenía toda la publicación del robot). Y cuenta rechazos **seguidos**: los anteriores a la última
+    publicación en esa granja no cuentan.
+27. **El resumen del día cuenta las alertas sin granja.**
+28. **El motivo de un punto solo se recorta de espacios:** uno de más de 300 caracteres se sigue rechazando, como antes
+    (no se corta en silencio). El recorte de espacios basta para lo que pedía la corrección 1.
+29. **La llave `emergency` del detalle de `fuera_de_horario` se llama `urgentMotive`** (emergencia o correctivo).
+30. **El pase de granjas devuelve cuántos puntos o granjas dejó fuera** (`raised`, `skipped`), y el barrido lo registra.
+
 
 ## A.4 Qué ven la oficina y auditoría
 
@@ -638,7 +740,7 @@ lecturas cuando cambia un punto.
 | TOyM.7 | Tipo, `om_alerts` y reglas de A.3; `AlertDetail` nuevo; bloques 113 y 115 con los nombres de A.3; **depende de TOyM.V1** (la llave de `visitor_report_id`) |
 | TOyM.8 | `visit_audit` devuelve por lectura `place`, código de la otra granja, `radiusM`, `status`, `mocked` |
 | TOyM.9 | Crea además `web/app/features/visits/place.ts` y `place.test.ts` (A.1); `orderFarms` usa `distanceM` |
-| TOyM.10 | ADR con la decisión A y las de B; despliega `020000` → `025000` → `030000` → `040000` → `045000`; texto de A.5 |
+| TOyM.10 | ADR con la decisión A y las de B; despliega `020000` → `025000` (catálogo) → `029000` → `030000` → `034000` → `035000` → `040000` → `045000`; texto de A.5 |
 | TOyM.15 | `takeVisitFix` encola el hecho de `placeOf` (A.1) y sus pruebas |
 | TOyM.17 | `GeofenceEvent` sin coordenadas; `mocked` calculado en nativo |
 | TOyM.18 | Migración, endpoint, reglas, `farm_timeline` y pruebas de A.2–A.3 |
@@ -756,7 +858,7 @@ solo el dueño puede hacer»).
 | Horas: el toque de llegada y el de salida; las horas dichas, como texto | Sí | |
 | Si quien reporta lo vio o se lo contaron | Sí | Para no culpar a quien reporta de lejos |
 | Audios, transcripción, fotos | Sí, con acceso restringido | Evidencia |
-| **Cédula, teléfono, dirección, fecha de nacimiento** | **No.** La extracción no tiene dónde ponerlos y se le prohíbe a Claude; la transcripción se guarda con esos números tapados («[número omitido]») cuando siguen a «cédula», «C. C.», «documento», «teléfono» o «celular» | Riesgo sin uso: identificarlos le toca a la entidad o a la policía |
+| **Cédula, teléfono, dirección, fecha de nacimiento** | **No.** La extracción no tiene dónde ponerlos y se le prohíbe a Claude. El servidor tapa («[número omitido]») los números de 6 o más cifras que siguen a «cédula», «C. C.», «documento», «teléfono» o «celular» (`redactIdNumbers`), y **la base, como respaldo, tapa en el texto escrito y en la transcripción que guarda toda serie de 7 o más dígitos** (separados o no por un espacio, punto o guion sueltos), diga lo que diga al lado: también seriales, números de medidor, cantidades de 1.000.000 o más y fechas dd-mm-aaaa; las fechas ISO (aaaa-mm-dd), las horas, las placas y los números de hasta 6 cifras quedan (`om_redact_numbers`). Lo guardado se corta a su tope (4.000 el texto, 20.000 la transcripción) si al taparlo crece | Riesgo sin uso: identificarlos le toca a la entidad o a la policía. Costo: un serial o un medidor dictado no queda en el texto guardado (sí en el audio, y en la extracción solo si Claude lo oyó en otro lado: ver la nota de TOyM.V2) |
 | **Caras como dato** | No se procesan, ni se buscan, ni se comparan: **nunca reconocimiento facial** | Un dato biométrico es sensible (Ley 1581, art. 5) |
 | Ubicación de quien reporta | No | Decisión A; los cruces salen de la visita y la presencia |
 
@@ -806,7 +908,7 @@ lo aprueba jurídica):
 
 ## B.3 Modelo de datos
 
-Migración propia: `web/supabase/migrations/20261202025000_oym_visitors.sql` (TOyM.V1). Va **después** de las visitas
+Migraciones propias (TOyM.V1): `web/supabase/migrations/20261202034000_oym_visitor_storage.sql` (bucket, sus dos políticas y las dos funciones que ellas llaman) y `web/supabase/migrations/20261202035000_oym_visitors.sql` (tablas y funciones). *Nombres y orden como se construyeron: ver «Como se construyó» al final de esta sección.* Va **después** de las visitas
 (`020000`: usa `om_visits`, `om_forbid_change()`, `om_ledger_append()`, `om_try_timestamptz`, `client_platform`) y
 **antes** de las alertas (`040000`: `om_alerts.visitor_report_id` le apunta). No toca ninguna tabla ni función
 existente; bloquea `projects`, `auth.users` y `om_visits` en `SHARE ROW EXCLUSIVE` solo mientras crea las llaves
@@ -982,6 +1084,20 @@ authenticated`, empiezan por comprobar quién llama; las de escritura leen solo 
 | `visitor_reports_between(p_from date, p_to date, p_plate text, p_limit integer, p_offset integer) returns table (id uuid, project_id uuid, code text, name text, reporter_name text, reported_at timestamptz, left_at timestamptz, flagged_unknown boolean, unknown_people boolean, not_expected boolean, materials_out boolean, people_count integer, entities text[], plates text[], visit_id uuid, published boolean)` | de quien llama (RLS: oficina todo, quien reporta lo suyo) | Por `reported_at` en Bogotá, más nuevos primero; rango ≤ 31 días, o ≤ 366 con `p_plate` (normalizada; usa el índice GIN); límite 1–100 |
 | `visitor_report_detail(p_report_id uuid) returns jsonb` | de quien llama | Todo el reporte con sus revisiones; lo que dijo el teléfono solo para el autor y `is_auditor()` |
 
+**Como se construyó (TOyM.V1; lo que difiere del texto de arriba).** (1) Migraciones `034000` (bucket `visitor-media` con
+el mismo límite y tipos que `visit-media`, sus dos políticas, y `can_read_visitor_report` / `can_write_visitor_report`,
+en plpgsql porque las tablas que leen se crean en la siguiente) y `035000` (el resto); `om_try_uuid` se reutiliza, no se
+vuelve a crear. (2) `om_visitor_media` lleva `content_sha256` y `byte_size` (los mide el servidor) y el CHECK
+`om_media_consistent`, como `om_visit_media`; repetir un archivo con otro hash es `22023`. (3) `om_visitor_texts` lleva
+`client_written_at` (como `om_visit_texts`) y `save_visitor_text` un quinto parámetro `p_client_written_at default null`.
+(4) `device_id` admite nulo y `app_version` cae a `'desconocida'`: lo opcional nunca rechaza. (5) Transcripción, revisión,
+fallo de revisión y publicación (`save_visitor_transcript`, `apply_visitor_review`, `record_visitor_review_failure`,
+`record_visitor_post`) las escribe **solo el robot** (`is_reminder_bot()`), no el autor: el servidor prueba antes la autoría
+con el token del autor (`visitor_report_for_publish`). (6) No se exige haber aceptado términos a nadie para reportar.
+(7) `left_at` nunca queda antes de `reported_at` aunque la llegada se haya creído hasta 10 min adelantada. (8) La búsqueda por
+placa encuentra cualquier revisión que no falló; la fila muestra la última buena. (9) Los permisos son `visitors:report` y
+`visitors:read` (B.4), ya en `permissions.ts`.
+
 ## B.4 Servidor, Discord y alertas
 
 **Permisos** (`web/app/config/permissions.ts`; cada uno con su consumidor en TOyM.V2 y TOyM.V5):
@@ -1131,7 +1247,8 @@ Revísala en Klima Onsite → Integridad.
 `20261202045000_oym_visitor_alerts.sql` (TOyM.V4): `evaluate_visitor_alerts(p_report_id uuid) returns table (alert_id
 uuid, rule public.om_alert_rule, severity public.om_alert_severity, reporter_name text, project_code text,
 project_name text, reported_at timestamptz, detail jsonb)` (robot; inserta con `visitor_report_id`,
-`technician_id` nulo, y devuelve las `alta`/`media` sin publicar) y `sweep_visitor_reports(p_now timestamptz)
+`person_id` nulo —la columna se llamaba `technician_id`: ver A.3 «Como se construyó» 16— y `occurred_at = reported_at`,
+y devuelve las `alta`/`media` sin publicar) y `sweep_visitor_reports(p_now timestamptz)
 returns table (report_id uuid)` (robot; los del día anterior, para los cruces). `sweepVisits` las llama.
 
 ## B.5 Pantallas nativas y textos
@@ -1357,7 +1474,7 @@ dueño los autorizó.
 | 5 | TOyM.7 (enmendado; depende de V1) → **TOyM.V4** | — |
 | 6 | TOyM.8 ∥ **TOyM.V5** | — |
 | 7 | TOyM.9 (con `place.ts`) | — |
-| 8 | TOyM.10: migraciones `020000` → `025000` → `030000` → `040000` → `045000` (→ `070000`) | TOyM.12–TOyM.15 |
+| 8 | TOyM.10: migraciones `020000` → `025000` (catálogo) → `029000` → `030000` → `034000` → `035000` → `040000` → `045000` (→ `070000`) | TOyM.12–TOyM.15 |
 | 9 | — | **TOyM.V6** → **TOyM.V7** → TOyM.16 (OyM 1 lleva visitantes si los avisos de entrada ya están puestos en las granjas del piloto; si no, la siguiente versión interna) |
 | 10 | TOyM.18 (presencia sin coordenadas, `visitantes_sin_presencia`, `farm_timeline`) | TOyM.17–TOyM.18 |
 | 11 | — | TOyM.19–TOyM.20 ∥ **TOyM.V8** (con la F5) |
@@ -1378,7 +1495,7 @@ TOyM.4.
 
 **Archivos**
 
-- Crear: `web/supabase/migrations/20261202025000_oym_visitors.sql`
+- Crear: `web/supabase/migrations/20261202034000_oym_visitor_storage.sql` y `20261202035000_oym_visitors.sql`
 - Modificar: `web/supabase/tests/access.sql` (preparación: granja `Q801` en obra con Ana asignada, `Q802` en operación
   del mismo `site_group`, `Q803` de otro terreno, `Q804` de prueba; Fabio, líder, asignado a `Q803`; helpers
   `test.visitor_report(p_id uuid, p_project uuid, p_reported_at text, p_flagged boolean, p_visit uuid) returns jsonb`
@@ -1430,6 +1547,16 @@ bucket y sus políticas, y las funciones de la tabla).
 
 **Depende de:** TOyM.V1, TOyM.4 (patrón de repositorio y `correctedCapturedAt`), TOyM.5 (puertos `MediaPorts` de
 `report-media.ts`). **Va:** después de TOyM.5.
+
+**Nota de TOyM.V1:** el servidor tapa los números largos (`redactIdNumbers`) **también en el texto escrito**
+(`PUT .../text`), no solo en las transcripciones; la base vuelve a taparlos como respaldo (7 o más dígitos, con
+espacios, puntos o guiones sueltos; no toca placas, horas, fechas ISO ni cantidades menores; sí tapa seriales, números de
+medidor, cantidades de 1.000.000 o más y fechas dd-mm-aaaa: ver la fila de B.2). **La extracción se arma con el mismo
+texto que la base guarda**: la transcripción y el texto escrito ya tapados (`redactIdNumbers` y luego lo que
+`om_redact_numbers` dejaría, o lo leído de vuelta de la base), nunca con lo crudo; así lo que Claude ordena no puede
+llevar un número que la base no conserva. `flaggedUnknown` es
+obligatorio y booleano en `POST /api/visitor-reports` (de lo contrario `22023`): el esquema zod no le da valor por
+omisión.
 
 **Archivos**
 
@@ -1537,6 +1664,18 @@ hilo.
 
 ## TOyM.V4 — Alertas de visitantes
 
+**Nota de TOyM.V1:** `visitantes_de_noche` se vuelve a evaluar al **publicar y al marcar la salida**, no solo al crear el
+reporte: la hora que cuenta es `reported_at`, pero la severidad depende de `not_expected` y `unknown_people`, que
+llegan con la revisión, después de la creación.
+
+**Nota de TOyM.7:** ninguna alerta de visitantes para una granja **inactiva** (`projects.active = false`): un reporte
+guardado allí (la granja se desactivó después de que el teléfono bajó el catálogo) queda para la oficina, pero no
+dispara reglas, como no las disparan las de lugar de las visitas a granjas inactivas (TOyM.7). Y (corrección 1 de
+TOyM.7) `evaluate_visitor_alerts` toma `pg_advisory_xact_lock(hashtextextended('om_alerts', 0))` antes que nada (el
+bloque 117d la encuentra si no), sus alertas llevan `person_id` nulo y `occurred_at = reported_at`, y si nombran a
+quien reporta es como `reporter_name`, que `om_unposted_alerts` hoy solo llena para `robo_reportado`: V4 lo extiende
+de forma explícita a sus reglas.
+
 **Depende de:** TOyM.7 (enmendado: tipo, `om_alerts.visitor_report_id`, robot, canal privado), TOyM.V3. **Va:**
 después de TOyM.7.
 
@@ -1571,7 +1710,7 @@ después de TOyM.7.
   publicar; 20:00 → `visitantes_de_noche` alta si no esperados y media si esperados, 19:59 → nada; `material_sale`
   alta sin esperar y media esperados; `visitantes_sin_tecnico` en `Q802` (en operación) sin visita ± 2 h → media, con
   una visita de Olivo a 1 h 59 min → nada, en `Q801` (en obra) → nada; `placa_repetida` con la placa en otra granja
-  hace 29 días → media, hace 31 → nada, si eran esperados → nada; toda alerta de visitantes lleva `technician_id`
+  hace 29 días → media, hace 31 → nada, si eran esperados → nada; toda alerta de visitantes lleva `person_id`
   nulo y su `visitor_report_id`; dos evaluaciones → una alerta; Olivo, Ana, Inés, Gina y `anon` → `42501`.
 - `alerts.test.ts`: `a visitor alert carries the plate and never a name`.
 - `visitor-alerts.test.ts`: `the reporter's request never waits for or fails on the alerts`; `only high ones carry
@@ -1615,6 +1754,11 @@ después de TOyM.7.
 
 **Depende de:** T2.1–T2.5, TOyM.9 (patrón de bandeja pura), TOyM.13 (corrida con varias bandejas), TOyM.V2.
 
+**Nota de TOyM.V1:** «SÍ, AVISAR» **siempre acuña un id de reporte NUEVO**: la base responde `22023` («Ese reporte ya
+existe con otros datos.») si un id propio ya guardado con `flaggedUnknown = false` se reenvía con `true`, y la
+bandeja nunca debe reutilizar el id de un reporte ya creado para convertirlo en aviso. La bandeja nunca omite ni
+convierte `flaggedUnknown`: es un booleano obligatorio.
+
 **Archivos:** `web/app/features/visitors/outbox.ts` y su prueba (puro: `VisitorEntry`, `VisitorStore<F>`,
 `VisitorsGateway<F>`, `syncVisitorReports`); `src/onsite/outbox/db.ts` (migración de `onsite.db`: `visitor_entries`,
 `visitor_files`); `src/onsite/visitors/visitor-store.ts`, `visitor-gateway.ts`; `src/onsite/outbox/runner.ts`.
@@ -1631,6 +1775,9 @@ an unsent visitor report`; `no coordinate is written to onsite.db`; `only the ow
 **Commit:** `feat(onsite): bandeja de visitantes en la misma corrida, con los desconocidos primero`
 
 ## TOyM.V7 — «Reportar visitantes» en el teléfono (esbozo)
+
+**Nota de TOyM.V1:** el botón «SÍ, AVISAR» siempre acuña un id de reporte nuevo (ver TOyM.V6); un reporte ya empezado
+sin la alarma no se «convierte» en aviso.
 
 **Depende de:** T1.7a (Jornada), T1.9 (menú), T2.7 (grabadora), T2.8 (fotos), TOyM.14 (O1, O3, O5 del técnico),
 TOyM.V6.
@@ -1764,7 +1911,7 @@ no preguntar).
 25. **Tablas y bucket propios, de solo agregar y encadenados; sin `details jsonb`; los hechos los calcula la base del
     JSON.** · Un reporte sin visita, y prueba que se sostiene. · Código parecido al de visitas, compartido por
     puertos.
-26. **Migración de visitantes antes que la de alertas (`025000`), y `om_alerts.visitor_report_id` desde su creación.**
+26. **Migración de visitantes (`034000` y `035000`) antes que la de alertas (`040000`), y `om_alerts.visitor_report_id` desde su creación.**
     · Una columna de una tabla encadenada no se agrega después. · TOyM.7 espera a TOyM.V1, que es corta.
 27. **Sin ubicación en los reportes de visitantes; los cruces salen de la visita y la presencia; `visitantes_sin_presencia`
     es baja y respeta «me contaron».** · Decisión A, y nunca culpar a quien avisa de lejos. · Hasta OyM 2, un reporte
@@ -1799,6 +1946,15 @@ no preguntar).
    esperados, y base de las visitas anunciadas de v2).
 7. **Autorizar** que los visitantes entren en OyM 1 (decisión 30) y la prioridad de TOyM.V1–TOyM.V5 justo después de
    TOyM.3.
+8. **El aviso de la entrada va antes de encender el reporte de visitantes en cada granja.** Si el despliegue pasa de las
+   granjas piloto, hace falta un interruptor por granja (una tabla nueva después; hoy la función vale para toda granja
+   a la que quien reporta tiene acceso).
+9. **Derechos de los visitantes (conocer, corregir, suprimir) frente a tablas de solo agregar y encadenadas:** decisión
+   jurídica. Hoy nada se cambia ni se borra; la purga de 24 meses (diseño §12.1) tendría que sacar filas encadenadas
+   con un procedimiento que deje constancia.
+10. **Un líder regional en una granja de su región donde no está asignado no puede reportar visitantes hoy**
+    (`can_report_visitors_at` pide estar asignado). Decisión del dueño; el cambio es solo de la función, sin tocar
+    tablas.
 
 (Para el controlador, no para el dueño: el banner del principio —`cerca` en el tipo y el `check`— antes de aplicar la
 migración de TOyM.3.)

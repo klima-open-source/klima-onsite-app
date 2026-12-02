@@ -3,10 +3,12 @@ import type { SolarversoProject } from '~/features/schedule/types'
 import type * as Repository from '~~/server/utils/reports-repository'
 import type * as Solarverso from '~~/server/utils/solarverso'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { logger } from '~/core/logger'
 import { syncSolarverso } from '~~/server/utils/sync-solarverso'
 
 const repository = vi.hoisted(() => ({
   applySolarversoSync: vi.fn<typeof Repository.applySolarversoSync>(),
+  applyOperatingFarms: vi.fn<typeof Repository.applyOperatingFarms>(),
 }))
 vi.mock('~~/server/utils/reports-repository', () => repository)
 
@@ -55,6 +57,9 @@ const OPERATING: SolarversoProject = {
 beforeEach(() => {
   repository.applySolarversoSync.mockReset()
   repository.applySolarversoSync.mockResolvedValue({ updated: 2, added: 0 })
+  repository.applyOperatingFarms.mockReset()
+  repository.applyOperatingFarms.mockResolvedValue({ updated: 2, added: 1 })
+  vi.mocked(logger.error).mockClear()
   solarverso.listSolarversoProjects.mockReset()
   solarverso.listSolarversoProjects.mockResolvedValue(
     new Map([
@@ -68,7 +73,7 @@ describe('syncSolarverso', () => {
   it('sends what the parser kept and nothing personal', async () => {
     const result = await syncSolarverso(event, 'robot-token')
 
-    expect(result).toEqual({ updated: 2, added: 0 })
+    expect(result).toEqual({ updated: 2, added: 0, farms: { updated: 2, added: 1 } })
     const [, items, token] = repository.applySolarversoSync.mock.calls[0]!
     expect(token).toBe('robot-token')
     expect(items).toHaveLength(2)
@@ -102,6 +107,46 @@ describe('syncSolarverso', () => {
 
     const [, items] = repository.applySolarversoSync.mock.calls[0]!
     expect(items).toEqual([expect.objectContaining({ code: '0091', underConstruction: false })])
+  })
+
+  it('operating farms go in a second call with the same session', async () => {
+    const result = await syncSolarverso(event, 'robot-token')
+
+    expect(result).toEqual({ updated: 2, added: 0, farms: { updated: 2, added: 1 } })
+    expect(repository.applyOperatingFarms).toHaveBeenCalledTimes(1)
+    const [, farms, token] = repository.applyOperatingFarms.mock.calls[0]!
+    expect(token).toBe('robot-token')
+    expect(farms.map((farm) => [farm.code, farm.inOperation])).toEqual([
+      ['0054', false],
+      ['0071', true],
+    ])
+    expect(Object.keys(farms[0]!).sort()).toEqual([
+      'code',
+      'discordThreadId',
+      'inOperation',
+      'name',
+      'site',
+      'snapshot',
+      'solarversoId',
+    ])
+    expect(repository.applySolarversoSync.mock.invocationCallOrder[0]).toBeLessThan(
+      repository.applyOperatingFarms.mock.invocationCallOrder[0]!,
+    )
+  })
+
+  it('the second call failing leaves the first in place and is logged', async () => {
+    const failure = new Error('timeout')
+    repository.applyOperatingFarms.mockRejectedValue(failure)
+
+    await expect(syncSolarverso(event, 'robot-token')).resolves.toEqual({ updated: 2, added: 0, farms: null })
+    expect(logger.error).toHaveBeenCalledWith('solarverso', failure)
+  })
+
+  it('the first call failing never reaches the second', async () => {
+    repository.applySolarversoSync.mockRejectedValue(new Error('boom'))
+
+    await expect(syncSolarverso(event, 'robot-token')).rejects.toThrow('boom')
+    expect(repository.applyOperatingFarms).not.toHaveBeenCalled()
   })
 
   it('runs as the signed-in user when no session is given', async () => {

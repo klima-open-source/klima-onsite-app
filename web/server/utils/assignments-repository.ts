@@ -226,13 +226,15 @@ const ManagedProjectRowSchema = z.object({
   site_codes: z.array(z.string()),
   site_thread_codes: z.array(z.string()),
   under_construction: z.boolean(),
+  in_operation: z.boolean(),
   keeps_site_work: z.boolean(),
   project_assignments: z.array(z.object({ user_name: z.string() })),
 })
 
 /**
  * The active projects with their terrain, their region, who works there today
- * and whether they are in works; those without a region first.
+ * and whether they are in works; the works first, then the farms that already
+ * operate, those without a region first in each.
  */
 export async function listManagedProjects(
   event: H3Event,
@@ -241,11 +243,12 @@ export async function listManagedProjects(
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
     query: {
       select:
-        'id,code,name,region,site_codes,site_thread_codes,under_construction,keeps_site_work,project_assignments(user_name)',
+        'id,code,name,region,site_codes,site_thread_codes,under_construction,in_operation,keeps_site_work,project_assignments(user_name)',
       'project_assignments.ended_at': 'is.null',
       'project_assignments.order': 'user_name',
       active: 'eq.true',
-      order: 'region.nullsfirst,code',
+      // Works first, farms that already operate after them: a page never cuts the works off.
+      order: 'under_construction.desc,in_operation,region.nullsfirst,code',
       ...pageWindow(page),
     },
   })
@@ -263,6 +266,7 @@ export async function listManagedProjects(
         siteThreadCodes: row.site_thread_codes,
         assignees: row.project_assignments.map((assignment) => assignment.user_name),
         underConstruction: row.under_construction,
+        inOperation: row.in_operation,
         keepsSiteWork: row.keeps_site_work,
       })),
   )

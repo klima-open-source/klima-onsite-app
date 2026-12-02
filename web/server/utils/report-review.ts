@@ -28,11 +28,13 @@ import { apiError } from '~~/server/utils/api-error'
 import { modelAccess, replyText } from '~~/server/utils/claude'
 import { createDownloader, ensureTranscripts } from '~~/server/utils/report-media'
 import {
+  downloadReportMedia,
   findOpenBlockers,
   findPublishableReport,
   recordReviewFailure,
   saveExtraction,
   saveResidentText,
+  saveTranscript,
 } from '~~/server/utils/reports-repository'
 
 /**
@@ -168,11 +170,13 @@ export async function reviewReport(
   // Not a failure: there is nothing to try again.
   if (!isReadable(report)) return notReviewed(report.moment)
 
-  const download = createDownloader(event)
+  const download = createDownloader({ download: (path) => downloadReportMedia(event, path) })
   const notes = report.media.filter((media) => media.kind === MediaKind.AUDIO)
   // Neither waits for the other: the notes are transcribed while the open blockers are read.
   const [transcripts, openBlockers] = await Promise.all([
-    ensureTranscripts(event, notes, download),
+    ensureTranscripts(event, notes, download, {
+      saveTranscript: (mediaId, text) => saveTranscript(event, mediaId, text),
+    }),
     findOpenBlockers(event, report.projectId, report.id),
   ])
 

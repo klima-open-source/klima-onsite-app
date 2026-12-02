@@ -54,6 +54,7 @@ import {
 import { createDownloader } from '~~/server/utils/report-media'
 import { ensureExtracted } from '~~/server/utils/report-review'
 import {
+  downloadReportMedia,
   findDayReports,
   findPublishableReport,
   loadProjectDay,
@@ -428,7 +429,7 @@ export async function publishReport(
   // out (no thread then): those are marked and their files posted too. A report
   // counts as published once every thread it is owed to has it. Oldest first,
   // so each thread reads in order.
-  const download = createDownloader(event)
+  const download = createDownloader({ download: (path) => downloadReportMedia(event, path) })
   const mine = (await findDayReports(event, report)).filter(
     (item) => item.capturedAt <= report.capturedAt,
   )

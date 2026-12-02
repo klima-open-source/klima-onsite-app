@@ -28,8 +28,13 @@ export function termsSha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
 }
 
+/** What the server says when the terms cannot be offered yet: no text approved, or not the published one. */
+export const TERMS_NOT_PUBLISHED = 'Los términos aún no están publicados.'
+
+/** What it says when a decision names a version that is not the current one. */
+export const TERMS_NOT_CURRENT = 'Esa versión de los términos ya no está vigente.'
+
 /** The database's own refusals, in words that talk about the terms and not about reports. */
-const NOT_CURRENT = 'Esa versión de los términos ya no está vigente.'
 const CANNOT_DECIDE = 'No puedes aceptar los términos con esta cuenta.'
 
 /** PostgREST's statuses for what `record_terms_decision` raises itself. */
@@ -41,7 +46,7 @@ enum Refusal {
 }
 
 const REFUSALS: Record<Refusal, [ErrorCode, string]> = {
-  [Refusal.INVALID]: ['BAD_REQUEST', NOT_CURRENT],
+  [Refusal.INVALID]: ['BAD_REQUEST', TERMS_NOT_CURRENT],
   [Refusal.FORBIDDEN]: ['FORBIDDEN', CANNOT_DECIDE],
 }
 

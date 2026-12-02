@@ -10,6 +10,7 @@ import { APP_TIME_ZONE } from '~/config/app'
 import { startedMoments } from '~/features/reports/moments'
 import { ReportMoment } from '~/features/reports/types'
 import { todayIn } from '~/utils/date'
+import { isIdleOperatingFarm } from '~/utils/operating-farm'
 
 function noMoments(): Record<ReportMoment, MomentCell | null> {
   return {
@@ -87,4 +88,24 @@ export function sortBoard(
 /** The projects of one region; every project when none is chosen. */
 export function filterByRegion(rows: readonly BoardRow[], region: Region | null): BoardRow[] {
   return region === null ? [...rows] : rows.filter((row) => row.region === region)
+}
+
+/**
+ * The board keeps a farm that already operates only if someone is assigned to
+ * its terrain or reported today: the farms Solarverso brings in are not works.
+ * A terrain goes only when every project of it is such a farm (`operating` has
+ * the codes of those that operate): one that is in works keeps its row.
+ */
+export function dropIdleOperatingFarms(
+  rows: readonly BoardRow[],
+  operating: ReadonlySet<string>,
+): BoardRow[] {
+  return rows.filter(
+    (row) =>
+      !isIdleOperatingFarm(
+        row.siteCodes.length > 0 && row.siteCodes.every((code) => operating.has(code)),
+        row.assignees.length,
+        Object.values(row.moments).filter((moment) => moment !== null).length,
+      ),
+  )
 }

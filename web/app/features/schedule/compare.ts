@@ -23,6 +23,9 @@ export const SITE_WORK_STATES = ['Construcción', 'Despliegue'] as const
  */
 export const OPERATING_PHASE = 'Operación'
 
+/** The Solarverso state of a farm that already runs. */
+const OPERATING_STATE = 'Operación y Mantenimiento'
+
 /** Supply states that mean the item is already on site. */
 const ON_SITE_STATES = ['en campo', 'entregado', 'instalado'] as const
 
@@ -53,6 +56,11 @@ export function isSiteWork(project: SolarversoProject): boolean {
   return (
     project.phase !== OPERATING_PHASE && SITE_WORK_STATES.some((state) => state === project.state)
   )
+}
+
+/** Solarverso says the farm already operates: its state, or its phase whatever the state. */
+export function isOperating(project: SolarversoProject): boolean {
+  return project.state === OPERATING_STATE || project.phase === OPERATING_PHASE
 }
 
 /** Site work for the schedule: as Solarverso says, unless an admin keeps the project in works. */
