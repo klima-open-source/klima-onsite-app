@@ -42,6 +42,17 @@ jest.mock('../../../src/onsite/report/PhotoCaptureScreen', () => ({
     throw new Error('camera');
   },
 }));
+jest.mock('../../../src/onsite/presence/presence-db', () => ({
+  openPresenceStore: () => {
+    mockTouched('presence');
+    throw new Error('presence');
+  },
+}));
+jest.mock('../../../src/platform/location', () => ({
+  hasLocationAccess: () => mockTouched('location'),
+  askLocationAccess: () => mockTouched('location'),
+  currentReading: () => mockTouched('location'),
+}));
 jest.mock('../../../src/onsite/auth/SessionProvider', () => ({
   useSession: () => {
     mockTouched('session');
@@ -99,6 +110,43 @@ describe('the development gallery', () => {
     expect(textsOf(renderer)).toEqual(
       expect.arrayContaining([BANNER, '1:12', 'Toca para parar']),
     );
+  });
+
+  it('shows «Antes de empezar» and the farm-entry row of «Qué registra la app» in each of their states', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    const shown = (state: string) => {
+      press(renderer, state);
+      const texts = textsOf(renderer);
+      press(renderer, 'Volver a la galería');
+      return texts;
+    };
+    expect(shown('Antes de empezar · con la app cerrada')).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Antes de empezar',
+        'ENTENDIDO, CONTINUAR',
+        'Ahora no',
+      ]),
+    );
+    expect(
+      shown('Antes de empezar · mientras usas la app').join(' '),
+    ).toContain('mientras usas la app');
+    expect(shown('Antes de empezar · el paso de ajustes (Android 11+)')).toEqual(
+      expect.arrayContaining([BANNER, 'CONTINUAR']),
+    );
+    expect(
+      shown('Qué registra la app · registro de ingreso activado'),
+    ).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Registro de ingreso a las minigranjas',
+        'Activado. Toca para apagarlo.',
+      ]),
+    );
+    expect(shown('Qué registra la app · registro de ingreso apagado')).toEqual(
+      expect.arrayContaining([BANNER, 'Apagado. Toca para activarlo.']),
+    );
+    expect(mockTouched).not.toHaveBeenCalled();
   });
 
   it('the banner starts below the status bar, never flush under it', () => {

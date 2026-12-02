@@ -35,6 +35,7 @@ import { useSession } from '../auth/SessionProvider';
 import { platformGeofences } from './platform-geofences';
 import {
   createPresenceController,
+  PresenceChoice,
   PresenceIntroStep,
 } from './presence-controller';
 import type { PresenceController } from './presence-controller';
@@ -135,22 +136,45 @@ export interface PresenceIntro {
   answerBackground(goOn: boolean): void;
 }
 
-/** What the screens need of the record: which screen of «Antes de empezar» is due, and its answers. */
-export function usePresenceIntro(): PresenceIntro {
+function usePresenceContext(hook: string) {
   const value = useContext(PresenceContext);
   if (!value) {
-    throw new Error('usePresenceIntro needs a PresenceProvider above it.');
+    throw new Error(`${hook} needs a PresenceProvider above it.`);
   }
-  const { controller, withAppClosed } = value;
   const snapshot = useSyncExternalStore(
-    controller.subscribe,
-    controller.snapshot,
+    value.controller.subscribe,
+    value.controller.snapshot,
   );
+  return { ...value, snapshot };
+}
+
+/** What the screens need of the record: which screen of «Antes de empezar» is due, and its answers. */
+export function usePresenceIntro(): PresenceIntro {
+  const { controller, withAppClosed, snapshot } =
+    usePresenceContext('usePresenceIntro');
   return {
     step: snapshot.step,
     withAppClosed,
     accept: controller.accept,
     decline: controller.decline,
     answerBackground: controller.answerBackground,
+  };
+}
+
+/** The row of «Qué registra la app»: the person's answer, and the way to change it. */
+export interface PresenceChoiceState {
+  choice: PresenceChoice;
+  /** Shows «Antes de empezar» again (for a person who said no). */
+  turnOn(): void;
+  /** Stops the record, closes what was open and removes the geofences. */
+  turnOff(): void;
+}
+
+export function usePresenceChoice(): PresenceChoiceState {
+  const { controller, snapshot } = usePresenceContext('usePresenceChoice');
+  return {
+    choice: snapshot.choice,
+    turnOn: controller.offerAgain,
+    turnOff: controller.decline,
   };
 }

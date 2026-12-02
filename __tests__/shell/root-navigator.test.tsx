@@ -146,6 +146,11 @@ jest.mock('../../src/onsite/presence/usePresence', () => ({
     decline: mockPresenceDecline,
     answerBackground: mockPresenceBackground,
   }),
+  usePresenceChoice: () => ({
+    choice: 'none',
+    turnOn: jest.fn(),
+    turnOff: jest.fn(),
+  }),
 }));
 const mockSnapshot = jest.fn();
 jest.mock('../../src/facial/bridge', () => ({
@@ -180,6 +185,7 @@ jest.mock('../../src/shell/DiagnosticsScreen', () => {
   };
 });
 
+import { SCREEN_HEADER_TEST_ID } from '../../src/ui/ScreenHeader';
 import RootNavigator, {
   BRAND_STATUS_BAR,
   RESTORE_AUTO_RETRY_MAX_TRIES,
@@ -1162,6 +1168,21 @@ describe('RootNavigator: the status bar', () => {
 
     expect(pressBack()).toBe(true);
     await flush();
+    expect(stack).toEqual([BRAND_STATUS_BAR]);
+  });
+
+  it('«Antes de empezar» wears the navy header, so the bar over it is navy too', async () => {
+    const stack = watchBar();
+    mockPresenceStep = 'intro';
+    const renderer = await open(signedIn(UserRole.OM_TECHNICIAN));
+    expect(textsOf(renderer)).toContain('Antes de empezar');
+    expect(
+      renderer.root.findAll(
+        node =>
+          typeof node.type === 'string' &&
+          node.props.testID === SCREEN_HEADER_TEST_ID,
+      ),
+    ).toHaveLength(1);
     expect(stack).toEqual([BRAND_STATUS_BAR]);
   });
 

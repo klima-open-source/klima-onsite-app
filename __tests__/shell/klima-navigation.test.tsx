@@ -100,7 +100,10 @@ jest.mock('../../src/facial/bridge', () => ({
       }),
   }),
 }));
-// --- the farm-entry record: no «Antes de empezar» due ---
+// --- the farm-entry record: no «Antes de empezar» due; the row of «Qué registra la app» ---
+let mockPresenceChoice = 'none';
+const mockTurnOn = jest.fn();
+const mockTurnOff = jest.fn();
 jest.mock('../../src/onsite/presence/usePresence', () => ({
   usePresenceIntro: () => ({
     step: 'none',
@@ -108,6 +111,11 @@ jest.mock('../../src/onsite/presence/usePresence', () => ({
     accept: jest.fn(async () => undefined),
     decline: jest.fn(),
     answerBackground: jest.fn(),
+  }),
+  usePresenceChoice: () => ({
+    choice: mockPresenceChoice,
+    turnOn: mockTurnOn,
+    turnOff: mockTurnOff,
   }),
 }));
 jest.mock('../../src/shell/DiagnosticsScreen', () => {
@@ -373,6 +381,42 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
       ),
     ).toEqual([]);
   });
+
+  it.each([
+    ['on', 'Activado. Toca para apagarlo.', mockTurnOff],
+    ['off', 'Apagado. Toca para activarlo.', mockTurnOn],
+  ])(
+    '«Qué registra la app» carries the farm-entry row for a person it is for (%s), and its tap changes it',
+    async (choice, detail, action) => {
+      mockPresenceChoice = choice;
+      mockTurnOn.mockClear();
+      mockTurnOff.mockClear();
+      try {
+        const renderer = await openHome();
+        tap(renderer, 'Mi registro');
+        await flush();
+        tap(renderer, 'Qué registra la app');
+        await flush();
+        expect(frontTexts(renderer)).toEqual(
+          expect.arrayContaining([
+            'Registro de ingreso a las minigranjas',
+            detail,
+          ]),
+        );
+        const toggle = front(renderer).find(
+          node =>
+            node.props.accessibilityRole === 'switch' &&
+            typeof node.props.onPress === 'function',
+        );
+        act(() => {
+          toggle.props.onPress();
+        });
+        expect(action).toHaveBeenCalledTimes(1);
+      } finally {
+        mockPresenceChoice = 'none';
+      }
+    },
+  );
 
   it('the Jornada card opens attendance, and its strip brings the person back home', async () => {
     const renderer = await openHome();

@@ -8,7 +8,10 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { PRESENCE_INTRO_TEXTS } from '../../../src/onsite/presence/texts';
+import {
+  PRESENCE_CHOICE_TEXTS,
+  PRESENCE_INTRO_TEXTS,
+} from '../../../src/onsite/presence/texts';
 
 const root = path.resolve(__dirname, '..', '..', '..');
 const plist = fs.readFileSync(
@@ -63,6 +66,7 @@ function allStrings(value: unknown): string[] {
 describe('what a person reads about the farm-entry record', () => {
   const texts = [
     ...allStrings(PRESENCE_INTRO_TEXTS),
+    ...allStrings(PRESENCE_CHOICE_TEXTS),
     plistString('NSLocationWhenInUseUsageDescription'),
     plistString('NSLocationAlwaysAndWhenInUseUsageDescription'),
   ];

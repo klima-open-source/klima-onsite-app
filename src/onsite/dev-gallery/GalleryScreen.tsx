@@ -43,6 +43,11 @@ import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
 import { menuItems } from '../menu/menu';
 import { NATIVE_SCREENS } from '../navigation/native-screens';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
+import {
+  PresenceChoice,
+  PresenceIntroStep,
+} from '../presence/presence-controller';
+import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
 import { PendingReason } from '../report/capture-keeper';
 import {
   QUIET_OUTBOX,
@@ -58,6 +63,31 @@ import {
 import { GALLERY_TEXTS } from './texts';
 
 const noop = () => undefined;
+const noopAsync = async () => undefined;
+
+function presenceIntro(
+  step: PresenceIntroStep.INTRO | PresenceIntroStep.BACKGROUND,
+  withAppClosed: boolean,
+): React.JSX.Element {
+  return (
+    <PresenceIntroScreen
+      step={step}
+      withAppClosed={withAppClosed}
+      onContinue={noopAsync}
+      onNotNow={noop}
+      onBackground={noop}
+    />
+  );
+}
+
+function whatWeRecordWith(choice: PresenceChoice): React.JSX.Element {
+  return (
+    <WhatWeRecordScreen
+      onBack={noop}
+      presence={{ choice, onTurnOn: noop, onTurnOff: noop }}
+    />
+  );
+}
 
 /** The gallery's route in the shell's stack (development builds only). */
 export const GALLERY_ROUTE = 'Galeria';
@@ -196,6 +226,26 @@ const STATES: ReadonlyArray<{
   {
     title: 'Qué registra la app',
     render: () => <WhatWeRecordScreen onBack={noop} />,
+  },
+  {
+    title: 'Qué registra la app · registro de ingreso activado',
+    render: () => whatWeRecordWith(PresenceChoice.ON),
+  },
+  {
+    title: 'Qué registra la app · registro de ingreso apagado',
+    render: () => whatWeRecordWith(PresenceChoice.OFF),
+  },
+  {
+    title: 'Antes de empezar · con la app cerrada',
+    render: () => presenceIntro(PresenceIntroStep.INTRO, true),
+  },
+  {
+    title: 'Antes de empezar · mientras usas la app',
+    render: () => presenceIntro(PresenceIntroStep.INTRO, false),
+  },
+  {
+    title: 'Antes de empezar · el paso de ajustes (Android 11+)',
+    render: () => presenceIntro(PresenceIntroStep.BACKGROUND, true),
   },
   {
     title: 'Mi cuenta',

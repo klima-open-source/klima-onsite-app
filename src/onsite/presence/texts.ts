@@ -37,3 +37,10 @@ export const PRESENCE_INTRO_TEXTS = {
     'En la pantalla que sigue, elige "Permitir todo el tiempo" para que funcione aunque la app esté cerrada.',
   backgroundContinue: 'CONTINUAR',
 } as const;
+
+/** The row of «Qué registra la app» where the person turns the record on or off. */
+export const PRESENCE_CHOICE_TEXTS = {
+  label: 'Registro de ingreso a las minigranjas',
+  on: 'Activado. Toca para apagarlo.',
+  off: 'Apagado. Toca para activarlo.',
+} as const;

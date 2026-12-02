@@ -37,6 +37,11 @@
  *   changed for them, not even a removal.
  * - **Sign-out** stops the timers and forgets what the tracker remembered;
  *   the person's facts wait in the queue for their return.
+ * - **On and off again** («Qué registra la app»): `choice` is the person's
+ *   answer. `offerAgain` shows «Antes de empezar» once more to a person who
+ *   said no; turning it off (`decline` for a person who said yes) stops the
+ *   readings, closes their stays at what is known, forgets the tracker and
+ *   removes the geofences. Facts already queued are still sent.
  */
 import { logger } from '~/core/logger';
 import { createCoalescingRunner } from '~/features/reports/sync-lock';
@@ -141,8 +146,18 @@ export enum PresenceIntroStep {
   BACKGROUND = 'background',
 }
 
+/** The person's answer, as the row of «Qué registra la app» shows it. */
+export enum PresenceChoice {
+  /** Not for this phone now (no person, a role that records nothing, an answer that cannot be read): no row. */
+  NONE = 'none',
+  ON = 'on',
+  /** Said «Ahora no», turned it off, or not answered yet. */
+  OFF = 'off',
+}
+
 export interface PresenceSnapshot {
   step: PresenceIntroStep;
+  choice: PresenceChoice;
 }
 
 export interface PresenceControllerDeps {
@@ -176,8 +191,10 @@ export interface PresenceController {
   networkBack(): void;
   /** «ENTENDIDO, CONTINUAR». */
   accept(): Promise<void>;
-  /** «Ahora no». */
+  /** «Ahora no» on «Antes de empezar», or turning the record off on «Qué registra la app». */
   decline(): void;
+  /** «Qué registra la app», for a person who said no: «Antes de empezar» once more. */
+  offerAgain(): void;
   /** On the Android 11+ line: go on to the settings page («CONTINUAR») or not («Ahora no»). */
   answerBackground(goOn: boolean): void;
   /** A provider listens to the platform for it: timers may run. */
@@ -192,7 +209,10 @@ export function createPresenceController(
   const now = deps.now ?? Date.now;
   const random = deps.random ?? Math.random;
   const listeners = new Set<() => void>();
-  let current: PresenceSnapshot = { step: PresenceIntroStep.NONE };
+  let current: PresenceSnapshot = {
+    step: PresenceIntroStep.NONE,
+    choice: PresenceChoice.NONE,
+  };
   /** The person this controller last set up for. */
   let owner: string | null = null;
   /** Whether `onsite.db` was opened for `owner`: only then is there anything to forget. */
@@ -202,6 +222,8 @@ export function createPresenceController(
   let consentUnknown = false;
   /** Waiting for the answer on the Android 11+ line. */
   let backgroundAnswer: ((goOn: boolean) => void) | null = null;
+  /** The person asked, on «Qué registra la app», to see «Antes de empezar» again. */
+  let offered = false;
   let forbiddenAt: number | null = null;
   /** Bumped when the person changes: whatever was started before is about someone else. */
   let generation = 0;
@@ -230,13 +252,23 @@ export function createPresenceController(
       return PresenceIntroStep.NONE;
     }
     if (backgroundAnswer) return PresenceIntroStep.BACKGROUND;
-    return consent === null ? PresenceIntroStep.INTRO : PresenceIntroStep.NONE;
+    return consent === null || offered
+      ? PresenceIntroStep.INTRO
+      : PresenceIntroStep.NONE;
+  }
+
+  function choiceNow(): PresenceChoice {
+    if (owner === null || consentUnknown) return PresenceChoice.NONE;
+    return consent === PresenceConsent.ACCEPTED
+      ? PresenceChoice.ON
+      : PresenceChoice.OFF;
   }
 
   function publish(): void {
     const step = stepNow();
-    if (step === current.step) return;
-    current = { step };
+    const choice = choiceNow();
+    if (step === current.step && choice === current.choice) return;
+    current = { step, choice };
     listeners.forEach(listener => {
       try {
         listener();
@@ -357,11 +389,30 @@ export function createPresenceController(
     }
   }
 
-  /** Judges one reading and keeps its facts; then the geofences follow the new state. */
+  /** Closes the person's stays at what is known (queued under them), then forgets what the tracker remembered. */
+  function closeAndForget(ownerId: string): void {
+    try {
+      const store = deps.open().forOwner(ownerId);
+      keep(store, usableFarms(store, now()), state => ({
+        state: EMPTY_TRACKER,
+        events: closeStays(state),
+      }));
+      store.forgetTracker();
+    } catch (err) {
+      logger.error(LOG_SCOPE, err);
+    }
+  }
+
+  /**
+   * Judges one reading and keeps its facts; then the geofences follow the new
+   * state. Asked under `asked`: once the person changed or turned the record
+   * off, the reading is dropped unjudged and nothing is registered.
+   */
   async function judge(
     store: PresenceOwnerStore,
     reading: PresenceReading,
     farms: ReturnType<typeof usableFarms>,
+    asked: number,
   ): Promise<void> {
     const [signals, watching] = await Promise.all([
       signalsAt(reading, deps.clock),
@@ -369,6 +420,7 @@ export function createPresenceController(
     ]);
     const geofences = deps.geofences;
     const epoch = watching && geofences ? await geofences.epoch() : null;
+    if (asked !== generation) return;
     const fix: Fix = {
       latitude: reading.latitude,
       longitude: reading.longitude,
@@ -391,6 +443,11 @@ export function createPresenceController(
       logger.error(LOG_SCOPE, err);
       return null;
     });
+    if (asked !== generation) {
+      // Turned off or signed out while the plan ran: what it registered goes again.
+      clearFences();
+      return;
+    }
     if (registered === null) return;
     // The farms this reading saw are watched from now on, under that epoch.
     keep(store, farms, state => ({
@@ -427,7 +484,7 @@ export function createPresenceController(
       if (!reading || asked !== generation || deps.ownerId() !== ownerId) {
         return;
       }
-      await judge(store, reading, farms);
+      await judge(store, reading, farms, asked);
     }
     if (asked !== generation) return;
     let waiting = false;
@@ -470,21 +527,13 @@ export function createPresenceController(
       if (owner !== null && ended && openedForOwner) {
         // A session that is over: its stays are closed at what is known (queued under
         // that person, never anyone else), then what the tracker remembered is forgotten.
-        try {
-          const store = deps.open().forOwner(owner);
-          keep(store, usableFarms(store, now()), state => ({
-            state: EMPTY_TRACKER,
-            events: closeStays(state),
-          }));
-          store.forgetTracker();
-        } catch (err) {
-          logger.error(LOG_SCOPE, err);
-        }
+        closeAndForget(owner);
       }
       generation += 1;
       stopTimers();
       backgroundAnswer?.(false);
       backgroundAnswer = null;
+      offered = false;
       owner = next;
       openedForOwner = false;
       consent = null;
@@ -544,6 +593,7 @@ export function createPresenceController(
         return;
       }
       consent = PresenceConsent.ACCEPTED;
+      offered = false;
       publish();
       const asked = generation;
       const granted = await deps.location.ask();
@@ -564,6 +614,7 @@ export function createPresenceController(
       if (owner === null) return;
       const store = storeOf(owner);
       if (!store) return;
+      const wasOn = consent === PresenceConsent.ACCEPTED;
       try {
         store.saveConsent(PresenceConsent.DECLINED);
       } catch (err) {
@@ -571,8 +622,24 @@ export function createPresenceController(
         return;
       }
       consent = PresenceConsent.DECLINED;
+      offered = false;
+      // Whatever was started before is not to judge anything any more.
+      generation += 1;
       if (fixTimer) clearInterval(fixTimer);
       fixTimer = null;
+      lastFixAt = null;
+      if (wasOn) {
+        // Turned off: no stay is left open, nothing keeps waking the app.
+        closeAndForget(owner);
+        clearFences();
+      }
+      publish();
+    },
+
+    offerAgain() {
+      if (owner === null || consentUnknown) return;
+      if (consent === PresenceConsent.ACCEPTED) return;
+      offered = true;
       publish();
     },
 

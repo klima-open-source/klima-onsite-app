@@ -6,58 +6,48 @@ import {
   ButtonSize,
   ButtonVariant,
 } from '../../ui/BigActionButton';
+import { Card, CARD_TEXT, CardVariant } from '../../ui/Card';
 import { JText } from '../../ui/JText';
+import { ScreenHeader } from '../../ui/ScreenHeader';
 import {
   JORNADA_COLORS,
-  JORNADA_RADIUS,
   JORNADA_SPACE,
   SCREEN_GUTTER,
   TextRole,
-  TextTone,
 } from '../../ui/tokens';
 import { PresenceIntroStep } from './presence-controller';
 import { PRESENCE_INTRO_TEXTS } from './texts';
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
-  content: {
-    paddingHorizontal: SCREEN_GUTTER,
-    paddingVertical: JORNADA_SPACE.xl,
-  },
-  card: {
-    marginTop: JORNADA_SPACE.md,
-    padding: JORNADA_SPACE.lg,
-    // The card radius of this branch's tokens. Merging `ui-rediseno`: use
-    // `JORNADA_RADIUS.tarjeta` there (its `control` is 9999, a pill).
-    borderRadius: JORNADA_RADIUS.control,
-    backgroundColor: JORNADA_COLORS.fondoSuave,
-  },
+  content: { paddingHorizontal: SCREEN_GUTTER, paddingTop: JORNADA_SPACE.lg },
+  gap: { height: JORNADA_SPACE.md },
   cardBody: { marginTop: JORNADA_SPACE.xs },
-  line: { marginTop: JORNADA_SPACE.md },
   actions: { marginTop: JORNADA_SPACE.xl },
-  gap: { height: JORNADA_SPACE.sm },
+  buttonGap: { height: JORNADA_SPACE.sm },
 });
 
-function Card(props: { title: string; body: string }): React.JSX.Element {
+function IntroCard(props: { title: string; body: string }): React.JSX.Element {
   return (
-    <View style={styles.card}>
-      <JText role={TextRole.LABEL}>{props.title}</JText>
+    <Card variant={CardVariant.SKY} title={props.title}>
       <View style={styles.cardBody}>
-        <JText role={TextRole.BODY} tone={TextTone.SOFT}>
+        <JText role={TextRole.BODY} tone={CARD_TEXT[CardVariant.SKY].body}>
           {props.body}
         </JText>
       </View>
-    </View>
+    </Card>
   );
 }
 
 /**
  * «Antes de empezar»: what the farm-entry record is, said once per person
  * before the system asks for the position (Google Play's prominent
- * disclosure). «ENTENDIDO, CONTINUAR» goes on to the system's dialog;
- * «Ahora no» leaves the app as it is. On Android 11+ a second step says what
- * the settings page that follows is for, before it opens. Either way the
- * person is never asked again by itself.
+ * disclosure), in the Casa's skin: the navy header, sky cards, the filled
+ * button and the outline one. «ENTENDIDO, CONTINUAR» goes on to the system's
+ * dialog; «Ahora no» leaves the app as it is. On Android 11+ a second step
+ * says what the settings page that follows is for, before it opens. Either
+ * way the person is never asked again by itself (only from «Qué registra la
+ * app», when they ask).
  */
 export function PresenceIntroScreen(props: {
   step: PresenceIntroStep.INTRO | PresenceIntroStep.BACKGROUND;
@@ -89,37 +79,35 @@ export function PresenceIntroScreen(props: {
   const intro = props.step === PresenceIntroStep.INTRO;
 
   return (
-    <View
-      style={[
-        styles.screen,
-        { paddingTop: insets.top, paddingBottom: insets.bottom },
-      ]}
-    >
-      <ScrollView contentContainerStyle={styles.content}>
-        <JText role={TextRole.TITLE_XL} accessibilityRole="header">
-          {PRESENCE_INTRO_TEXTS.title}
-        </JText>
+    <View style={styles.screen}>
+      <ScreenHeader title={PRESENCE_INTRO_TEXTS.title} />
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
+        ]}
+      >
         {intro ? (
           <>
-            <Card
+            <IntroCard
               title={PRESENCE_INTRO_TEXTS.arrivalTitle}
               body={PRESENCE_INTRO_TEXTS.arrivalBody(props.withAppClosed)}
             />
-            <Card
+            <View style={styles.gap} />
+            <IntroCard
               title={PRESENCE_INTRO_TEXTS.recordTitle}
               body={PRESENCE_INTRO_TEXTS.recordBody}
             />
-            <Card
+            <View style={styles.gap} />
+            <IntroCard
               title={PRESENCE_INTRO_TEXTS.notFollowTitle}
               body={PRESENCE_INTRO_TEXTS.notFollowBody}
             />
           </>
         ) : (
-          <View style={styles.line}>
-            <JText role={TextRole.BODY_LG}>
-              {PRESENCE_INTRO_TEXTS.backgroundLine}
-            </JText>
-          </View>
+          <JText role={TextRole.BODY_LG}>
+            {PRESENCE_INTRO_TEXTS.backgroundLine}
+          </JText>
         )}
         <View style={styles.actions}>
           <BigActionButton
@@ -133,10 +121,10 @@ export function PresenceIntroScreen(props: {
             busy={intro && busy}
             onPress={intro ? proceed : () => props.onBackground(true)}
           />
-          <View style={styles.gap} />
+          <View style={styles.buttonGap} />
           <BigActionButton
             label={PRESENCE_INTRO_TEXTS.notNow}
-            variant={ButtonVariant.QUIET}
+            variant={ButtonVariant.OUTLINE}
             size={ButtonSize.L}
             disabled={intro && busy}
             onPress={intro ? props.onNotNow : () => props.onBackground(false)}

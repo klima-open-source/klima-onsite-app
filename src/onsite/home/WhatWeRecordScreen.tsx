@@ -10,6 +10,8 @@ import {
   SCREEN_GUTTER,
   TextRole,
 } from '../../ui/tokens';
+import { PresenceChoiceRow } from '../presence/PresenceChoiceRow';
+import type { PresenceChoiceRowProps } from '../presence/PresenceChoiceRow';
 import { CASA_TEXTS, WHAT_WE_RECORD_TEXTS as T } from './texts';
 
 const DOT = 10;
@@ -52,9 +54,14 @@ function List(props: {
   );
 }
 
-/** «Qué registra la app», without small print: what it records, what it does not, and why. Static. */
+/**
+ * «Qué registra la app», without small print: what it records, what it does
+ * not, and why — static. Under the lists, for a person the farm-entry record
+ * is for, the row that turns it on or off (`presence`).
+ */
 export function WhatWeRecordScreen(props: {
   onBack: () => void;
+  presence?: PresenceChoiceRowProps;
 }): React.JSX.Element {
   const insets = useSafeAreaInsets();
   return (
@@ -78,6 +85,7 @@ export function WhatWeRecordScreen(props: {
           <List items={T.no} yes={false} />
         </Card>
         <View style={styles.gap} />
+        {props.presence ? <PresenceChoiceRow {...props.presence} /> : null}
         <Card variant={CardVariant.SKY} title={T.whyTitle}>
           <JText role={TextRole.BODY} tone={CARD_TEXT[CardVariant.SKY].body}>
             {T.why}

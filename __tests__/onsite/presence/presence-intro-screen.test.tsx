@@ -2,7 +2,15 @@
  * @jest-environment node
  */
 import React from 'react';
+import { StyleSheet } from 'react-native';
 import { PresenceIntroStep } from '../../../src/onsite/presence/presence-controller';
+import {
+  BigActionButton,
+  ButtonVariant,
+} from '../../../src/ui/BigActionButton';
+import { CARD_TEST_ID } from '../../../src/ui/Card';
+import { SCREEN_HEADER_TEST_ID } from '../../../src/ui/ScreenHeader';
+import { JORNADA_RADIUS } from '../../../src/ui/tokens';
 import { PresenceIntroScreen } from '../../../src/onsite/presence/PresenceIntroScreen';
 import {
   buttonLabels,
@@ -83,6 +91,30 @@ describe('«Antes de empezar»', () => {
     finish?.();
     await flush();
     expect(findButton(renderer, 'Ahora no').props.disabled).toBe(false);
+  });
+
+  it('wears the Casa’s skin: the navy header, cards with the card radius, the primary filled and «Ahora no» as the secondary', () => {
+    const renderer = screen();
+    const hosts = (testID: string) =>
+      renderer.root.findAll(
+        node => typeof node.type === 'string' && node.props.testID === testID,
+      );
+    expect(hosts(SCREEN_HEADER_TEST_ID)).toHaveLength(1);
+    const cards = hosts(CARD_TEST_ID);
+    expect(cards).toHaveLength(3);
+    for (const card of cards) {
+      expect(StyleSheet.flatten(card.props.style).borderRadius).toBe(
+        JORNADA_RADIUS.tarjeta,
+      );
+    }
+    expect(
+      renderer.root
+        .findAllByType(BigActionButton)
+        .map(button => [button.props.label, button.props.variant]),
+    ).toEqual([
+      ['ENTENDIDO, CONTINUAR', ButtonVariant.FILLED],
+      ['Ahora no', ButtonVariant.OUTLINE],
+    ]);
   });
 
   it('Android 11+: the line before the settings page, and its two answers', () => {

@@ -8,6 +8,7 @@ import { MyAccountScreen } from '../home/MyAccountScreen';
 import { SignOutProvider, useSignOutState } from '../home/sign-out';
 import { MyRecordScreen } from '../home/MyRecordScreen';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
+import { usePresenceChoice } from '../presence/usePresence';
 import { OnsiteRoute } from './types';
 import type { OnsiteStackParams } from './types';
 
@@ -79,7 +80,7 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
       </Stack.Screen>
       <Stack.Screen name={OnsiteRoute.QUE_REGISTRA}>
         {({ navigation }) => (
-          <WhatWeRecordScreen onBack={() => navigation.goBack()} />
+          <WhatWeRecordRoute onBack={() => navigation.goBack()} />
         )}
       </Stack.Screen>
       <Stack.Screen name={OnsiteRoute.CUENTA}>
@@ -96,5 +97,20 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
         }
       </Stack.Screen>
     </Stack.Navigator>
+  );
+}
+
+/** «Qué registra la app», with the farm-entry record's row for a person it is for. */
+function WhatWeRecordRoute(props: { onBack: () => void }): React.JSX.Element {
+  const presence = usePresenceChoice();
+  return (
+    <WhatWeRecordScreen
+      onBack={props.onBack}
+      presence={{
+        choice: presence.choice,
+        onTurnOn: presence.turnOn,
+        onTurnOff: presence.turnOff,
+      }}
+    />
   );
 }

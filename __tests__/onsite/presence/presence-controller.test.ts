@@ -21,6 +21,7 @@ import {
   PRESENCE_RESUME_GAP_MS,
   PRESENCE_FORBIDDEN_RETRY_MS,
   PRESENCE_TERMS_PAUSE_MS,
+  PresenceChoice,
   PresenceIntroStep,
 } from '../../../src/onsite/presence/presence-controller';
 import type {
@@ -831,5 +832,131 @@ describe('nothing native without a session, or after «Ahora no» (I2-1)', () =>
     await h.settle();
     expect(calls).toContain('replace');
     expect(calls[calls.length - 1]).toBe('clear');
+  });
+});
+
+describe('the choice on «Qué registra la app»: on, off, and on again', () => {
+  function watching() {
+    return {
+      available: true,
+      slots: 90,
+      asksInSettings: false,
+      askBackground: jest.fn(async () => true),
+      canWatch: jest.fn(async () => true),
+      replace: jest.fn(async (): Promise<number | null> => 1),
+      clear: jest.fn(async () => true),
+      epoch: jest.fn(async (): Promise<number | null> => 1),
+    };
+  }
+
+  it('no row without a person; with one, the answer they gave', () => {
+    const nobody = harness({}, { owner: null });
+    nobody.controller.sessionChanged();
+    expect(nobody.controller.snapshot().choice).toBe(PresenceChoice.NONE);
+
+    const undecided = harness();
+    undecided.controller.sessionChanged();
+    expect(undecided.controller.snapshot().choice).toBe(PresenceChoice.OFF);
+
+    const yes = harness();
+    yes.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    yes.controller.sessionChanged();
+    expect(yes.controller.snapshot().choice).toBe(PresenceChoice.ON);
+
+    const no = harness();
+    no.store.forOwner('ana').saveConsent(PresenceConsent.DECLINED);
+    no.controller.sessionChanged();
+    expect(no.controller.snapshot().choice).toBe(PresenceChoice.OFF);
+  });
+
+  it('turning it on shows «Antes de empezar» again; «ENTENDIDO, CONTINUAR» turns it on, «Ahora no» leaves it off', async () => {
+    const h = harness();
+    h.store.forOwner('ana').saveConsent(PresenceConsent.DECLINED);
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.controller.snapshot()).toEqual({
+      step: PresenceIntroStep.NONE,
+      choice: PresenceChoice.OFF,
+    });
+
+    h.controller.offerAgain();
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.INTRO);
+    h.controller.decline();
+    expect(h.controller.snapshot()).toEqual({
+      step: PresenceIntroStep.NONE,
+      choice: PresenceChoice.OFF,
+    });
+    expect(h.location.ask).not.toHaveBeenCalled();
+
+    h.controller.offerAgain();
+    await h.controller.accept();
+    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.ACCEPTED);
+    expect(h.controller.snapshot()).toEqual({
+      step: PresenceIntroStep.NONE,
+      choice: PresenceChoice.ON,
+    });
+    expect(h.location.ask).toHaveBeenCalledTimes(1);
+    expect(h.location.fix).toHaveBeenCalled();
+  });
+
+  it('turning it off stops the readings, closes the stay at its last sighting and removes the geofences', async () => {
+    const geofences = watching();
+    const h = harness({ geofences });
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS);
+    const lastSighting = Date.now();
+    expect(h.store.forOwner('ana').tracker().farms.a?.phase).toBe(FarmPhase.INSIDE);
+    const readings = h.location.fix.mock.calls.length;
+
+    h.controller.decline();
+    await h.settle();
+
+    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.DECLINED);
+    expect(h.controller.snapshot().choice).toBe(PresenceChoice.OFF);
+    expect(
+      h.store
+        .forOwner('ana')
+        .pending(10)
+        .map(fact => [fact.kind, fact.occurredAt, fact.exitObserved]),
+    ).toEqual([
+      [PresenceKind.ARRIVAL, new Date(T0 + 60_000).toISOString(), null],
+      [PresenceKind.DEPARTURE, new Date(lastSighting).toISOString(), false],
+    ]);
+    expect(h.store.forOwner('ana').tracker().farms).toEqual({});
+    expect(geofences.clear).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 2);
+    expect(h.location.fix).toHaveBeenCalledTimes(readings);
+  });
+
+  it('a reading still being judged when the person turns it off is dropped, and registers nothing', async () => {
+    const geofences = watching();
+    let release: ((epoch: number | null) => void) | undefined;
+    geofences.epoch.mockImplementation(
+      () =>
+        new Promise<number | null>(resolve => {
+          release = resolve;
+        }),
+    );
+    const h = harness({ geofences });
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(release).toBeDefined();
+
+    h.controller.decline();
+    release?.(1);
+    await h.settle();
+
+    expect(h.store.forOwner('ana').tracker().farms).toEqual({});
+    expect(geofences.replace).not.toHaveBeenCalled();
+  });
+
+  it('a person the record is not for cannot be offered it', () => {
+    const h = harness({}, { owner: null });
+    h.controller.sessionChanged();
+    h.controller.offerAgain();
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
   });
 });
