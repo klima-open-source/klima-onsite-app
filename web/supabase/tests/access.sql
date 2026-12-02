@@ -11455,10 +11455,10 @@ begin
     'the outcomes are pinned';
 
   assert test.columns_of('site_presence_events') = 'id uuid, user_id uuid, user_role text, project_id uuid, '
-    || 'kind presence_kind, occurred_at timestamp with time zone, client_occurred_at timestamp with time zone, '
-    || 'received_at timestamp with time zone, radius_m integer, mocked boolean, elapsed_ms bigint, boot_count integer, '
-    || 'auto_time boolean, device_id uuid',
-    'who, which farm, entered or left, when, and the phone''s claims: the columns, pinned';
+    || 'kind presence_kind, exit_observed boolean, occurred_at timestamp with time zone, '
+    || 'client_occurred_at timestamp with time zone, received_at timestamp with time zone, radius_m integer, '
+    || 'mocked boolean, elapsed_ms bigint, boot_count integer, auto_time boolean, device_id uuid',
+    'who, which farm, entered or left (and whether the leaving was seen), when, and the phone''s claims: the columns, pinned';
   assert not exists (
     select 1 from information_schema.columns
     where table_schema = 'public' and table_name = 'site_presence_events'
@@ -11559,6 +11559,55 @@ begin
     '89000000-0000-0000-0000-000000011801', '10000000-0000-0000-0000-000000011891', 'llegada', '2031-06-10T10:00:00Z',
     '{"accountId":"00000000-0000-0000-0000-000000001001"}'))) = 'cuenta_distinta', 'a mismatch is said before a retry';
 end $$;
+rollback;
+
+\echo '118j. a departure says whether the leaving was seen; one that does not say is only «last seen then», never assumed seen'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+insert into public.projects (id, code, name, active, is_test, under_construction, in_operation, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000011901', 'P901', 'Granja en obra', true, false, true, false, 9.5, -74.5);
+select test.decide('olivo', true);
+do $$
+begin
+  assert test.presence_as('olivo', jsonb_build_array(
+    -- The phone watched the exit happen (an unbroken watch, or a sharp reading outside right after).
+    test.presence('8a000000-0000-0000-0000-000000011901', '10000000-0000-0000-0000-000000011901', 'salida', '2031-06-10T10:00:00Z',
+      '{"exitObserved":true}'),
+    -- Seen on the farm until then; when he left is not known.
+    test.presence('8a000000-0000-0000-0000-000000011902', '10000000-0000-0000-0000-000000011901', 'salida', '2031-06-10T11:00:00Z',
+      '{"exitObserved":false}'),
+    -- An older phone says nothing, or says it in a way that cannot be read: never taken as seen.
+    test.presence('8a000000-0000-0000-0000-000000011903', '10000000-0000-0000-0000-000000011901', 'salida', '2031-06-10T12:00:00Z'),
+    test.presence('8a000000-0000-0000-0000-000000011904', '10000000-0000-0000-0000-000000011901', 'salida', '2031-06-10T12:10:00Z',
+      '{"exitObserved":null}'),
+    test.presence('8a000000-0000-0000-0000-000000011905', '10000000-0000-0000-0000-000000011901', 'salida', '2031-06-10T12:20:00Z',
+      '{"exitObserved":"true"}'),
+    test.presence('8a000000-0000-0000-0000-000000011906', '10000000-0000-0000-0000-000000011901', 'salida', '2031-06-10T12:30:00Z',
+      '{"exitObserved":1}'),
+    test.presence('8a000000-0000-0000-0000-000000011909', '10000000-0000-0000-0000-000000011901', 'salida', '2031-06-10T12:40:00Z',
+      '{"exitObserved":"sí"}'),
+    -- An arrival has no leaving to see: whatever it says about it is not kept.
+    test.presence('8a000000-0000-0000-0000-000000011907', '10000000-0000-0000-0000-000000011901', 'llegada', '2031-06-10T09:00:00Z',
+      '{"exitObserved":true}'),
+    test.presence('8a000000-0000-0000-0000-000000011908', '10000000-0000-0000-0000-000000011901', 'llegada', '2031-06-10T09:30:00Z')))
+    = 'guardado,guardado,guardado,guardado,guardado,guardado,guardado,guardado,guardado',
+    'a claim about the leaving never refuses an entry';
+  assert (select string_agg(right(id::text, 2) || ':' || coalesce(exit_observed::text, '-'), ' ' order by id)
+          from public.site_presence_events)
+    = '01:true 02:false 03:false 04:false 05:false 06:false 07:- 08:- 09:false',
+    'only an explicit true is a seen leaving; every other departure is «last seen then»; an arrival has none';
+  -- The person reads it back with her own entries (her «Mis ingresos»).
+  assert test.count_as('olivo', 'select count(*) from public.site_presence_events where kind = ''salida'' and exit_observed') = 1
+    and test.count_as('olivo', 'select count(*) from public.site_presence_events where kind = ''salida'' and not exit_observed') = 6,
+    'and Olivo reads which of his departures were seen';
+end $$;
+-- The database keeps the rule for any writer: an arrival never carries it and a departure always does.
+select test.expect_error($q$insert into public.site_presence_events (id, user_id, user_role, project_id, kind, exit_observed, occurred_at, device_id)
+  values (gen_random_uuid(), '00000000-0000-0000-0000-000000001001', 'tecnico_oym', '10000000-0000-0000-0000-000000011901',
+          'llegada', true, '2031-06-10 09:00:00+00', gen_random_uuid())$q$, '23514');
+select test.expect_error($q$insert into public.site_presence_events (id, user_id, user_role, project_id, kind, exit_observed, occurred_at, device_id)
+  values (gen_random_uuid(), '00000000-0000-0000-0000-000000001001', 'tecnico_oym', '10000000-0000-0000-0000-000000011901',
+          'salida', null, '2031-06-10 09:00:00+00', gen_random_uuid())$q$, '23514');
 rollback;
 
 \echo 'ALL ACCESS CHECKS PASSED'

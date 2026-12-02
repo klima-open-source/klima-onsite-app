@@ -994,6 +994,18 @@ con la sesión de un admin); no hay pantalla.
 **Quién lee los ingresos:** cada persona los suyos y auditoría (`app_metadata.auditor = true`) todos; nadie más, ni la
 oficina sin la bandera. Nadie los cambia ni los borra (la retención llegará en su propia migración).
 
+**Cómo leer una salida** (para quien consulte `site_presence_events`). Una `llegada` lleva la hora en que el teléfono
+entró al área. Una `salida` es de dos clases, y `exit_observed` las separa:
+
+- `exit_observed = true`: el teléfono vio la salida (el sistema avisó que salió mientras la vigilaba sin cortes, o una
+  lectura precisa afuera llegó poco después). `occurred_at` es la hora en que salió.
+- `exit_observed = false`: «visto en la granja por última vez a esa hora». No se sabe cuándo salió de verdad; **nunca
+  prueba que la persona salió a esa hora**. Un teléfono viejo que no lo dice queda en `false`: nunca se supone que la
+  salida se vio.
+
+En una `llegada` el valor es vacío (`null`), y la base no deja escribirlo de otra forma. Una revisión, una alerta o
+un cálculo de horas que use la hora de salida debe decir cuál de las dos clases usó.
+
 ## El día del lanzamiento: qué decirle a la gente
 
 Dos mensajes listos para reenviar, antes de las 6:00 a. m.

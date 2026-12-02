@@ -50,6 +50,13 @@ export const PresenceEventSchema = z.object({
    * that is sent and cannot be read makes the entry unreadable; none sent is not checked.
    */
   accountId: Guid.nullish().transform((value) => value ?? null),
+  /**
+   * A departure: true when the phone saw the leaving (the system reported the exit under an unbroken watch, or
+   * a sharp reading outside came shortly after); false when it only last saw the person on the farm at that
+   * time. Not said or unreadable is empty here, and the database stores a departure without `true` as false:
+   * a leaving is never assumed seen. An arrival's value is not kept.
+   */
+  exitObserved: claim(z.boolean()),
   radiusM: claim(z.number().int().min(OM_MIN_RADIUS_M).max(OM_MAX_RADIUS_M)),
   mocked: claim(z.boolean()),
   elapsedMs: claim(z.number().int().min(0)),

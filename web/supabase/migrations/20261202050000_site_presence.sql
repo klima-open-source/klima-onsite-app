@@ -23,6 +23,15 @@
 -- nothing of anyone else's. Nobody changes or deletes an entry: no grant, no policy, and a trigger for the
 -- owner too.
 --
+-- HOW TO READ A DEPARTURE (for anyone querying the table). A `llegada` is dated when the phone entered the
+-- area. A `salida` is of two kinds, and `exit_observed` tells them apart:
+--   * `exit_observed = true`: the phone saw the leaving (the system reported the exit under an unbroken watch,
+--     or a sharp reading outside came shortly after): `occurred_at` is when the person left.
+--   * `exit_observed = false`: «last seen on the farm at `occurred_at`». When the person really left is not
+--     known; it is NEVER proof that the person left then.
+-- A phone that does not say (an older app) is stored as false: a leaving is never assumed seen. An arrival
+-- carries no value (null), and a check keeps that rule for any writer.
+--
 -- NEVER LOSE A BATCH, NEVER LOSE A FACT. An element that cannot be read gets its own outcome and the rest
 -- goes in; only a call that is not a list, or carries more than PRESENCE_MAX_EVENTS_PER_REQUEST, is refused
 -- whole. A failure of the database itself (read-only, a missing grant, a lock timeout) is never taken for a
@@ -85,6 +94,9 @@ create table public.site_presence_events (
   user_role text not null check (char_length(user_role) between 1 and 40),
   project_id uuid not null references public.projects (id),
   kind public.presence_kind not null,
+  -- A departure: whether the phone saw the leaving (true) or only last saw her on the farm then (false, also
+  -- when it did not say). An arrival: null. See HOW TO READ A DEPARTURE above.
+  exit_observed boolean,
   -- The phone's time of the fact, corrected with its clock error; and what the phone said, when it differs.
   occurred_at timestamptz not null,
   client_occurred_at timestamptz,
@@ -98,7 +110,8 @@ create table public.site_presence_events (
   boot_count integer,
   auto_time boolean,
   -- Which phone, as the phone says (the same random id the visits carry).
-  device_id uuid not null
+  device_id uuid not null,
+  constraint site_presence_events_exit_observed_check check ((kind = 'llegada') = (exit_observed is null))
 );
 
 create index site_presence_events_user_occurred_idx on public.site_presence_events (user_id, occurred_at);
@@ -146,7 +159,7 @@ revoke execute on function public.has_accepted_presence_terms(timestamptz) from 
 
 -- ─── Recording ───────────────────────────────────────────────────────────────
 
--- p_events: an array of at most 50 { id, projectId, kind, occurredAt, deviceId, accountId?,
+-- p_events: an array of at most 50 { id, projectId, kind, occurredAt, deviceId, accountId?, exitObserved?,
 -- clientOccurredAt?, radiusM?, mocked?, elapsedMs?, bootCount?, autoTime? }. Answers one row per element, in
 -- order: its place in the array (from 1), its id when it had a readable one, and what became of it.
 --
@@ -170,7 +183,8 @@ revoke execute on function public.has_accepted_presence_terms(timestamptz) from 
 -- `invalido`. Everything that reads or writes a table runs outside that guard, as in `record_visit_fixes`: a
 -- failure of the database fails the whole call (no outcome stands for a write that never happened), and the
 -- phone sends the batch again. Optional claims that cannot be read (a fraction where a whole number goes
--- included) are stored empty, never a reason to lose the entry.
+-- included) are stored empty, never a reason to lose the entry. `exitObserved` is true only when a departure
+-- says exactly `true`; any other departure is stored false, and an arrival null, whatever it says.
 create function public.record_presence_events(p_events jsonb)
 returns table (ordinal integer, id uuid, outcome public.presence_event_outcome)
 language plpgsql
@@ -198,6 +212,7 @@ declare
   v_elapsed bigint;
   v_boot integer;
   v_auto boolean;
+  v_exit boolean;
   v_day timestamptz;
   v_rows integer;
   v_outcome public.presence_event_outcome;
@@ -255,6 +270,11 @@ begin
                          and (v_event ->> 'bootCount')::numeric between -2000000000 and 2000000000
                        then (v_event ->> 'bootCount')::numeric::integer end;
         v_auto := case when jsonb_typeof(v_event -> 'autoTime') = 'boolean' then (v_event ->> 'autoTime')::boolean end;
+        -- A leaving is seen only when the phone says so; never for an arrival, and never assumed.
+        v_exit := case when v_kind = 'salida' then
+                    case when jsonb_typeof(v_event -> 'exitObserved') = 'boolean'
+                         then (v_event ->> 'exitObserved')::boolean else false end
+                  end;
 
         -- PRESENCE_CLOCK_AHEAD_MINUTES: ahead of the server is the server's now, and the claim stays visible.
         if v_occurred > v_now + interval '10 minutes' then
@@ -295,10 +315,10 @@ begin
           v_outcome := 'tope_diario';
         else
           insert into public.site_presence_events (
-            id, user_id, user_role, project_id, kind, occurred_at, client_occurred_at, received_at,
+            id, user_id, user_role, project_id, kind, exit_observed, occurred_at, client_occurred_at, received_at,
             radius_m, mocked, elapsed_ms, boot_count, auto_time, device_id
           ) values (
-            v_id, v_uid, v_role, v_project, v_kind, v_occurred, v_client, clock_timestamp(),
+            v_id, v_uid, v_role, v_project, v_kind, v_exit, v_occurred, v_client, clock_timestamp(),
             v_radius, v_mocked, v_elapsed, v_boot, v_auto, v_device
           )
           on conflict (id) do nothing;

@@ -27,6 +27,7 @@ const entry = (id: string) => ({
   clientOccurredAt: null,
   deviceId: DEVICE,
   accountId: null,
+  exitObserved: null,
   radiusM: null,
   mocked: null,
   elapsedMs: null,
