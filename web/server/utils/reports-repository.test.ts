@@ -590,6 +590,16 @@ describe('«Lo que pediste»: the blockers a person opened', () => {
     })
   })
 
+  it('a reason this server does not know yet never fails the page: it reads as «otro», and is logged', async () => {
+    supabaseRequest.mockResolvedValue([{ ...row(1, null), category: 'categoria_nueva' }, row(2, null)])
+    const page = await listMyBlockers(event, 'ana', 1)
+    expect(page.items.map((item) => [item.id, item.category])).toEqual([
+      ['b1', VarianceReason.OTHER],
+      ['b2', VarianceReason.MATERIALS],
+    ])
+    expect(logger.error).toHaveBeenCalledTimes(1)
+  })
+
   it('a page never carries the row that only says more follow', async () => {
     supabaseRequest.mockResolvedValue(Array.from({ length: 31 }, (_, n) => row(n, null)))
     const page = await listMyBlockers(event, 'ana', 1)

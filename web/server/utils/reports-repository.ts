@@ -750,10 +750,21 @@ export async function findOpenBlockers(
 /** «Lo que pediste», a page at a time: a resident opens a few a day. */
 const MY_BLOCKERS_PAGE_SIZE = 30
 
+/**
+ * A reason this server does not know yet (a database ahead of it) reads as
+ * «otro» and is logged: one row never fails the person's whole page.
+ */
+const LenientReasonColumn = z.string().transform((value): VarianceReason => {
+  const known = z.enum(VarianceReason).safeParse(value)
+  if (known.success) return known.data
+  logger.error('blockers', new Error(`Unknown blocker reason read as «otro»: ${value}`))
+  return VarianceReason.OTHER
+})
+
 const MyBlockerRowSchema = z.object({
   id: z.string(),
   description: z.string(),
-  category: z.enum(VarianceReason),
+  category: LenientReasonColumn,
   status: z.enum(BlockerStatus),
   created_at: z.string(),
   closed_at: z.string().nullable(),
