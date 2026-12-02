@@ -11098,4 +11098,735 @@ begin
 end $$;
 rollback;
 
+-- ─── TP.1: farm entry records, for every account ─────────────────────────────
+
+-- nadia: an account nobody approved, with no role at all.
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000011800', 'nadia@x.test', '{"name":"Nadia Pendiente"}');
+insert into test.people (name, id, role, meta) values
+  ('nadia', '00000000-0000-0000-0000-000000011800', '', '{}');
+
+-- An entry as the phone sends it: which farm, entered or left, when, from which phone. Never a position.
+create function test.presence(p_id uuid, p_project uuid, p_kind text, p_at text, p_extra jsonb default '{}')
+returns jsonb language sql as $$
+  select jsonb_build_object(
+    'id', p_id, 'projectId', p_project, 'kind', p_kind, 'occurredAt', p_at,
+    'deviceId', '70000000-0000-0000-0000-000000000002') || p_extra
+$$;
+grant execute on function test.presence(uuid, uuid, text, text, jsonb) to authenticated, anon;
+
+-- Records a batch as that person; each element's outcome, in the order sent.
+create function test.presence_as(p_who text, p_events jsonb) returns text language plpgsql as $$
+declare
+  v_outcomes text;
+begin
+  perform test.sign_in_as(p_who);
+  select string_agg(r.outcome::text, ',' order by r.ordinal) into v_outcomes
+  from public.record_presence_events(p_events) r;
+  reset role;
+  return v_outcomes;
+end;
+$$;
+
+-- `n` entries of one person, a minute apart from `p_from`, alternating arrival and departure.
+create function test.presence_batch(p_n integer, p_project uuid, p_from timestamptz) returns jsonb language sql as $$
+  select jsonb_agg(test.presence(
+    gen_random_uuid(), p_project, case when g % 2 = 0 then 'llegada' else 'salida' end,
+    to_char((p_from + make_interval(mins => g)) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')) order by g)
+  from generate_series(0, p_n - 1) g
+$$;
+grant execute on function test.presence_batch(integer, uuid, timestamptz) to authenticated, anon;
+
+-- The farms of the catalog with these codes, as that person gets them: code → name, point and radius.
+create function test.presence_farms_as(p_who text, p_codes text[]) returns jsonb language plpgsql as $$
+declare
+  v_farms jsonb;
+begin
+  perform test.sign_in_as(p_who);
+  select coalesce(jsonb_object_agg(f.code, jsonb_build_object(
+    'name', f.name, 'latitude', f.latitude, 'longitude', f.longitude, 'radius', f.radius_m)), '{}')
+  into v_farms
+  from public.presence_farms() f
+  where f.code = any (p_codes);
+  reset role;
+  return v_farms;
+end;
+$$;
+
+-- A text that authorizes the farm entry record for every account, published now, as legal's own migration would.
+-- It becomes the current text: from then on `test.decide` (the fixture's text) is refused, `test.accept_current` not.
+create function test.publish_presence_terms() returns void language sql as $$
+  insert into public.terms_versions (version, text_sha256, covers_site_presence)
+  values ('2026-12-15', encode(sha256(convert_to('texto con el registro de ingreso', 'UTF8')), 'hex'), true)
+$$;
+
+-- Her decision on the newest published text, whichever it is, the way the app sends it.
+create function test.accept_current(p_who text, p_accepted boolean default true) returns void language plpgsql as $$
+declare
+  v_current public.terms_versions;
+begin
+  select * into v_current from public.terms_versions v
+  where v.published_at <= now() order by v.published_at desc, v.version desc limit 1;
+  perform test.sign_in_as(p_who);
+  perform public.record_terms_decision(
+    gen_random_uuid(), v_current.version, v_current.text_sha256, p_accepted, 'android', '1.0.0', null);
+  reset role;
+end;
+$$;
+
+\echo '118. any known role stores its own farm entries, once; nobody stores one for someone else, and no other account any'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+insert into public.projects (id, code, name, active, is_test, under_construction, in_operation, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000011801', 'P801', 'Granja en obra', true, false, true, false, 9.5, -74.5),
+  ('10000000-0000-0000-0000-000000011802', 'P802', 'Granja en operación', true, false, false, true, 9.6, -74.6);
+-- Everyone accepts the text that covers the entry record (block 118c: what an ordinary one does).
+select test.publish_presence_terms();
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['ana', 'carla', 'dario', 'lina', 'gina', 'olivo', 'otto', 'ines'] loop
+    perform test.accept_current(v_who);
+  end loop;
+end $$;
+
+-- Every role of the app: ana resident, carla coordinator, dario admin, lina leader, gina quality, olivo technician,
+-- ines quality and auditor.
+do $$
+declare
+  v_who text;
+  v_n integer := 0;
+begin
+  foreach v_who in array array['ana', 'carla', 'dario', 'lina', 'gina', 'olivo', 'ines'] loop
+    v_n := v_n + 1;
+    assert test.presence_as(v_who, jsonb_build_array(test.presence(
+      ('81000000-0000-0000-0000-00000001180' || v_n)::uuid, '10000000-0000-0000-0000-000000011801', 'llegada',
+      '2031-06-10T14:00:00Z'))) = 'guardado', v_who || ' stores an entry of her own';
+  end loop;
+  assert (select count(*) from public.site_presence_events) = 7, 'seven entries, one each';
+  assert (select count(*) from public.site_presence_events e
+          join test.people p on p.id = e.user_id and p.role = e.user_role) = 7,
+    'each one is its author''s, with the role she had when it arrived';
+end $$;
+
+-- A guest, an account with no role, the robot and anon store nothing, and are refused for it.
+-- The guest even with accepted terms (written as the owner: no role of hers may record a decision).
+insert into public.terms_acceptances (user_id, user_name, role, terms_version, accepted, platform, app_version)
+values ('00000000-0000-0000-0000-00000000000e', 'Eva', 'invitado', '2026-12-01', true, 'android', '1.0.0');
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['eva', 'nadia', 'robot', 'anon'] loop
+    perform test.refuses(v_who, $q$select * from public.record_presence_events(jsonb_build_array(test.presence(
+      '81000000-0000-0000-0000-000000011809', '10000000-0000-0000-0000-000000011801', 'llegada',
+      '2031-06-10T14:00:00Z')))$q$);
+  end loop;
+  assert test.message_of('eva', $q$select * from public.record_presence_events('[]')$q$)
+    = 'Esta cuenta no registra ingresos.', 'a guest is told her account records no entries';
+  assert test.message_of('nadia', $q$select * from public.record_presence_events('[]')$q$)
+    = 'Esta cuenta no registra ingresos.', 'and so is an account with no role';
+  assert (select count(*) from public.site_presence_events) = 7, 'none of them stored anything';
+end $$;
+
+-- The same entry again, and someone else's id: nothing stored, nothing revealed, nothing moved.
+do $$
+begin
+  assert test.presence_as('olivo', jsonb_build_array(test.presence(
+    '81000000-0000-0000-0000-000000011806', '10000000-0000-0000-0000-000000011801', 'llegada', '2031-06-10T14:00:00Z')))
+    = 'repetido', 'the same entry sent again saves nothing and is no error';
+  assert test.presence_as('otto', jsonb_build_array(test.presence(
+    '81000000-0000-0000-0000-000000011806', '10000000-0000-0000-0000-000000011802', 'salida', '2031-06-10T14:30:00Z')))
+    = 'repetido', 'Otto sending Olivo''s id is told nothing about whose it is';
+  assert (select (user_id, project_id, kind, occurred_at) from public.site_presence_events
+          where id = '81000000-0000-0000-0000-000000011806')
+    = ('00000000-0000-0000-0000-000000001001'::uuid, '10000000-0000-0000-0000-000000011801'::uuid,
+       'llegada'::public.presence_kind, '2031-06-10 14:00:00+00'::timestamptz),
+    'and Olivo''s entry is still his, unchanged';
+  assert test.presence_as('otto', jsonb_build_array(
+    test.presence('81000000-0000-0000-0000-000000011810', '10000000-0000-0000-0000-000000011802', 'llegada', '2031-06-10T14:00:00Z'),
+    test.presence('81000000-0000-0000-0000-000000011810', '10000000-0000-0000-0000-000000011802', 'salida', '2031-06-10T14:30:00Z')))
+    = 'guardado,repetido', 'the same id twice in one batch is stored once';
+  -- Who it is about comes from the session: an author or a role inside the entry is not read.
+  assert test.presence_as('otto', jsonb_build_array(test.presence(
+    '81000000-0000-0000-0000-000000011811', '10000000-0000-0000-0000-000000011802', 'salida', '2031-06-10T14:40:00Z',
+    '{"userId":"00000000-0000-0000-0000-000000001001","user_id":"00000000-0000-0000-0000-000000001001",
+      "userRole":"admin","user_role":"admin"}'))) = 'guardado', 'an entry naming another author is still stored';
+  assert (select (user_id, user_role) from public.site_presence_events where id = '81000000-0000-0000-0000-000000011811')
+    = ('00000000-0000-0000-0000-000000001002'::uuid, 'tecnico_oym'::text),
+    'as the caller''s own, with the caller''s role';
+end $$;
+
+-- The function answers each element's place in the batch and its id.
+select test.sign_in_as('otto');
+do $$
+begin
+  assert (select string_agg(r.ordinal || ':' || coalesce(r.id::text, '-') || ':' || r.outcome, ' ' order by r.ordinal)
+          from public.record_presence_events(jsonb_build_array(
+            '"no es un objeto"'::jsonb,
+            test.presence('81000000-0000-0000-0000-000000011812', '10000000-0000-0000-0000-000000011802', 'llegada',
+              '2031-06-10T14:50:00Z'))) r)
+    = '1:-:invalido 2:81000000-0000-0000-0000-000000011812:guardado', 'each outcome carries its place and its id';
+  assert not exists (select 1 from public.record_presence_events('[]')), 'an empty batch stores and answers nothing';
+end $$;
+reset role;
+
+-- A batch over 50 entries, or anything that is not a list, is refused whole.
+do $$
+begin
+  perform test.refuses('olivo', $q$select * from public.record_presence_events(
+    test.presence_batch(51, '10000000-0000-0000-0000-000000011801', '2031-06-10 12:00:00+00'))$q$, '22023');
+  perform test.refuses('olivo', $q$select * from public.record_presence_events('{"events":[]}')$q$, '22023');
+  perform test.refuses('olivo', $q$select * from public.record_presence_events(null)$q$, '22023');
+  assert test.presence_as('olivo', test.presence_batch(50, '10000000-0000-0000-0000-000000011801', '2031-06-10 12:00:00+00'))
+    = rtrim(repeat('guardado,', 50), ','), 'fifty is a batch';
+end $$;
+rollback;
+
+\echo '118b. one bad entry never refuses the batch: each gets its own outcome, the clock rules of the visits, and a position leaves no trace'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+insert into public.projects (id, code, name, active, is_test, under_construction, in_operation, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000011821', 'P821', 'Granja en obra', true, false, true, false, 9.5, -74.5),
+  ('10000000-0000-0000-0000-000000011822', 'P822', 'Granja apagada', false, false, true, false, 9.7, -74.7),
+  ('10000000-0000-0000-0000-000000011823', 'P823', 'Granja de prueba', true, true, true, false, 9.8, -74.8),
+  ('10000000-0000-0000-0000-000000011824', 'P824', 'Granja sin punto', true, false, true, false, null, null);
+select test.decide('olivo', true);
+do $$
+declare
+  v_row jsonb;
+begin
+  assert test.presence_as('olivo', jsonb_build_array(
+    -- 1. A good one, with the claims a phone sends and the coordinates it must not.
+    test.presence('82000000-0000-0000-0000-000000011801', '10000000-0000-0000-0000-000000011821', 'llegada', '2031-06-10T10:00:00Z',
+      '{"radiusM":300,"mocked":false,"elapsedMs":123456,"bootCount":7,"autoTime":true,"latitude":9.5123456,
+        "longitude":-74.4987654,"accuracyM":12.3456789,"accuracy":12.3456789,"distanceM":77.7654321,"lat":9.5123456,
+        "lng":-74.4987654,"location":{"latitude":9.5123456,"longitude":-74.4987654}}'),
+    -- 2–8. What cannot be read: not an object, no id, a kind, a time, a farm or a phone that are not ones.
+    '"basura"'::jsonb,
+    test.presence(null, '10000000-0000-0000-0000-000000011821', 'llegada', '2031-06-10T10:01:00Z'),
+    test.presence('82000000-0000-0000-0000-000000011803', '10000000-0000-0000-0000-000000011821', 'entrada', '2031-06-10T10:02:00Z'),
+    test.presence('82000000-0000-0000-0000-000000011804', '10000000-0000-0000-0000-000000011821', 'llegada', 'ayer'),
+    test.presence('82000000-0000-0000-0000-000000011805', null, 'llegada', '2031-06-10T10:04:00Z', '{"projectId":"no es un id"}'),
+    test.presence('82000000-0000-0000-0000-000000011806', '10000000-0000-0000-0000-000000011821', 'llegada', '2031-06-10T10:05:00Z')
+      - 'deviceId',
+    test.presence('82000000-0000-0000-0000-000000011807', '10000000-0000-0000-0000-000000011821', 'llegada', '2031-06-10T10:06:00Z',
+      '{"deviceId":"teléfono de Olivo"}'),
+    -- 9–10. Fifteen days and a minute is too old; fifteen days exactly is not.
+    test.presence('82000000-0000-0000-0000-000000011808', '10000000-0000-0000-0000-000000011821', 'salida', '2031-05-26T14:59:00Z'),
+    test.presence('82000000-0000-0000-0000-000000011809', '10000000-0000-0000-0000-000000011821', 'salida', '2031-05-26T15:00:00Z'),
+    -- 11. An hour ahead of the server: stored at the server's now, the claim kept.
+    test.presence('82000000-0000-0000-0000-000000011810', '10000000-0000-0000-0000-000000011821', 'llegada', '2031-06-10T16:00:00Z'),
+    -- 12–14. A farm that is off, a test farm for a normal account, or no farm at all.
+    test.presence('82000000-0000-0000-0000-000000011811', '10000000-0000-0000-0000-000000011822', 'llegada', '2031-06-10T10:10:00Z'),
+    test.presence('82000000-0000-0000-0000-000000011812', '10000000-0000-0000-0000-000000011823', 'llegada', '2031-06-10T10:11:00Z'),
+    test.presence('82000000-0000-0000-0000-000000011813', '10000000-0000-0000-0000-0000000118ff', 'llegada', '2031-06-10T10:12:00Z'),
+    -- 15. An active farm without a point is a farm: its point may have changed since the phone cached it.
+    test.presence('82000000-0000-0000-0000-000000011814', '10000000-0000-0000-0000-000000011824', 'llegada', '2031-06-10T10:13:00Z'),
+    -- 16. Claims that cannot be read are stored empty, never a reason to lose the entry.
+    test.presence('82000000-0000-0000-0000-000000011815', '10000000-0000-0000-0000-000000011821', 'salida', '2031-06-10T10:14:00Z',
+      '{"radiusM":50,"mocked":"si","elapsedMs":-1,"bootCount":"x","autoTime":1}'),
+    -- 17. What the server corrected comes with the phone's own time, which is kept.
+    test.presence('82000000-0000-0000-0000-000000011816', '10000000-0000-0000-0000-000000011821', 'llegada', '2031-06-10T10:20:00Z',
+      '{"clientOccurredAt":"2031-06-10T10:10:00Z"}'),
+    -- 18–19. Ten minutes ahead is still the phone's time; a second more is the server's now.
+    test.presence('82000000-0000-0000-0000-000000011817', '10000000-0000-0000-0000-000000011821', 'salida', '2031-06-10T15:10:00Z'),
+    test.presence('82000000-0000-0000-0000-000000011818', '10000000-0000-0000-0000-000000011821', 'llegada', '2031-06-10T15:10:01Z'),
+    -- 20. A fraction where a whole number goes is unreadable, as the server reads it: empty, never rounded.
+    test.presence('82000000-0000-0000-0000-000000011819', '10000000-0000-0000-0000-000000011821', 'salida', '2031-06-10T10:30:00Z',
+      '{"radiusM":300.5,"elapsedMs":1.5,"bootCount":2.5}')))
+    = 'guardado,invalido,invalido,invalido,invalido,invalido,invalido,invalido,antiguo,guardado,guardado,'
+      || 'granja_desconocida,granja_desconocida,granja_desconocida,guardado,guardado,guardado,guardado,guardado,guardado',
+    'each element has its own outcome and the good ones are stored';
+
+  assert (select count(*) from public.site_presence_events) = 9, 'nine stored';
+  assert (select (radius_m, elapsed_ms, boot_count) is not distinct from (null::integer, null::bigint, null::integer)
+          from public.site_presence_events where id = '82000000-0000-0000-0000-000000011819'),
+    'a fraction is not rounded into a claim the phone never made';
+  assert (select (occurred_at, client_occurred_at) is not distinct from ('2031-06-10 15:10:00+00'::timestamptz, null::timestamptz)
+          from public.site_presence_events where id = '82000000-0000-0000-0000-000000011817')
+    and (select (occurred_at, client_occurred_at) = ('2031-06-10 15:00:00+00'::timestamptz, '2031-06-10 15:10:01+00'::timestamptz)
+         from public.site_presence_events where id = '82000000-0000-0000-0000-000000011818'),
+    'ten minutes ahead is kept as the phone said it; past that, the server''s now with the claim kept';
+  assert (select (kind, occurred_at, client_occurred_at, radius_m, mocked, elapsed_ms, boot_count, auto_time, device_id)
+          from public.site_presence_events where id = '82000000-0000-0000-0000-000000011801')
+    = ('llegada'::public.presence_kind, '2031-06-10 10:00:00+00'::timestamptz, null::timestamptz, 300, false,
+       123456::bigint, 7, true, '70000000-0000-0000-0000-000000000002'::uuid),
+    'the fact and its claims are kept as sent';
+  select to_jsonb(e) into v_row from public.site_presence_events e where e.id = '82000000-0000-0000-0000-000000011801';
+  assert v_row::text !~* 'latitude|longitude|accura|distance|location|"lat"|"lng"|9\.5123456|74\.4987654|12\.3456789|77\.7654321',
+    'nothing of the position sent by mistake is in the row: ' || v_row::text;
+  assert (select (occurred_at, client_occurred_at) from public.site_presence_events
+          where id = '82000000-0000-0000-0000-000000011810')
+    = ('2031-06-10 15:00:00+00'::timestamptz, '2031-06-10 16:00:00+00'::timestamptz),
+    'a time ahead of the server is the server''s now, with the phone''s kept';
+  assert (select client_occurred_at from public.site_presence_events where id = '82000000-0000-0000-0000-000000011816')
+    = '2031-06-10 10:10:00+00'::timestamptz, 'the phone''s own time the server corrected is kept';
+  assert (select (radius_m, mocked, elapsed_ms, boot_count, auto_time) is not distinct from
+                 (null::integer, null::boolean, null::bigint, null::integer, null::boolean)
+          from public.site_presence_events where id = '82000000-0000-0000-0000-000000011815'),
+    'unreadable claims are stored empty';
+  assert (select bool_and(received_at <= clock_timestamp() and received_at > '2026-01-01') from public.site_presence_events),
+    'the arrival is the server''s own clock, never the phone''s';
+end $$;
+rollback;
+
+\echo '118c. an entry only under accepted terms that cover it: any of a technician''s, only a covering text for anyone else; withdrawn, nothing more'
+begin;
+-- The decisions are stamped with the real clock: the entries are placed around them.
+select set_config('klima.test_now', clock_timestamp()::text, true);
+insert into public.projects (id, code, name, active, is_test, under_construction, in_operation, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000011831', 'P831', 'Granja en obra', true, false, true, false, 9.5, -74.5);
+do $$
+declare
+  v_now timestamptz := current_setting('klima.test_now')::timestamptz;
+begin
+  -- Never decided: nothing kept, whatever the role.
+  assert test.presence_as('ana', jsonb_build_array(test.presence(
+    '83000000-0000-0000-0000-000000011801', '10000000-0000-0000-0000-000000011831', 'llegada', v_now::text)))
+    = 'sin_terminos', 'a resident who never accepted stores nothing';
+  assert test.presence_as('olivo', jsonb_build_array(test.presence(
+    '83000000-0000-0000-0000-000000011802', '10000000-0000-0000-0000-000000011831', 'llegada', v_now::text)))
+    = 'sin_terminos', 'nor a technician';
+
+  -- The published text today covers a technician's presence (its clause for him) and nobody else's.
+  perform test.decide('olivo', true);
+  perform test.decide('ana', true);
+  perform test.decide('dario', true);
+  assert test.presence_as('olivo', jsonb_build_array(test.presence(
+    '83000000-0000-0000-0000-000000011806', '10000000-0000-0000-0000-000000011831', 'llegada',
+    (v_now + interval '2 minutes')::text))) = 'guardado', 'a technician under the terms he already accepts stores his entry';
+  assert test.presence_as('ana', jsonb_build_array(test.presence(
+    '83000000-0000-0000-0000-000000011807', '10000000-0000-0000-0000-000000011831', 'llegada',
+    (v_now + interval '2 minutes')::text))) = 'sin_terminos', 'a resident under a text that does not cover it stores nothing';
+  assert test.presence_as('dario', jsonb_build_array(test.presence(
+    '83000000-0000-0000-0000-000000011808', '10000000-0000-0000-0000-000000011831', 'llegada',
+    (v_now + interval '2 minutes')::text))) = 'sin_terminos', 'nor an admin';
+
+  -- Legal publishes the text that covers everyone, and Ana accepts it: before that, still nothing; after, kept.
+  perform test.publish_presence_terms();
+  perform test.accept_current('ana');
+  assert test.presence_as('ana', jsonb_build_array(
+    test.presence('83000000-0000-0000-0000-000000011803', '10000000-0000-0000-0000-000000011831', 'llegada',
+      (v_now - interval '1 day')::text),
+    test.presence('83000000-0000-0000-0000-000000011804', '10000000-0000-0000-0000-000000011831', 'llegada',
+      (v_now + interval '3 minutes')::text)))
+    = 'sin_terminos,guardado', 'only what happened after she accepted a covering text';
+  assert test.presence_as('dario', jsonb_build_array(test.presence(
+    '83000000-0000-0000-0000-000000011809', '10000000-0000-0000-0000-000000011831', 'llegada',
+    (v_now + interval '3 minutes')::text))) = 'sin_terminos', 'a text published is not a text accepted';
+
+  -- Withdrawn: nothing after it, while what was kept stays and a retry of it is still just a retry.
+  perform test.accept_current('ana', false);
+  assert test.presence_as('ana', jsonb_build_array(
+    test.presence('83000000-0000-0000-0000-000000011805', '10000000-0000-0000-0000-000000011831', 'salida',
+      (v_now + interval '4 minutes')::text),
+    test.presence('83000000-0000-0000-0000-000000011804', '10000000-0000-0000-0000-000000011831', 'llegada',
+      (v_now + interval '3 minutes')::text)))
+    = 'sin_terminos,repetido', 'after withdrawing, nothing new; what she sent before is still hers';
+  assert (select count(*) from public.site_presence_events) = 2, 'Olivo''s entry and Ana''s, each under terms that covered it';
+end $$;
+rollback;
+
+\echo '118d. at most 200 entries per person and Bogotá day; the rest of that day is told so'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+insert into public.projects (id, code, name, active, is_test, under_construction, in_operation, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000011841', 'P841', 'Granja en obra', true, false, true, false, 9.5, -74.5);
+select test.decide('olivo', true);
+select test.decide('otto', true);
+do $$
+declare
+  v_batch integer;
+begin
+  -- Bogotá is UTC-5: 2031-06-09 05:00 UTC is the first minute of its 9 June, 2031-06-10 04:59 UTC the last.
+  for v_batch in 0..3 loop
+    assert test.presence_as('olivo', test.presence_batch(
+      50, '10000000-0000-0000-0000-000000011841', '2031-06-09 05:00:00+00'::timestamptz + make_interval(mins => v_batch * 50)))
+      = rtrim(repeat('guardado,', 50), ','), 'two hundred entries in a day are stored';
+  end loop;
+  assert test.presence_as('olivo', jsonb_build_array(
+    test.presence('84000000-0000-0000-0000-000000011801', '10000000-0000-0000-0000-000000011841', 'salida', '2031-06-10T04:59:00Z'),
+    test.presence('84000000-0000-0000-0000-000000011802', '10000000-0000-0000-0000-000000011841', 'llegada', '2031-06-10T05:00:00Z')))
+    = 'tope_diario,guardado', 'the 201st of that day is not, and the next day starts again';
+  assert test.presence_as('olivo', jsonb_build_array(
+    test.presence('84000000-0000-0000-0000-000000011802', '10000000-0000-0000-0000-000000011841', 'llegada', '2031-06-10T05:00:00Z')))
+    = 'repetido', 'a retry is a retry, cap or not';
+  -- The cap is each person's, and it applies in the middle of a batch.
+  assert test.presence_as('otto', test.presence_batch(50, '10000000-0000-0000-0000-000000011841', '2031-06-09 05:00:00+00'))
+    = rtrim(repeat('guardado,', 50), ','), 'Otto''s day is his own';
+  for v_batch in 1..2 loop
+    perform test.presence_as('otto', test.presence_batch(
+      50, '10000000-0000-0000-0000-000000011841', '2031-06-09 05:00:00+00'::timestamptz + make_interval(mins => v_batch * 50)));
+  end loop;
+  perform test.presence_as('otto', test.presence_batch(49, '10000000-0000-0000-0000-000000011841', '2031-06-09 07:30:00+00'));
+  assert test.presence_as('otto', test.presence_batch(3, '10000000-0000-0000-0000-000000011841', '2031-06-09 08:20:00+00'))
+    = 'guardado,tope_diario,tope_diario', 'the 200th goes in and the two after it do not';
+  assert (select count(*) from public.site_presence_events where user_id = '00000000-0000-0000-0000-000000001001') = 201
+    and (select count(*) from public.site_presence_events where user_id = '00000000-0000-0000-0000-000000001002') = 200,
+    'two hundred a day each, and Olivo''s next day';
+end $$;
+rollback;
+
+\echo '118e. a person reads only her own entries and the auditors all of them; nobody else any, and nobody changes or deletes one'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+insert into public.projects (id, code, name, active, is_test, under_construction, in_operation, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000011851', 'P851', 'Granja en obra', true, false, true, false, 9.5, -74.5);
+select test.publish_presence_terms();
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['olivo', 'ana', 'dario'] loop
+    perform test.accept_current(v_who);
+  end loop;
+  perform test.presence_as('olivo', test.presence_batch(3, '10000000-0000-0000-0000-000000011851', '2031-06-10 10:00:00+00'));
+  perform test.presence_as('ana', test.presence_batch(2, '10000000-0000-0000-0000-000000011851', '2031-06-10 11:00:00+00'));
+  perform test.presence_as('dario', test.presence_batch(1, '10000000-0000-0000-0000-000000011851', '2031-06-10 12:00:00+00'));
+
+  assert test.count_as('olivo', 'select count(*) from public.site_presence_events') = 3, 'olivo reads his three';
+  assert test.count_as('ana', 'select count(*) from public.site_presence_events') = 2, 'ana reads her two';
+  assert test.count_as('dario', 'select count(*) from public.site_presence_events') = 1,
+    'an admin reads his own one and nobody else''s';
+  assert test.count_as('otto', 'select count(*) from public.site_presence_events') = 0, 'otto reads none of olivo''s';
+  assert test.count_as('ines', 'select count(*) from public.site_presence_events') = 6, 'an auditor reads them all';
+  foreach v_who in array array['carla', 'gina', 'lina', 'fabio', 'eva', 'nadia', 'robot'] loop
+    assert test.count_as(v_who, 'select count(*) from public.site_presence_events') = 0, v_who || ' reads none';
+  end loop;
+end $$;
+select test.refuses('anon', 'select count(*) from public.site_presence_events');
+
+-- Nobody writes, changes or deletes an entry but through the function: not its author, not an auditor.
+do $$
+declare
+  v_who text;
+  v_sql text;
+begin
+  foreach v_who in array array['olivo', 'ana', 'dario', 'ines', 'robot', 'anon'] loop
+    foreach v_sql in array array[
+      $q$insert into public.site_presence_events (id, user_id, user_role, project_id, kind, occurred_at, device_id)
+         values (gen_random_uuid(), auth.uid(), 'admin', '10000000-0000-0000-0000-000000011851', 'llegada', now(),
+                 gen_random_uuid())$q$,
+      'update public.site_presence_events set occurred_at = occurred_at - interval ''1 hour''',
+      'delete from public.site_presence_events',
+      'truncate public.site_presence_events'
+    ] loop
+      perform test.refuses(v_who, v_sql);
+    end loop;
+  end loop;
+end $$;
+-- Not even its owner: the trigger answers with the record's own words, truncate included.
+do $$
+declare
+  v_message text := 'no error';
+begin
+  begin
+    update public.site_presence_events set kind = 'salida';
+  exception when others then
+    v_message := sqlerrm;
+  end;
+  assert v_message = 'Este registro no se cambia ni se borra.', 'the owner cannot update: ' || v_message;
+  v_message := 'no error';
+  begin
+    delete from public.site_presence_events;
+  exception when others then
+    v_message := sqlerrm;
+  end;
+  assert v_message = 'Este registro no se cambia ni se borra.', 'the owner cannot delete: ' || v_message;
+  v_message := 'no error';
+  begin
+    truncate public.site_presence_events;
+  exception when others then
+    v_message := sqlerrm;
+  end;
+  assert v_message = 'Este registro no se cambia ni se borra.', 'the owner cannot truncate: ' || v_message;
+  assert (select count(*) from public.site_presence_events) = 6, 'all six are still there';
+end $$;
+rollback;
+
+\echo '118f. the farm catalog for entries: active farms with a point, in works or in operation; names only where one has a link; known roles only'
+begin;
+insert into public.projects (id, code, name, region, active, is_test, under_construction, in_operation, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000011861', 'P861', 'En obra, en Santander', 'santander', true, false, true, false, 9.5, -74.5),
+  ('10000000-0000-0000-0000-000000011862', 'P862', 'En operación, terreno de Magangué', null, true, false, false, true, 9.6, -74.6),
+  ('10000000-0000-0000-0000-000000011863', 'P863', 'Ni en obra ni en operación', null, true, false, false, false, 9.7, -74.7),
+  ('10000000-0000-0000-0000-000000011864', 'P864', 'Apagada', null, false, false, true, false, 9.8, -74.8),
+  ('10000000-0000-0000-0000-000000011865', 'P865', 'De prueba', null, true, true, true, false, 9.9, -74.9),
+  ('10000000-0000-0000-0000-000000011866', 'P866', 'Sin punto', null, true, false, true, false, null, null),
+  ('10000000-0000-0000-0000-000000011867', 'P867', 'Punto corregido', 'santander', true, false, false, true, null, null),
+  ('10000000-0000-0000-0000-000000011868', 'P868', 'Punto cero', null, true, false, true, false, 0, 0);
+-- Magangué is Ana's work, in Lina's region; P862 shares its terrain.
+update public.projects set site_latitude = 9.24, site_longitude = -74.75, active = true, under_construction = true
+  where id = '10000000-0000-0000-0000-000000000001';
+update public.projects set site_group = (select site_group from public.projects where id = '10000000-0000-0000-0000-000000000001')
+  where id = '10000000-0000-0000-0000-000000011862';
+-- An admin measured P867's point on site, with its own radius.
+select test.sign_in_as('dario');
+select public.set_farm_point('10000000-0000-0000-0000-000000011867', 10.1, -75.1, 450, 'Medido en sitio');
+reset role;
+-- Lina leads Sabana y Costa again (block 50 left her with no region); Olivo covers Santander; Otto no zone.
+insert into public.region_leaders (user_id, region, assigned_by) values
+  ('00000000-0000-0000-0000-000000000011', 'sabana_costa', '00000000-0000-0000-0000-00000000000d')
+  on conflict do nothing;
+insert into public.om_regions (user_id, region, assigned_by) values
+  ('00000000-0000-0000-0000-000000001001', 'santander', '00000000-0000-0000-0000-00000000000d');
+do $$
+declare
+  v_codes text[] := array['P861', 'P862', 'P863', 'P864', 'P865', 'P866', 'P867', 'P868', '0054', '0063'];
+  v_farms jsonb;
+  v_who text;
+begin
+  v_farms := test.presence_farms_as('dario', v_codes);
+  assert (select array_agg(k order by k) from jsonb_object_keys(v_farms) k) = array['0054', 'P861', 'P862', 'P867'],
+    'active farms with a point, in works or in operation; not off, not idle, not a test, not without a point, not (0, 0): '
+      || v_farms::text;
+  assert v_farms -> 'P861' = '{"name":"En obra, en Santander","latitude":9.5,"longitude":-74.5,"radius":300}'::jsonb,
+    'Solarverso''s point with the default radius';
+  assert v_farms -> 'P867' = '{"name":"Punto corregido","latitude":10.1,"longitude":-75.1,"radius":450}'::jsonb,
+    'or the point an admin corrected, with its radius';
+  foreach v_who in array array['carla', 'gina', 'ines'] loop
+    assert (select bool_and(f.value ->> 'name' is not null) from jsonb_each(test.presence_farms_as(v_who, v_codes)) f)
+      and (select count(*) from jsonb_object_keys(test.presence_farms_as(v_who, v_codes))) = 4,
+      v_who || ': the office reads every farm, so it gets every name';
+  end loop;
+
+  -- Ana: her work and its terrain by name; the rest by code only.
+  v_farms := test.presence_farms_as('ana', v_codes);
+  assert (select count(*) from jsonb_object_keys(v_farms)) = 4, 'a resident gets every farm, to know when she enters it';
+  assert v_farms #>> '{0054,name}' = 'Magangué Occidente' and v_farms #>> '{P862,name}' = 'En operación, terreno de Magangué'
+    and v_farms -> 'P861' -> 'name' = 'null'::jsonb and v_farms -> 'P867' -> 'name' = 'null'::jsonb,
+    'and the names of her work and its terrain only: ' || v_farms::text;
+  -- Lina: her region's.
+  v_farms := test.presence_farms_as('lina', v_codes);
+  assert v_farms #>> '{0054,name}' = 'Magangué Occidente' and v_farms -> 'P861' -> 'name' = 'null'::jsonb
+    and v_farms -> 'P862' -> 'name' = 'null'::jsonb, 'a leader gets the names of her region: ' || v_farms::text;
+  -- Olivo: his zones and the farms with no region; Otto, only those with no region.
+  v_farms := test.presence_farms_as('olivo', v_codes);
+  assert v_farms #>> '{P861,name}' is not null and v_farms #>> '{P867,name}' is not null
+    and v_farms #>> '{P862,name}' is not null and v_farms -> '0054' -> 'name' = 'null'::jsonb,
+    'a technician gets the names of his zones and of farms with no region: ' || v_farms::text;
+  v_farms := test.presence_farms_as('otto', v_codes);
+  assert v_farms -> 'P861' -> 'name' = 'null'::jsonb and v_farms #>> '{P862,name}' is not null,
+    'one without zones only those with no region: ' || v_farms::text;
+end $$;
+
+-- A demo account sees the test farms alone.
+select test.sign_in_with('00000000-0000-0000-0000-000000001001', 'tecnico_oym', '{"demo":true}');
+do $$
+begin
+  assert (select array_agg(f.code order by f.code) from public.presence_farms() f
+          where f.code in ('P861', 'P862', 'P865', 'P867', '0054')) = array['P865'], 'a demo account sees only test farms';
+end $$;
+reset role;
+
+-- Nobody without a role of the app gets the catalog.
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['eva', 'nadia', 'robot', 'anon'] loop
+    perform test.refuses(v_who, 'select * from public.presence_farms()');
+  end loop;
+end $$;
+
+-- At most 1000 farms (PRESENCE_MAX_FARMS), by code.
+insert into public.projects (code, name, active, is_test, under_construction, in_operation, site_latitude, site_longitude)
+select 'PZ' || lpad(g::text, 4, '0'), 'Granja ' || g, true, false, true, false, 9 + g / 10000.0, -74
+from generate_series(1, 1000) g;
+select test.sign_in_as('dario');
+do $$
+begin
+  assert (select count(*) from public.presence_farms()) = 1000, 'the catalog stops at a thousand farms';
+end $$;
+reset role;
+rollback;
+
+\echo '118g. what the presence migration leaves exposed: functions, privileges, policies, indexes, labels, and no column for a position'
+begin;
+do $$
+declare
+  v_labels text;
+begin
+  assert (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
+          and p.proname in ('record_presence_events', 'presence_farms')) = 2, 'two functions, one each';
+  assert (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
+          and p.proname in ('record_presence_events', 'presence_farms')
+          and has_function_privilege('authenticated', p.oid, 'execute')
+          and not has_function_privilege('anon', p.oid, 'execute')
+          and not has_function_privilege('public', p.oid, 'execute')
+          and p.prosecdef and 'search_path=""' = any (p.proconfig)) = 2,
+    'both run for authenticated only, as definer, with an empty search_path';
+  assert pg_get_function_identity_arguments('public.record_presence_events(jsonb)'::regprocedure) = 'p_events jsonb',
+    'the writer takes the entries alone: no author, no role';
+  assert pg_get_function_result('public.record_presence_events(jsonb)'::regprocedure)
+    = 'TABLE(ordinal integer, id uuid, outcome presence_event_outcome)', 'and answers one outcome per entry';
+  assert pg_get_function_result('public.presence_farms()'::regprocedure)
+    = 'TABLE(id uuid, code text, name text, latitude double precision, longitude double precision, radius_m integer)',
+    'the catalog carries what the phone needs to judge nearness, and nothing of who works where';
+
+  assert (select c.relrowsecurity from pg_class c where c.oid = 'public.site_presence_events'::regclass),
+    'row-level security';
+  assert (select count(*) from pg_policies where schemaname = 'public' and tablename = 'site_presence_events') = 1
+    and exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'site_presence_events'
+                and cmd = 'SELECT' and qual like '%auth.uid()%' and qual like '%is_auditor()%'),
+    'one policy, to read one''s own or as an auditor; none to write';
+  assert not exists (
+    select 1 from unnest(array['anon', 'authenticated']) r
+    where has_table_privilege(r, 'public.site_presence_events', 'insert')
+       or has_table_privilege(r, 'public.site_presence_events', 'update')
+       or has_table_privilege(r, 'public.site_presence_events', 'delete')
+       or has_table_privilege(r, 'public.site_presence_events', 'truncate')
+       or has_table_privilege(r, 'public.site_presence_events', 'trigger')
+       or has_table_privilege(r, 'public.site_presence_events', 'references')
+       or (r = 'anon' and has_table_privilege(r, 'public.site_presence_events', 'select'))),
+    'the API''s roles hold nothing on it but reading (which the policy narrows), and anon not even that';
+
+  -- Who may record is one list, asked in one place: the terms, the writer and the catalog.
+  assert (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
+          and p.proname in ('record_terms_decision', 'record_presence_events', 'presence_farms')
+          and position('has_app_role()' in p.prosrc) > 0 and position('tecnico_oym' in p.prosrc) = 0) = 3,
+    'the roles of the app are listed once (has_app_role), not in each function';
+  -- One batch of a person at a time, taken before the writer reads or writes any entry: the day's cap holds under
+  -- concurrent calls.
+  assert (select position('pg_advisory_xact_lock(hashtextextended(''site_presence:''' in p.prosrc) > 0
+            and position('pg_advisory_xact_lock(hashtextextended(''site_presence:''' in p.prosrc)
+                < position('public.site_presence_events' in p.prosrc)
+          from pg_proc p where p.oid = 'public.record_presence_events(jsonb)'::regprocedure),
+    'the per-person lock comes before the first read of the entries';
+  assert not has_function_privilege('authenticated', 'public.has_accepted_presence_terms(timestamptz)'::regprocedure, 'execute')
+    and not has_function_privilege('anon', 'public.has_accepted_presence_terms(timestamptz)'::regprocedure, 'execute')
+    and (select 'search_path=""' = any (p.proconfig) from pg_proc p
+         where p.oid = 'public.has_accepted_presence_terms(timestamptz)'::regprocedure),
+    'whether the terms cover the entries is asked by the writer alone';
+  assert (select format_type(a.atttypid, a.atttypmod) || ' ' || a.attnotnull || ' ' || pg_get_expr(d.adbin, d.adrelid)
+          from pg_attribute a join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+          where a.attrelid = 'public.terms_versions'::regclass and a.attname = 'covers_site_presence')
+    = 'boolean true false', 'a published text covers the entries of everyone only when it says so';
+
+  assert not exists (
+    select 1 from pg_constraint k
+    where k.contype = 'f' and k.conrelid = 'public.site_presence_events'::regclass
+      and not exists (select 1 from pg_index i where i.indrelid = k.conrelid and i.indkey[0] = k.conkey[1])),
+    'every foreign key is indexed';
+  assert exists (select 1 from pg_indexes where tablename = 'site_presence_events' and indexdef like '%(user_id, occurred_at)%')
+    and exists (select 1 from pg_indexes where tablename = 'site_presence_events' and indexdef like '%(project_id, occurred_at)%'),
+    'entries are looked up by person and by farm, in time';
+
+  select string_agg(e.enumlabel, ',' order by e.enumsortorder) into v_labels
+  from pg_enum e join pg_type t on t.oid = e.enumtypid where t.typname = 'presence_kind';
+  assert v_labels = 'llegada,salida', 'the kinds are pinned';
+  select string_agg(e.enumlabel, ',' order by e.enumsortorder) into v_labels
+  from pg_enum e join pg_type t on t.oid = e.enumtypid where t.typname = 'presence_event_outcome';
+  assert v_labels = 'guardado,repetido,invalido,antiguo,sin_terminos,granja_desconocida,tope_diario,cuenta_distinta',
+    'the outcomes are pinned';
+
+  assert test.columns_of('site_presence_events') = 'id uuid, user_id uuid, user_role text, project_id uuid, '
+    || 'kind presence_kind, occurred_at timestamp with time zone, client_occurred_at timestamp with time zone, '
+    || 'received_at timestamp with time zone, radius_m integer, mocked boolean, elapsed_ms bigint, boot_count integer, '
+    || 'auto_time boolean, device_id uuid',
+    'who, which farm, entered or left, when, and the phone''s claims: the columns, pinned';
+  assert not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'site_presence_events'
+      and column_name ~* 'lat|lon|lng|accur|dist|position|coord|geo|point|addr|^ip'),
+    'no column for a position, an accuracy or a distance';
+
+  assert (select count(*) from pg_trigger tg where tg.tgfoid = 'public.om_forbid_change()'::regprocedure
+          and tg.tgrelid = 'public.site_presence_events'::regclass) = 2,
+    'append-only, row and truncate';
+  assert not exists (select 1 from pg_trigger tg where tg.tgfoid = 'public.om_ledger_append()'::regprocedure
+                     and tg.tgrelid = 'public.site_presence_events'::regclass),
+    'and not chained (deferred with the retention)';
+end $$;
+rollback;
+
+\echo '118h. a failure of the database is never taken for a bad entry: the call fails, nothing is answered and nothing is lost'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+insert into public.projects (id, code, name, active, is_test, under_construction, in_operation, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000011881', 'P881', 'Granja en obra', true, false, true, false, 9.5, -74.5);
+select test.decide('olivo', true);
+do $$
+begin
+  assert test.presence_as('olivo', jsonb_build_array(test.presence(
+    '88000000-0000-0000-0000-000000011801', '10000000-0000-0000-0000-000000011881', 'llegada', '2031-06-10T10:00:00Z')))
+    = 'guardado', 'while the database is well, the entry is stored';
+end $$;
+
+-- A function the writer needs, run by an owner that may not: the call fails with the database's own words, and no
+-- entry is answered `invalido` (which the phone would drop for good).
+create role presence_probe_owner nologin;
+grant authenticated to presence_probe_owner;
+alter function public.record_presence_events(jsonb) owner to presence_probe_owner;
+do $$
+declare
+  v_message text;
+begin
+  v_message := test.message_of('olivo', $q$select string_agg(r.outcome::text, ',') from public.record_presence_events(
+    jsonb_build_array(test.presence('88000000-0000-0000-0000-000000011802', '10000000-0000-0000-0000-000000011881',
+      'salida', '2031-06-10T11:00:00Z'))) r$q$);
+  assert v_message like 'permission denied%', 'a missing grant fails the call: ' || v_message;
+  assert not exists (select 1 from public.site_presence_events where id = '88000000-0000-0000-0000-000000011802'),
+    'and stores nothing';
+end $$;
+alter function public.record_presence_events(jsonb) owner to postgres;
+
+-- Supabase turns the database read-only when its disk fills up: the next entry fails the call (25006, which the
+-- server answers as «try again later»), never `invalido`.
+set transaction_read_only = on;
+select test.refuses('olivo', $q$select * from public.record_presence_events(jsonb_build_array(test.presence(
+  '88000000-0000-0000-0000-000000011803', '10000000-0000-0000-0000-000000011881', 'salida', '2031-06-10T12:00:00Z')))$q$,
+  '25006');
+-- A batch where the bad element comes first still fails as a whole: no outcome stands for a write that never happened.
+select test.refuses('olivo', $q$select * from public.record_presence_events(jsonb_build_array('"basura"'::jsonb,
+  test.presence('88000000-0000-0000-0000-000000011804', '10000000-0000-0000-0000-000000011881', 'salida',
+    '2031-06-10T12:30:00Z')))$q$, '25006');
+rollback;
+
+\echo '118i. an entry says which account recorded it, and only that account''s session stores it'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+insert into public.projects (id, code, name, active, is_test, under_construction, in_operation, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000011891', 'P891', 'Granja en obra', true, false, true, false, 9.5, -74.5);
+select test.decide('olivo', true);
+select test.decide('otto', true);
+do $$
+begin
+  assert test.presence_as('olivo', jsonb_build_array(
+    -- His own account: stored.
+    test.presence('89000000-0000-0000-0000-000000011801', '10000000-0000-0000-0000-000000011891', 'llegada', '2031-06-10T10:00:00Z',
+      '{"accountId":"00000000-0000-0000-0000-000000001001"}'),
+    -- Recorded while Otto was signed in on this phone, sent with Olivo's session: nothing stored, and said so.
+    test.presence('89000000-0000-0000-0000-000000011802', '10000000-0000-0000-0000-000000011891', 'salida', '2031-06-10T10:30:00Z',
+      '{"accountId":"00000000-0000-0000-0000-000000001002"}'),
+    -- An account that cannot be read cannot be checked: unreadable, not stored.
+    test.presence('89000000-0000-0000-0000-000000011803', '10000000-0000-0000-0000-000000011891', 'salida', '2031-06-10T10:40:00Z',
+      '{"accountId":"Otto"}'),
+    test.presence('89000000-0000-0000-0000-000000011804', '10000000-0000-0000-0000-000000011891', 'salida', '2031-06-10T10:41:00Z',
+      '{"accountId":42}'),
+    -- None said (an older phone): nothing to check, the session decides as always.
+    test.presence('89000000-0000-0000-0000-000000011805', '10000000-0000-0000-0000-000000011891', 'salida', '2031-06-10T10:50:00Z'),
+    test.presence('89000000-0000-0000-0000-000000011806', '10000000-0000-0000-0000-000000011891', 'llegada', '2031-06-10T10:55:00Z',
+      '{"accountId":null}')))
+    = 'guardado,cuenta_distinta,invalido,invalido,guardado,guardado', 'each entry is checked against the session';
+  assert not exists (select 1 from public.site_presence_events where id = '89000000-0000-0000-0000-000000011802'),
+    'Otto''s entry is not stored in Olivo''s name';
+  -- Otto's own session stores it later: the refusal was for the wrong session, not for the entry.
+  assert test.presence_as('otto', jsonb_build_array(test.presence(
+    '89000000-0000-0000-0000-000000011802', '10000000-0000-0000-0000-000000011891', 'salida', '2031-06-10T10:30:00Z',
+    '{"accountId":"00000000-0000-0000-0000-000000001002"}'))) = 'guardado', 'and Otto stores it with his';
+  -- The claim only ever refuses: it is never who the entry is about.
+  assert (select bool_and(user_id = '00000000-0000-0000-0000-000000001001') from public.site_presence_events
+          where id <> '89000000-0000-0000-0000-000000011802')
+    and (select user_id from public.site_presence_events where id = '89000000-0000-0000-0000-000000011802')
+      = '00000000-0000-0000-0000-000000001002', 'every entry is its session''s';
+  -- Checked before anything about the id: someone else's account never learns that an id exists.
+  assert test.presence_as('otto', jsonb_build_array(test.presence(
+    '89000000-0000-0000-0000-000000011801', '10000000-0000-0000-0000-000000011891', 'llegada', '2031-06-10T10:00:00Z',
+    '{"accountId":"00000000-0000-0000-0000-000000001001"}'))) = 'cuenta_distinta', 'a mismatch is said before a retry';
+end $$;
+rollback;
+
 \echo 'ALL ACCESS CHECKS PASSED'
