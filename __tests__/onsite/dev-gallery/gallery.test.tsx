@@ -171,7 +171,7 @@ describe('the development gallery', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('only the root navigator reaches it, through a require behind __DEV__', () => {
+  it('only the root navigator reaches it, through a require behind __DEV__ (the route list, through a type)', () => {
     const reachers: string[] = [];
     const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -186,14 +186,25 @@ describe('the development gallery', () => {
       }
     };
     walk(path.join(root, 'src'));
-    expect(reachers).toEqual([path.join('src', 'shell', 'RootNavigator.tsx')]);
+    // The navigator requires it behind __DEV__; the route list only names its type (erased).
+    expect(reachers.sort()).toEqual([
+      path.join('src', 'shell', 'RootNavigator.tsx'),
+      path.join('src', 'shell', 'types.ts'),
+    ]);
     const navigator = fs.readFileSync(
       path.join(root, 'src', 'shell', 'RootNavigator.tsx'),
       'utf8',
     );
     expect(navigator).not.toMatch(/import[^;]*from\s*'[^']*dev-gallery/);
     expect(navigator).toMatch(
-      /if \(__DEV__\) \{\s*const \{ GalleryScreen \} =\s*require\('\.\.\/onsite\/dev-gallery\/GalleryScreen'\)/,
+      /if \(__DEV__\) \{\s*return require\(\s*'\.\.\/onsite\/dev-gallery\/GalleryScreen',?\s*\)/,
     );
+    // Its name lives with it: the shell's route list does not carry it.
+    const routes = fs.readFileSync(
+      path.join(root, 'src', 'shell', 'types.ts'),
+      'utf8',
+    );
+    expect(routes).not.toMatch(/'Galeria'/);
+    expect(routes).toMatch(/import type \{ GalleryRoute \}/);
   });
 });

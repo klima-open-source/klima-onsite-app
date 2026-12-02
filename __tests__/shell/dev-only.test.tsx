@@ -2,6 +2,7 @@
  * @jest-environment node
  */
 import React from 'react';
+import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import type TestRenderer from 'react-test-renderer';
 import {
@@ -40,9 +41,20 @@ jest.mock('../../src/facial/bridge', () => ({
 const mockGalleryLoads = jest.fn();
 jest.mock('../../src/onsite/dev-gallery/GalleryScreen', () => {
   mockGalleryLoads();
-  const { Text } = jest.requireActual('react-native');
+  const { Pressable, Text } = jest.requireActual('react-native');
   const ReactMock = jest.requireActual('react');
   return {
+    GALLERY_ROUTE: 'Galeria',
+    GalleryRow: (props: { onPress: () => void }) =>
+      ReactMock.createElement(
+        Pressable,
+        {
+          accessibilityRole: 'button',
+          accessibilityLabel: 'Galería de pantallas',
+          onPress: props.onPress,
+        },
+        ReactMock.createElement(Text, null, 'Galería de pantallas'),
+      ),
     GalleryScreen: () => ReactMock.createElement(Text, null, 'GALERIA'),
   };
 });
@@ -93,10 +105,10 @@ describe('development-only screens', () => {
     expect(logoLongPress(renderer)).toBeUndefined();
 
     const screen = render(
-      <DiagnosticsScreen onBack={jest.fn()} onOpenGallery={jest.fn()} />,
+      <DiagnosticsScreen onBack={jest.fn()} tools={<Text>herramienta</Text>} />,
     );
     expect(textsOf(screen)).toEqual([]);
-    expect(hasButton(screen, 'Galería de pantallas')).toBe(false);
+    expect(textsOf(screen)).not.toContain('herramienta');
     expect(mockGalleryLoads).not.toHaveBeenCalled();
   });
 

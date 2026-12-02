@@ -66,15 +66,16 @@ const styles = StyleSheet.create({
 });
 
 /**
- * Development builds only: the gallery of signed-in screens with sample data.
- * Required here, behind `__DEV__`, never imported: Metro folds `__DEV__` to
- * false in a release bundle and drops the branch, and with it the gallery.
+ * Development builds only: the gallery of signed-in screens with sample data —
+ * its screen, its route name and its row. Required here, behind `__DEV__`,
+ * never imported: Metro folds `__DEV__` to false in a release bundle and drops
+ * the branch, and with it everything of the gallery.
  */
-function DevGallery(props: { onBack: () => void }): React.JSX.Element | null {
+function devGallery():
+  | typeof import('../onsite/dev-gallery/GalleryScreen')
+  | null {
   if (__DEV__) {
-    const { GalleryScreen } =
-      require('../onsite/dev-gallery/GalleryScreen') as typeof import('../onsite/dev-gallery/GalleryScreen');
-    return <GalleryScreen onBack={props.onBack} />;
+    return require('../onsite/dev-gallery/GalleryScreen') as typeof import('../onsite/dev-gallery/GalleryScreen');
   }
   return null;
 }
@@ -347,7 +348,6 @@ const NAVY_ROUTES: ReadonlySet<ShellRoute> = new Set([
   ShellRoute.ENTRAR,
   ShellRoute.KLIMA,
   ShellRoute.DIAGNOSTICO,
-  ShellRoute.GALERIA,
 ]);
 
 export const BRAND_STATUS_BAR: StatusBarProps = {
@@ -368,7 +368,10 @@ function useBrandStatusBar(): () => void {
   return useCallback(() => {
     if (!navigationRef.isReady()) return;
     const root = navigationRef.getRootState();
-    const navy = NAVY_ROUTES.has(root.routes[root.index].name as ShellRoute);
+    const name = root.routes[root.index].name;
+    const navy =
+      NAVY_ROUTES.has(name as ShellRoute) ||
+      name === devGallery()?.GALLERY_ROUTE;
     if (navy && !entry.current) {
       entry.current = StatusBar.pushStackEntry(BRAND_STATUS_BAR);
     } else if (!navy && entry.current) {
@@ -396,6 +399,7 @@ function Shell(): React.JSX.Element {
   );
   const signInEditing = useRef(false);
   const paintStatusBar = useBrandStatusBar();
+  const gallery = devGallery();
   // Always the latest function, without being a reason to restart the retry timer below.
   const retry = useRef(retryRestore);
   retry.current = retryRestore;
@@ -497,20 +501,28 @@ function Shell(): React.JSX.Element {
             <Stack.Screen name={ShellRoute.KLIMA} component={KlimaRoute} />
             {__DEV__ ? (
               <Stack.Screen name={ShellRoute.DIAGNOSTICO}>
-                {({ navigation }) => (
-                  <DiagnosticsScreen
-                    onBack={() => navigation.goBack()}
-                    onOpenGallery={() =>
-                      navigation.navigate(ShellRoute.GALERIA)
-                    }
-                  />
-                )}
+                {({ navigation }) => {
+                  return (
+                    <DiagnosticsScreen
+                      onBack={() => navigation.goBack()}
+                      tools={
+                        gallery ? (
+                          <gallery.GalleryRow
+                            onPress={() =>
+                              navigation.navigate(gallery.GALLERY_ROUTE)
+                            }
+                          />
+                        ) : null
+                      }
+                    />
+                  );
+                }}
               </Stack.Screen>
             ) : null}
-            {__DEV__ ? (
-              <Stack.Screen name={ShellRoute.GALERIA}>
+            {__DEV__ && gallery ? (
+              <Stack.Screen name={gallery.GALLERY_ROUTE}>
                 {({ navigation }) => (
-                  <DevGallery onBack={() => navigation.goBack()} />
+                  <gallery.GalleryScreen onBack={() => navigation.goBack()} />
                 )}
               </Stack.Screen>
             ) : null}

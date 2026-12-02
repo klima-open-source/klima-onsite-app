@@ -2,6 +2,7 @@ import type { NavigatorScreenParams } from '@react-navigation/native';
 import type { OnsiteScreen } from '../onsite/navigation/screens';
 import type { OnsiteStackParams } from '../onsite/navigation/types';
 import type { RootStackParams } from '../facial/navigation/types';
+import type { GalleryRoute } from '../onsite/dev-gallery/GalleryScreen';
 
 export enum ShellRoute {
   INICIO = 'Inicio',
@@ -10,8 +11,6 @@ export enum ShellRoute {
   KLIMA = 'Klima',
   /** Development builds only: what the shared Klima domain needs from this phone's engine. */
   DIAGNOSTICO = 'Diagnostico',
-  /** Development builds only: the signed-in screens with sample data. */
-  GALERIA = 'Galeria',
 }
 
 /** Who opened the attendance module, and so whether a finished mark links and returns (T2.16). */
@@ -32,5 +31,7 @@ export type ShellStackParams = {
   [ShellRoute.ENTRAR]: { email?: string; next?: OnsiteScreen } | undefined;
   [ShellRoute.KLIMA]: NavigatorScreenParams<OnsiteStackParams> | undefined;
   [ShellRoute.DIAGNOSTICO]: undefined;
-  [ShellRoute.GALERIA]: undefined;
+} & {
+  /** Development builds only: its name lives with the gallery, never in a release bundle. */
+  [Route in GalleryRoute]: undefined;
 };

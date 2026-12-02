@@ -3,7 +3,6 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { runHermesChecks } from '../platform/hermes-checks';
 import { JText } from '../ui/JText';
-import { MenuRow, MenuRowRole } from '../ui/MenuRow';
 import { ScreenHeader } from '../ui/ScreenHeader';
 import {
   JORNADA_COLORS,
@@ -33,8 +32,8 @@ const styles = StyleSheet.create({
 /** Development builds only: what the shared Klima domain needs from this phone's engine. */
 export function DiagnosticsScreen(props: {
   onBack: () => void;
-  /** Development builds only: the signed-in screens with sample data. */
-  onOpenGallery?: () => void;
+  /** Development builds only: rows of other tools, above the checks (the gallery's). */
+  tools?: React.ReactNode;
 }): React.JSX.Element | null {
   const insets = useSafeAreaInsets();
   const results = useMemo(() => (__DEV__ ? runHermesChecks() : null), []);
@@ -52,15 +51,7 @@ export function DiagnosticsScreen(props: {
           { paddingBottom: insets.bottom + JORNADA_SPACE.lg },
         ]}
       >
-        {props.onOpenGallery ? (
-          <MenuRow
-            icon="layout"
-            label={DIAGNOSTICS_TEXTS.gallery}
-            detail={DIAGNOSTICS_TEXTS.galleryDetail}
-            role={MenuRowRole.BUTTON}
-            onPress={props.onOpenGallery}
-          />
-        ) : null}
+        {props.tools}
         {Object.entries(results).map(([check, passed]) => (
           <View key={check} style={styles.row}>
             <View style={styles.check}>

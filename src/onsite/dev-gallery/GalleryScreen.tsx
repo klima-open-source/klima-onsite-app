@@ -2,8 +2,9 @@
  * «Galería de pantallas», development builds only: the real screens of Klima
  * for a signed-in reporter — which an emulator cannot reach without an
  * account — each with fixed sample data and under a banner that says so.
- * Opened from a row of the diagnostics; required only when `__DEV__`, so a
- * release bundle does not carry it. Its screens are the pure views: nothing
+ * Opened from its row of the diagnostics (`GalleryRow`) on its own route
+ * (`GALLERY_ROUTE`): this file is the shell's only door, required only when
+ * `__DEV__`, so a release bundle carries none of it — not even its name. Its screens are the pure views: nothing
  * here touches `onsite.db`, the recorder, the camera, the network or the
  * Keychain, and every button does nothing.
  */
@@ -57,6 +58,23 @@ import {
 import { GALLERY_TEXTS } from './texts';
 
 const noop = () => undefined;
+
+/** The gallery's route in the shell's stack (development builds only). */
+export const GALLERY_ROUTE = 'Galeria';
+export type GalleryRoute = typeof GALLERY_ROUTE;
+
+/** The row of the diagnostics that opens the gallery. */
+export function GalleryRow(props: { onPress: () => void }): React.JSX.Element {
+  return (
+    <MenuRow
+      icon="layout"
+      label={GALLERY_TEXTS.title}
+      detail={GALLERY_TEXTS.rowDetail}
+      role={MenuRowRole.BUTTON}
+      onPress={props.onPress}
+    />
+  );
+}
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
