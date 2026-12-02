@@ -683,35 +683,41 @@ as $$
 declare
   s public.claim_settings;
 begin
-  select * into s from public.claim_settings;
-  -- At most once a minute, by one caller (the others go on): the cost of a call is reading this one row. The work
-  -- is three statements over partial indexes, each limited to 300 rows, so a backlog is cleared over several minutes.
-  if s.maintenance_at > now() - interval '1 minute' or not pg_try_advisory_xact_lock(hashtextextended('claims_maintenance', 0)) then
-    return;
-  end if;
-  update public.claim_settings set maintenance_at = now();
+  -- The upkeep is never worth the call that triggers it: whatever goes wrong inside it is logged and the caller goes
+  -- on (the failed pass rolls back whole, and the next call tries again).
+  begin
+    select * into s from public.claim_settings;
+    -- At most once a minute, by one caller (the others go on): the cost of a call is reading this one row. The work
+    -- is three statements over partial indexes, each limited to 300 rows, so a backlog is cleared over several minutes.
+    if s.maintenance_at > now() - interval '1 minute' or not pg_try_advisory_xact_lock(hashtextextended('claims_maintenance', 0)) then
+      return;
+    end if;
+    update public.claim_settings set maintenance_at = now();
 
-  with expired as (
+    with expired as (
+      update public.account_claims c
+      set status = 'vencida', decided_at = now()
+      where c.id in (select x.id from public.account_claims x
+                     where x.status = 'pendiente' and x.created_at < now() - make_interval(days => s.pending_days)
+                     order by x.created_at limit 300)
+        and c.status = 'pendiente'
+      returning c.id
+    )
+    insert into public.claim_decisions (claim_id, decision) select id, 'vencida' from expired;
+
     update public.account_claims c
-    set status = 'vencida', decided_at = now()
+    set claimed_name = 'Borrado', company = 'Borrado', cedula_hmac = repeat('0', 64), cedula_last4 = '0000',
+        person_id = null, solarverso_id = null, erased_at = now()
     where c.id in (select x.id from public.account_claims x
-                   where x.status = 'pendiente' and x.created_at < now() - make_interval(days => s.pending_days)
-                   order by x.created_at limit 300)
-      and c.status = 'pendiente'
-    returning c.id
-  )
-  insert into public.claim_decisions (claim_id, decision) select id, 'vencida' from expired;
+                   where x.erased_at is null and x.status in ('rechazada', 'vencida')
+                     and x.decided_at < now() - make_interval(days => s.retention_days)
+                   order by x.decided_at limit 300);
 
-  update public.account_claims c
-  set claimed_name = 'Borrado', company = 'Borrado', cedula_hmac = repeat('0', 64), cedula_last4 = '0000',
-      person_id = null, solarverso_id = null, erased_at = now()
-  where c.id in (select x.id from public.account_claims x
-                 where x.erased_at is null and x.status in ('rechazada', 'vencida')
-                   and x.decided_at < now() - make_interval(days => s.retention_days)
-                 order by x.decided_at limit 300);
-
-  delete from public.claim_attempts a
-  where a.id in (select x.id from public.claim_attempts x where x.created_at < now() - interval '7 days' limit 300);
+    delete from public.claim_attempts a
+    where a.id in (select x.id from public.claim_attempts x where x.created_at < now() - interval '7 days' limit 300);
+  exception when others then
+    raise warning 'claims_maintenance: % (%)', sqlerrm, sqlstate;
+  end;
 end;
 $$;
 
@@ -918,6 +924,9 @@ grant execute on function public.cancel_my_claim() to authenticated;
 -- the office's, all of them, saying which wait beyond the window. Never her own. The name is the one REGISTERED for
 -- the person when the cédula is already one (a name typed later is only flagged), the last four digits, and whether
 -- the cédula already has a phone — the digest itself never comes out. `effective_role` is what approving would give.
+-- A resident sees the registered name and role of a person, and whether the same cédula waits elsewhere, only when
+-- that person works at one of HER projects (or the claim is the person's own, a transfer): an accomplice account could
+-- otherwise probe cédulas against the whole company. The office sees all of it.
 create function public.pending_claims(p_limit integer, p_offset integer)
 returns table (
   id uuid,
@@ -957,15 +966,16 @@ begin
   )
   select
     c.id,
-    coalesce(x.full_name, c.claimed_name),
-    x.id is not null and x.full_name is distinct from c.claimed_name,
+    case when v.registered_shown then coalesce(x.full_name, c.claimed_name) else c.claimed_name end,
+    v.registered_shown and x.id is not null and x.full_name is distinct from c.claimed_name,
     c.cedula_last4, c.company, c.project_id, p.code, p.name, c.requested_role,
-    coalesce(x.role, c.requested_role),
+    case when v.registered_shown then coalesce(x.role, c.requested_role) else c.requested_role end,
     c.kind,
     x.user_id is not null,
     x.id is not null and x.user_id is null and x.status = 'activo',
     exists (select 1 from public.account_claims d
-            where d.cedula_hmac = c.cedula_hmac and d.status = 'pendiente' and d.id <> c.id and d.user_id is distinct from c.user_id),
+            where d.cedula_hmac = c.cedula_hmac and d.status = 'pendiente' and d.id <> c.id and d.user_id is distinct from c.user_id
+              and (public.jwt_role() = 'admin' or public.is_project_member(d.project_id))),
     c.pos > (select s.approver_window from public.claim_settings s),
     case public.jwt_role()
       when 'admin' then true
@@ -975,6 +985,12 @@ begin
   from pending c
   join public.projects p on p.id = c.project_id
   left join public.people x on x.cedula_hmac = c.cedula_hmac
+  cross join lateral (
+    select public.jwt_role() = 'admin'
+           or x.user_id = c.user_id
+           or exists (select 1 from public.project_assignments a
+                      where a.user_id = x.user_id and a.ended_at is null and public.is_project_member(a.project_id)) as registered_shown
+  ) v
   where c.user_id <> auth.uid()
     and (public.jwt_role() = 'admin'
          or (public.is_project_member(c.project_id) and c.pos <= (select s.approver_window from public.claim_settings s)))

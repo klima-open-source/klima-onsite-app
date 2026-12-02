@@ -14394,4 +14394,80 @@ begin
 end $$;
 rollback;
 
+\echo '170. a resident''s card shows the registered name and role, and a duplicate, only for people of her own projects; the office sees all'
+begin;
+select test.cedula_setup();
+do $$
+declare
+  v_code1 text := test.code_of('ana');
+  v_code2 text := test.code_of('beto');
+  v_registered uuid;
+  v_card jsonb;
+  v_ana jsonb;
+begin
+  -- Paco is a known storekeeper of Girón (beto's project), registered as «Paco Registrado».
+  assert test.claim('paco', '1700000001', 'almacenista', v_code2) = 'recibido';
+  perform test.sign_in_as('beto');
+  perform public.approve_claim(test.claim_of('paco'), 'almacenista');
+  reset role;
+  update public.people set full_name = 'Paco Registrado' where cedula_hmac = test.hmac('1700000001');
+  -- Nora claims Paco's cédula at Ana's project, under another name, and Rita the same cédula again from a second
+  -- account at Beto's project: a probe from an accomplice account looking for who is registered elsewhere.
+  assert test.claim('nora', '1700000001', 'almacenista', v_code1) = 'recibido';
+  assert test.claim('rita', '1700000001', 'almacenista', v_code2) = 'recibido';
+  v_ana := test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(10, 0) p$q$);
+  assert jsonb_array_length(v_ana) = 1, 'Ana sees the claim of her project only';
+  v_card := v_ana -> 0;
+  assert v_card ->> 'claimed_name' = 'Persona nora', 'a person of another project is not named to her: the name typed is shown';
+  assert not (v_card ->> 'name_differs')::boolean, 'nor is it said that the registered name differs';
+  assert v_card ->> 'effective_role' = 'almacenista' and v_card ->> 'requested_role' = 'almacenista', 'the role shown is the one asked';
+  assert not (v_card ->> 'duplicate_pending')::boolean, 'the same cédula pending at another project is not said to her';
+  -- The office sees everything.
+  v_card := (test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p) order by p.created_at), '[]') from public.pending_claims(10, 0) p$q$)) -> 0;
+  assert v_card ->> 'claimed_name' = 'Paco Registrado' and (v_card ->> 'name_differs')::boolean, 'the office sees the registered name';
+  assert (v_card ->> 'duplicate_pending')::boolean, 'and the duplicate across projects';
+  -- Beto, whose project the person works at, sees both.
+  v_card := (test.json_as('beto', $q$select coalesce(jsonb_agg(to_jsonb(p) order by p.created_at), '[]') from public.pending_claims(10, 0) p$q$)) -> 0;
+  assert v_card ->> 'claimed_name' = 'Paco Registrado' and (v_card ->> 'name_differs')::boolean, 'the resident of her project sees the registered name';
+  -- Two pending claims of one project with the same cédula are a duplicate for that project's resident.
+  assert test.claim('omar', '1700000001', 'almacenista', v_code2) = 'recibido';
+  v_card := (test.json_as('beto', $q$select coalesce(jsonb_agg(to_jsonb(p) order by p.created_at), '[]') from public.pending_claims(10, 0) p$q$)) -> 0;
+  assert (v_card ->> 'duplicate_pending')::boolean, 'a duplicate inside her own projects is said';
+  -- A claimant's own person (a transfer) is shown to the approver of the destination, whose terrain she is not on.
+  perform test.sign_in_as('paco');
+  perform public.cancel_my_claim();
+  reset role;
+  assert test.claim('paco', '1700000001', 'almacenista', v_code1) = 'recibido';
+  assert (select kind::text from public.account_claims where user_id = '00000000-0000-0000-0000-0000ce0000a3' and status = 'pendiente') = 'traslado', 'it is a transfer';
+  v_ana := test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p) order by p.created_at), '[]') from public.pending_claims(10, 0) p$q$);
+  assert (select p ->> 'claimed_name' from jsonb_array_elements(v_ana) p where p ->> 'kind' = 'traslado') = 'Paco Registrado',
+    'her own registered name is shown to the destination: it is hers';
+end $$;
+rollback;
+
+\echo '171. an error inside the queue''s upkeep is logged and never aborts the call that triggered it'
+begin;
+select test.cedula_setup();
+update public.claim_settings set maintenance_at = '-infinity';
+create function test.break_upkeep() returns trigger language plpgsql as $$
+begin
+  raise exception 'upkeep broke';
+end;
+$$;
+create trigger break_upkeep before update on public.claim_settings for each row execute function test.break_upkeep();
+do $$
+declare
+  v_code text := test.code_of('ana');
+begin
+  assert test.claim('nora', '1710000001', 'almacenista', v_code) = 'recibido', 'a claim is received although the upkeep fails';
+  assert (select maintenance_at from public.claim_settings) = '-infinity', 'the failed upkeep changed nothing';
+  assert jsonb_array_length(test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(10, 0) p$q$)) = 1,
+    'the approver''s list answers';
+  perform test.sign_in_as('ana');
+  perform public.reject_claim(test.claim_of('nora'));
+  reset role;
+  assert (select status::text from public.account_claims where user_id = '00000000-0000-0000-0000-0000ce0000a1') = 'rechazada', 'and a decision goes through';
+end $$;
+rollback;
+
 \echo 'ALL ACCESS CHECKS PASSED'
