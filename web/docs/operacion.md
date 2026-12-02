@@ -552,8 +552,8 @@ curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/api/pre
   registro de ingreso ni «Lo que pediste». **Primero el servidor, después la app; nunca al revés.**
 - Va con el registro de ingreso con la app cerrada **apagado**, que es lo que la compilación release hace sin
   `-PklimaPresenceBackground`.
-- Va con el nombre y los textos de permisos de la versión 1.4.0 (T1.11). Hoy la app aún se llama «Solé Face ID», y el
-  texto de la cámara habla solo del reconocimiento facial: así no se entrega.
+- Va con el nombre de la app que decida el dueño (T4.1, con el aviso de T4.8). Hoy el lanzador aún dice «Solé Face
+  ID»: así no se entrega a gente de campo.
 - No se le entrega a técnicos de O&M: aún no tienen en la app cómo aceptar los términos ni hacer una visita.
 
 ### 8. Días después
