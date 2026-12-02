@@ -472,6 +472,43 @@ acusar»).**
     nota; «vista» no es una conclusión.
 15. **Pruebas:** `access.sql`, bloques 113–117d (TOyM.8 numera el suyo desde 117e).
 
+**Corrección 1 de TOyM.7 (revisión; migración `040000` corregida en su sitio: nunca se aplicó).**
+
+16. **Columnas antes de congelar:** `om_alerts.technician_id` pasa a **`person_id`** (la presencia cubrirá a cualquier
+    rol) y entra **`occurred_at`** (cuándo pasó el hecho: la apertura de la visita para sus reglas, el `set_at` del punto
+    para `punto_cambiado`, la última visita para `punto_dudoso`); `raised_at` sigue siendo cuándo la levantó la base.
+    Las funciones devuelven `person_name`.
+17. **El fin inferido sale solo de LECTURAS** (no de textos ni notas de voz, que se hacen en cualquier parte y después),
+    y **los minutos de noche hasta un fin no probado en la granja dan a lo sumo media** (fin inferido, o un cierre del
+    técnico cuya lectura `cierre` no fue un `en_granja` usable); abrir de noche sigue siendo alta. El detalle trae
+    `endUnproven` y `boundNightMinutes` (los minutos hasta la cota: para auditoría, nunca en la severidad).
+18. **«Publicada» sola ya no es «completa»:** para un cierre del técnico hace falta además su lectura `cierre` (o las
+    26 h); un cierre del servidor espera solo las 26 h. Requisito para el teléfono en TOyM.13/15: el cierre no sale
+    antes de encolar su lectura. El barrido reevalúa los cierres de los últimos **7 días** (antes 72 h).
+19. **Un motivo de punto relleno de espacios** ya no suprime nada: `om_farm_points` guarda el motivo recortado y cortado
+    a 300 (disparador nuevo), la alerta lo recorta igual, `om_raise_alert` deja fuera con aviso una fila que su tabla
+    rechace, y el pase de granjas aísla cada punto y cada granja.
+20. **Quien reporta** solo se nombra en `robo_reportado`; `punto_dudoso` y los demás hechos de una granja no nombran a
+    nadie.
+21. **Las alertas al abrir y al publicar se esperan dentro de la petición**, un tiempo fijo (`ALERTS_REQUEST_BUDGET_MS`,
+    1,5 s): igual con alertas que sin ellas (su tiempo no dice nada), nunca un error, y lo que no alcance lo termina el
+    barrido; nada depende de `event.waitUntil`. El reclamo guarda el mensaje una vez publicado y solo se devuelve si el
+    envío falló: la petición y el barrido nunca publican dos veces.
+22. **Un hilo que rechaza al bot no frena la cola:** se anota (`om_thread_refusals`, de solo agregar, la leen los
+    auditores), sus visitas esperan 1, 2, 4 y luego cada 8 días, un hilo nuevo se intenta de una vez, y el barrido pasa
+    de página (hasta 3).
+23. **Auditoría:** una auditora no revisa una alerta sobre sí misma (`42501`); la revisión que cuenta en
+    `om_alerts_between` es la de la fila mostrada (revisar la media no cierra su escalada a alta); `visit_audit` separa
+    las granjas de prueba como la lista; una alerta sin granja también se publica.
+24. **Menores:** `sin_ubicacion` pide un punto **en el momento** de la visita (no uno puesto después); el conteo de
+    filas contra eslabones es una sola pasada por el registro; si nunca se publicó una cabeza y la comprobación no
+    termina, el barrido avisa que está atascada; el canal privado no puede ser el hilo de una granja (`claim_om_posts`
+    lo rechaza); una fila de alerta que el código no entiende se salta sola; las tres funciones de hora son `stable`.
+25. **Decisiones del dueño tomadas del lado que no acusa** (para que las confirme): un cierre tocado en casa después de
+    una visita de día es media, no alta (17); un correctivo de noche cuenta como urgente, igual que una emergencia
+    (media); el olvido habitual de cerrar sube a media una vez cada 14 días, no en cada visita; los minutos de noche que
+    daría la cota van en el detalle sin subir la severidad.
+
 ## A.4 Qué ven la oficina y auditoría
 
 | Quién | Ve | No ve |
@@ -1616,7 +1653,11 @@ llegan con la revisión, después de la creación.
 
 **Nota de TOyM.7:** ninguna alerta de visitantes para una granja **inactiva** (`projects.active = false`): un reporte
 guardado allí (la granja se desactivó después de que el teléfono bajó el catálogo) queda para la oficina, pero no
-dispara reglas, como no las disparan las de lugar de las visitas a granjas inactivas (TOyM.7).
+dispara reglas, como no las disparan las de lugar de las visitas a granjas inactivas (TOyM.7). Y (corrección 1 de
+TOyM.7) `evaluate_visitor_alerts` toma `pg_advisory_xact_lock(hashtextextended('om_alerts', 0))` antes que nada (el
+bloque 117d la encuentra si no), sus alertas llevan `person_id` nulo y `occurred_at = reported_at`, y si nombran a
+quien reporta es como `reporter_name`, que `om_unposted_alerts` hoy solo llena para `robo_reportado`: V4 lo extiende
+de forma explícita a sus reglas.
 
 **Depende de:** TOyM.7 (enmendado: tipo, `om_alerts.visitor_report_id`, robot, canal privado), TOyM.V3. **Va:**
 después de TOyM.7.

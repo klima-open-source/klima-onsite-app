@@ -110,12 +110,7 @@ function eventAs(role: UserRole, id?: string) {
       accessToken: 'token',
       params: id === undefined ? {} : { id },
     },
-    // What runs after the answer: the alerts. Kept, never awaited by the handler.
-    waitUntil: vi.fn(),
-  } as unknown as H3Event & {
-    context: { requirePermission: typeof requirePermission }
-    waitUntil: ReturnType<typeof vi.fn<(promise: Promise<unknown>) => void>>
-  }
+  } as unknown as H3Event & { context: { requirePermission: typeof requirePermission } }
 }
 
 async function statusOf(promise: Promise<unknown>): Promise<number> {
@@ -254,18 +249,29 @@ describe('POST /api/visits', () => {
     for (const spy of Object.values(logs)) expect(spy).not.toHaveBeenCalled()
   })
 
-  it('the technician\'s request never waits for or fails on the alerts', async () => {
+  it('the technician\'s request awaits its alerts (a fixed budget that never fails), after the visit is saved', async () => {
     supabase.supabaseRequest.mockResolvedValue(null)
-    // Alerts that never finish: the answer does not wait for them.
-    const pending = new Promise<void>(() => undefined)
-    visitAlerts.checkVisitAlerts.mockReturnValue(pending)
+    let release = (): void => undefined
+    visitAlerts.checkVisitAlerts.mockReturnValue(
+      new Promise<void>((resolve) => {
+        release = resolve
+      }),
+    )
     body = OPEN
 
     const event = eventAs(UserRole.OM_TECHNICIAN)
-    await expect(open(event)).resolves.toBeNull()
+    let answered = false
+    const request = open(event).then(() => {
+      answered = true
+    })
+    await vi.advanceTimersByTimeAsync(0)
 
+    expect(sent().path).toBe('/rpc/open_visit')
     expect(visitAlerts.checkVisitAlerts).toHaveBeenCalledWith(event, VISIT)
-    expect(event.waitUntil).toHaveBeenCalledWith(pending)
+    expect(answered).toBe(false)
+    release()
+    await request
+    expect(answered).toBe(true)
     expect(setResponseStatus).toHaveBeenCalledWith(event, 204)
   })
 
@@ -1195,16 +1201,17 @@ describe('POST /api/visits/[id]/publish', () => {
     expect(publishVisit.publishVisit).toHaveBeenCalledWith(event, VISIT)
   })
 
-  it('the technician\'s request never waits for or fails on the alerts', async () => {
+  it('the technician\'s request awaits its alerts (a fixed budget that never fails), after the visit is posted', async () => {
     publishVisit.publishVisit.mockResolvedValue(VisitPublishOutcome.PUBLISHED)
-    const pending = new Promise<void>(() => undefined)
-    visitAlerts.checkVisitAlerts.mockReturnValue(pending)
+    visitAlerts.checkVisitAlerts.mockResolvedValue()
 
     const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
     await expect(publish(event)).resolves.toEqual({ outcome: VisitPublishOutcome.PUBLISHED })
 
     expect(visitAlerts.checkVisitAlerts).toHaveBeenCalledWith(event, VISIT)
-    expect(event.waitUntil).toHaveBeenCalledWith(pending)
+    expect(publishVisit.publishVisit.mock.invocationCallOrder[0]).toBeLessThan(
+      visitAlerts.checkVisitAlerts.mock.invocationCallOrder[0] ?? 0,
+    )
   })
 
   it('a publish that fails evaluates nothing now: the daily sweep will', async () => {

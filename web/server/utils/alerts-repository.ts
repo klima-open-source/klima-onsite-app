@@ -10,7 +10,9 @@
  */
 import type { H3Event } from 'h3'
 import type { LedgerCheck, LedgerHead, OmDayCounts, RaisedAlert } from '~/features/visits/alerts'
+import type { ThreadRefusal } from '~~/server/utils/discord'
 import { z } from 'zod'
+import { logger } from '~/core/logger'
 import { alertDetailOf, AlertRule, AlertSeverity } from '~/features/visits/alerts'
 import { SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
 
@@ -21,7 +23,9 @@ enum Rpc {
   OM_VISITS_TO_EVALUATE = '/rpc/om_visits_to_evaluate',
   EVALUATE_FARM_ALERTS = '/rpc/evaluate_farm_alerts',
   CLAIM_OM_POSTS = '/rpc/claim_om_posts',
+  NOTE_OM_POST = '/rpc/note_om_post',
   RELEASE_OM_POSTS = '/rpc/release_om_posts',
+  RECORD_OM_THREAD_REFUSAL = '/rpc/record_om_thread_refusal',
   RECORD_OM_ALERT_POST = '/rpc/record_om_alert_post',
   RECORD_OM_DAILY_POST = '/rpc/record_om_daily_post',
   OM_LAST_PUBLISHED_HEAD = '/rpc/om_last_published_head',
@@ -50,28 +54,51 @@ const RaisedAlertRowSchema = z.object({
   alert_id: z.guid(),
   rule: z.enum(AlertRule),
   severity: z.enum(AlertSeverity),
-  technician_name: z.string().nullable(),
+  person_name: z.string().nullable(),
   reporter_name: z.string().nullable(),
-  project_code: z.string(),
-  project_name: z.string(),
+  project_code: z.string().nullable(),
+  project_name: z.string().nullable(),
   opened_at: z.string().nullable(),
   detail: z.unknown(),
 })
 
+/**
+ * Each row read for itself: one this code cannot read (a rule a later migration added before its code was
+ * deployed, or a rollback) is skipped and logged by its id, and never takes the others with it.
+ */
 function raisedAlertsOf(rows: unknown): RaisedAlert[] {
   return z
-    .array(RaisedAlertRowSchema)
+    .array(z.unknown())
     .parse(rows)
-    .map((row) => ({
-      alertId: row.alert_id,
-      rule: row.rule,
-      severity: row.severity,
-      technicianName: row.technician_name,
-      reporterName: row.reporter_name,
-      farmLabel: `${row.project_code} · ${row.project_name}`,
-      openedAt: row.opened_at,
-      detail: alertDetailOf(row.rule, row.detail),
-    }))
+    .flatMap((raw) => {
+      const parsed = RaisedAlertRowSchema.safeParse(raw)
+      if (!parsed.success) {
+        const id = z.object({ alert_id: z.string() }).safeParse(raw)
+        logger.error(
+          'oym-alerts',
+          new Error(
+            `An alert this code cannot read was skipped (${id.success ? id.data.alert_id : 'no id'})`,
+          ),
+        )
+        return []
+      }
+      const row = parsed.data
+      return [
+        {
+          alertId: row.alert_id,
+          rule: row.rule,
+          severity: row.severity,
+          personName: row.person_name,
+          reporterName: row.reporter_name,
+          farmLabel:
+            row.project_code === null || row.project_name === null
+              ? null
+              : `${row.project_code} · ${row.project_name}`,
+          openedAt: row.opened_at,
+          detail: alertDetailOf(row.rule, row.detail),
+        },
+      ]
+    })
 }
 
 /**
@@ -108,7 +135,7 @@ export async function closeStaleVisits(
   return { closed: rows.length, capped: rows.some((row) => row.capped) }
 }
 
-/** The visits whose closing reached the server in the last 72 h, oldest first, at most `limit`. */
+/** The visits whose closing reached the server in the last 7 days, oldest first, at most `limit`. */
 export async function visitsToEvaluate(
   event: H3Event,
   token: string,
@@ -128,16 +155,47 @@ export async function evaluateFarmAlerts(event: H3Event, token: string): Promise
     .parse(await call(event, token, Rpc.EVALUATE_FARM_ALERTS))
 }
 
-/** Claims these posts before making them; the keys it claimed (another run holds the rest, or they went out). */
+/**
+ * Claims these posts for the private channel before making them: the keys it claimed (another run holds the rest,
+ * or they were recorded), each with the message it already went out as when a run died before recording it.
+ * The database refuses a channel that is a farm's thread.
+ */
 export async function claimPosts(
   event: H3Event,
   token: string,
   keys: readonly string[],
-): Promise<string[]> {
+  channelId: string,
+): Promise<Array<{ key: string; messageId: string | null }>> {
   const rows = z
-    .array(z.object({ key: z.string() }))
-    .parse(await call(event, token, Rpc.CLAIM_OM_POSTS, { p_keys: keys }))
-  return rows.map((row) => row.key)
+    .array(z.object({ key: z.string(), message_id: MessageIdSchema.nullable() }))
+    .parse(await call(event, token, Rpc.CLAIM_OM_POSTS, { p_keys: keys, p_channel: channelId }))
+  return rows.map((row) => ({ key: row.key, messageId: row.message_id }))
+}
+
+/** Keeps on its claim the message a post went out as, until it is recorded: a run that dies here posts nothing twice. */
+export async function notePost(
+  event: H3Event,
+  token: string,
+  key: string,
+  messageId: string,
+): Promise<void> {
+  await call(event, token, Rpc.NOTE_OM_POST, { p_key: key, p_message_id: messageId })
+}
+
+/** Records that a farm's thread refused the bot: its unpublished visits wait a backoff, and auditors see it. */
+export async function recordThreadRefusal(
+  event: H3Event,
+  token: string,
+  projectId: string,
+  threadId: string,
+  refusal: Pick<ThreadRefusal, 'status' | 'code'>,
+): Promise<void> {
+  await call(event, token, Rpc.RECORD_OM_THREAD_REFUSAL, {
+    p_project_id: projectId,
+    p_thread_id: threadId,
+    p_status: refusal.status,
+    p_code: refusal.code,
+  })
 }
 
 /** Gives back claims whose post failed, so that the next run tries them. */
@@ -238,15 +296,13 @@ export async function verifyLedgerSince(
   head: LedgerHead | null,
   limit: number,
 ): Promise<LedgerCheck> {
-  const [row] = z
-    .tuple([LedgerCheckRowSchema])
-    .parse(
-      await call(event, token, Rpc.VERIFY_OM_LEDGER_SINCE, {
-        p_seq: head?.seq ?? null,
-        p_hash: head?.hash ?? null,
-        p_limit: limit,
-      }),
-    )
+  const [row] = z.tuple([LedgerCheckRowSchema]).parse(
+    await call(event, token, Rpc.VERIFY_OM_LEDGER_SINCE, {
+      p_seq: head?.seq ?? null,
+      p_hash: head?.hash ?? null,
+      p_limit: limit,
+    }),
+  )
   return {
     ok: row.ok,
     brokenAt: row.broken_at,

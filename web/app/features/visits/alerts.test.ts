@@ -29,7 +29,7 @@ function alert(changes: Partial<RaisedAlert> = {}): RaisedAlert {
     alertId: '6f1c2d3e-4b5a-4c6d-8e7f-9a0b1c2d3e4f',
     rule: AlertRule.OFF_FARM,
     severity: AlertSeverity.HIGH,
-    technicianName: 'Juan Pérez',
+    personName: 'Juan Pérez',
     reporterName: null,
     farmLabel: '0054 · Magangué Occidente',
     openedAt: OPENED,
@@ -76,6 +76,8 @@ const SAMPLES: Record<AlertRule, Record<string, unknown>> = {
     openedAtNight: true,
     emergency: null,
     inferredEnd: true,
+    endUnproven: true,
+    boundNightMinutes: 300,
   },
   [AlertRule.LATE]: { hours: 31 },
   [AlertRule.LONG]: { hours: 9 },
@@ -202,7 +204,7 @@ describe('formatAlertMessage', () => {
     const message = formatAlertMessage(
       alert({
         rule: AlertRule.THEFT,
-        technicianName: null,
+        personName: null,
         reporterName: 'Juan Pérez',
         detail: detail(AlertRule.THEFT, {}),
       }),
@@ -219,7 +221,7 @@ describe('formatAlertMessage', () => {
       alert({
         rule: AlertRule.DOUBTFUL_POINT,
         severity: AlertSeverity.MEDIUM,
-        technicianName: null,
+        personName: null,
         openedAt: null,
         detail: detail(AlertRule.DOUBTFUL_POINT, SAMPLES[AlertRule.DOUBTFUL_POINT]),
       }),
@@ -235,7 +237,7 @@ describe('formatAlertMessage', () => {
       alert({
         rule: AlertRule.POINT_CHANGED,
         severity: AlertSeverity.MEDIUM,
-        technicianName: null,
+        personName: null,
         openedAt: null,
         detail: detail(AlertRule.POINT_CHANGED, {
           setByName: 'Darío @everyone',
@@ -297,6 +299,8 @@ describe('formatAlertMessage', () => {
         openedAtNight: true,
         emergency: false,
         inferredEnd: false,
+        endUnproven: false,
+        boundNightMinutes: 40,
       }),
     ).toBe('Abrió de noche (entre las 8 p. m. y las 5 a. m.).')
     expect(
@@ -305,9 +309,23 @@ describe('formatAlertMessage', () => {
         openedAtNight: false,
         emergency: true,
         inferredEnd: true,
+        endUnproven: true,
+        boundNightMinutes: 300,
       }),
     ).toBe(
-      '45 min de la visita cayeron de noche (entre las 8 p. m. y las 5 a. m.). El reporte dice que fue una emergencia. La hora de salida es inferida.',
+      '45 min de la visita cayeron de noche (entre las 8 p. m. y las 5 a. m.). El reporte da un motivo urgente (emergencia o correctivo). La hora de salida es inferida de su última lectura.',
+    )
+    expect(
+      say(AlertRule.OFF_HOURS, {
+        nightMinutes: 95,
+        openedAtNight: false,
+        emergency: false,
+        inferredEnd: false,
+        endUnproven: true,
+        boundNightMinutes: 95,
+      }),
+    ).toBe(
+      '95 min de la visita cayeron de noche (entre las 8 p. m. y las 5 a. m.). La lectura del cierre no fue en la granja.',
     )
     expect(
       say(AlertRule.OFF_HOURS, {
@@ -315,6 +333,8 @@ describe('formatAlertMessage', () => {
         openedAtNight: true,
         emergency: null,
         inferredEnd: false,
+        endUnproven: false,
+        boundNightMinutes: 0,
       }),
     ).toBe(
       'Abrió de noche (entre las 8 p. m. y las 5 a. m.). Aún no se sabe si fue una emergencia.',
@@ -325,6 +345,8 @@ describe('formatAlertMessage', () => {
         openedAtNight: false,
         emergency: false,
         inferredEnd: false,
+        endUnproven: false,
+        boundNightMinutes: 0,
       }),
     ).toBe('Fuera de la jornada (lunes a sábado, de 6 a. m. a 6 p. m.).')
     expect(say(AlertRule.LATE, { hours: 31 })).toBe('Llegó al servidor 31 h después de abrirse.')
@@ -333,6 +355,14 @@ describe('formatAlertMessage', () => {
       'El reporte dice que retiró 1 equipo o material.',
     )
     expect(say(AlertRule.OUT_OF_ZONE, {})).toBe('La granja no es de sus zonas.')
+  })
+
+  it('an alert of no farm says whom it is about and nothing of a farm', () => {
+    const message = formatAlertMessage(
+      alert({ farmLabel: null, openedAt: null, rule: AlertRule.CLOCK, detail: null }),
+      APP,
+    )
+    expect(message.split('\n')[1]).toBe('Juan Pérez')
   })
 
   it('facts that cannot be read leave the message without them, and it still goes', () => {
@@ -347,7 +377,7 @@ describe('formatAlertMessage', () => {
 
   it('typed names cannot mention anyone or fake formatting', () => {
     const message = formatAlertMessage(
-      alert({ technicianName: '@here **Juan**', farmLabel: '0054 · [granja](http://x)' }),
+      alert({ personName: '@here **Juan**', farmLabel: '0054 · [granja](http://x)' }),
       APP,
     )
     expect(message).toContain('@​here \\*\\*Juan\\*\\* · 0054 · \\[granja\\]\\(http://x\\)')

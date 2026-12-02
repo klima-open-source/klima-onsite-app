@@ -118,8 +118,14 @@ const DETAIL_SCHEMAS = {
   [AlertRule.OFF_HOURS]: z.object({
     nightMinutes: Count,
     openedAtNight: z.boolean(),
+    /** Whether the report gives an urgent motive (an emergency or a corrective call-out); null while unread. */
     emergency: z.boolean().nullable(),
+    /** The closing was a bound (his next visit, or by itself): the end is his last reading. */
     inferredEnd: z.boolean(),
+    /** The end is not proven on the farm (inferred, or his closing reading was not there): never above `media`. */
+    endUnproven: z.boolean(),
+    /** The night minutes up to the closing as recorded: for the auditor, never in the severity. */
+    boundNightMinutes: Count,
   }),
   [AlertRule.LATE]: z.object({ hours: Count }),
   [AlertRule.LONG]: z.object({ hours: Count }),
@@ -151,12 +157,12 @@ export interface RaisedAlert {
   alertId: string
   rule: AlertRule
   severity: AlertSeverity
-  /** Whom the alert is about; null for a fact of the farm (a theft reported, a farm's point). */
-  technicianName: string | null
-  /** Who told of it, for a fact of the farm told in a visit: never its subject. */
+  /** Whom the alert is about (any role); null for a fact of the farm (a theft reported, a farm's point). */
+  personName: string | null
+  /** Who told of it (a theft reported in his visit): never its subject. */
   reporterName: string | null
-  /** `0054 · Magangué Occidente`. */
-  farmLabel: string
+  /** `0054 · Magangué Occidente`; null for an alert of no farm. */
+  farmLabel: string | null
   /** The visit's opening (its corrected time); null for an alert about a farm or a point. */
   openedAt: string | null
   /** The facts; null when they could not be read (the message still goes, without them). */
@@ -301,11 +307,14 @@ function factsOf(detail: AlertDetail): string[] {
       else if (facts.nightMinutes > 0)
         lines.push(`${facts.nightMinutes} min de la visita cayeron de noche ${NIGHT}.`)
       else lines.push('Fuera de la jornada (lunes a sábado, de 6 a. m. a 6 p. m.).')
-      if (facts.emergency === true) lines.push('El reporte dice que fue una emergencia.')
+      if (facts.emergency === true)
+        lines.push('El reporte da un motivo urgente (emergencia o correctivo).')
       if (facts.emergency === null && (facts.openedAtNight || facts.nightMinutes > 0)) {
         lines.push('Aún no se sabe si fue una emergencia.')
       }
-      if (facts.inferredEnd) lines.push('La hora de salida es inferida.')
+      if (facts.inferredEnd) lines.push('La hora de salida es inferida de su última lectura.')
+      else if (facts.endUnproven && facts.nightMinutes > 0)
+        lines.push('La lectura del cierre no fue en la granja.')
       return lines
     }
     case AlertRule.LATE:
@@ -332,19 +341,17 @@ function factsOf(detail: AlertDetail): string[] {
   }
 }
 
-/** Who and where: the technician first when it is about him; the farm first when it is a fact of the farm. */
+/** Who and where: the person first when it is about someone; the farm first when it is a fact of the farm. */
 function whoAndWhere(alert: RaisedAlert): string {
-  const farm = plain(alert.farmLabel)
+  const farm = alert.farmLabel === null ? [] : [plain(alert.farmLabel)]
   const visit =
     alert.openedAt === null
-      ? null
-      : `visita del ${dayLabel(alert.openedAt)}, ${timeOfDay(alert.openedAt, APP_TIME_ZONE)}`
-  if (alert.technicianName !== null) {
-    return [plain(alert.technicianName), farm, ...(visit === null ? [] : [visit])].join(' · ')
-  }
+      ? []
+      : [`visita del ${dayLabel(alert.openedAt)}, ${timeOfDay(alert.openedAt, APP_TIME_ZONE)}`]
+  if (alert.personName !== null) return [plain(alert.personName), ...farm, ...visit].join(' · ')
   return [
-    farm,
-    ...(visit === null ? [] : [visit]),
+    ...farm,
+    ...visit,
     ...(alert.reporterName === null ? [] : [`reporta ${plain(alert.reporterName)}`]),
   ].join(' · ')
 }

@@ -32,7 +32,7 @@
  * visit still has its thread, and the visit goes there.
  */
 import type { H3Event } from 'h3'
-import type { DiscordFile } from '~~/server/utils/discord'
+import type { DiscordFile, ThreadRefusal } from '~~/server/utils/discord'
 import type { VisitMessage } from '~/features/visits/discord-message'
 import type { VisitForReview, VisitMediaItem } from '~/features/visits/types'
 import type { Robot } from '~~/server/utils/robot-session'
@@ -277,31 +277,35 @@ async function publishWith(event: H3Event, visitId: string, robot: Robot): Promi
  * would write it, with the same key (`visit:<id>`: a publish of his at the same moment gets the same message)
  * and recorded the same way (the first stays; a stray is deleted). NEVER ITS FILES: the robot cannot read the
  * bucket, so a visit with files ends «(archivos pendientes)», and the technician's own next publish posts them
- * below it (`ALREADY_PUBLISHED` plus the files missing). A thread the bot can never post in is `NO_CHANNEL`.
+ * below it (`ALREADY_PUBLISHED` plus the files missing). A thread the bot can never post in is `NO_CHANNEL`, with
+ * what Discord said (`refusal`), so that the sweep records it and stops offering that farm for a while.
  */
 export async function publishVisitText(
   event: H3Event,
   robotToken: string,
   visit: VisitForReview,
-): Promise<VisitPublishOutcome> {
+): Promise<{ outcome: VisitPublishOutcome; refusal: ThreadRefusal | null }> {
   const { closing } = visit
   const threadId = visit.farm.discordThreadId
-  if (closing === null || threadId === null || !isDiscordConfigured(event)) return VisitPublishOutcome.NO_CHANNEL
-  if (visit.postedMessageId !== null) return VisitPublishOutcome.ALREADY_PUBLISHED
+  if (closing === null || threadId === null || !isDiscordConfigured(event)) {
+    return { outcome: VisitPublishOutcome.NO_CHANNEL, refusal: null }
+  }
+  if (visit.postedMessageId !== null) return { outcome: VisitPublishOutcome.ALREADY_PUBLISHED, refusal: null }
 
   const visitId = visit.visit.id
   try {
     const message = { ...messageOf(visit, closing), filesPending: visit.media.length > 0 }
     const sent = await postToThread(event, threadId, formatVisitMessage(message), [], visitKey(visitId))
     const stored = await recordVisitPost(event, robotToken, visitId, sent.id)
-    if (stored === sent.id) return VisitPublishOutcome.PUBLISHED
+    if (stored === sent.id) return { outcome: VisitPublishOutcome.PUBLISHED, refusal: null }
     await deleteMessage(event, threadId, sent.id)
-    return VisitPublishOutcome.ALREADY_PUBLISHED
+    return { outcome: VisitPublishOutcome.ALREADY_PUBLISHED, refusal: null }
   } catch (err) {
     const refusal = threadRefusal(err)
     if (refusal === null) throw err
     logUnreachable(visit, threadId, `Discord respondió ${refusal.status}, código ${refusal.code}`)
-    return VisitPublishOutcome.NO_CHANNEL
+    // What Discord said goes back with it: the sweep records the thread as unreachable, and pages on.
+    return { outcome: VisitPublishOutcome.NO_CHANNEL, refusal }
   }
 }
 

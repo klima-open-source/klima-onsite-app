@@ -882,7 +882,7 @@ describe('publishVisitText (the robot, for a visit nobody published)', () => {
   it('a swept visit is posted as text with the files pending and the technician\'s publish posts only the files', async () => {
     held = visit({ goodReview: reviewRecord(false, FIXED), media: [photo(1), note(2, 'Cambié el fusible')] })
 
-    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toBe(VisitPublishOutcome.PUBLISHED)
+    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toEqual({ outcome: VisitPublishOutcome.PUBLISHED, refusal: null })
 
     expect(thread).toHaveLength(1)
     expect(thread[0]).toMatchObject({ threadId: THREAD, key: `visit:${VISIT}`, files: [] })
@@ -913,7 +913,7 @@ describe('publishVisitText (the robot, for a visit nobody published)', () => {
   it('a visit with a post is not posted again', async () => {
     held = visit({ postedMessageId: '1400000000000000099' })
 
-    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toBe(VisitPublishOutcome.ALREADY_PUBLISHED)
+    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toEqual({ outcome: VisitPublishOutcome.ALREADY_PUBLISHED, refusal: null })
     expect(discord.postToThread).not.toHaveBeenCalled()
   })
 
@@ -921,17 +921,17 @@ describe('publishVisitText (the robot, for a visit nobody published)', () => {
     recordedElsewhere = '1400000000000000777'
     held = visit({ goodReview: reviewRecord(false, FIXED) })
 
-    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toBe(VisitPublishOutcome.ALREADY_PUBLISHED)
+    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toEqual({ outcome: VisitPublishOutcome.ALREADY_PUBLISHED, refusal: null })
     expect(live()).toHaveLength(0)
   })
 
   it('a farm without a thread is skipped without error, and so is a thread the bot can never post in', async () => {
     held = visit({ farm: { id: FARM, code: '0054', name: 'Magangué Occidente', discordThreadId: null } })
-    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toBe(VisitPublishOutcome.NO_CHANNEL)
+    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toEqual({ outcome: VisitPublishOutcome.NO_CHANNEL, refusal: null })
 
     held = visit()
     refusals.set(THREAD, MISSING_ACCESS)
-    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toBe(VisitPublishOutcome.NO_CHANNEL)
+    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toEqual({ outcome: VisitPublishOutcome.NO_CHANNEL, refusal: { status: 403, code: 50001 } })
     expect(repository.recordVisitPost).not.toHaveBeenCalled()
   })
 

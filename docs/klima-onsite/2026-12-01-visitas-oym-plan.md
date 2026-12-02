@@ -947,6 +947,11 @@ detiene la corrida. Las reglas son las de `~/features/reports/outbox.ts` (mismos
 
 ## TOyM.10 — Documentación, versión publicada de los términos y despliegue (controlador)
 
+> **Nota de TOyM.7 (fix 1, M13):** el primer barrido después del despliegue levanta `punto_cambiado` (media, al canal)
+> por cada punto corregido en los 15 días anteriores, hasta 50 por corrida: avisar a auditoría antes, y no sembrar
+> puntos en lote justo antes de encender el barrido. Configurar `NUXT_DISCORD_SECURITY_CHANNEL_ID` con el canal
+> privado, nunca con el hilo de una granja (la base lo rechaza).
+
 > **Casilla obligatoria, antes de OyM 1** (junto con TOyM.6, ya no opcional): en el servidor, neutralizar en `audio/mp4` las cajas de ubicación `©xyz` y `loci`
 > (renombrar la caja a `free`, con el mismo tamaño, sin mover ningún otro byte), igual que `photo-privacy.ts` lo hace
 > con las fotos. Hoy el audio no se inspecciona: la grabadora de la app no escribe ubicación, pero el servidor no debe
@@ -1084,6 +1089,13 @@ autorización» (diseño §4.4).
 
 ## TOyM.13 — Bandeja de visitas en `onsite.db`
 
+> **Requisito de TOyM.7 (fix 1, I2):** la entrada del cierre **no es enviable** hasta que `takeVisitFix(visitId,
+> 'cierre')` resolvió (≤ `MAX_LOCATION_WAIT_MS`, 20 s) y su lectura quedó en la bandeja, delante del cierre: la base
+> no da por completa una visita cerrada por el técnico (reglas de lugar) mientras no tenga su lectura `cierre`, y
+> esa lectura puede ser el `en_granja` que prueba la presencia. Prueba: `the closing is never sent before its closing
+> reading is queued`. Y `clientNow` se estampa en cada intento de envío, nunca al encolar (un `clientNow` viejo
+> corre `opened_at` y finge `reloj_corrido` y minutos de noche).
+
 **Depende de:** T2.2 (`onsite.db`), T2.3 (almacén y archivos), T2.4 (pasarela), T2.5 (corrida), TOyM.9.
 
 **Archivos**
@@ -1179,6 +1191,10 @@ Textos y estados: diseño §4.2–§4.4 (O1–O5, menú), exactos; los de Klima,
 - [ ] Commit: `feat(onsite): el día del técnico de O&M, una visita a la vez, sin hablar de ubicación`
 
 ## TOyM.15 — La ubicación de la visita, sin decir nada
+
+> **Requisito de TOyM.7 (fix 1, I2):** la lectura `cierre` se encola **antes** de que se pueda enviar el cierre
+> (ver TOyM.13); si no hay ubicación en 20 s, se encola igual como `sin_lectura` (un hueco también es un dato): el
+> cierre nunca espera más que eso y nunca se bloquea.
 
 > Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). Los lugares son `en_granja`, `cerca` (de `r + a` a `r + a + 250 m`: dudoso, nunca alerta), `otra_granja`, `fuera`, `sin_ubicacion`, `granja_sin_punto`. El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
 
@@ -1300,6 +1316,12 @@ El texto de las notificaciones lo pone JS al registrar («Llegaste a {código} �
 - [ ] Commit: `feat(platform): geocercas de granjas con las API del sistema, sin rastreo`
 
 ## TOyM.18 — Llegadas, salidas y presencia (OyM 2)
+
+> **Regla de TOyM.7 (fix 1, M10):** toda función que levante alertas (`evaluate_presence_alerts`,
+> `evaluate_visitor_presence_alerts`, …) toma `pg_advisory_xact_lock(hashtextextended('om_alerts', 0))` antes de
+> cualquier lectura o inserción, y ningún otro candado después; el bloque 117d de `access.sql` encuentra la que no lo
+> haga. `om_alerts.person_id` (no `technician_id`) es la persona de la alerta, de cualquier rol, y `occurred_at` la
+> hora del hecho (la llegada).
 
 **Depende de:** TOyM.13, TOyM.16, TOyM.17, TOyM.7.
 

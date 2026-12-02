@@ -146,19 +146,25 @@ nadie más. Sigue el mismo patrón: funciones `security definer` con `set search
 por exigir `is_reminder_bot()` (si no, `42501`, con las mismas palabras para todos):
 
 - `evaluate_visit_alerts(visita)`: evalúa una visita y devuelve sus alertas `alta`/`media` sin publicar.
-  La llaman, **después de responder** (`event.waitUntil`), `POST /api/visits` y
-  `POST /api/visits/[id]/publish`, y el barrido. Lee las revisiones de Claude **dentro de la base** (si
+  La llaman `POST /api/visits` y `POST /api/visits/[id]/publish` **dentro de la petición, con un tiempo fijo**
+  (`ALERTS_REQUEST_BUDGET_MS`, 1,5 s: la petición espera siempre eso, haya alertas o no, y nunca falla por
+  ellas; lo que no alcance lo termina el barrido; nada depende de `event.waitUntil`, que Nitro no conecta en
+  Vercel), y el barrido. Lee las revisiones de Claude **dentro de la base** (si
   hubo retiro o robo, si fue emergencia): el robot no recibe transcripciones ni textos por esta vía.
 - `sweep_om_visits()`: cierra (`automatico`) lo abierto 12 h, a `least(12 h, la siguiente visita)`,
   tomando antes los candados por técnico; `om_visits_to_evaluate(límite)`; `evaluate_farm_alerts()`
   (punto cambiado, punto dudoso).
-- `unposted_om_alerts(límite)`, `claim_om_posts(llaves)`, `release_om_posts(llaves)`,
-  `record_om_alert_post(alerta, mensaje)`: publicar cada alerta una vez, reclamada antes, como los
-  recordatorios.
+- `unposted_om_alerts(límite)`, `claim_om_posts(llaves, canal)`, `note_om_post(llave, mensaje)`,
+  `release_om_posts(llaves)`, `record_om_alert_post(alerta, mensaje)`: publicar cada alerta una vez,
+  reclamada antes, como los recordatorios. El reclamo guarda el mensaje una vez publicado: una corrida que
+  muere antes de registrarlo le deja a la siguiente un mensaje que registrar, nunca uno que repetir; solo se
+  devuelve un reclamo cuyo envío falló. `claim_om_posts` rechaza un canal que sea el hilo de una granja.
 - `visits_to_publish(límite)`: las visitas cerradas que nadie publicó (más de 1 h, menos de 15 días, en
   granja con hilo), con la forma de `visit_for_publish` — aquí sí van el texto y las transcripciones,
   porque el robot publica **solo el texto** (no puede leer el bucket de archivos); la fila de lo
-  publicado sigue siendo `record_visit_post`.
+  publicado sigue siendo `record_visit_post`. `record_om_thread_refusal(granja, hilo, estado, código)`:
+  un hilo que rechaza al bot queda anotado (`om_thread_refusals`, lo leen los auditores) y las visitas de
+  esa granja esperan 1, 2, 4 y luego cada 8 días; un hilo nuevo se intenta de una vez.
 - `om_last_published_head()`, `verify_om_ledger_since(seq, hash, límite)`, `om_day_summary(día)` y
   `record_om_daily_post(...)`: comprobar el registro desde la última cabeza publicada y publicar la de
   hoy y el resumen de ayer en el canal privado (`NUXT_DISCORD_SECURITY_CHANNEL_ID`).
@@ -172,10 +178,15 @@ tiene que publicar.
 uno es una llamada a Supabase Auth. Con decenas de visitas al día no se acerca a sus límites. **Si se
 filtra la contraseña del robot**, además de lo de arriba, quien la tenga puede: evaluar visitas (agrega
 alertas reales, nunca inventadas: las reglas son de la base), cerrar visitas abiertas más de 12 h (lo
-que el barrido haría igual), reclamar o soltar publicaciones del canal privado (retrasar un aviso, no
-borrarlo: la alerta queda), leer las alertas altas y medias sin publicar de la última semana y el texto
-de las visitas sin publicar que `visits_to_publish` le da. No puede leer las bajas, las ya publicadas ni
-las revisiones de auditoría, ni cambiar ni borrar nada del registro.
+que el barrido haría igual), reclamar o soltar publicaciones del canal privado, y leer las alertas altas
+y medias sin publicar de la última semana y el texto de las visitas sin publicar que `visits_to_publish` le
+da. Más grave: con `record_om_alert_post(alerta, '1')` **suprime para siempre** la publicación de esa alerta
+en el canal (la alerta queda en la base y en Integridad, pero el aviso no sale), y con
+`record_om_daily_post` y un eslabón real **adelanta** el punto desde el que el barrido comprueba el
+registro (se salta eslabones); también puede anotar hilos como inalcanzables y frenar la publicación de
+una granja unos días. Por eso auditoría debe tener el `verify_om_ledger()` completo (TOyM.8) y la cabeza
+publicada en Discord es la copia que manda. No puede leer las bajas, las ya publicadas ni las revisiones de
+auditoría, ni cambiar ni borrar nada del registro.
 
 `/cron/oym-sweep`, `30 10 * * *` (5:30 a. m. en Colombia): lejos de Solarverso (9:00 UTC) y de los
 recordatorios (13:30, 17:30, 20:00 y 22:00 UTC) aun con la hora de desfase de Hobby.

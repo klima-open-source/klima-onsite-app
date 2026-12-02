@@ -24,6 +24,8 @@ const repository = vi.hoisted(() => ({
   evaluateFarmAlerts: vi.fn<typeof Repository.evaluateFarmAlerts>(),
   unpostedAlerts: vi.fn<typeof Repository.unpostedAlerts>(),
   claimPosts: vi.fn<typeof Repository.claimPosts>(),
+  notePost: vi.fn<typeof Repository.notePost>(),
+  recordThreadRefusal: vi.fn<typeof Repository.recordThreadRefusal>(),
   releasePosts: vi.fn<typeof Repository.releasePosts>(),
   recordAlertPost: vi.fn<typeof Repository.recordAlertPost>(),
   lastPublishedHead: vi.fn<typeof Repository.lastPublishedHead>(),
@@ -81,7 +83,7 @@ function raised(alertId: string): RaisedAlert {
     alertId,
     rule: AlertRule.THEFT,
     severity: AlertSeverity.HIGH,
-    technicianName: null,
+    personName: null,
     reporterName: 'Olivo Técnico',
     farmLabel: '0054 · Magangué Occidente',
     openedAt: '2026-12-01T13:12:00.000Z',
@@ -89,20 +91,23 @@ function raised(alertId: string): RaisedAlert {
   }
 }
 
-function unposted(id: string): VisitForReview {
+const FARM_A = '2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091'
+const FARM_B = '3c4d5e6f-7081-4923-8b4c-5d6e7f809102'
+
+function unposted(id: string, farm = FARM_A): VisitForReview {
   return {
     visit: {
       id,
-      projectId: '2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091',
+      projectId: farm,
       openedAt: '2026-12-01T13:12:00.000Z',
       technicianName: 'Olivo Técnico',
     },
     closing: { closedAt: '2026-12-01T15:47:00.000Z', reason: VisitCloseReason.TECHNICIAN },
     farm: {
-      id: '2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091',
-      code: '0054',
+      id: farm,
+      code: farm === FARM_A ? '0054' : '0055',
       name: 'Magangué Occidente',
-      discordThreadId: '1384510618622758952',
+      discordThreadId: farm === FARM_A ? '1384510618622758952' : '1384510618622758953',
     },
     review: null,
     goodReview: null,
@@ -140,7 +145,11 @@ beforeEach(() => {
   repository.evaluateVisitAlerts.mockResolvedValue([])
   repository.evaluateFarmAlerts.mockResolvedValue(0)
   repository.unpostedAlerts.mockResolvedValue([raised('a1a1a1a1-0000-4000-8000-000000000001')])
-  repository.claimPosts.mockImplementation(async (_event, _token, keys) => [...keys])
+  repository.claimPosts.mockImplementation(async (_event, _token, keys) =>
+    keys.map((key) => ({ key, messageId: null })),
+  )
+  repository.notePost.mockResolvedValue()
+  repository.recordThreadRefusal.mockResolvedValue()
   repository.releasePosts.mockResolvedValue()
   repository.recordAlertPost.mockImplementation(async (_event, _token, _id, messageId) => messageId)
   repository.lastPublishedHead.mockResolvedValue({ seq: 1200, hash: 'cd'.repeat(32) })
@@ -159,7 +168,10 @@ beforeEach(() => {
     unposted(visitIds[0] ?? ''),
     unposted(visitIds[1] ?? ''),
   ])
-  publisher.publishVisitText.mockResolvedValue(VisitPublishOutcome.PUBLISHED)
+  publisher.publishVisitText.mockResolvedValue({
+    outcome: VisitPublishOutcome.PUBLISHED,
+    refusal: null,
+  })
 })
 
 // Not `unstubAllGlobals`: that would also remove the h3 helpers the setup file installs.
@@ -220,8 +232,8 @@ describe('sweepVisits', () => {
 
   it('publishes closed visits with no post, text only, and counts only what went out', async () => {
     publisher.publishVisitText
-      .mockResolvedValueOnce(VisitPublishOutcome.PUBLISHED)
-      .mockResolvedValueOnce(VisitPublishOutcome.ALREADY_PUBLISHED)
+      .mockResolvedValueOnce({ outcome: VisitPublishOutcome.PUBLISHED, refusal: null })
+      .mockResolvedValueOnce({ outcome: VisitPublishOutcome.ALREADY_PUBLISHED, refusal: null })
 
     const outcome = await sweepVisits(event, NOW)
 
@@ -233,7 +245,7 @@ describe('sweepVisits', () => {
 
   it('a farm without a thread is skipped without error, and one visit that fails leaves the next to go', async () => {
     publisher.publishVisitText
-      .mockResolvedValueOnce(VisitPublishOutcome.NO_CHANNEL)
+      .mockResolvedValueOnce({ outcome: VisitPublishOutcome.NO_CHANNEL, refusal: null })
       .mockRejectedValueOnce(new Error('Discord caído'))
 
     const outcome = await sweepVisits(event, NOW)
@@ -241,6 +253,90 @@ describe('sweepVisits', () => {
     expect(outcome.published).toBe(0)
     expect(publisher.publishVisitText).toHaveBeenCalledTimes(2)
     expect(outcome.summaryPosted).toBe(true)
+  })
+
+  it('a thread that refuses the bot is recorded and skipped for the rest of the run, and the next page goes on', async () => {
+    const page = [
+      unposted('a0000000-0000-4000-8000-000000000000'),
+      ...Array.from({ length: 49 }, (_, n) =>
+        unposted(`a0000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`),
+      ),
+    ]
+    visits.visitsToPublish
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce([unposted('b0000000-0000-4000-8000-000000000001', FARM_B)])
+    publisher.publishVisitText.mockImplementation(async (_event, _token, visit) =>
+      visit.visit.projectId === FARM_A
+        ? { outcome: VisitPublishOutcome.NO_CHANNEL, refusal: { status: 403, code: 50001 } }
+        : { outcome: VisitPublishOutcome.PUBLISHED, refusal: null },
+    )
+
+    const outcome = await sweepVisits(event, NOW)
+
+    expect(publisher.publishVisitText.mock.calls.map(([, , visit]) => visit.visit.id)).toEqual([
+      'a0000000-0000-4000-8000-000000000000',
+      'b0000000-0000-4000-8000-000000000001',
+    ])
+    expect(repository.recordThreadRefusal).toHaveBeenCalledTimes(1)
+    expect(repository.recordThreadRefusal).toHaveBeenCalledWith(
+      event,
+      'bot-token',
+      FARM_A,
+      '1384510618622758952',
+      {
+        status: 403,
+        code: 50001,
+      },
+    )
+    expect(visits.visitsToPublish).toHaveBeenCalledTimes(2)
+    expect(outcome.published).toBe(1)
+  })
+
+  it('a page that brings nothing new ends the publishing: the run never loops on what it cannot post', async () => {
+    visits.visitsToPublish.mockResolvedValue(
+      Array.from({ length: 50 }, (_, n) =>
+        unposted(`c0000000-0000-4000-8000-${String(n).padStart(12, '0')}`),
+      ),
+    )
+    publisher.publishVisitText.mockRejectedValue(new Error('Discord caído'))
+
+    await sweepVisits(event, NOW)
+
+    expect(visits.visitsToPublish).toHaveBeenCalledTimes(1)
+  })
+
+  it('a day message a run posted and did not get to record is recorded with its message, never posted twice', async () => {
+    repository.claimPosts.mockImplementation(async (_event, _token, keys) =>
+      keys.map((key) => ({ key, messageId: key.startsWith('om-resumen:') ? '7777' : null })),
+    )
+
+    const outcome = await sweepVisits(event, NOW)
+
+    expect(posts.map(({ key }) => key)).not.toContain('om-resumen:2026-12-01')
+    expect(repository.recordDaySummaryPost).toHaveBeenCalledWith(
+      event,
+      'bot-token',
+      '2026-12-01',
+      '7777',
+    )
+    expect(repository.daySummary).not.toHaveBeenCalled()
+    expect(outcome.summaryPosted).toBe(true)
+  })
+
+  it('a check of the record that never gets a head published says it is stuck', async () => {
+    repository.lastPublishedHead.mockResolvedValue(null)
+    repository.verifyLedgerSince.mockResolvedValue({ ...WHOLE, complete: false })
+    vi.stubGlobal('useRuntimeConfig', () => ({
+      ...realRuntimeConfig(),
+      discordSecurityChannelId: '',
+    }))
+
+    await sweepVisits(event, NOW)
+
+    expect(logger.error).toHaveBeenCalledWith(
+      'oym-sweep',
+      expect.objectContaining({ message: expect.stringContaining('stuck') }),
+    )
   })
 
   it('each step on its own: one that fails is logged and the others still run', async () => {
