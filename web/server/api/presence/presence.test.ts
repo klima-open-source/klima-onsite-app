@@ -210,6 +210,7 @@ describe('POST /api/presence/events', () => {
             clientOccurredAt: '2026-12-02T14:40:00Z',
             deviceId: DEVICE,
             accountId: null,
+            exitObserved: null,
             radiusM: 300,
             mocked: false,
             elapsedMs: 120000,
@@ -224,6 +225,7 @@ describe('POST /api/presence/events', () => {
             clientOccurredAt: '2026-12-02T14:45:00Z',
             deviceId: DEVICE,
             accountId: null,
+            exitObserved: null,
             radiusM: 300,
             mocked: false,
             elapsedMs: 120000,
@@ -273,6 +275,7 @@ describe('POST /api/presence/events', () => {
       'clientOccurredAt',
       'deviceId',
       'elapsedMs',
+      'exitObserved',
       'id',
       'kind',
       'mocked',
@@ -415,6 +418,24 @@ describe('POST /api/presence/events', () => {
     expect(sentEvents.map((entry) => entry.accountId)).toEqual([ACCOUNT, OTHER_FARM])
     // An offset written without a colon reaches the database in the standard form.
     expect(sentEvents[0]?.occurredAt).toBe('2026-12-02T09:40:00-05:00')
+  })
+
+  it('whether a departure was seen goes to the database as the phone said it, or empty when it did not', async () => {
+    supabase.supabaseRequest.mockResolvedValue(answered('guardado', 'guardado', 'guardado'))
+    body = {
+      events: [
+        { ...ENTRY, kind: 'salida', exitObserved: true },
+        { ...ENTRY, id: ENTRY_2, kind: 'salida', exitObserved: false },
+        { ...ENTRY, id: ENTRY_3, kind: 'salida' },
+      ],
+    }
+
+    await record(eventAs(UserRole.OM_TECHNICIAN))
+    expect(
+      (sent().body as { p_events: { exitObserved: boolean | null }[] }).p_events.map(
+        (entry) => entry.exitObserved,
+      ),
+    ).toEqual([true, false, null])
   })
 
   it('an account that cannot be read makes its entry unreadable, before the database', async () => {

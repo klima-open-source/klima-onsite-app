@@ -32,6 +32,7 @@ describe('PresenceEventSchema', () => {
       occurredAt: '2026-12-02T10:00:00-05:00',
       deviceId: DEVICE,
       accountId: null,
+      exitObserved: null,
       radiusM: 300,
       mocked: false,
       elapsedMs: 120000,
@@ -59,6 +60,16 @@ describe('PresenceEventSchema', () => {
     ]) {
       expect(PresenceEventSchema.safeParse(entry({ occurredAt: refused })).success).toBe(false)
     }
+  })
+
+  it('a departure says whether the leaving was seen; not said or unreadable is left empty, never true', () => {
+    const departure = (exitObserved: unknown) =>
+      PresenceEventSchema.parse(entry({ kind: PresenceKind.DEPARTURE, exitObserved })).exitObserved
+    expect(departure(true)).toBe(true)
+    expect(departure(false)).toBe(false)
+    expect(departure(undefined)).toBeNull()
+    expect(departure('true')).toBeNull()
+    expect(departure(1)).toBeNull()
   })
 
   it('the account that recorded it is kept to be checked, and only a readable one', () => {
@@ -93,6 +104,7 @@ describe('PresenceEventSchema', () => {
       'bootCount',
       'deviceId',
       'elapsedMs',
+      'exitObserved',
       'id',
       'kind',
       'mocked',

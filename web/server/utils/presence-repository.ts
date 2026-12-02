@@ -140,6 +140,7 @@ export async function recordPresenceEvents(
         clientOccurredAt: entry.clientOccurredAt,
         deviceId: entry.deviceId,
         accountId: entry.accountId,
+        exitObserved: entry.exitObserved,
         radiusM: entry.radiusM,
         mocked: entry.mocked,
         elapsedMs: entry.elapsedMs,
