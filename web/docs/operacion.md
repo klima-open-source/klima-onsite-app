@@ -344,8 +344,7 @@ medio. Si algo no sale como dice, para y avisa.
     to_regclass('public.om_visitor_reports') is not null                          as m035000,
     to_regclass('public.om_alerts') is not null                                   as m040000,
     to_regclass('public.site_presence_events') is not null                        as m050000,
-    to_regprocedure('public.has_app_role()') is not null
-      and position('almacenista' in pg_get_functiondef('public.has_app_role()'::regprocedure)) > 0
+    position('almacenista' in coalesce(pg_get_functiondef(to_regprocedure('public.has_app_role()')), '')) > 0
                                                                                   as m060000,
     exists (select 1 from pg_enum e join pg_type t on t.oid = e.enumtypid
             where t.typname = 'variance_reason' and e.enumlabel = 'seguridad_trabajo') as m070000,
