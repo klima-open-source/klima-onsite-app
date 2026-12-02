@@ -35,13 +35,13 @@ import { MENU_TEXTS } from '../menu/texts';
 import { NATIVE_SCREENS } from '../navigation/native-screens';
 import { OnsiteScreen } from '../navigation/screens';
 import type { KlimaStart } from '../navigation/types';
+import { StoreHome } from '../store/StoreHome';
 import {
   COPIED_TEXTS,
   SESSION_TEXTS,
   UPDATE_TEXTS,
   USE_WEB_TEXTS,
 } from './texts';
-import { StoreHome } from '../store/StoreHome';
 import type { AttendanceSummary } from './casa';
 import { homeReportOf } from './homes';
 import type { HomeProject } from './my-project';
