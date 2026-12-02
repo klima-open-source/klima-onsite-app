@@ -101,13 +101,16 @@ jest.mock('../../src/facial/navigation/FacialNavigator', () => {
   };
 });
 const mockMarks = jest.fn();
+/** The attendance profiles on this phone, and the current one. */
+let mockProfiles: Array<{ personaId: number; name: string }> = [];
+let mockCurrentPersona: number | null = null;
 jest.mock('../../src/facial/bridge', () => ({
   ATTENDANCE_BRIDGE_TIMEOUT_MS: 1_500,
   createAttendanceBridge: () => ({
     snapshot: () =>
       Promise.resolve({
-        profiles: [{ personaId: 1, name: 'Ana' }],
-        currentPersonaId: 1,
+        profiles: mockProfiles,
+        currentPersonaId: mockCurrentPersona,
         waiting: 0,
       }),
     marks: (...args: unknown[]) => mockMarks(...args),
@@ -279,6 +282,8 @@ beforeEach(async () => {
   mockPhone = newPhone();
   mockAuth = resident();
   mockMine = { items: [], hasMore: false };
+  mockProfiles = [{ personaId: 1, name: 'Ana' }];
+  mockCurrentPersona = 1;
   mockRequest.mockImplementation(async (path: string) =>
     path === '/api/blockers/mine' ? mockMine : [PROJECT],
   );
@@ -676,6 +681,19 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     await settle();
     expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
     expect(mockRequest).not.toHaveBeenCalled();
+    // No home shows hours here: the marks are not read.
+    expect(mockMarks).not.toHaveBeenCalled();
+  });
+
+  it('a phone with no attendance profile: the bridge’s marks() is never asked (it would create zentrack.db)', async () => {
+    mockProfiles = [];
+    mockCurrentPersona = null;
+    const renderer = await openHome();
+    await settle();
+    tap(renderer, 'Jornada');
+    await settle();
+    expect(frontTexts(renderer)).toContain('Inscribe tu cara para marcar');
+    expect(mockMarks).not.toHaveBeenCalled();
   });
 });
 

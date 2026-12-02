@@ -3,7 +3,7 @@ import { BackHandler } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { JornadaScreen } from '../day/JornadaScreen';
 import { JornadaProvider } from '../day/use-jornada';
-import { canOpen } from '../auth/access';
+import { canOpen, LandingKind } from '../auth/access';
 import { AvisosScreen } from '../home/AvisosScreen';
 import { GuideScreen } from '../home/GuideScreen';
 import { KlimaCasa } from '../home/KlimaCasa';
@@ -32,21 +32,29 @@ type OnsiteNavigatorProps = Omit<KlimaCasaProps, 'homeNavigation'>;
  * after the first render changes what it shows without remounting anything.
  * Every pushed screen has the header's back arrow; the phone's back does the
  * same (the stack handles it). Nothing is more than two levels deep. The
- * hours of this phone's marks, and «Lo que pediste» for whoever reports, are
- * read once for the whole stack.
+ * hours of this phone's marks and «Lo que pediste» are read once for the whole
+ * stack, and only for a person whose home shows them.
  */
 export default function OnsiteNavigator(
   props: OnsiteNavigatorProps,
 ): React.JSX.Element {
-  const { user } = props;
+  const { user, start } = props;
+  // Hours and requests are read only for a person whose home shows them: the reporter's home on «Hoy».
+  const homeUser =
+    user &&
+    start.kind === LandingKind.SCREEN &&
+    start.screen === OnsiteScreen.HOY &&
+    canOpen(user, OnsiteScreen.HOY)
+      ? user
+      : null;
   return (
     <SignOutProvider signOut={props.actions.signOut}>
       <JornadaProvider
-        ownerPersonaId={props.attendance?.ownerPersonaId ?? null}
+        ownerPersonaId={
+          homeUser ? props.attendance?.ownerPersonaId ?? null : null
+        }
       >
-        <RequestsProvider
-          userId={user && canOpen(user, OnsiteScreen.HOY) ? user.id : null}
-        >
+        <RequestsProvider userId={homeUser?.id ?? null}>
           <Screens {...props} />
         </RequestsProvider>
       </JornadaProvider>
