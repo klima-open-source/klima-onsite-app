@@ -9950,7 +9950,7 @@ select test.expect_alerts('a1130000-0000-0000-0000-000000000038', 'fuera_de_hora
 do $$
 begin
   assert (select a.detail from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-000000000038' and a.rule = 'fuera_de_horario')
-    = '{"emergency": false, "endUnproven": true, "inferredEnd": false, "nightMinutes": 95, "openedAtNight": false, "boundNightMinutes": 95}'::jsonb,
+    = '{"urgentMotive": false, "endUnproven": true, "inferredEnd": false, "nightMinutes": 95, "openedAtNight": false, "boundNightMinutes": 95}'::jsonb,
     'and says the end is not proven: ' || (select a.detail::text from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-000000000038' and a.rule = 'fuera_de_horario');
 end $$;
 select test.om_visit('a1130000-0000-0000-0000-000000000024', 'olivo', '10000000-0000-0000-0000-000000011301', '2031-07-14 19:00-05', '2031-07-14 20:30-05');
@@ -10045,7 +10045,7 @@ select test.expect_alerts('a1130000-0000-0000-0000-00000000003a', 'sin_cerrar:ba
 do $$
 begin
   assert (select a.detail from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-00000000003a' and a.rule = 'fuera_de_horario')
-    = '{"emergency": false, "endUnproven": true, "inferredEnd": true, "nightMinutes": 90, "openedAtNight": false, "boundNightMinutes": 360}'::jsonb,
+    = '{"urgentMotive": false, "endUnproven": true, "inferredEnd": true, "nightMinutes": 90, "openedAtNight": false, "boundNightMinutes": 360}'::jsonb,
     'with the minutes the bound would give: ' || (select a.detail::text from public.om_alerts a where a.visit_id = 'a1130000-0000-0000-0000-00000000003a' and a.rule = 'fuera_de_horario');
 end $$;
 -- A habitual forgetter: the third auto-closed visit in 14 days is medium, once per window; the fourth is low again.
@@ -10250,7 +10250,7 @@ begin
           where a.visit_id = 'a1140000-0000-0000-0000-000000000001' and a.severity = 'media') = current_setting('test.first_raised'),
     'the medium row is exactly as it was raised';
   assert (select a.detail from public.om_alerts a where a.visit_id = 'a1140000-0000-0000-0000-000000000001' and a.severity = 'alta')
-    = '{"emergency": false, "endUnproven": false, "inferredEnd": false, "nightMinutes": 40, "openedAtNight": true, "boundNightMinutes": 40}'::jsonb,
+    = '{"urgentMotive": false, "endUnproven": false, "inferredEnd": false, "nightMinutes": 40, "openedAtNight": true, "boundNightMinutes": 40}'::jsonb,
     'and the high one says why';
   assert (select a.occurred_at from public.om_alerts a where a.visit_id = 'a1140000-0000-0000-0000-000000000001' and a.severity = 'alta')
     = '2031-07-15 21:00-05', 'it happened when the visit opened, whenever it was raised';
@@ -10451,7 +10451,7 @@ select test.om_visit('a1150000-0000-0000-0000-000000000006', 'otto', '10000000-0
 select test.om_fix('a1150000-0000-0000-0000-000000000006', 'apertura', '2031-07-14 11:01-05', 'cerca');
 select test.eval('a1150000-0000-0000-0000-000000000006');
 select test.sign_in_as('robot');
-select public.evaluate_farm_alerts();
+select * from public.evaluate_farm_alerts();
 reset role;
 do $$
 begin
@@ -10493,8 +10493,9 @@ end $$;
 select test.sign_in_as('robot');
 do $$
 begin
-  assert public.evaluate_farm_alerts() = 1, 'Q902''s correction of yesterday (Q907''s of July 5th went in the first pass)';
-  assert public.evaluate_farm_alerts() = 0, 'and nothing the second time';
+  assert (select (f.raised, f.skipped) from public.evaluate_farm_alerts() f) = (1, 0),
+    'Q902''s correction of yesterday (Q907''s of July 5th went in the first pass), and nothing skipped';
+  assert (select f.raised from public.evaluate_farm_alerts() f) = 0, 'and nothing the second time';
 end $$;
 reset role;
 do $$
@@ -10515,6 +10516,10 @@ begin
   assert (select f.reason from public.om_farm_points f where f.project_id = '10000000-0000-0000-0000-000000011301') = 'Ajuste',
     'the reason is stored trimmed';
 end $$;
+-- Trimming is all the trigger does: a reason of more than 300 characters is still refused, never cut silently.
+select test.sign_in_as('dario');
+select test.expect_error($q$select public.set_farm_point('10000000-0000-0000-0000-000000011301', 9.5, -74.5, 300, repeat('x', 301))$q$, '23514');
+reset role;
 alter table public.om_farm_points disable trigger om_farm_points_trim_reason;
 insert into public.om_farm_points (id, project_id, latitude, longitude, radius_m, reason, set_by, set_by_name, set_at)
 values ('b1150000-0000-0000-0000-000000000903', '10000000-0000-0000-0000-000000011303', 10.5, -75.5, 300,
@@ -10526,7 +10531,8 @@ values ('b1150000-0000-0000-0000-000000000904', '10000000-0000-0000-0000-0000000
 select test.sign_in_as('robot');
 do $$
 begin
-  assert public.evaluate_farm_alerts() = 2, 'a padded reason does not stop the other alerts: both changes are raised';
+  assert (select (f.raised, f.skipped) from public.evaluate_farm_alerts() f) = (2, 0),
+    'a padded reason does not stop the other alerts: both changes are raised';
 end $$;
 reset role;
 do $$
@@ -10788,6 +10794,25 @@ do $$
 begin
   assert test.publishable() like '%a1170000-0000-0000-0000-000000000009%', 'a new thread is tried at once';
 end $$;
+-- Forty refusals of one thread (months of it broken, or a leaked robot password): the backoff stays at 8 days and
+-- never overflows, and every other farm is still offered.
+select test.om_visit('a1170000-0000-0000-0000-00000000000a', 'otto', '10000000-0000-0000-0000-000000011301', '2031-07-16 06:50-05', '2031-07-16 07:50-05');
+insert into public.om_thread_refusals (project_id, thread_id, status, code, refused_at)
+select '10000000-0000-0000-0000-000000011301', '113001', 403, 50001, '2031-07-15 14:00+00' from generate_series(1, 40);
+do $$
+begin
+  assert test.publishable() not like '%a1170000-0000-0000-0000-00000000000a%'
+     and test.publishable() like '%a1170000-0000-0000-0000-000000000009%',
+    'forty refusals: that farm waits, the others go, and nothing overflows: ' || test.publishable();
+end $$;
+-- The count is of CONSECUTIVE refusals: a post that went out in that farm since resets it.
+insert into public.om_visit_posts (visit_id, project_id, discord_message_id, posted_at)
+values ('a1170000-0000-0000-0000-000000000008', '10000000-0000-0000-0000-000000011301', '900000000000000008', '2031-07-16 14:30+00');
+do $$
+begin
+  assert test.publishable() like '%a1170000-0000-0000-0000-00000000000a%',
+    'a post that went out since the refusals resets the backoff';
+end $$;
 do $$
 declare
   v_who text;
@@ -10952,6 +10977,17 @@ begin
 end $$;
 select test.refuses('ines', $q$select public.record_om_daily_post('2031-07-17', 'resumen', '1', null, null, null)$q$);
 select test.refuses('gina', $q$select * from public.om_day_summary('2031-07-16')$q$);
+-- An alert of no farm is in the day's summary too: the summary is the only place a low one goes besides Integridad.
+select set_config('test.lows', test.count_as('ines', $q$select baja from public.om_day_summary('2031-07-16')$q$)::text, true);
+insert into public.om_alerts (rule, severity, subject_id, person_id, occurred_at, raised_at)
+values ('reloj_corrido', 'baja', gen_random_uuid(), '00000000-0000-0000-0000-000000001002', '2031-07-16 09:00-05', '2031-07-16 15:00+00');
+do $$
+begin
+  assert test.count_as('ines', $q$select baja from public.om_day_summary('2031-07-16')$q$) = current_setting('test.lows')::bigint + 1,
+    'a farm-less low alert is counted';
+  assert test.count_as('ines', $q$select (low_rules ->> 'reloj_corrido')::bigint from public.om_day_summary('2031-07-16')$q$) = 1,
+    'and listed by its rule';
+end $$;
 select test.refuses('olivo', 'select * from public.verify_om_ledger_since(null, null, 10)');
 select test.refuses('anon', 'select * from public.om_last_published_head()');
 rollback;

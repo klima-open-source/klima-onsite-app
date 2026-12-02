@@ -66,9 +66,9 @@
 --     the new tables are created (reads go on; writes wait for the moment).
 --   * `om_visit_closings`: SHARE while its new index on `received_at` is built (the sweep and the publisher
 --     look closings up by when they reached the server). An index is not a column: the chain is untouched.
---   * `om_farm_points`: SHARE ROW EXCLUSIVE while a BEFORE INSERT trigger is added that stores a reason trimmed and
---     cut to its 300 characters (padding could otherwise break the alert that a change of point raises). The row is
---     hashed as stored, so the chain is untouched.
+--   * `om_farm_points`: SHARE ROW EXCLUSIVE while a BEFORE INSERT trigger is added that stores a reason trimmed of
+--     surrounding blanks (padding could otherwise break the alert that a change of point raises; one over 300 characters
+--     is still refused by its check). The row is hashed as stored, so the chain is untouched.
 --   * Nothing is rewritten or locked ACCESS EXCLUSIVE.
 -- Run after `20261202035000_oym_visitors` (the foreign key to `om_visitor_reports`).
 --
@@ -244,14 +244,15 @@ create trigger om_thread_refusals_immutable before update or delete on public.om
 create trigger om_thread_refusals_no_truncate before truncate on public.om_thread_refusals
   for each statement execute function public.om_forbid_change();
 
--- A point's reason is stored trimmed and cut to the 300 characters its check allows of it: padding must never make
--- the alert of a change of point too large to raise (an insider moving a point is what `punto_cambiado` is for).
+-- A point's reason is stored trimmed: padding must never make the alert of a change of point too large to raise (an
+-- insider moving a point is what `punto_cambiado` is for). Trimming is all it does: a reason longer than the 300
+-- characters its check allows is still refused, as before, never cut silently.
 create function public.om_trim_point_reason() returns trigger
 language plpgsql
 set search_path = ''
 as $$
 begin
-  new.reason := left(btrim(new.reason, E' \t\n\r'), 300);
+  new.reason := btrim(new.reason, E' \t\n\r');
   return new;
 end;
 $$;
@@ -645,7 +646,7 @@ begin
     perform public.om_raise_alert('fuera_de_horario',
       public.om_hours_severity(public.om_at_night(v.opened_at), 0, public.om_outside_workday(v.opened_at, v.opened_at), null, false),
       v.id, v.id, v.project_id, v.technician_id, v.opened_at,
-      jsonb_build_object('nightMinutes', 0, 'openedAtNight', public.om_at_night(v.opened_at), 'emergency', null,
+      jsonb_build_object('nightMinutes', 0, 'openedAtNight', public.om_at_night(v.opened_at), 'urgentMotive', null,
                          'inferredEnd', false, 'endUnproven', false, 'boundNightMinutes', 0));
     return;
   end if;
@@ -816,7 +817,7 @@ begin
     public.om_hours_severity(public.om_at_night(v.opened_at), v_night, public.om_outside_workday(v.opened_at, v_end),
                              v_excused, v_end_unproven),
     v.id, v.id, v.project_id, v.technician_id, v.opened_at,
-    jsonb_build_object('nightMinutes', v_night, 'openedAtNight', public.om_at_night(v.opened_at), 'emergency', v_excused,
+    jsonb_build_object('nightMinutes', v_night, 'openedAtNight', public.om_at_night(v.opened_at), 'urgentMotive', v_excused,
       'inferredEnd', v.reason <> 'tecnico', 'endUnproven', v_end_unproven,
       'boundNightMinutes', public.om_night_minutes(v.opened_at, v.closed_at)));
 
@@ -1042,9 +1043,9 @@ $$;
 -- The rules of a farm, for the sweep: `punto_cambiado` for every correction of a point in the last
 -- OM_POINT_CHANGE_DAYS (15) (it looks at the admin who made it, through the point: subject; it happened when the
 -- point was set), and `punto_dudoso` for every active farm visited in the last 30 days. Each point and each farm on
--- its own: one that fails is a warning, and the rest are still raised. The reason goes trimmed and cut to 300
--- characters, whatever an older row holds. How many alerts were added.
-create function public.evaluate_farm_alerts() returns integer
+-- its own: one that fails is a warning and is counted in `skipped` (the sweep logs it), and the rest are still raised.
+-- The reason goes trimmed and cut to 300 characters, whatever an older row holds. How many alerts were added.
+create function public.evaluate_farm_alerts() returns table (raised integer, skipped integer)
 language plpgsql
 security definer
 set search_path = ''
@@ -1054,6 +1055,7 @@ declare
   v_point record;
   v_farm uuid;
   v_raised integer := 0;
+  v_skipped integer := 0;
 begin
   if not public.is_reminder_bot() then
     raise exception 'Solo el robot evalúa las alertas.' using errcode = '42501';
@@ -1076,6 +1078,7 @@ begin
       end if;
     exception when others then
       raise warning 'punto_cambiado of point % left out: %', v_point.id, sqlerrm;
+      v_skipped := v_skipped + 1;
     end;
   end loop;
 
@@ -1091,10 +1094,11 @@ begin
       end if;
     exception when others then
       raise warning 'punto_dudoso of farm % left out: %', v_farm, sqlerrm;
+      v_skipped := v_skipped + 1;
     end;
   end loop;
 
-  return v_raised;
+  return query select v_raised, v_skipped;
 end;
 $$;
 
@@ -1352,8 +1356,9 @@ begin
 end;
 $$;
 
--- The day's numbers for the summary (a Bogotá day; never a test farm): visits opened, and alerts raised by
--- severity, each rule and subject counted once at its highest; and the low ones by rule. Robot or auditors.
+-- The day's numbers for the summary (a Bogotá day; never a test farm, and an alert of no farm counts): visits opened,
+-- and alerts raised by severity, each rule and subject counted once at its highest; and the low ones by rule. Robot or
+-- auditors.
 create function public.om_day_summary(p_date date)
 returns table (visits integer, alta integer, media integer, baja integer, low_rules jsonb)
 language plpgsql stable
@@ -1377,8 +1382,8 @@ begin
   return query
   with effective as (
     select a.rule, max(a.severity) as top
-    from public.om_alerts a join public.projects p on p.id = a.project_id
-    where not p.is_test and a.raised_at >= v_from and a.raised_at < v_to
+    from public.om_alerts a left join public.projects p on p.id = a.project_id
+    where not coalesce(p.is_test, false) and a.raised_at >= v_from and a.raised_at < v_to
     group by a.rule, a.subject_id
   )
   select
@@ -1416,8 +1421,8 @@ $$;
 
 -- What the sweep publishes in the farm's thread when nobody did: closed visits whose closing reached the server
 -- more than OM_PUBLISH_GRACE_HOURS (1) ago and less than OM_OPEN_DAYS (15), with no post, on a farm with a
--- thread that is not waiting its backoff after refusing the bot (1, 2, 4, then every 8 days by its refusals; a new
--- thread starts afresh); the shape of `visit_for_publish`, oldest first, at most p_limit (1–50). The robot never
+-- thread that is not waiting its backoff after refusing the bot (1, 2, 4, then every 8 days by its refusals since a post
+-- last went out there; a new thread starts afresh); the shape of `visit_for_publish`, oldest first, at most p_limit (1–50). The robot never
 -- reads the files themselves (the bucket is the author's and the office's): it posts the text only.
 create function public.visits_to_publish(p_limit integer)
 returns table (visit_id uuid, payload jsonb)
@@ -1455,12 +1460,16 @@ begin
     and not exists (select 1 from public.om_visit_posts o where o.visit_id = sv.id)
     and not exists (
       select 1 from (
+        -- CONSECUTIVE refusals: those since a post last went out in that farm (a thread that works again starts afresh).
         select count(*) as refusals, max(t.refused_at) as last_refused
         from public.om_thread_refusals t
         where t.project_id = p.id and t.thread_id = p.discord_thread_id
+          and t.refused_at > coalesce((select max(o.posted_at) from public.om_visit_posts o where o.project_id = p.id),
+                                      '-infinity'::timestamptz)
       ) b
       where b.refusals > 0
-        and b.last_refused > public.report_clock() - make_interval(days => least(8, power(2, b.refusals - 1)::integer)))
+        -- 1, 2, 4, then 8 days: a lookup capped by `least`, never a power that could overflow however many refusals.
+        and b.last_refused > public.report_clock() - make_interval(days => (array[1, 2, 4, 8])[least(b.refusals, 4)::integer]))
   order by c.received_at, sv.id
   limit p_limit;
 end;
