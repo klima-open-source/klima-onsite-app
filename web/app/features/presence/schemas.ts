@@ -15,7 +15,18 @@ import { OM_MAX_RADIUS_M, OM_MIN_RADIUS_M } from '~/features/visits/rules'
 const INVALID = 'Datos inválidos.'
 
 const Guid = z.guid('Identificador inválido.')
-const IsoDateTime = z.iso.datetime({ offset: true, message: 'Hora inválida.' })
+
+/** An offset written `±HHMM`, as Java and Kotlin formatters do: read as the `±HH:MM` the standard form uses. */
+const COMPACT_OFFSET = /([+-]\d{2})(\d{2})$/
+
+/**
+ * `YYYY-MM-DDTHH:MM[:SS[.fraction]]` followed by `Z`, `±HH:MM` or `±HHMM` (what `Date.prototype.toISOString()`
+ * writes is the safe choice). A time without an offset is not a moment, and is refused.
+ */
+const IsoDateTime = z.preprocess(
+  (value) => (typeof value === 'string' ? value.replace(COMPACT_OFFSET, '$1:$2') : value),
+  z.iso.datetime({ offset: true, message: 'Hora inválida.' }),
+)
 
 /** An optional claim of an entry: empty (null) when it is missing or unreadable, never a refusal. */
 function claim<T extends z.ZodType>(schema: T) {
@@ -33,6 +44,12 @@ export const PresenceEventSchema = z.object({
   occurredAt: IsoDateTime,
   /** The random id of this phone for the app (the one the visits carry). */
   deviceId: Guid,
+  /**
+   * The account that was signed in when the phone recorded the fact. Never who the entry is about (that is the
+   * session): the database only refuses an entry whose account is not the session's (`cuenta_distinta`). One
+   * that is sent and cannot be read makes the entry unreadable; none sent is not checked.
+   */
+  accountId: Guid.nullish().transform((value) => value ?? null),
   radiusM: claim(z.number().int().min(OM_MIN_RADIUS_M).max(OM_MAX_RADIUS_M)),
   mocked: claim(z.boolean()),
   elapsedMs: claim(z.number().int().min(0)),

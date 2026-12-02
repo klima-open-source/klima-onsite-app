@@ -1,4 +1,5 @@
 import type { Permission } from '~/config/permissions'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { NAVIGATION_ITEMS } from '~/config/navigation'
 import { AUTH_ROUTE_PERMISSIONS, ROLE_PERMISSIONS } from '~/config/permissions'
@@ -228,6 +229,17 @@ describe('the farm entry permission', () => {
     for (const role of Object.values(UserRole)) {
       expect(ROLE_PERMISSIONS[role].filter((permission) => permission.startsWith('presence:'))).toEqual(['presence:write'])
     }
+  })
+
+  it('the database knows the same roles (has_app_role): one the app adds and the database does not would be refused there', () => {
+    const sql = readFileSync(
+      new URL('../../supabase/migrations/20261202000000_oym_role_terms.sql', import.meta.url),
+      'utf8',
+    )
+    const listed = /function public\.has_app_role\(\)[^]*?jwt_role\(\) in \(([^)]*)\)/.exec(sql)?.[1] ?? ''
+    expect([...listed.matchAll(/'([^']+)'/g)].map((match) => match[1]).toSorted()).toEqual(
+      Object.values(UserRole).toSorted(),
+    )
   })
 })
 

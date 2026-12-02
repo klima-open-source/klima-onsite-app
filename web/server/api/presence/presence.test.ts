@@ -100,6 +100,17 @@ async function messageOf(promise: Promise<unknown>): Promise<string> {
   }
 }
 
+/** The status and the body an error answers with. */
+async function errorOf(promise: Promise<unknown>): Promise<{ statusCode: number; data: unknown }> {
+  try {
+    await promise
+  } catch (err) {
+    if (!isError(err)) throw err
+    return { statusCode: err.statusCode, data: err.data }
+  }
+  throw new Error('no error')
+}
+
 /** The one call the request ended in: which function and with what body. */
 function sent() {
   expect(supabase.supabaseRequest).toHaveBeenCalledTimes(1)
@@ -198,6 +209,7 @@ describe('POST /api/presence/events', () => {
             occurredAt: '2026-12-02T14:50:00.000Z',
             clientOccurredAt: '2026-12-02T14:40:00Z',
             deviceId: DEVICE,
+            accountId: null,
             radiusM: 300,
             mocked: false,
             elapsedMs: 120000,
@@ -211,6 +223,7 @@ describe('POST /api/presence/events', () => {
             occurredAt: '2026-12-02T14:55:00.000Z',
             clientOccurredAt: '2026-12-02T14:45:00Z',
             deviceId: DEVICE,
+            accountId: null,
             radiusM: 300,
             mocked: false,
             elapsedMs: 120000,
@@ -254,6 +267,7 @@ describe('POST /api/presence/events', () => {
     expect(JSON.stringify(sent())).not.toMatch(POSITION_TRACE)
     const [only] = (sent().body as { p_events: object[] }).p_events
     expect(Object.keys(only ?? {}).sort()).toEqual([
+      'accountId',
       'autoTime',
       'bootCount',
       'clientOccurredAt',
@@ -358,14 +372,103 @@ describe('POST /api/presence/events', () => {
     expect(supabase.supabaseRequest).not.toHaveBeenCalled()
   })
 
-  it('an answer of another shape is refused instead of passed on', async () => {
+  it('an answer of another shape is never passed on: «try again later» in the usual body, and logged', async () => {
     body = { events: [ENTRY] }
-    supabase.supabaseRequest.mockResolvedValue([])
-    await expect(record(eventAs(UserRole.RESIDENT))).rejects.toThrow()
-    supabase.supabaseRequest.mockResolvedValue([{ ordinal: 1, id: null, outcome: 'quien_sabe' }])
-    await expect(record(eventAs(UserRole.RESIDENT))).rejects.toThrow()
-    supabase.supabaseRequest.mockResolvedValue([{ ordinal: 2, id: null, outcome: 'guardado' }])
-    await expect(record(eventAs(UserRole.RESIDENT))).rejects.toThrow()
+    for (const answer of [
+      [],
+      [{ ordinal: 1, id: null, outcome: 'quien_sabe' }],
+      [{ ordinal: 2, id: null, outcome: 'guardado' }],
+      null,
+    ]) {
+      supabase.supabaseRequest.mockResolvedValue(answer)
+      vi.mocked(logger.error).mockClear()
+      expect(await errorOf(record(eventAs(UserRole.RESIDENT)))).toEqual({
+        statusCode: 500,
+        data: {
+          status: 'SERVER_ERROR',
+          message: 'No pudimos guardar en este momento. Se reintentará.',
+        },
+      })
+      expect(logger.error).toHaveBeenCalledWith('presence', expect.anything())
+    }
+  })
+
+  it('the account that recorded each entry goes to the database to be checked, and its answer comes back', async () => {
+    supabase.supabaseRequest.mockResolvedValue(answered('guardado', 'cuenta_distinta'))
+    const ACCOUNT = '1d2e3f40-5a6b-4c7d-8e9f-0a1b2c3d4e5f'
+    body = {
+      clientNow: '2026-12-02T15:00:00Z',
+      events: [
+        { ...ENTRY, accountId: ACCOUNT, occurredAt: '2026-12-02T09:40:00-0500' },
+        { ...ENTRY, id: ENTRY_2, accountId: OTHER_FARM },
+      ],
+    }
+
+    await expect(record(eventAs(UserRole.RESIDENT))).resolves.toEqual({
+      results: [
+        { id: ENTRY_1, outcome: 'guardado' },
+        { id: ENTRY_2, outcome: 'cuenta_distinta' },
+      ],
+    })
+    const sentEvents = (sent().body as { p_events: { accountId: string; occurredAt: string }[] })
+      .p_events
+    expect(sentEvents.map((entry) => entry.accountId)).toEqual([ACCOUNT, OTHER_FARM])
+    // An offset written without a colon reaches the database in the standard form.
+    expect(sentEvents[0]?.occurredAt).toBe('2026-12-02T09:40:00-05:00')
+  })
+
+  it('an account that cannot be read makes its entry unreadable, before the database', async () => {
+    supabase.supabaseRequest.mockResolvedValue(answered('guardado'))
+    body = {
+      events: [
+        { ...ENTRY, accountId: 'Otto' },
+        { ...ENTRY, id: ENTRY_2 },
+      ],
+    }
+
+    await expect(record(eventAs(UserRole.RESIDENT))).resolves.toEqual({
+      results: [
+        { id: ENTRY_1, outcome: 'invalido' },
+        { id: ENTRY_2, outcome: 'guardado' },
+      ],
+    })
+    expect(
+      (sent().body as { p_events: { id: string }[] }).p_events.map((entry) => entry.id),
+    ).toEqual([ENTRY_2])
+  })
+
+  describe('when the database fails', () => {
+    it('a grant missing in the database is never «this account records nothing»: retryable, and logged', async () => {
+      refuseWith(403, 'permission denied for function om_try_timestamptz')
+      body = { events: [ENTRY] }
+
+      expect(await errorOf(record(eventAs(UserRole.RESIDENT)))).toEqual({
+        statusCode: 500,
+        data: {
+          status: 'SERVER_ERROR',
+          message: 'No pudimos guardar en este momento. Se reintentará.',
+        },
+      })
+      expect(logger.error).toHaveBeenCalledWith('presence', expect.any(FetchError))
+    })
+
+    it('a read-only database (405), a timeout or a conflict is left to the transport, which logs it and answers by status', async () => {
+      const tolerated: boolean[] = []
+      supabase.supabaseRequest.mockImplementation(async (_event, _api, _path, request) => {
+        for (const status of [405, 408, 409, 500, 503]) {
+          const err = Object.assign(new FetchError('down'), {
+            response: { status },
+            data: { message: 'cannot execute INSERT in a read-only transaction' },
+          })
+          tolerated.push(request?.tolerate?.(err) ?? false)
+        }
+        throw new FetchError('down')
+      })
+      body = { events: [ENTRY] }
+
+      await expect(record(eventAs(UserRole.RESIDENT))).rejects.toBeInstanceOf(FetchError)
+      expect(tolerated).toEqual([false, false, false, false, false])
+    })
   })
 
   describe('when the database refuses', () => {
@@ -503,10 +606,23 @@ describe('GET /api/presence/farms', () => {
     )
   })
 
-  it('refuses an answer of another shape, a farm without a point included, instead of passing it on', async () => {
-    supabase.supabaseRequest.mockResolvedValue([farmRow({ latitude: null })])
-    await expect(farms(eventAs(UserRole.RESIDENT))).rejects.toThrow()
-    supabase.supabaseRequest.mockResolvedValue([farmRow({ id: 'no' })])
-    await expect(farms(eventAs(UserRole.RESIDENT))).rejects.toThrow()
+  it('refuses an answer of another shape, a farm without a point included: «try again later», logged', async () => {
+    for (const answer of [[farmRow({ latitude: null })], [farmRow({ id: 'no' })], { farms: [] }]) {
+      supabase.supabaseRequest.mockResolvedValue(answer)
+      vi.mocked(logger.error).mockClear()
+      expect(await errorOf(farms(eventAs(UserRole.RESIDENT)))).toEqual({
+        statusCode: 500,
+        data: {
+          status: 'SERVER_ERROR',
+          message: 'No pudimos traer las minigranjas en este momento. Se reintentará.',
+        },
+      })
+      expect(logger.error).toHaveBeenCalledWith('presence', expect.anything())
+    }
+  })
+
+  it('a grant missing in the database is «try again later», never FORBIDDEN', async () => {
+    refuseWith(403, 'permission denied for function om_effective_point')
+    expect(await statusOf(farms(eventAs(UserRole.RESIDENT)))).toBe(500)
   })
 })

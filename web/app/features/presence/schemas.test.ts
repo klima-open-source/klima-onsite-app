@@ -31,12 +31,44 @@ describe('PresenceEventSchema', () => {
       kind: 'llegada',
       occurredAt: '2026-12-02T10:00:00-05:00',
       deviceId: DEVICE,
+      accountId: null,
       radiusM: 300,
       mocked: false,
       elapsedMs: 120000,
       bootCount: 7,
       autoTime: true,
     })
+  })
+
+  it('takes the times a phone writes: Z, ±HH:MM or ±HHMM, with or without seconds and fractions', () => {
+    for (const [sent, read] of [
+      ['2026-12-02T15:00:00.000Z', '2026-12-02T15:00:00.000Z'],
+      ['2026-12-02T15:00Z', '2026-12-02T15:00Z'],
+      ['2026-12-02T10:00:00-05:00', '2026-12-02T10:00:00-05:00'],
+      // Java and Kotlin formatters write the offset without a colon: it is read as the standard form.
+      ['2026-12-02T10:00:00-0500', '2026-12-02T10:00:00-05:00'],
+      ['2026-12-02T20:30:00.123+0530', '2026-12-02T20:30:00.123+05:30'],
+    ] as const) {
+      expect(PresenceEventSchema.parse(entry({ occurredAt: sent })).occurredAt).toBe(read)
+    }
+    // A time with no offset is no moment; nor is a bare hour offset.
+    for (const refused of [
+      '2026-12-02T10:00:00',
+      '2026-12-02T10:00:00+05',
+      '2026-12-02 10:00:00Z',
+    ]) {
+      expect(PresenceEventSchema.safeParse(entry({ occurredAt: refused })).success).toBe(false)
+    }
+  })
+
+  it('the account that recorded it is kept to be checked, and only a readable one', () => {
+    const ACCOUNT = '1d2e3f40-5a6b-4c7d-8e9f-0a1b2c3d4e5f'
+    expect(PresenceEventSchema.parse(entry({ accountId: ACCOUNT })).accountId).toBe(ACCOUNT)
+    expect(PresenceEventSchema.parse(entry({ accountId: null })).accountId).toBeNull()
+    expect(PresenceEventSchema.parse(entry()).accountId).toBeNull()
+    // Sent and unreadable: the entry cannot be checked, so it cannot be stored.
+    expect(PresenceEventSchema.safeParse(entry({ accountId: 'Otto' })).success).toBe(false)
+    expect(PresenceEventSchema.safeParse(entry({ accountId: 42 })).success).toBe(false)
   })
 
   it('an entry carrying a position, or an author, keeps none of it', () => {
@@ -56,6 +88,7 @@ describe('PresenceEventSchema', () => {
       /9\.51234|74\.49876|12\.5|41\.7|latitude|longitude|accuracy|distance|location|user/i,
     )
     expect(Object.keys(parsed).sort()).toEqual([
+      'accountId',
       'autoTime',
       'bootCount',
       'deviceId',
@@ -98,9 +131,6 @@ describe('PresenceEventSchema', () => {
     expect(PresenceEventSchema.safeParse(entry({ projectId: 'Magangué' })).success).toBe(false)
     expect(PresenceEventSchema.safeParse(entry({ kind: 'entrada' })).success).toBe(false)
     expect(PresenceEventSchema.safeParse(entry({ occurredAt: 'ayer' })).success).toBe(false)
-    expect(
-      PresenceEventSchema.safeParse(entry({ occurredAt: '2026-12-02T10:00:00' })).success,
-    ).toBe(false)
     expect(PresenceEventSchema.safeParse(entry({ deviceId: undefined })).success).toBe(false)
     expect(PresenceEventSchema.safeParse(entry({ deviceId: 'teléfono' })).success).toBe(false)
     expect(PresenceEventSchema.safeParse('basura').success).toBe(false)
@@ -153,6 +183,7 @@ describe('the wire values', () => {
       'sin_terminos',
       'granja_desconocida',
       'tope_diario',
+      'cuenta_distinta',
     ])
   })
 })

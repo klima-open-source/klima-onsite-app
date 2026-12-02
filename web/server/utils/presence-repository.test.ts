@@ -6,7 +6,7 @@ import { PresenceKind, PresenceOutcome } from '~/features/presence/types'
 import { listPresenceFarms, recordPresenceEvents } from '~~/server/utils/presence-repository'
 
 // What the repository sends for farm entries and how it reads the answers. The database's side is
-// `supabase/tests/access.sql` (blocks 118–118g).
+// `supabase/tests/access.sql` (blocks 118–118i).
 
 const supabase = vi.hoisted(() => ({ supabaseRequest: vi.fn<typeof Supabase.supabaseRequest>() }))
 vi.mock('~~/server/utils/supabase', async (importOriginal) => ({
@@ -26,6 +26,7 @@ const entry = (id: string) => ({
   occurredAt: '2026-12-02T14:40:00.000Z',
   clientOccurredAt: null,
   deviceId: DEVICE,
+  accountId: null,
   radiusM: null,
   mocked: null,
   elapsedMs: null,
@@ -68,15 +69,21 @@ describe('recordPresenceEvents', () => {
     ])
   })
 
-  it('an answer that does not cover every entry exactly once is refused', async () => {
-    supabase.supabaseRequest.mockResolvedValue([
-      { ordinal: 1, id: A, outcome: 'guardado' },
-      { ordinal: 1, id: A, outcome: 'guardado' },
-    ])
-    await expect(recordPresenceEvents(event, [entry(A), entry(B)])).rejects.toThrow()
-
-    supabase.supabaseRequest.mockResolvedValue([{ ordinal: 1, id: A, outcome: 'guardado' }])
-    await expect(recordPresenceEvents(event, [entry(A), entry(B)])).rejects.toThrow()
+  it('an answer that does not cover every entry exactly once is «try again later», and logged', async () => {
+    for (const answer of [
+      [
+        { ordinal: 1, id: A, outcome: 'guardado' },
+        { ordinal: 1, id: A, outcome: 'guardado' },
+      ],
+      [{ ordinal: 1, id: A, outcome: 'guardado' }],
+    ]) {
+      supabase.supabaseRequest.mockResolvedValue(answer)
+      await expect(recordPresenceEvents(event, [entry(A), entry(B)])).rejects.toMatchObject({
+        statusCode: 500,
+        data: { status: 'SERVER_ERROR' },
+      })
+    }
+    expect(logger.error).toHaveBeenCalledTimes(2)
   })
 })
 
