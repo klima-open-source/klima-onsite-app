@@ -73,7 +73,24 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.REGIONAL_LEADER]: 'Líder regional',
   [UserRole.RESIDENT]: 'Residente',
   [UserRole.OM_TECHNICIAN]: 'Técnico de O&M',
+  [UserRole.SAFETY_OFFICER]: 'SST',
+  [UserRole.STOREKEEPER]: 'Almacenista',
 }
+
+/**
+ * What reporting by voice on the one project an admin gave you needs, and nothing of the office: the SST
+ * and the storekeeper hold exactly this, each with a report of their own (a resident holds it as well,
+ * and reports visitors too).
+ */
+const SITE_REPORTER_PERMISSIONS = [
+  'projects:read',
+  'reports:create',
+  'ranking:read',
+  'notices:read',
+  'usage:write',
+  'terms:accept',
+  'presence:write',
+] as const satisfies readonly Permission[]
 
 /**
  * Whoever follows every project from the office without writing reports. Two
@@ -164,6 +181,10 @@ export const ROLE_PERMISSIONS = {
     'usage:write',
     'presence:write',
   ],
+  // Report on their project and read its terrain (the database's call, by assignment), as a resident
+  // does. Visitors and the material log arrive with their own tasks, and their permissions with them.
+  [UserRole.SAFETY_OFFICER]: SITE_REPORTER_PERMISSIONS,
+  [UserRole.STOREKEEPER]: SITE_REPORTER_PERMISSIONS,
 } as const satisfies Record<UserRole, readonly Permission[]>
 
 /**

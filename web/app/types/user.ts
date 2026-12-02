@@ -11,6 +11,10 @@ export enum UserRole {
   RESIDENT = 'residente',
   /** The O&M technician: visits wind farms with the native app and reports on each visit. */
   OM_TECHNICIAN = 'tecnico_oym',
+  /** Safety and health at work on one project: sends the safety report by voice. */
+  SAFETY_OFFICER = 'sst',
+  /** Keeps the store of one project: sends the store's report by voice. */
+  STOREKEEPER = 'almacenista',
 }
 
 export interface BaseEntity {

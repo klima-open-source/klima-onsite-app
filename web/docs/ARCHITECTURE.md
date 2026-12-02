@@ -227,7 +227,9 @@ cuyo único poder son funciones `security definer` que exigen ese rol:
 `release_reminder_slots`, `forget_push_subscription` y `apply_solarverso_sync`. Cada persona se
 reclama **antes** de enviar, así que una corrida doble no avisa dos veces. Una sola notificación por
 persona, día y turno: a quien tiene una asignación vigente en una obra activa, real y en
-construcción y no ha enviado el reporte de ese momento (cuenta aunque no esté publicado), y el de
+construcción y no ha enviado el reporte de ese momento (cuenta aunque no esté publicado) —cada rol
+en sus momentos: residente, líder y admin los tres; el SST mañana y tarde; el almacenista solo en la
+tarde, si no envió el del día desde las 11:00—, y el de
 oficina a los `admin` y líderes regionales que no lo han enviado ese día; solo a quien activó los
 recordatorios (se ofrecen tras el primer reporte enviado, en el menú y, el de oficina, en
 `/avisos`; en iPhone solo con la app instalada). Cada una caduca cuando termina su momento, y
@@ -388,7 +390,8 @@ escribir. Una cuenta nueva no tiene rol y no puede hacer nada. Un solo rol por c
 
 - **Reportar:** el permiso `reports:create` y una asignación vigente (o terminada hace menos de 15
   días, para lo que quedó grabado): `can_report_in`. Un líder regional o un admin con obra reporta
-  en ella.
+  en ella, y también el SST (`sst`) y el almacenista (`almacenista`), cada uno con su propio reporte
+  (`20261202060000`): solo `assign_project` les da obra, y nunca al Operario ni al vigilante.
 - **Leer su terreno:** quien tiene asignada hoy una obra lee los reportes, bloqueos, archivos y
   mensajes del día de todas las obras de su terreno (`is_project_member`), y publica en sus hilos.
   Solo lee: el reporte se guarda en la obra asignada.
@@ -410,6 +413,10 @@ escribir. Una cuenta nueva no tiene rol y no puede hacer nada. Un solo rol por c
 | `usage:read`                      |           |                |           x           |   x   | Ver cómo se usa la app (`/uso`)                                                         |
 | `assignments:manage`              |           |                |                       |   x   | Asignar obras, regionales de obra y regionales de líder (`/asignaciones`)               |
 
+El SST y el almacenista tienen exactamente `projects:read`, `reports:create`, `ranking:read`,
+`notices:read`, `usage:write`, `terms:accept` y `presence:write`: lo de un residente menos los
+visitantes, que llegan con su propia tarea, igual que la bitácora de material.
+
 La pantalla de inicio la decide `homeFor` (`features/assignments/home.ts`): con obra y permiso de
 reportar, el reporte; sin obra y con tablero, el tablero; sin obra ni tablero, «¿Cuál es tu obra?».
 
@@ -423,6 +430,7 @@ handler de `server/api/` sin `requirePermission` lo detecta `endpoints.guard.tes
 | `lider_regional`         | Lee las obras, reportes, bloqueos y archivos de sus regionales; reporta solo en la obra que un admin le asigne               |
 | `coordinador`, `calidad` | Leen todas las obras, ubicaciones y avisos; no reportan ni asignan                                                           |
 | `admin`                  | Lee todo, asigna obras y regionales, crea proyectos; reporta si tiene obra                                                   |
+| `sst`, `almacenista`     | Como un residente: leen su terreno y reportan en su obra, que solo un admin les da; nada de auditoría ni de visitantes       |
 | `robot_recordatorios`    | No tiene obra ni supervisa: solo sus funciones de recordatorios y de Solarverso; sin permisos en la app                      |
 
 Son dos controles independientes: los permisos de la app deciden qué pantallas y endpoints se
@@ -490,8 +498,9 @@ persona con una asignación vigente en una obra activa que no es de prueba y en 
   atrás como máximo.
 - **`today_moments`**: los momentos de hoy.
 
-Solo nombre, código de la obra y cuentas: ni correos ni contenido. La responde a cualquier rol de
-la app y a nadie más (ni al robot). `GET /api/compliance` (`ranking:read`) la ordena
+Solo nombre, código de la obra y cuentas: ni correos ni contenido. Las filas son residentes, líderes
+regionales y admins con obra: el SST y el almacenista la leen pero no están en ella, y sus reportes
+no le cuentan a nadie. La responde a cualquier rol de la app que la lee y a nadie más (ni al robot). `GET /api/compliance` (`ranking:read`) la ordena
 (`features/ranking/compliance.ts`: más momentos primero, luego la racha, luego el nombre) y devuelve
 también la fila propia. `/ranking` la muestra («Reportes a tiempo», «11 de 18») con la fila propia
 resaltada; bajo «Reportes de hoy» el residente ve su renglón («Día completo. Racha: 3 días

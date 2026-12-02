@@ -11878,4 +11878,237 @@ select test.expect_error($q$insert into public.site_presence_events (id, user_id
           'salida', null, '2031-06-10 09:00:00+00', gen_random_uuid())$q$, '23514');
 rollback;
 
+-- ─── TS.1: the SST and the storekeeper report on their project ───────────────
+
+-- sara: SST.  luis: storekeeper.  otis: a construction worker (Operario), who never reports.
+-- rosa: resident on 0140, the project sara and luis are given.  beni: resident on 0141, another terrain.
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000001401', 'sara@x.test', '{"role":"sst","name":"Sara Seguridad"}'),
+  ('00000000-0000-0000-0000-000000001402', 'luis@x.test', '{"role":"almacenista","name":"Luis Almacén"}'),
+  ('00000000-0000-0000-0000-000000001403', 'otis@x.test', '{"role":"trabajador","name":"Otis Operario"}'),
+  ('00000000-0000-0000-0000-000000001404', 'rosa@x.test', '{"role":"residente","name":"Rosa Residente"}'),
+  ('00000000-0000-0000-0000-000000001405', 'beni@x.test', '{"role":"residente","name":"Beni Residente"}');
+insert into test.people (name, id, role, meta) values
+  ('sara', '00000000-0000-0000-0000-000000001401', 'sst', '{}'),
+  ('luis', '00000000-0000-0000-0000-000000001402', 'almacenista', '{}'),
+  ('otis', '00000000-0000-0000-0000-000000001403', 'trabajador', '{}'),
+  ('rosa', '00000000-0000-0000-0000-000000001404', 'residente', '{}'),
+  ('beni', '00000000-0000-0000-0000-000000001405', 'residente', '{}');
+insert into public.projects (id, code, name, discord_thread_id, site_latitude, site_longitude) values
+  ('10000000-0000-0000-0000-000000001401', '0140', 'Obra con seguridad y almacén', '1401401401401401401', 9.24, -74.75),
+  ('10000000-0000-0000-0000-000000001402', '0141', 'Obra de otro terreno', null, 9.30, -74.80);
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by, assigned_at) values
+  ('00000000-0000-0000-0000-000000001404', 'Rosa Residente', '10000000-0000-0000-0000-000000001401',
+   '00000000-0000-0000-0000-00000000000d', '2026-11-01 00:00-05'),
+  ('00000000-0000-0000-0000-000000001405', 'Beni Residente', '10000000-0000-0000-0000-000000001402',
+   '00000000-0000-0000-0000-00000000000d', '2026-11-01 00:00-05');
+
+\echo '140. an SST and a storekeeper with a project can report there and read their terrain, and nothing else'
+begin;
+-- Without a project, nothing: no report, no project, nobody's report.
+select test.refuses('sara', $q$select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000001400', '10000000-0000-0000-0000-000000001401', 'inicio'))$q$);
+do $$
+begin
+  assert test.count_as('sara', 'select count(*) from public.projects') = 0, 'an SST without a project sees none';
+  assert test.count_as('luis', 'select count(*) from public.reports') = 0, 'nor a storekeeper any report';
+end $$;
+-- Only an admin gives them their project: not a resident, not a regional leader.
+select test.refuses('rosa', $q$select public.assign_project('00000000-0000-0000-0000-000000001401', '10000000-0000-0000-0000-000000001401')$q$);
+select test.refuses('lina', $q$select public.assign_project('00000000-0000-0000-0000-000000001402', '10000000-0000-0000-0000-000000001401')$q$);
+-- An Operario is given none, whoever asks: he does not report, and a project would open the site's reports to him.
+select test.refuses('dario', $q$select public.assign_project('00000000-0000-0000-0000-000000001403', '10000000-0000-0000-0000-000000001401')$q$, '22023');
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-000000001401', '10000000-0000-0000-0000-000000001401');
+select public.assign_project('00000000-0000-0000-0000-000000001402', '10000000-0000-0000-0000-000000001401');
+do $$
+begin
+  assert (select array_agg(role || ':' || coalesce(project_code, '-') order by name)
+          from public.assignable_people(200, 0) where user_id in (
+            '00000000-0000-0000-0000-000000001401', '00000000-0000-0000-0000-000000001402',
+            '00000000-0000-0000-0000-000000001403'))
+    = array['almacenista:0140', 'sst:0140'],
+    'the admin''s list has the SST and the storekeeper, with their project; never the Operario';
+end $$;
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001404', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001401', '10000000-0000-0000-0000-000000001401', 'inicio'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001405', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001402', '10000000-0000-0000-0000-000000001402', 'inicio'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001403', '10000000-0000-0000-0000-000000001401', 'inicio'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001402', 'almacenista');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001404', '10000000-0000-0000-0000-000000001401', 'cierre'));
+reset role;
+-- Never on another project.
+select test.refuses('sara', $q$select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000001405', '10000000-0000-0000-0000-000000001402', 'inicio'))$q$);
+select test.refuses('luis', $q$select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000001406', '10000000-0000-0000-0000-000000001402', 'cierre'))$q$);
+do $$
+begin
+  assert test.count_as('sara', 'select count(*) from public.reports') = 3
+    and test.count_as('luis', 'select count(*) from public.reports') = 3,
+    'each reads the reports of their terrain: the resident''s and each other''s';
+  assert test.count_as('sara', $q$select count(*) from public.reports where project_id = '10000000-0000-0000-0000-000000001402'$q$) = 0
+    and test.count_as('luis', $q$select count(*) from public.reports where author_id = '00000000-0000-0000-0000-000000001405'$q$) = 0,
+    'and nothing of another terrain''s';
+  assert test.count_as('sara', 'select count(*) from public.projects') = 1, 'one project: their own';
+  assert test.count_as('beni', $q$select count(*) from public.reports where project_id = '10000000-0000-0000-0000-000000001401'$q$) = 0,
+    'a resident of another terrain reads none of theirs';
+end $$;
+-- Nobody changes a report but its author: not the resident's, not each other's.
+select test.refuses('sara', $q$select public.save_resident_text('20000000-0000-0000-0000-000000001401', 'cambiado')$q$);
+select test.refuses('sara', $q$select public.apply_report_extraction('20000000-0000-0000-0000-000000001401', '{"notes":"cambiado"}', 1)$q$);
+select test.refuses('luis', $q$select public.record_review_failure('20000000-0000-0000-0000-000000001403', 1)$q$);
+select test.refuses('rosa', $q$select public.save_resident_text('20000000-0000-0000-0000-000000001403', 'cambiado')$q$);
+select test.sign_in('00000000-0000-0000-0000-000000001402', 'almacenista');
+select public.mark_report_published('20000000-0000-0000-0000-000000001401', '1');
+reset role;
+do $$
+begin
+  assert (select (discord_message_id, resident_text, extracted_at) from public.reports
+          where id = '20000000-0000-0000-0000-000000001401') = (null::text, null::text, null::timestamptz),
+    'the resident''s report is as she left it';
+end $$;
+-- Nothing of the auditors', and no visitors yet (their own task decides where).
+select test.refuses('sara', 'select * from public.verify_om_ledger()');
+select test.refuses('luis', $q$select * from public.audit_visit_fixes('60000000-0000-0000-0000-000000000001', 10, 0)$q$);
+do $$
+begin
+  assert test.count_as('sara', 'select count(*) from public.om_ledger') = 0
+    and test.count_as('luis', 'select count(*) from public.om_alerts') = 0, 'no auditor''s table';
+  assert test.count_as('sara', $q$select count(*) from public.projects p where public.can_report_visitors_at(p.id)$q$) = 0,
+    'and no visitors to report, anywhere';
+end $$;
+-- People of the app: they decide on the terms like anyone else.
+select test.decide('sara', true);
+select test.decide('luis', false);
+do $$
+begin
+  assert (select array_agg(role || ':' || accepted order by role) from public.terms_acceptances
+          where user_id in ('00000000-0000-0000-0000-000000001401', '00000000-0000-0000-0000-000000001402'))
+    = array['almacenista:false', 'sst:true'], 'each decision with its role';
+end $$;
+rollback;
+
+-- From here on sara and luis work on 0140 since the 1st, as an admin left them.
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by, assigned_at) values
+  ('00000000-0000-0000-0000-000000001401', 'Sara Seguridad', '10000000-0000-0000-0000-000000001401',
+   '00000000-0000-0000-0000-00000000000d', '2026-11-01 00:00-05'),
+  ('00000000-0000-0000-0000-000000001402', 'Luis Almacén', '10000000-0000-0000-0000-000000001401',
+   '00000000-0000-0000-0000-00000000000d', '2026-11-01 00:00-05');
+
+\echo '141. the weekly table still lists only residents, and the SST and the storekeeper read it'
+-- Wednesday 2026-11-25: Rosa sends the morning; Sara the morning and the midday; Luis the afternoon. All undone.
+begin;
+do $$
+declare
+  before jsonb;
+begin
+  perform test.sign_in('00000000-0000-0000-0000-000000001404', 'residente');
+  perform public.submit_report(test.report('20000000-0000-0000-0000-000000001411', '10000000-0000-0000-0000-000000001401',
+    'inicio', '{"capturedAt":"2026-11-25T12:00:00Z"}'));
+  select to_jsonb(w) into strict before from public.weekly_compliance('2026-11-25') w
+    where w.user_id = '00000000-0000-0000-0000-000000001404';
+  reset role;
+  perform test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+  perform public.submit_report(test.report('20000000-0000-0000-0000-000000001412', '10000000-0000-0000-0000-000000001401',
+    'inicio', '{"capturedAt":"2026-11-25T12:10:00Z"}'));
+  perform public.submit_report(test.report('20000000-0000-0000-0000-000000001413', '10000000-0000-0000-0000-000000001401',
+    'mediodia', '{"capturedAt":"2026-11-25T17:00:00Z"}'));
+  reset role;
+  perform test.sign_in('00000000-0000-0000-0000-000000001402', 'almacenista');
+  perform public.submit_report(test.report('20000000-0000-0000-0000-000000001414', '10000000-0000-0000-0000-000000001401',
+    'cierre', '{"capturedAt":"2026-11-25T22:00:00Z"}'));
+  reset role;
+
+  perform test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+  assert not exists (select 1 from public.weekly_compliance('2026-11-25')
+                     where user_id in ('00000000-0000-0000-0000-000000001401', '00000000-0000-0000-0000-000000001402')),
+    'the SST reads the table, and neither she nor the storekeeper is in it';
+  assert (select to_jsonb(w) from public.weekly_compliance('2026-11-25') w
+          where w.user_id = '00000000-0000-0000-0000-000000001404') = before,
+    'Rosa''s row is the same with their reports of the same day and moments';
+  assert (select today_moments from public.weekly_compliance('2026-11-25')
+          where user_id = '00000000-0000-0000-0000-000000001404') = array['manana']::public.report_moment[],
+    'her midday and afternoon are still not covered: theirs do not count for her';
+  reset role;
+  perform test.sign_in('00000000-0000-0000-0000-000000001402', 'almacenista');
+  assert exists (select 1 from public.weekly_compliance('2026-11-25')
+                 where user_id = '00000000-0000-0000-0000-000000001405'), 'the storekeeper reads it too';
+  reset role;
+end $$;
+-- The Operario does not read it: no role of the app yet.
+select test.refuses('otis', $q$select * from public.weekly_compliance('2026-11-25')$q$);
+rollback;
+
+\echo '142. a storekeeper gets one reminder a day and an SST two'
+-- Monday 2026-11-23. Each has a phone with reminders on. All undone at the end.
+begin;
+insert into public.push_subscriptions (user_id, endpoint, p256dh, auth) values
+  ('00000000-0000-0000-0000-000000001401', 'https://push.test/sara-142', 'llave', 'auth'),
+  ('00000000-0000-0000-0000-000000001402', 'https://push.test/luis-142', 'llave', 'auth'),
+  ('00000000-0000-0000-0000-000000001404', 'https://push.test/rosa-142', 'llave', 'auth');
+create function pg_temp.reminded(p_moment public.report_moment) returns text language sql as $$
+  select coalesce(string_agg(split_part(endpoint, '/', 4), ' ' order by endpoint), '')
+  from public.pending_moment_reminders('2026-11-23', p_moment)
+  where user_id in ('00000000-0000-0000-0000-000000001401', '00000000-0000-0000-0000-000000001402',
+                    '00000000-0000-0000-0000-000000001404')
+$$;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  assert pg_temp.reminded('manana') = 'rosa-142 sara-142', 'the morning: the resident and the SST';
+  assert pg_temp.reminded('mediodia') = 'rosa-142', 'the midday: the resident only (an SST''s counts, but is not asked for)';
+  assert pg_temp.reminded('tarde') = 'luis-142 rosa-142 sara-142', 'the afternoon: all three, the storekeeper''s one of the day';
+end $$;
+-- Sara sends the morning; Luis sends one at 9:00 a. m., before his window opens.
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001421', '10000000-0000-0000-0000-000000001401',
+  'inicio', '{"capturedAt":"2026-11-23T12:00:00Z"}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001402', 'almacenista');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001422', '10000000-0000-0000-0000-000000001401',
+  'inicio', '{"capturedAt":"2026-11-23T14:00:00Z"}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  assert pg_temp.reminded('manana') = 'rosa-142', 'the SST sent the morning: not reminded of it; the resident still is';
+  assert pg_temp.reminded('tarde') = 'luis-142 rosa-142 sara-142',
+    'the SST''s afternoon is another report; the storekeeper''s of before 11:00 is not the day''s';
+end $$;
+-- Luis sends at 12:30 p. m.: from 11:00, the day's report.
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001402', 'almacenista');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001423', '10000000-0000-0000-0000-000000001401',
+  'mediodia', '{"capturedAt":"2026-11-23T17:30:00Z"}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  assert pg_temp.reminded('tarde') = 'rosa-142 sara-142', 'the storekeeper sent the day''s report: no reminder';
+  assert pg_temp.reminded('mediodia') = 'rosa-142', 'and the resident''s midday is still hers to send';
+end $$;
+rollback;
+
+\echo '143. an Operario still cannot write a report, nor decide anything in the app'
+begin;
+-- Even with a project row an operator left by hand, the app does not count him among its people.
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by) values
+  ('00000000-0000-0000-0000-000000001403', 'Otis Operario', '10000000-0000-0000-0000-000000001401',
+   '00000000-0000-0000-0000-00000000000d');
+select test.refuses('otis', $q$select public.record_terms_decision(gen_random_uuid(), '2026-12-01',
+  encode(sha256(convert_to('texto de prueba', 'UTF8')), 'hex'), true, 'android', '1.0.0', null)$q$);
+select test.refuses('otis', $q$select * from public.weekly_compliance('2026-11-25')$q$);
+rollback;
+-- And without one, no report: only an admin gives a project, and never to him (block 140).
+select test.refuses('otis', $q$select public.submit_report(test.report(
+  '20000000-0000-0000-0000-000000001431', '10000000-0000-0000-0000-000000001401', 'inicio'))$q$);
+
 \echo 'ALL ACCESS CHECKS PASSED'
