@@ -151,14 +151,6 @@ describe('Jornada tokens, Solé skin (identidad §1.3)', () => {
       shadowRadius: 4.5,
       elevation: 2,
     });
-    // The floating bar sits a little above the cards: still the attendance's `md` shadow.
-    expect(JORNADA_SHADOW.barra).toEqual({
-      shadowColor: '#000000',
-      shadowOffset: { width: 0, height: 4 },
-      shadowOpacity: 0.07,
-      shadowRadius: 10,
-      elevation: 4,
-    });
     expect(JORNADA_SHADOW.hoja.shadowColor).toBe(C.marca);
   });
 

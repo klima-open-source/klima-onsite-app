@@ -4,14 +4,6 @@
 import React from 'react';
 import { Image, StyleSheet } from 'react-native';
 import type { ReactTestInstance } from 'react-test-renderer';
-import {
-  FLOATING_BAR_BADGE_TEST_ID,
-  FloatingBar,
-  FLOATING_BAR_CLEARANCE,
-  FLOATING_BAR_HEIGHT,
-  FLOATING_BAR_LIFT,
-  floatingBarPadding,
-} from '../../src/ui/FloatingBar';
 import { HomeHeader } from '../../src/ui/HomeHeader';
 import { PlacePill } from '../../src/ui/PlacePill';
 import { RegistryCard, RegistryTone } from '../../src/ui/RegistryCard';
@@ -19,7 +11,6 @@ import { SyncBanner } from '../../src/ui/SyncBanner';
 import { WeekDayState, WeekStrip } from '../../src/ui/WeekStrip';
 import {
   buttonLabels,
-  PHONE,
   press,
   render,
   textsOf,
@@ -48,151 +39,69 @@ function imagesHidden(renderer: ReturnType<typeof render>): boolean {
 }
 
 describe('RegistryCard', () => {
-  it('pending, a «Marcar» button for the entry; its icon says nothing to a screen reader', () => {
-    const onPress = jest.fn();
+  it('pending says «Pendiente»; its icon says nothing to a screen reader, and it is not a button', () => {
     const renderer = render(
       <RegistryCard
         tone={RegistryTone.ENTRY}
         title="Entrada"
-        icon={ICON}
-        doneAt={null}
-        pendingLabel="Marcar"
-        onPress={onPress}
-      />,
-    );
-    expect(buttonLabels(renderer)).toEqual(['Entrada. Marcar']);
-    expect(imagesHidden(renderer)).toBe(true);
-    press(renderer, 'Entrada');
-    expect(onPress).toHaveBeenCalledTimes(1);
-  });
-
-  it('done, it says the time, in the lime of the entry and the indigo-light of the exit', () => {
-    const entry = render(
-      <RegistryCard
-        tone={RegistryTone.ENTRY}
-        title="Entrada"
-        icon={ICON}
-        doneAt="7:02 a. m."
-        pendingLabel="Marcar"
-        onPress={jest.fn()}
-      />,
-    );
-    const exit = render(
-      <RegistryCard
-        tone={RegistryTone.EXIT}
-        title="Salida"
-        icon={ICON}
-        doneAt="5:10 p. m."
-        pendingLabel="Marcar"
-        onPress={jest.fn()}
-      />,
-    );
-    expect(buttonLabels(entry)).toEqual(['Entrada. 7:02 a. m.']);
-    expect(buttonLabels(exit)).toEqual(['Salida. 5:10 p. m.']);
-    const background = (renderer: ReturnType<typeof render>) =>
-      styleOf(
-        renderer.root.find(node => node.props.accessibilityRole === 'button'),
-      ).backgroundColor;
-    expect(background(entry)).not.toBe(background(exit));
-  });
-
-  it('without onPress it only shows the state: no button', () => {
-    const renderer = render(
-      <RegistryCard
-        tone={RegistryTone.EXIT}
-        title="Salida"
         icon={ICON}
         doneAt={null}
         pendingLabel="Pendiente"
       />,
     );
     expect(buttonLabels(renderer)).toEqual([]);
-    expect(textsOf(renderer)).toEqual(['Salida', 'Pendiente']);
+    expect(textsOf(renderer)).toEqual(['Entrada', 'Pendiente']);
+    expect(imagesHidden(renderer)).toBe(true);
     expect(
-      renderer.root.find(node => node.props.accessible === true).props
-        .accessibilityLabel,
-    ).toBe('Salida. Pendiente');
+      renderer.root.find(
+        node => typeof node.type === 'string' && node.props.accessible === true,
+      ).props.accessibilityLabel,
+    ).toBe('Entrada. Pendiente');
   });
 
-  it('is 23 dp round with a soft shadow, as the attendance’s', () => {
-    const renderer = render(
-      <RegistryCard
-        tone={RegistryTone.ENTRY}
-        title="Entrada"
-        icon={ICON}
-        doneAt={null}
-        pendingLabel="Marcar"
-        onPress={jest.fn()}
-      />,
-    );
-    const card = styleOf(
-      renderer.root.find(node => node.props.accessibilityRole === 'button'),
-    );
-    expect(card.borderRadius).toBe(23);
-    expect(card.shadowOpacity).toBeLessThanOrEqual(0.07);
-    expect(card.minHeight).toBeGreaterThanOrEqual(56);
-  });
-});
-
-describe('FloatingBar', () => {
-  const items = [
-    {
-      key: 'a',
-      label: 'Avisos',
-      icon: ICON,
-      badge: { count: 2, label: '2 nuevos' },
-      onPress: jest.fn(),
-    },
-    { key: 'b', label: 'Mi registro', icon: ICON, onPress: jest.fn() },
-  ];
-
-  it('is one button per item with its word visible, 56 dp tall, and a count that a screen reader says', () => {
-    const renderer = render(<FloatingBar items={items} />);
-    expect(buttonLabels(renderer)).toEqual(['Avisos. 2 nuevos', 'Mi registro']);
-    expect(textsOf(renderer)).toEqual(['2', 'Avisos', 'Mi registro']);
-    renderer.root
-      .findAll(node => node.props.accessibilityRole === 'button')
-      .forEach(button =>
-        expect(styleOf(button).minHeight).toBeGreaterThanOrEqual(56),
+  it('done, it says the time, in the lime of the entry and the indigo-light of the exit', () => {
+    const colorOf = (tone: RegistryTone, title: string, at: string) => {
+      const renderer = render(
+        <RegistryCard
+          tone={tone}
+          title={title}
+          icon={ICON}
+          doneAt={at}
+          pendingLabel="Pendiente"
+        />,
       );
-    expect(
-      renderer.root.findAll(
-        node => node.props.testID === FLOATING_BAR_BADGE_TEST_ID,
-      ),
-    ).toHaveLength(2);
-    press(renderer, 'Mi registro');
-    expect(items[1].onPress).toHaveBeenCalledTimes(1);
+      const card = renderer.root.find(
+        node => typeof node.type === 'string' && node.props.accessible === true,
+      );
+      return [card.props.accessibilityLabel, styleOf(card).backgroundColor];
+    };
+    const entry = colorOf(RegistryTone.ENTRY, 'Entrada', '7:02 a. m.');
+    const exit = colorOf(RegistryTone.EXIT, 'Salida', '5:10 p. m.');
+    expect(entry[0]).toBe('Entrada. 7:02 a. m.');
+    expect(exit[0]).toBe('Salida. 5:10 p. m.');
+    expect(entry[1]).not.toBe(exit[1]);
   });
 
-  it('floats above the gesture inset, and what scrolls under it keeps room and 16 dp', () => {
-    const renderer = render(<FloatingBar items={items} />);
-    const bar = styleOf(
-      renderer.root.find(node => node.props.testID === 'floating-bar'),
-    );
-    expect(bar.position).toBe('absolute');
-    expect(bar.bottom).toBe(PHONE.insets.bottom + FLOATING_BAR_LIFT);
-    expect(FLOATING_BAR_CLEARANCE).toBeGreaterThanOrEqual(16);
-    expect(floatingBarPadding(PHONE.insets.bottom)).toBe(
-      PHONE.insets.bottom +
-        FLOATING_BAR_LIFT +
-        FLOATING_BAR_HEIGHT +
-        FLOATING_BAR_CLEARANCE,
-    );
-  });
-
-  it('a disabled item takes no press', () => {
-    const onPress = jest.fn();
-    const renderer = render(
-      <FloatingBar
-        items={[
-          { key: 'a', label: 'Avisos', icon: ICON, onPress, disabled: true },
-        ]}
-      />,
-    );
-    const button = renderer.root.find(
-      node => node.props.accessibilityRole === 'button',
-    );
-    expect(button.props.disabled).toBe(true);
+  it('is 23 dp round with a soft shadow, as the attendance’s; inside another card it casts none', () => {
+    const style = (inside: boolean) =>
+      styleOf(
+        render(
+          <RegistryCard
+            inside={inside}
+            tone={RegistryTone.ENTRY}
+            title="Entrada"
+            icon={ICON}
+            doneAt={null}
+            pendingLabel="Pendiente"
+          />,
+        ).root.find(
+          node =>
+            typeof node.type === 'string' && node.props.accessible === true,
+        ),
+      );
+    expect(style(false).borderRadius).toBe(23);
+    expect(style(false).shadowOpacity).toBeLessThanOrEqual(0.07);
+    expect(style(true).shadowOpacity).toBe(0);
   });
 });
 

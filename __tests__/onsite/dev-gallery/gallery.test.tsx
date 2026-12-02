@@ -210,35 +210,6 @@ describe('the development gallery', () => {
     expect(mockTouched).not.toHaveBeenCalled();
   });
 
-  it('shows the facial look on the home: the pending banner, the week under the pill and the floating bar', () => {
-    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
-    const shown = (state: string) => {
-      press(renderer, state);
-      const texts = textsOf(renderer);
-      const buttons = buttonLabels(renderer);
-      press(renderer, 'Volver a la galería');
-      return { texts, buttons };
-    };
-    const waiting = shown('Casa · por enviar (banner de sincronización)');
-    expect(waiting.texts).toEqual(
-      expect.arrayContaining([
-        BANNER,
-        'Por enviar',
-        '1 reporte guardado. Sale solo cuando haya señal.',
-      ]),
-    );
-    expect(waiting.buttons).toEqual(
-      expect.arrayContaining(['Avisos', 'Mi registro']),
-    );
-    // With marks to read, the week strip: Monday to Sunday, the day of the month under each initial.
-    const running = shown('Casa · Jornada corriendo, con el tiempo extra del mes');
-    expect(running.texts).toEqual(
-      expect.arrayContaining(['L', 'M', 'J', 'V', 'S', 'D', '10']),
-    );
-    // Without marks to read, no strip.
-    expect(shown('Casa · en reposo').texts).not.toContain('10');
-  });
-
   it('shows the hours: the home with and without marks, and «Jornada» running, closed, empty and with no face', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     const shown = (state: string) => {
@@ -250,27 +221,23 @@ describe('the development gallery', () => {
     };
     expect(shown('Casa · Jornada sin marcas hoy').buttons).toEqual(
       expect.arrayContaining([
-        'Entrada. Marcar',
-        'Salida. Marcar',
-        'Avisos',
-        'Mi registro',
+        'Jornada. Perfil: Residente de prueba',
+        'Mi registro. Lo que registra la app y tu cuenta',
       ]),
     );
     expect(
       shown('Casa · Jornada corriendo, con el tiempo extra del mes').buttons,
     ).toEqual(
       expect.arrayContaining([
-        'Entrada. 7:02 a. m.',
-        'Salida. Marcar',
+        'Jornada de Residente de prueba. Entrada 7:02 a. m. · lleva 9 h 12 min',
         'Mi registro. Tiempo extra estimado de Residente de prueba en diciembre: 5 h 42 min.',
       ]),
     );
     // The storekeeper's sample is the storekeeper's: no resident's name on it.
     const storeJornada = shown('Casa del almacenista · Jornada cerrada');
-    expect(storeJornada.buttons).toEqual(
-      expect.arrayContaining(['Entrada. 6:58 a. m.', 'Salida. 5:26 p. m.']),
+    expect(storeJornada.buttons).toContain(
+      'Jornada de Almacenista de prueba. Entrada 6:58 a. m. · salida 5:26 p. m.',
     );
-    expect(storeJornada.texts).toContain('Jornada de Almacenista de prueba');
     expect(
       [...storeJornada.texts, ...storeJornada.buttons].join(' '),
     ).not.toMatch(/Residente/);
@@ -292,8 +259,8 @@ describe('the development gallery', () => {
       shown('Casa · Jornada con dos perfiles en el teléfono').buttons,
     ).toEqual(
       expect.arrayContaining([
-        'Entrada. 7:02 a. m.',
-        'Mi registro',
+        'Jornada de Residente de prueba. Entrada 7:02 a. m. · lleva 9 h 12 min',
+        'Mi registro. Lo que registra la app y tu cuenta',
       ]),
     );
     expect(shown('Jornada · día cerrado').texts).toContain(
@@ -349,7 +316,7 @@ describe('the development gallery', () => {
       'Cuando pidas algo en un reporte, aquí ves en qué va.',
     );
     expect(shown('Casa · Avisos con dos resueltos nuevos').buttons).toContain(
-      'Avisos. 2 nuevos',
+      'Avisos. 2 nuevos. Resuelto: Cable de 4 mm de prueba',
     );
     expect(mockTouched).not.toHaveBeenCalled();
   });
@@ -394,7 +361,7 @@ describe('the development gallery', () => {
     expect(
       shown('Casa · Mi registro sin reportes esperados todavía (sin número)')
         .buttons,
-    ).not.toContainEqual(expect.stringMatching(/^Mi registro\. /));
+    ).toContain('Mi registro. Lo que registra la app y tu cuenta');
     expect(
       shown('Casa del almacenista · Mi registro con reportes a tiempo').buttons,
     ).toContain('Mi registro. Reportes a tiempo en diciembre: 7 de 8.');

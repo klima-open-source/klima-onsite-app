@@ -135,14 +135,6 @@ export const JORNADA_SHADOW = {
     shadowRadius: 3.1,
     elevation: 1,
   },
-  /** The floating bar, a little above the cards. */
-  barra: {
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.07,
-    shadowRadius: 10,
-    elevation: 4,
-  },
   hoja: {
     shadowColor: JORNADA_COLORS.marca,
     shadowOffset: { width: 0, height: 8 },

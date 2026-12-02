@@ -11,7 +11,6 @@ import {
 } from '../../src/ui/BigActionButton';
 import { Card, CARD_TEXT, CardVariant } from '../../src/ui/Card';
 import { JText } from '../../src/ui/JText';
-import { FloatingBar } from '../../src/ui/FloatingBar';
 import { HomeHeader } from '../../src/ui/HomeHeader';
 import { MenuRow, MenuRowRole } from '../../src/ui/MenuRow';
 import { PlacePill } from '../../src/ui/PlacePill';
@@ -202,55 +201,31 @@ const PIECES: ReadonlyArray<[string, React.ReactElement]> = [
       )}
     />,
   ],
-  ...Object.values(RegistryTone).flatMap((tone): [string, React.ReactElement][] => [
-    [
-      `RegistryCard ${tone} pending`,
-      <RegistryCard
-        tone={tone}
-        title="Entrada"
-        icon={ICON}
-        doneAt={null}
-        pendingLabel="Marcar"
-        onPress={noop}
-      />,
+  ...Object.values(RegistryTone).flatMap(
+    (tone): [string, React.ReactElement][] => [
+      [
+        `RegistryCard ${tone} pending`,
+        <RegistryCard
+          tone={tone}
+          title="Entrada"
+          icon={ICON}
+          doneAt={null}
+          pendingLabel="Pendiente"
+        />,
+      ],
+      [
+        `RegistryCard ${tone} done, inside a card`,
+        <RegistryCard
+          inside
+          tone={tone}
+          title="Salida"
+          icon={ICON}
+          doneAt="5:10 p. m."
+          pendingLabel="Pendiente"
+        />,
+      ],
     ],
-    [
-      `RegistryCard ${tone} waiting`,
-      <RegistryCard
-        tone={tone}
-        title="Entrada"
-        icon={ICON}
-        doneAt={null}
-        pendingLabel="Pendiente"
-      />,
-    ],
-    [
-      `RegistryCard ${tone} done`,
-      <RegistryCard
-        tone={tone}
-        title="Salida"
-        icon={ICON}
-        doneAt="5:10 p. m."
-        pendingLabel="Marcar"
-        onPress={noop}
-      />,
-    ],
-  ]),
-  [
-    'FloatingBar',
-    <FloatingBar
-      items={[
-        {
-          key: 'a',
-          label: 'Avisos',
-          icon: ICON,
-          badge: { count: 2, label: '2 nuevos' },
-          onPress: noop,
-        },
-        { key: 'b', label: 'Mi registro', icon: ICON, onPress: noop },
-      ]}
-    />,
-  ],
+  ),
   [
     'SyncBanner',
     <SyncBanner

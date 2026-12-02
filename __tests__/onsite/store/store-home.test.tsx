@@ -250,7 +250,7 @@ afterEach(() => {
 });
 
 describe('the storekeeper’s home', () => {
-  it('the store’s report is its one action, then Jornada, and the floating bar with Avisos and Mi registro', async () => {
+  it('the store’s report is its one action, then Jornada, Avisos and Mi registro', async () => {
     const { renderer } = storeHome();
     await settle();
     expect(textsOf(renderer).slice(0, 4)).toEqual([
@@ -262,8 +262,8 @@ describe('the storekeeper’s home', () => {
     expect(buttonLabels(renderer)).toEqual([
       'REPORTE DE AUDIO. Cómo va el almacén',
       'Jornada. Marca tu entrada y tu salida',
-      'Avisos',
-      'Mi registro',
+      'Avisos. Todo enviado',
+      'Mi registro. Lo que registra la app y tu cuenta',
     ]);
   });
 

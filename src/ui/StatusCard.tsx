@@ -1,5 +1,6 @@
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Image, Pressable, StyleSheet, View } from 'react-native';
+import type { ImageSourcePropType } from 'react-native';
 import Feather from 'react-native-vector-icons/Feather';
 import { CARD_BASE, CARD_STYLE, CARD_TEXT } from './Card';
 import type { CardVariant } from './Card';
@@ -48,6 +49,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginRight: JORNADA_SPACE.md,
   },
+  picture: { width: ICON_SIZE, height: ICON_SIZE, resizeMode: 'contain' },
   chevron: { marginLeft: JORNADA_SPACE.sm, flexShrink: 0 },
   disabled: { opacity: DISABLED_OPACITY },
   pressed: { opacity: PRESSED_OPACITY },
@@ -67,6 +69,8 @@ export function StatusCard(props: {
   disabled?: boolean;
   /** A Feather glyph name, in a soft square before the title. */
   icon?: string;
+  /** The attendance's own picture in that square, instead of a glyph. */
+  image?: ImageSourcePropType;
   /** How many things are new, and how a screen reader says it («2 nuevos»). */
   badge?: { count: number; label: string };
 }): React.JSX.Element {
@@ -89,16 +93,25 @@ export function StatusCard(props: {
         pressed && styles.pressed,
       ]}
     >
-      {props.icon ? (
+      {props.icon || props.image ? (
         <View
           style={styles.icon}
           importantForAccessibility="no-hide-descendants"
         >
-          <Feather
-            name={props.icon}
-            size={ICON_SIZE}
-            color={JORNADA_COLORS.marca}
-          />
+          {props.image ? (
+            <Image
+              source={props.image}
+              style={styles.picture}
+              accessibilityElementsHidden
+              importantForAccessibility="no"
+            />
+          ) : (
+            <Feather
+              name={props.icon as string}
+              size={ICON_SIZE}
+              color={JORNADA_COLORS.marca}
+            />
+          )}
         </View>
       ) : null}
       <View style={styles.texts}>

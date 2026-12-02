@@ -275,7 +275,7 @@ afterEach(() => {
 });
 
 describe('ReporterHome: what it shows before anything is said', () => {
-  it('the avatar, role, project and report of the moment on top; AUDIO, FOTO and ENVIAR; then the soft cards and the floating bar', async () => {
+  it('the project and the report of the moment on top; AUDIO, FOTO and ENVIAR; then the four cards', async () => {
     const { renderer } = home();
     await settle();
 
@@ -291,8 +291,8 @@ describe('ReporterHome: what it shows before anything is said', () => {
       'ENVIAR',
       'Qué contar. Logrado · Sigue · Personal · Materiales · Frenos',
       'Jornada. Marca tu entrada y tu salida',
-      'Avisos',
-      'Mi registro',
+      'Avisos. Todo enviado',
+      'Mi registro. Lo que registra la app y tu cuenta',
     ]);
     // Nothing said yet: ENVIAR waits for something to send, never for a review or the signal.
     expect(isDisabled(renderer, 'ENVIAR')).toBe(true);
@@ -325,62 +325,22 @@ describe('ReporterHome: what it shows before anything is said', () => {
       attendance: { profiles: 1, ownerPersonaId: 1, ownerName: 'Ana', waiting: 2 },
     });
     await settle();
-    // Named, as the attendance's pair of registry cards: nothing marked yet, the marks waiting said under them.
-    expect(textsOf(renderer)).toEqual(
-      expect.arrayContaining(['Jornada de Ana', '2 marcas por enviar']),
-    );
-    expect(hasButton(renderer, 'Entrada. Marcar')).toBe(true);
-    expect(hasButton(renderer, 'Salida. Marcar')).toBe(true);
-    press(renderer, 'Entrada');
-    press(renderer, 'Salida');
-    expect(onOpenJornada).toHaveBeenCalledTimes(2);
+    expect(hasButton(renderer, 'Jornada. 2 marcas por enviar')).toBe(true);
+    press(renderer, 'Jornada');
+    expect(onOpenJornada).toHaveBeenCalledTimes(1);
   });
 
-  it('what waits on the phone is the attendance’s pending banner, not a card', async () => {
+  it('the Avisos card follows the outbox', async () => {
     const { renderer } = home();
     await settle();
-    expect(textsOf(renderer)).not.toContain('Por enviar');
     setSnapshot({ ...QUIET, pendingMine: 1 });
     await settle();
-    expect(textsOf(renderer)).toEqual(
-      expect.arrayContaining([
-        'Por enviar',
-        '1 reporte guardado. Sale solo cuando haya señal.',
-      ]),
-    );
-    setSnapshot({ ...QUIET, pendingMine: 1, sendingNow: true });
-    await settle();
-    expect(textsOf(renderer)).toContain('Enviando…');
-  });
-
-  it('the floating bar never covers the content: the scroll leaves room under it, above the gesture inset, at least 16 dp from the last card', async () => {
-    const { renderer } = home();
-    await settle();
-    const bar = renderer.root.find(
-      node =>
-        typeof node.type === 'string' && node.props.testID === 'floating-bar',
-    );
-    const scroll = renderer.root.findByType(ScrollView);
-    const barStyle = flat(bar);
-    expect(barStyle.position).toBe('absolute');
-    expect(barStyle.bottom).toBeGreaterThanOrEqual(PHONE.insets.bottom + 16);
-    const padding = flat({
-      props: { style: scroll.props.contentContainerStyle },
-    } as TestRenderer.ReactTestInstance).paddingBottom as number;
-    expect(padding).toBeGreaterThanOrEqual(
-      (barStyle.bottom as number) + (barStyle.minHeight as number) + 16,
-    );
-  });
-
-  it('the bar’s buttons are 56 dp targets with their word visible', async () => {
-    const { renderer } = home();
-    await settle();
-    for (const label of ['Avisos', 'Mi registro']) {
-      expect(flat(findButton(renderer, label)).minHeight).toBeGreaterThanOrEqual(
-        56,
-      );
-      expect(textsOf(renderer)).toContain(label);
-    }
+    expect(
+      hasButton(
+        renderer,
+        'Avisos. 1 reporte guardado. Sale solo cuando haya señal.',
+      ),
+    ).toBe(true);
   });
 
   it('the cards open their screens; the guide with the moment of the report', async () => {
@@ -423,9 +383,6 @@ describe('ReporterHome: recording', () => {
     );
     expect(hasButton(renderer, 'Qué contar')).toBe(false);
     expect(hasButton(renderer, 'ENVIAR')).toBe(false);
-    // Nothing sits next to the stop action: the floating bar steps aside too.
-    expect(hasButton(renderer, 'Avisos')).toBe(false);
-    expect(hasButton(renderer, 'Mi registro')).toBe(false);
   });
 
   it('a second tap inside the guard is not a stop; after it the voice note is kept and ENVIAR turns on', async () => {
@@ -685,13 +642,15 @@ describe('ReporterHome: ENVIAR', () => {
     });
     await settle();
     expect(textsOf(renderer)).not.toContain('Enviado');
-    // The band and the card of the report just sent; «Avisos» is reached through the bar.
+    // The band, the card of the report just sent and the Avisos card.
     expect(
       textsOf(renderer).filter(
         text => text === 'Un reporte no se pudo enviar.',
       ),
-    ).toHaveLength(2);
-    expect(hasButton(renderer, 'Avisos')).toBe(true);
+    ).toHaveLength(3);
+    expect(hasButton(renderer, 'Avisos. Un reporte no se pudo enviar.')).toBe(
+      true,
+    );
   });
 
   it('the home still holds a moment after ENVIAR, so «Enviado» is seen before a waiting change of project or role (M2)', async () => {
@@ -1103,8 +1062,8 @@ describe('ReporterHome for the SST', () => {
       'ENVIAR',
       'Qué contar. Charla · Protección y permisos · Riesgos · Incidentes · Pendientes',
       'Jornada. Marca tu entrada y tu salida',
-      'Avisos',
-      'Mi registro',
+      'Avisos. Todo enviado',
+      'Mi registro. Lo que registra la app y tu cuenta',
     ]);
     press(renderer, 'Qué contar');
     expect(onOpenGuide).toHaveBeenCalledWith(

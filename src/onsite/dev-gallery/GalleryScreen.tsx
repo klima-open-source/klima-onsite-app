@@ -74,7 +74,6 @@ import {
   SAMPLE_RESOLVED,
   SAMPLE_PROJECT,
   SAMPLE_USER_OF,
-  WAITING_OUTBOX,
   SAMPLE_REPORTS,
   SAMPLE_STORE_ATTENDANCE,
   SAMPLE_USER,
@@ -285,10 +284,6 @@ const STATES: ReadonlyArray<{
   {
     title: 'Casa · capturado sin enviar',
     render: () => home(SAMPLE_REPORTS.captured),
-  },
-  {
-    title: 'Casa · por enviar (banner de sincronización)',
-    render: () => home(SAMPLE_REPORTS.captured, WAITING_OUTBOX),
   },
   {
     title: 'Casa · enviado, sin señal',

@@ -1,11 +1,9 @@
 /**
  * How the reporter's home looks, in the attendance's light look: the avatar,
- * logo and role; the place pill and the report of the moment; the week; AUDIO,
- * then FOTO and ENVIAR on one row; then the soft cards — «Qué contar» and the
- * Jornada pair, «Mi registro» only with numbers — and, floating at the bottom,
- * the bar with «Avisos» and «Mi registro». Recording takes the home over in
- * place (the clock, the points, «Toca para parar») and the bar steps aside;
- * after ENVIAR the home itself says how the report stands, and what the review
+ * logo and role; the place pill and the report of the moment; AUDIO, then
+ * FOTO and ENVIAR on one row; then the soft cards in their order — «Qué
+ * contar», «Jornada», «Avisos» and «Mi registro». Recording takes the home over
+ * in place (the clock, the points, «Toca para parar»); after ENVIAR the home itself says how the report stands, and what the review
  * heard once it has heard it.
  *
  * The same home for the resident and for the SST (`type`): only whose report
@@ -22,7 +20,6 @@ import { CHECKLIST_TITLES, checklistFor } from '~/features/reports/checklist';
 import type { ReportMoment, ReportType } from '~/features/reports/types';
 import { Card, CardVariant } from '../../ui/Card';
 import { JText } from '../../ui/JText';
-import { floatingBarPadding } from '../../ui/FloatingBar';
 import {
   JORNADA_COLORS,
   JORNADA_SPACE,
@@ -33,7 +30,6 @@ import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import type { User } from '~/types/user';
-import { HomeWeek } from '../day/HomeWeek';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import {
   guideLine,
@@ -42,7 +38,6 @@ import {
   reportWindowLine,
 } from './casa';
 import type { AttendanceSummary } from './casa';
-import { HomeBar } from './HomeBar';
 import { HomeCards } from './HomeCards';
 import { HomeTop } from './HomeTop';
 import type { ReporterType } from './homes';
@@ -52,7 +47,6 @@ import {
   ReportBands,
   ReportPanel,
   SentCards,
-  SyncNotice,
 } from './ReportPanel';
 import { CASA_TEXTS } from './texts';
 import { RecorderPhase } from './use-report';
@@ -123,19 +117,9 @@ export function ReporterHomeView(
       <ScrollView
         contentContainerStyle={[
           styles.content,
-          {
-            paddingBottom: recording
-              ? insets.bottom + JORNADA_SPACE.xl
-              : floatingBarPadding(insets.bottom),
-          },
+          { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
         ]}
       >
-        {recording ? null : (
-          <>
-            <HomeWeek attendance={props.attendance} jornada={props.jornada} />
-            <SyncNotice snapshot={props.snapshot} />
-          </>
-        )}
         {showingSent && report.sent?.state && !recording ? (
           <SentCards
             sent={report.sent}
@@ -167,24 +151,19 @@ export function ReporterHomeView(
             attendance={props.attendance}
             jornada={props.jornada}
             onTime={props.onTime}
+            snapshot={props.snapshot}
+            resolved={props.resolved}
             disabled={signingOut}
             guide={{
               line: guideLine(type),
               onPress: () => props.onOpenGuide(moment, type),
             }}
             onOpenJornada={props.onOpenJornada}
+            onOpenAvisos={props.onOpenAvisos}
             onOpenRecord={props.onOpenRecord}
           />
         )}
       </ScrollView>
-      {recording ? null : (
-        <HomeBar
-          resolved={props.resolved}
-          disabled={signingOut}
-          onOpenAvisos={props.onOpenAvisos}
-          onOpenRecord={props.onOpenRecord}
-        />
-      )}
     </View>
   );
 }

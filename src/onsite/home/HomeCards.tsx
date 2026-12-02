@@ -1,15 +1,14 @@
 /**
- * The soft cards under a home's main action, each telling its state and
- * opening its screen: «Qué contar» on a home that records a report there as a
- * compact row, then «Jornada» — the attendance's pair of registry cards — and,
- * only when it has real numbers, «Mi registro» as one compact card. «Avisos»
- * and «Mi registro» themselves are reached through the floating bar
- * (`HomeBar`). Every line comes from something real (`casa.ts`, this phone's
- * marks, the server's count of reports on time); none carries a number without
- * a source — «Mi registro» shows the person's reports on time this month once
+ * The cards under a home's main action, each telling its state in one line
+ * and opening its screen: «Qué contar» on a home that records a report there,
+ * then «Jornada», «Avisos» and «Mi registro» on every home. Every line comes
+ * from something real (`casa.ts`, this phone's marks, «Lo que pediste», the
+ * server's count of reports on time); none carries a number without a source
+ * — «Mi registro» shows the person's reports on time this month once
  * something was expected of her, then the month's estimated overtime, named,
  * only once a day of the month has an entry and an exit and the phone has a
- * single attendance profile.
+ * single attendance profile; «Avisos» counts only the requests resolved since
+ * the person last looked.
  */
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -17,11 +16,16 @@ import { CardVariant } from '../../ui/Card';
 import { StatusCard } from '../../ui/StatusCard';
 import { JORNADA_SPACE } from '../../ui/tokens';
 import type { MonthOnTime } from '~/features/ranking/types';
+import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import { JornadaCard } from '../day/JornadaCard';
 import { recordLine } from '../day/jornada-lines';
+import { avisosCardLine } from '../notices/requests';
+import { REQUESTS_TEXTS } from '../notices/texts';
 import { onTimeLine } from '../on-time/on-time';
+import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import type { AttendanceSummary } from './casa';
+import { LOOK_ICONS } from '../look/icons';
 import { CASA_TEXTS } from './texts';
 
 /** The coordinator's ruling: at least this much between the last action and the first card, against a gloved mis-tap. */
@@ -42,10 +46,14 @@ export function HomeCards(props: {
   jornada: Jornada | null;
   /** The person's own count of reports on time this month, from the server or its copy; null without one. */
   onTime: MonthOnTime | null;
+  snapshot: OutboxSnapshot;
+  /** The requests resolved since the person last opened «Avisos», newest first. */
+  resolved: readonly MyBlocker[];
   disabled: boolean;
   /** «Qué contar», on a home whose report is recorded right there: its line and where it leads. */
   guide?: { line: string; onPress: () => void };
   onOpenJornada: () => void;
+  onOpenAvisos: () => void;
   onOpenRecord: () => void;
 }): React.JSX.Element {
   const { guide, disabled } = props;
@@ -75,19 +83,36 @@ export function HomeCards(props: {
         disabled={disabled}
         onPress={props.onOpenJornada}
       />
-      {record.length > 0 ? (
-        <>
-          <View style={styles.gap} />
-          <StatusCard
-            variant={CardVariant.SKY}
-            title={CASA_TEXTS.recordTitle}
-            line={record.join(RECORD_LINE_BREAK)}
-            icon="bar-chart-2"
-            disabled={disabled}
-            onPress={props.onOpenRecord}
-          />
-        </>
-      ) : null}
+      <View style={styles.gap} />
+      <StatusCard
+        variant={CardVariant.PLAIN}
+        title={CASA_TEXTS.avisosTitle}
+        image={LOOK_ICONS.bell}
+        line={avisosCardLine(props.snapshot, props.resolved)}
+        badge={
+          props.resolved.length > 0
+            ? {
+                count: props.resolved.length,
+                label: REQUESTS_TEXTS.newCount(props.resolved.length),
+              }
+            : undefined
+        }
+        disabled={disabled}
+        onPress={props.onOpenAvisos}
+      />
+      <View style={styles.gap} />
+      <StatusCard
+        variant={CardVariant.NAVY}
+        title={CASA_TEXTS.recordTitle}
+        image={LOOK_ICONS.person}
+        line={
+          record.length > 0
+            ? record.join(RECORD_LINE_BREAK)
+            : CASA_TEXTS.recordLine
+        }
+        disabled={disabled}
+        onPress={props.onOpenRecord}
+      />
     </View>
   );
 }

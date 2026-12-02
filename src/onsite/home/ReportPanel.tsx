@@ -35,7 +35,6 @@ import { Card, CARD_TEXT, CardVariant } from '../../ui/Card';
 import { JText } from '../../ui/JText';
 import { RecordButton } from '../../ui/RecordButton';
 import { BandTone, StatusBand } from '../../ui/StatusBand';
-import { SyncBanner } from '../../ui/SyncBanner';
 import { JORNADA_SPACE, TextRole } from '../../ui/tokens';
 import { OutboxProblemKind } from '../outbox/outbox-controller';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
@@ -279,32 +278,6 @@ function bandOf(snapshot: OutboxSnapshot): ScreenBand | null {
       snapshot.lastError?.kind === OutboxProblemKind.RETRY_LATER,
     offline: false,
   });
-}
-
-/**
- * The attendance's «Sincronización pendiente» banner, for the reports waiting
- * on this phone: «Por enviar» (or «Enviando…» while they go out) and «N
- * reportes guardados. Salen solos cuando haya señal.». Not drawn when the
- * stuck band above already says it with its «Enviar ahora», nor with nothing
- * waiting.
- */
-export function SyncNotice(props: {
-  snapshot: OutboxSnapshot;
-}): React.JSX.Element | null {
-  const { snapshot } = props;
-  if (snapshot.pendingMine === 0 || bandOf(snapshot) === ScreenBand.STUCK) {
-    return null;
-  }
-  return (
-    <SyncBanner
-      title={
-        snapshot.sendingNow
-          ? CASA_COPIED_TEXTS.sending
-          : CASA_TEXTS.pendingTitle
-      }
-      line={CASA_TEXTS.reportsKept(snapshot.pendingMine)}
-    />
-  );
 }
 
 /**

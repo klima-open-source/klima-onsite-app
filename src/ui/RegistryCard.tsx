@@ -1,5 +1,5 @@
 import React from 'react';
-import { Image, Pressable, StyleSheet, View } from 'react-native';
+import { Image, StyleSheet, View } from 'react-native';
 import type { ImageSourcePropType } from 'react-native';
 import { JText } from './JText';
 import {
@@ -20,8 +20,6 @@ export enum RegistryTone {
 
 const MIN_HEIGHT = 120;
 const ICON = 32;
-const DISABLED_OPACITY = 0.4;
-const PRESSED_OPACITY = 0.85;
 
 const DONE_STYLE = StyleSheet.create({
   [RegistryTone.ENTRY]: {
@@ -60,20 +58,18 @@ const styles = StyleSheet.create({
     ...JORNADA_SHADOW.chip,
   },
   chipDone: { backgroundColor: JORNADA_COLORS.fondo },
-  chipPending: { backgroundColor: JORNADA_COLORS.marca },
-  /** Pending on a card that opens nothing: a quiet chip, not a navy one that invites a tap. */
   chipWaiting: { backgroundColor: JORNADA_COLORS.fondoSuave },
-  disabled: { opacity: DISABLED_OPACITY },
-  pressed: { opacity: PRESSED_OPACITY },
+  inside: { minHeight: 0, shadowOpacity: 0, elevation: 0, borderWidth: 0 },
 });
 
 /**
  * One of the attendance's two registry cards — «Entrada» with the sun,
  * «Salida» with the moon: 23 dp round with a soft shadow; once marked it takes
  * its colour (lime for the entry, indigo-light for the exit) and a white chip
- * with the time. With `onPress` it is a button — pending, a navy chip says what
- * pressing does; without it, it only shows the state (a quiet chip). One
- * element for a screen reader («Entrada. 7:02 a. m.»).
+ * with the time; pending, a quiet chip. It only shows the state — whatever
+ * opens is the screen or the card around it. `inside`: drawn within another
+ * card, so without a shadow of its own. One element for a screen reader
+ * («Entrada. 7:02 a. m.»).
  */
 export function RegistryCard(props: {
   tone: RegistryTone;
@@ -81,16 +77,23 @@ export function RegistryCard(props: {
   icon: ImageSourcePropType;
   /** The time marked, or null while pending. */
   doneAt: string | null;
-  /** What the pending chip says: «Marcar» on a button, «Pendiente» on a card that opens nothing. */
+  /** What the pending chip says: «Pendiente». */
   pendingLabel: string;
-  onPress?: () => void;
-  disabled?: boolean;
+  inside?: boolean;
 }): React.JSX.Element {
-  const { tone, title, doneAt, disabled, onPress } = props;
+  const { tone, title, doneAt } = props;
   const done = doneAt !== null;
   const chip = done ? doneAt : props.pendingLabel;
-  const body = (
-    <>
+  return (
+    <View
+      accessible
+      accessibilityLabel={`${title}. ${chip}`}
+      style={[
+        styles.card,
+        done && DONE_STYLE[tone],
+        props.inside && styles.inside,
+      ]}
+    >
       <Image
         source={props.icon}
         style={styles.icon}
@@ -100,53 +103,16 @@ export function RegistryCard(props: {
       <JText role={TextRole.LABEL} tone={TextTone.DEFAULT} centered>
         {title}
       </JText>
-      <View
-        style={[
-          styles.chip,
-          done
-            ? styles.chipDone
-            : onPress
-            ? styles.chipPending
-            : styles.chipWaiting,
-        ]}
-      >
+      <View style={[styles.chip, done ? styles.chipDone : styles.chipWaiting]}>
         <JText
           role={TextRole.LABEL}
-          tone={done || !onPress ? TextTone.DEFAULT : TextTone.ON_BRAND}
+          tone={TextTone.DEFAULT}
           centered
           fitLines={1}
         >
           {chip}
         </JText>
       </View>
-    </>
-  );
-  if (!onPress) {
-    return (
-      <View
-        accessible
-        accessibilityLabel={`${title}. ${chip}`}
-        style={[styles.card, done && DONE_STYLE[tone]]}
-      >
-        {body}
-      </View>
-    );
-  }
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${title}. ${chip}`}
-      accessibilityState={{ disabled: Boolean(disabled) }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [
-        styles.card,
-        done && DONE_STYLE[tone],
-        disabled && styles.disabled,
-        pressed && styles.pressed,
-      ]}
-    >
-      {body}
-    </Pressable>
+    </View>
   );
 }

@@ -1,33 +1,34 @@
 /**
- * «Jornada» on the home, as the attendance's pair of registry cards: «Entrada»
- * (the sun) and «Salida» (the moon), each with the time marked today from this
- * phone's marks, or «Marcar» while pending, under «Jornada de Juan Pérez» —
- * the attendance's current profile may not be the signed-in person, so hours
- * are never shown without the name. Under the pair, how long so far when the
- * day runs, and the marks waiting to be sent. Either card opens «Jornada».
- * Without a name to show (no profile, or none chosen), the neutral card the
- * home always had (`jornadaLine`: no face yet, marks waiting, or the neutral
- * invitation).
+ * «Jornada» on the home: whose day it is («Jornada de Juan Pérez») and today's
+ * entry and how long so far — or the exit — from this phone's marks, drawn as
+ * the attendance's pair, the sun with «Entrada» and the moon with «Salida»,
+ * each with its time or pending, side by side inside this one card, in the
+ * lime of a mark done. The attendance's current profile may not be the
+ * signed-in person, so hours are never shown without the name. Without marks
+ * today (or nobody to name), the line the card always had (`jornadaLine`:
+ * marks waiting, no face yet, whose profile, or the neutral invitation). One
+ * card, one tap: it opens «Jornada».
  */
 import React from 'react';
-import { StyleSheet, View } from 'react-native';
-import { CardVariant } from '../../ui/Card';
+import { Pressable, StyleSheet, View } from 'react-native';
+import { CARD_BASE, CARD_STYLE, CardVariant } from '../../ui/Card';
 import { JText } from '../../ui/JText';
 import { RegistryCard, RegistryTone } from '../../ui/RegistryCard';
 import { StatusCard } from '../../ui/StatusCard';
 import { JORNADA_SPACE, TextRole, TextTone } from '../../ui/tokens';
+import { formatDuration } from '../../day/month-overtime';
 import type { Jornada } from '../../day/month-overtime';
 import { jornadaLine } from '../home/casa';
 import type { AttendanceSummary } from '../home/casa';
-import { CASA_TEXTS } from '../home/texts';
 import { LOOK_ICONS } from '../look/icons';
-import { jornadaTitle, markTime, todayLines } from './jornada-lines';
+import { cardLine, jornadaTitle, markTime } from './jornada-lines';
 import { JORNADA_TEXTS } from './texts';
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', marginTop: JORNADA_SPACE.sm },
   between: { width: JORNADA_SPACE.md },
-  line: { marginTop: JORNADA_SPACE.sm },
+  disabled: { opacity: 0.4 },
+  pressed: { opacity: 0.85 },
 });
 
 export function JornadaCard(props: {
@@ -36,63 +37,62 @@ export function JornadaCard(props: {
   disabled: boolean;
   onPress: () => void;
 }): React.JSX.Element {
-  const { attendance, disabled, onPress } = props;
-  const owner = attendance?.ownerName ?? null;
-  if (!owner) {
+  const owner = props.attendance?.ownerName ?? null;
+  const today = owner && props.jornada ? props.jornada.today : null;
+  const marked = today ? cardLine(today) : null;
+  if (!today || !owner || !marked) {
     return (
       <StatusCard
         variant={CardVariant.PLAIN}
         title={JORNADA_TEXTS.title}
-        line={jornadaLine(attendance)}
+        line={jornadaLine(props.attendance)}
         icon="clock"
-        disabled={disabled}
-        onPress={onPress}
+        disabled={props.disabled}
+        onPress={props.onPress}
       />
     );
   }
-  const today = props.jornada?.today ?? null;
-  const hours = today ? todayLines(today, owner).hours : null;
-  const waiting = attendance?.waiting ?? 0;
+  const title = jornadaTitle(owner);
+  const variant = today.entryAt ? CardVariant.LIME : CardVariant.PLAIN;
   return (
-    <View>
-      <JText role={TextRole.LABEL} tone={TextTone.SOFT}>
-        {jornadaTitle(owner)}
-      </JText>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${title}. ${marked}`}
+      accessibilityState={{ disabled: props.disabled }}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      style={({ pressed }) => [
+        CARD_BASE,
+        CARD_STYLE[variant],
+        props.disabled && styles.disabled,
+        pressed && styles.pressed,
+      ]}
+    >
+      <JText role={TextRole.LABEL}>{title}</JText>
       <View style={styles.row}>
         <RegistryCard
+          inside
           tone={RegistryTone.ENTRY}
           title={JORNADA_TEXTS.entry}
           icon={LOOK_ICONS.entry}
-          doneAt={today?.entryAt ? markTime(today.entryAt) : null}
-          pendingLabel={JORNADA_TEXTS.markChip}
-          disabled={disabled}
-          onPress={onPress}
+          doneAt={today.entryAt ? markTime(today.entryAt) : null}
+          pendingLabel={JORNADA_TEXTS.pending}
         />
         <View style={styles.between} />
         <RegistryCard
+          inside
           tone={RegistryTone.EXIT}
           title={JORNADA_TEXTS.exit}
           icon={LOOK_ICONS.exit}
-          doneAt={today?.exitAt ? markTime(today.exitAt) : null}
-          pendingLabel={JORNADA_TEXTS.markChip}
-          disabled={disabled}
-          onPress={onPress}
+          doneAt={today.exitAt ? markTime(today.exitAt) : null}
+          pendingLabel={JORNADA_TEXTS.pending}
         />
       </View>
-      {hours ? (
-        <View style={styles.line}>
-          <JText role={TextRole.BODY} tone={TextTone.SOFT}>
-            {hours}
-          </JText>
-        </View>
+      {today.entryAt && today.exitAt === null && today.minutes !== null ? (
+        <JText role={TextRole.BODY} tone={TextTone.SOFT}>
+          {JORNADA_TEXTS.cardRunning(formatDuration(today.minutes))}
+        </JText>
       ) : null}
-      {waiting > 0 ? (
-        <View style={styles.line}>
-          <JText role={TextRole.BODY} tone={TextTone.SOFT}>
-            {CASA_TEXTS.marksWaiting(waiting)}
-          </JText>
-        </View>
-      ) : null}
-    </View>
+    </Pressable>
   );
 }
