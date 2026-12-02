@@ -18,9 +18,6 @@ const AUDIO_EXTENSIONS: Record<string, string> = {
   'audio/mp4': 'm4a',
 }
 
-/** Every type a file of a visit may have. */
-export const VISIT_MEDIA_MIMES: readonly string[] = [PHOTO_MIME, ...Object.keys(AUDIO_EXTENSIONS)]
-
 /** The extension for an accepted type of a visit's file, or null when it is not one. */
 export function visitMediaExtension(kind: MediaKind, mime: string): string | null {
   const base = baseMime(mime)

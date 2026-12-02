@@ -897,7 +897,7 @@ describe('POST /api/visits/[id]/media', () => {
   })
 
   it('a file already in place is recorded as it is in Storage, never as what this retry carried', async () => {
-    const inStorage = new Uint8Array([9, 9, 9, 9, 9, 9])
+    const inStorage = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 9, 9])
     storageHolds(inStorage)
     parts = upload(VOICE)
 
@@ -942,17 +942,32 @@ describe('POST /api/visits/[id]/media', () => {
     expect(logger.error).not.toHaveBeenCalled()
   })
 
-  it('a voice note already in place that differs is recorded as stored, and the mismatch is logged', async () => {
-    storageHolds(new Uint8Array([9, 9, 9, 9, 9, 9]))
+  it('a voice note already in place that differs, and is audio, is recorded as stored, and the mismatch is logged', async () => {
+    const otherAudio = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 9, 9])
+    storageHolds(otherAudio)
     parts = upload(VOICE)
 
     expect(await statusOf(media(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
     expect(calls().find((call) => call.path === '/rpc/record_visit_media')?.request?.body).toMatchObject({
-      p_media: { contentSha256: sha256(new Uint8Array([9, 9, 9, 9, 9, 9])), byteSize: 6 },
+      p_media: { contentSha256: sha256(otherAudio), byteSize: 6 },
     })
     const [scope, logged] = vi.mocked(logger.error).mock.calls[0] ?? []
     expect(scope).toBe('visits')
     expect(String((logged as Error).message)).toBe(`Stored audio differs from what was sent (media ${MEDIA_ID}, stored 6 bytes, sent 8 bytes)`)
+  })
+
+  it('a voice note already in place that is not audio is refused and never recorded', async () => {
+    // A photo (its GPS with it) planted at the path of a voice note: the bytes are not what the endpoint checked.
+    storageHolds(new Uint8Array([9, 9, 9, 9, 9, 9]))
+    parts = upload(VOICE)
+
+    const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+    expect(await statusOf(media(event))).toBe(400)
+    expect(await messageOf(media(event))).toBe('Ese archivo no es válido.')
+    expect(calls().every((call) => call.path !== '/rpc/record_visit_media')).toBe(true)
+    const [scope, logged] = vi.mocked(logger.error).mock.calls[0] ?? []
+    expect(scope).toBe('visits')
+    expect(String((logged as Error).message)).toBe(`Stored audio is not audio (media ${MEDIA_ID}, stored 6 bytes, sent 8 bytes)`)
   })
 
   it('a failure after the file went in leaves a retry that finds the file and writes the row', async () => {

@@ -25,6 +25,7 @@ import { Region } from '~/features/assignments/types'
 import { siteOf } from '~/features/reports/location'
 import { MediaKind } from '~/features/reports/types'
 import { extractionJson } from '~/features/visits/extraction'
+import { hasAudioSignature } from '~/features/visits/media'
 import { VisitPoint } from '~/features/visits/points'
 import { VisitCloseReason } from '~/features/visits/types'
 import { apiError } from '~~/server/utils/api-error'
@@ -433,7 +434,8 @@ function measured(bytes: Uint8Array): { contentSha256: string; byteSize: number 
  * stripped, at the path the phone chose for the retry. Equal to what this request carries, it is
  * the upload that finished. Different: a photo is accepted only if it is already clean (stripping
  * it changes nothing), and otherwise refused as invalid and logged by id and sizes; a voice note
- * is recorded as stored, and the difference is logged. Nothing of what is in a file is logged.
+ * is recorded as stored, and the difference is logged, but only when what is stored has the signature of audio (otherwise it is
+ * refused like the photo). Nothing of what is in a file is logged.
  */
 async function acceptedDuplicate(
   event: H3Event,
@@ -454,6 +456,11 @@ async function acceptedDuplicate(
       throw apiError(...MEDIA_INVALID_WORDS)
     }
     return stored
+  }
+  // What is in Storage must BE audio too: a folder anyone of his can write is not what the endpoint checked.
+  if (!hasAudioSignature(file.extension, stored)) {
+    logger.error('visits', new Error(`Stored audio is not audio (${sizes})`))
+    throw apiError(...MEDIA_INVALID_WORDS)
   }
   logger.error('visits', new Error(`Stored audio differs from what was sent (${sizes})`))
   return stored

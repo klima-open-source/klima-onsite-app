@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { MediaKind } from '~/features/reports/types'
-import { VISIT_MEDIA_MIMES, visitMediaExtension, visitMediaMime } from '~/features/visits/media'
+import { visitMediaExtension, visitMediaMime } from '~/features/visits/media'
 
 // The storage migration spells out what the server writes (extensions in the policy, types in the
 // bucket). Those are copies of `features/visits/media.ts`: this keeps them in step.
@@ -10,6 +10,9 @@ const SQL = readFileSync(
   new URL('../../supabase/migrations/20261202029000_oym_visit_storage.sql', import.meta.url),
   'utf8',
 )
+
+/** Every type a file of a visit may have: a photo (always a JPEG) and the two audio types the native app records. */
+const VISIT_MEDIA_MIMES = ['image/jpeg', 'audio/webm', 'audio/mp4']
 
 const extensions = /\\\.\(([a-z0-9|]+)\)\$'/.exec(SQL)?.[1]?.split('|') ?? []
 const mimes = /allowed_mime_types\)\s*values[^]*?array\[([^\]]+)\]/.exec(SQL)?.[1]?.match(/'([^']+)'/g)?.map((m) => m.slice(1, -1)) ?? []

@@ -621,6 +621,18 @@ describe('publishVisit', () => {
       expect(logged).toHaveLength(1)
     })
 
+    it('the first files are ordered by the instant they were received, not by how the text of that instant sorts', async () => {
+      const media = Array.from({ length: 41 }, (_, index) => ({ ...photo(index + 1), receivedAt: '2026-12-01T14:00:00.000Z' }))
+      // The last one arrived EARLIEST (15:00 at +05:00 is 10:00 UTC, before 14:00 UTC), though its text sorts after.
+      media[40] = { ...media[40]!, receivedAt: '2026-12-01T15:00:00.000+05:00' }
+      held = visit({ media })
+
+      await publishVisit(event, VISIT)
+
+      expect(held.media.find((item) => item.id === mediaId(41))?.postedMessageId).not.toBeNull()
+      expect(held.media.filter((item) => item.postedMessageId !== null)).toHaveLength(40)
+    })
+
     it('what is posted is named and typed by the server\'s own table, not by the row', async () => {
       held = visit({ media: [{ ...note(1), mime: 'audio/webm;codecs=opus' }, photo(2)] })
 

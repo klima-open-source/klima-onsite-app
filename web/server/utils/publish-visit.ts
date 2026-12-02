@@ -287,7 +287,7 @@ async function postFiles(
   const numbered = visit.media.map((media, index) => ({ media, index }))
   // The first files are those the SERVER received first (then by id), never by the time the phone
   // claims: a phone cannot put its files ahead of the others. They are still posted in the order taken.
-  const received = [...visit.media].sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id))
+  const received = [...visit.media].sort((a, b) => Date.parse(a.receivedAt) - Date.parse(b.receivedAt) || a.id.localeCompare(b.id))
   const kept = new Set(received.slice(0, MAX_FILES_PER_VISIT_POST).map((media) => media.id))
   const beyond = numbered.filter(({ media }) => !kept.has(media.id) && media.postedMessageId === null).length
   if (beyond > 0) {
