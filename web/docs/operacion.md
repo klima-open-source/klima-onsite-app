@@ -551,8 +551,8 @@ curl -s -o /dev/null -w '%{http_code}\n' https://klima-onsite.vercel.app/api/pre
   registro de ingreso ni «Lo que pediste». **Primero el servidor, después la app; nunca al revés.**
 - Va con el registro de ingreso con la app cerrada **apagado**, que es lo que la compilación release hace sin
   `-PklimaPresenceBackground`.
-- Va con el nombre de la app que decida el dueño (T4.1, con el aviso de T4.8). Hoy el lanzador aún dice «Solé Face
-  ID»: así no se entrega a gente de campo.
+- Va en la 1.4.0 o después: el lanzador dice «Klima Onsite» y quien ya marcaba con la app ve una vez el aviso del
+  nombre nuevo (TI.5). Una compilación anterior todavía dice «Solé Face ID»: esa no se entrega a gente de campo.
 - No se le entrega a técnicos de O&M: aún no tienen en la app cómo aceptar los términos ni hacer una visita.
 
 ### 8. Días después
