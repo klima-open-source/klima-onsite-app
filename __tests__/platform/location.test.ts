@@ -2,7 +2,7 @@
  * The phone's position for the farm-entry record: asked for only after
  * «Antes de empezar», read once at a time, and never held past the reading.
  */
-import { PermissionsAndroid, Platform } from 'react-native';
+import { Linking, PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from 'react-native-geolocation-service';
 import {
   askBackgroundLocationAccess,
@@ -11,6 +11,7 @@ import {
   canWatchInBackground,
   currentReading,
   hasLocationAccess,
+  openAppSettings,
   READING_DEADLINE_MS,
 } from '../../src/platform/location';
 
@@ -265,5 +266,19 @@ describe('one reading', () => {
       timestamp: NOW,
     });
     expect(await pending).toBeNull();
+  });
+});
+
+describe('the app’s page in the phone’s settings', () => {
+  it('opens it as the attendance does (`Linking.openSettings`) and asks for nothing; a failure is a no', async () => {
+    const open = jest.spyOn(Linking, 'openSettings');
+    open.mockResolvedValueOnce(undefined);
+    expect(await openAppSettings()).toBe(true);
+    open.mockRejectedValueOnce(new Error('no settings'));
+    expect(await openAppSettings()).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    expect(requestMultiple).not.toHaveBeenCalled();
+    expect(requestAuthorization).not.toHaveBeenCalled();
+    open.mockRestore();
   });
 });

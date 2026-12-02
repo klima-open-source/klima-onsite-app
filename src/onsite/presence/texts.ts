@@ -42,5 +42,9 @@ export const PRESENCE_INTRO_TEXTS = {
 export const PRESENCE_CHOICE_TEXTS = {
   label: 'Registro de ingreso a las minigranjas',
   on: 'Activado. Toca para apagarlo.',
+  /** Said yes, but the phone no longer lets the app read the location. */
+  onWithoutLocation:
+    'Activado, sin permiso de ubicación. Puedes darlo en los ajustes del teléfono.',
+  openSettings: 'Abrir ajustes',
   off: 'Apagado. Toca para activarlo.',
 } as const;

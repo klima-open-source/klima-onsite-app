@@ -251,8 +251,9 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
     }, [gone, goneTo]),
   );
   if (!decision.klima) return null;
-  // Once per person, before Klima's first room: «Ahora no» is one tap away.
-  if (presence.step !== PresenceIntroStep.NONE) {
+  // Once per person, before Klima's first room: «Ahora no» is one tap away. Asked for again
+  // from «Qué registra la app», it shows there instead (`offered`), over the Klima stack.
+  if (presence.step !== PresenceIntroStep.NONE && !presence.offered) {
     return (
       <PresenceIntroScreen
         step={presence.step}

@@ -874,7 +874,7 @@ describe('the choice on «Qué registra la app»: on, off, and on again', () => 
     h.store.forOwner('ana').saveConsent(PresenceConsent.DECLINED);
     h.controller.sessionChanged();
     await h.settle();
-    expect(h.controller.snapshot()).toEqual({
+    expect(h.controller.snapshot()).toMatchObject({
       step: PresenceIntroStep.NONE,
       choice: PresenceChoice.OFF,
     });
@@ -882,7 +882,7 @@ describe('the choice on «Qué registra la app»: on, off, and on again', () => 
     h.controller.offerAgain();
     expect(h.controller.snapshot().step).toBe(PresenceIntroStep.INTRO);
     h.controller.decline();
-    expect(h.controller.snapshot()).toEqual({
+    expect(h.controller.snapshot()).toMatchObject({
       step: PresenceIntroStep.NONE,
       choice: PresenceChoice.OFF,
     });
@@ -891,7 +891,7 @@ describe('the choice on «Qué registra la app»: on, off, and on again', () => 
     h.controller.offerAgain();
     await h.controller.accept();
     expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.ACCEPTED);
-    expect(h.controller.snapshot()).toEqual({
+    expect(h.controller.snapshot()).toMatchObject({
       step: PresenceIntroStep.NONE,
       choice: PresenceChoice.ON,
     });
@@ -958,5 +958,180 @@ describe('the choice on «Qué registra la app»: on, off, and on again', () => 
     h.controller.sessionChanged();
     h.controller.offerAgain();
     expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
+  });
+});
+
+describe('an answer the phone cannot keep never traps the person (I-M1)', () => {
+  /** The real store, except that keeping an answer throws (a full or read-only `onsite.db`). */
+  function unwritable(h: Harness): void {
+    const real = h.store.forOwner.bind(h.store);
+    jest.spyOn(h.store, 'forOwner').mockImplementation(ownerId => ({
+      ...real(ownerId),
+      saveConsent: () => {
+        throw new Error('SQLITE_FULL');
+      },
+    }));
+  }
+
+  it('«Ahora no»: the person goes on, logged once; the next launch asks again', async () => {
+    const h = harness();
+    unwritable(h);
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.INTRO);
+    mockLogError.mockClear();
+
+    h.controller.decline();
+    expect(h.controller.snapshot()).toMatchObject({
+      step: PresenceIntroStep.NONE,
+      choice: PresenceChoice.OFF,
+    });
+    expect(mockLogError).toHaveBeenCalledTimes(1);
+    expect(h.location.ask).not.toHaveBeenCalled();
+
+    // Nothing was kept: the next launch reads no answer, so it asks again.
+    expect(h.store.forOwner('ana').consent()).toBeNull();
+    h.setOwner(null);
+    h.controller.sessionChanged();
+    h.setOwner('ana');
+    h.controller.sessionChanged();
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.INTRO);
+  });
+
+  it('«ENTENDIDO, CONTINUAR»: without a kept «sí» it is «Ahora no» for the session — nothing asked, nothing read', async () => {
+    const h = harness();
+    unwritable(h);
+    h.controller.sessionChanged();
+    await h.settle();
+    mockLogError.mockClear();
+
+    await h.controller.accept();
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 2);
+
+    expect(h.controller.snapshot()).toMatchObject({
+      step: PresenceIntroStep.NONE,
+      choice: PresenceChoice.OFF,
+    });
+    expect(mockLogError).toHaveBeenCalledTimes(1);
+    expect(h.location.ask).not.toHaveBeenCalled();
+    expect(h.location.fix).not.toHaveBeenCalled();
+    expect(h.store.forOwner('ana').consent()).toBeNull();
+  });
+});
+
+describe('the row’s third state: on, without the location permission', () => {
+  it('a «sí» whose permission was denied, or later taken back, says so; given again, it says «on»', async () => {
+    const h = harness();
+    h.location.ask.mockResolvedValue(false);
+    h.controller.sessionChanged();
+    await h.controller.accept();
+    expect(h.controller.snapshot().choice).toBe(PresenceChoice.ON_WITHOUT_LOCATION);
+
+    // Given in the phone's settings, and back to the app at once (inside the resume gap).
+    h.location.granted.mockResolvedValue(true);
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.controller.snapshot().choice).toBe(PresenceChoice.ON);
+
+    h.location.granted.mockResolvedValue(false);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS);
+    expect(h.controller.snapshot().choice).toBe(PresenceChoice.ON_WITHOUT_LOCATION);
+  });
+
+  it('a person who said no is never asked about the permission', async () => {
+    const h = harness();
+    h.store.forOwner('ana').saveConsent(PresenceConsent.DECLINED);
+    h.controller.sessionChanged();
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.location.granted).not.toHaveBeenCalled();
+    expect(h.controller.snapshot().choice).toBe(PresenceChoice.OFF);
+  });
+});
+
+describe('the intro asked for from the row shows in place (M4-b)', () => {
+  it('is marked as offered from its «sí» through the Android 11+ line, and only then let go', async () => {
+    const geofences = {
+      available: true,
+      slots: 90,
+      asksInSettings: true,
+      askBackground: jest.fn(async () => true),
+      canWatch: jest.fn(async () => true),
+      replace: jest.fn(async (): Promise<number | null> => 1),
+      clear: jest.fn(async () => true),
+      epoch: jest.fn(async (): Promise<number | null> => 1),
+    };
+    const h = harness({ geofences });
+    h.store.forOwner('ana').saveConsent(PresenceConsent.DECLINED);
+    h.controller.sessionChanged();
+    expect(h.controller.snapshot().offered).toBe(false);
+
+    h.controller.offerAgain();
+    expect(h.controller.snapshot()).toMatchObject({
+      step: PresenceIntroStep.INTRO,
+      offered: true,
+    });
+    const accepting = h.controller.accept();
+    await h.settle();
+    expect(h.controller.snapshot()).toMatchObject({
+      step: PresenceIntroStep.BACKGROUND,
+      offered: true,
+    });
+    h.controller.answerBackground(false);
+    await accepting;
+    expect(h.controller.snapshot()).toMatchObject({
+      step: PresenceIntroStep.NONE,
+      choice: PresenceChoice.ON,
+      offered: false,
+    });
+  });
+
+  it('the first-time intro is never offered: it stays in the gate', () => {
+    const h = harness();
+    h.controller.sessionChanged();
+    expect(h.controller.snapshot()).toMatchObject({
+      step: PresenceIntroStep.INTRO,
+      offered: false,
+    });
+  });
+});
+
+describe('ledger: removals that fail, and the end of the 403 wait', () => {
+  it('a removal the system refused is tried again at the next check', async () => {
+    const geofences = {
+      available: true,
+      slots: 90,
+      asksInSettings: false,
+      askBackground: jest.fn(async () => true),
+      canWatch: jest.fn(async () => true),
+      replace: jest.fn(async (): Promise<number | null> => 1),
+      clear: jest.fn(async () => false),
+      epoch: jest.fn(async (): Promise<number | null> => 1),
+    };
+    const h = harness({ geofences });
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.location.granted.mockResolvedValue(false);
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(geofences.clear).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS);
+    expect(geofences.clear).toHaveBeenCalledTimes(2);
+  });
+
+  it('when the hour after a 403 is over, a «Antes de empezar» it hid shows then, not at some later moment', async () => {
+    const h = harness();
+    h.sync.mockResolvedValue({ ...QUIET, forbidden: true });
+    h.controller.sessionChanged();
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.INTRO);
+    h.controller.networkBack();
+    await h.settle();
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
+    const listener = jest.fn();
+    h.controller.subscribe(listener);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FORBIDDEN_RETRY_MS);
+    expect(listener).toHaveBeenCalled();
+    expect(h.controller.snapshot().step).toBe(PresenceIntroStep.INTRO);
   });
 });

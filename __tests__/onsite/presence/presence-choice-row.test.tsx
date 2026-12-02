@@ -9,17 +9,23 @@ import { act } from 'react-test-renderer';
 import { WhatWeRecordScreen } from '../../../src/onsite/home/WhatWeRecordScreen';
 import { PresenceChoice } from '../../../src/onsite/presence/presence-controller';
 import { PRESENCE_CHOICE_TEXTS } from '../../../src/onsite/presence/texts';
-import { render, textsOf } from '../../../test-support/screen';
+import {
+  hasButton,
+  press,
+  render,
+  textsOf,
+} from '../../../test-support/screen';
 
 jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
 
 function screen(choice: PresenceChoice) {
   const onTurnOn = jest.fn();
   const onTurnOff = jest.fn();
+  const onOpenSettings = jest.fn();
   const renderer = render(
     <WhatWeRecordScreen
       onBack={jest.fn()}
-      presence={{ choice, onTurnOn, onTurnOff }}
+      presence={{ choice, onTurnOn, onTurnOff, onOpenSettings }}
     />,
   );
   const switches = renderer.root.findAll(
@@ -31,7 +37,7 @@ function screen(choice: PresenceChoice) {
     act(() => {
       switches[0].props.onPress();
     });
-  return { renderer, switches, toggle, onTurnOn, onTurnOff };
+  return { renderer, switches, toggle, onTurnOn, onTurnOff, onOpenSettings };
 }
 
 describe('«Registro de ingreso a las minigranjas» on «Qué registra la app»', () => {
@@ -66,6 +72,34 @@ describe('«Registro de ingreso a las minigranjas» on «Qué registra la app»'
     view.toggle();
     expect(view.onTurnOn).toHaveBeenCalledTimes(1);
     expect(view.onTurnOff).not.toHaveBeenCalled();
+  });
+
+  it('on without the location permission: says exactly that, offers «Abrir ajustes», and a tap still turns it off', () => {
+    const view = screen(PresenceChoice.ON_WITHOUT_LOCATION);
+    expect(textsOf(view.renderer)).toEqual(
+      expect.arrayContaining([
+        PRESENCE_CHOICE_TEXTS.label,
+        'Activado, sin permiso de ubicación. Puedes darlo en los ajustes del teléfono.',
+        'Abrir ajustes',
+      ]),
+    );
+    expect(view.switches[0].props.accessibilityState).toMatchObject({
+      checked: true,
+    });
+    press(view.renderer, 'Abrir ajustes');
+    expect(view.onOpenSettings).toHaveBeenCalledTimes(1);
+    view.toggle();
+    expect(view.onTurnOff).toHaveBeenCalledTimes(1);
+    expect(view.onTurnOn).not.toHaveBeenCalled();
+  });
+
+  it('only that state offers the settings', () => {
+    for (const choice of [PresenceChoice.ON, PresenceChoice.OFF]) {
+      expect([choice, hasButton(screen(choice).renderer, 'Abrir ajustes')]).toEqual([
+        choice,
+        false,
+      ]);
+    }
   });
 
   it('not for this person: no row, and the static lists stay as they are', () => {

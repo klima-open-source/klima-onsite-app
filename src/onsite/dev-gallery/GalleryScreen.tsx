@@ -84,7 +84,12 @@ function whatWeRecordWith(choice: PresenceChoice): React.JSX.Element {
   return (
     <WhatWeRecordScreen
       onBack={noop}
-      presence={{ choice, onTurnOn: noop, onTurnOff: noop }}
+      presence={{
+        choice,
+        onTurnOn: noop,
+        onTurnOff: noop,
+        onOpenSettings: noop,
+      }}
     />
   );
 }
@@ -234,6 +239,10 @@ const STATES: ReadonlyArray<{
   {
     title: 'Qué registra la app · registro de ingreso apagado',
     render: () => whatWeRecordWith(PresenceChoice.OFF),
+  },
+  {
+    title: 'Qué registra la app · registro de ingreso sin permiso de ubicación',
+    render: () => whatWeRecordWith(PresenceChoice.ON_WITHOUT_LOCATION),
   },
   {
     title: 'Antes de empezar · con la app cerrada',

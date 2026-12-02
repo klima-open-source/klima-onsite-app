@@ -17,27 +17,42 @@ export interface PresenceChoiceRowProps {
   onTurnOn: () => void;
   /** Stops the record and removes what it left registered. */
   onTurnOff: () => void;
+  /** The app's page in the phone's settings (only offered when the location permission is gone). */
+  onOpenSettings: () => void;
 }
+
+const DETAIL: Record<Exclude<PresenceChoice, PresenceChoice.NONE>, string> = {
+  [PresenceChoice.ON]: T.on,
+  [PresenceChoice.ON_WITHOUT_LOCATION]: T.onWithoutLocation,
+  [PresenceChoice.OFF]: T.off,
+};
 
 /**
  * «Registro de ingreso a las minigranjas» on «Qué registra la app»: a switch
- * that says the person's answer in words. Nothing for a person the record is
- * not for.
+ * that says the person's answer in words. On without the location permission,
+ * it says so and offers the phone's settings — the app never asks for the
+ * permission from here. Nothing for a person the record is not for.
  */
 export function PresenceChoiceRow(
   props: PresenceChoiceRowProps,
 ): React.JSX.Element | null {
-  if (props.choice === PresenceChoice.NONE) return null;
-  const on = props.choice === PresenceChoice.ON;
+  const { choice } = props;
+  if (choice === PresenceChoice.NONE) return null;
+  const on = choice !== PresenceChoice.OFF;
   return (
     <View style={styles.row}>
       <MenuRow
         icon="map-pin"
         label={T.label}
-        detail={on ? T.on : T.off}
+        detail={DETAIL[choice]}
         role={MenuRowRole.SWITCH}
         checked={on}
         onPress={on ? props.onTurnOff : props.onTurnOn}
+        action={
+          choice === PresenceChoice.ON_WITHOUT_LOCATION
+            ? { label: T.openSettings, onPress: props.onOpenSettings }
+            : undefined
+        }
       />
     </View>
   );

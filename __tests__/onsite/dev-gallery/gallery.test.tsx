@@ -146,6 +146,15 @@ describe('the development gallery', () => {
     expect(shown('Qué registra la app · registro de ingreso apagado')).toEqual(
       expect.arrayContaining([BANNER, 'Apagado. Toca para activarlo.']),
     );
+    expect(
+      shown('Qué registra la app · registro de ingreso sin permiso de ubicación'),
+    ).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Activado, sin permiso de ubicación. Puedes darlo en los ajustes del teléfono.',
+        'Abrir ajustes',
+      ]),
+    );
     expect(mockTouched).not.toHaveBeenCalled();
   });
 

@@ -38,10 +38,16 @@
  * - **Sign-out** stops the timers and forgets what the tracker remembered;
  *   the person's facts wait in the queue for their return.
  * - **On and off again** («Qué registra la app»): `choice` is the person's
- *   answer. `offerAgain` shows «Antes de empezar» once more to a person who
- *   said no; turning it off (`decline` for a person who said yes) stops the
- *   readings, closes their stays at what is known, forgets the tracker and
- *   removes the geofences. Facts already queued are still sent.
+ *   answer, and whether the system still lets the app read the position.
+ *   `offerAgain` shows «Antes de empezar» once more to a person who said no,
+ *   in place (`offered`), not in the gate; turning it off (`decline` for a
+ *   person who said yes) stops the readings, closes their stays at what is
+ *   known, forgets the tracker and removes the geofences. Facts already queued
+ *   are still sent.
+ * - **An answer that cannot be kept** (a full or read-only `onsite.db`) never
+ *   traps anyone on «Antes de empezar»: it holds for this session and is asked
+ *   again at the next launch; a «sí» that was not kept counts as «Ahora no» —
+ *   nothing is recorded without a kept «sí».
  */
 import { logger } from '~/core/logger';
 import { createCoalescingRunner } from '~/features/reports/sync-lock';
@@ -151,6 +157,8 @@ export enum PresenceChoice {
   /** Not for this phone now (no person, a role that records nothing, an answer that cannot be read): no row. */
   NONE = 'none',
   ON = 'on',
+  /** Said yes, but the system no longer lets the app read the position: nothing is read. */
+  ON_WITHOUT_LOCATION = 'on_without_location',
   /** Said «Ahora no», turned it off, or not answered yet. */
   OFF = 'off',
 }
@@ -158,6 +166,8 @@ export enum PresenceChoice {
 export interface PresenceSnapshot {
   step: PresenceIntroStep;
   choice: PresenceChoice;
+  /** The step due was asked for on «Qué registra la app»: it shows there, not in the gate before Klima. */
+  offered: boolean;
 }
 
 export interface PresenceControllerDeps {
@@ -212,6 +222,7 @@ export function createPresenceController(
   let current: PresenceSnapshot = {
     step: PresenceIntroStep.NONE,
     choice: PresenceChoice.NONE,
+    offered: false,
   };
   /** The person this controller last set up for. */
   let owner: string | null = null;
@@ -222,8 +233,12 @@ export function createPresenceController(
   let consentUnknown = false;
   /** Waiting for the answer on the Android 11+ line. */
   let backgroundAnswer: ((goOn: boolean) => void) | null = null;
-  /** The person asked, on «Qué registra la app», to see «Antes de empezar» again. */
+  /** The person asked, on «Qué registra la app», to see «Antes de empezar» again; until that flow ends. */
   let offered = false;
+  /** Whether the system lets the app read the position, as last asked (only for a person who said yes). */
+  let locationGranted: boolean | null = null;
+  /** Ends the wait after a 403, so whatever it hid shows when it is over. */
+  let forbiddenTimer: ReturnType<typeof setTimeout> | null = null;
   let forbiddenAt: number | null = null;
   /** Bumped when the person changes: whatever was started before is about someone else. */
   let generation = 0;
@@ -252,23 +267,31 @@ export function createPresenceController(
       return PresenceIntroStep.NONE;
     }
     if (backgroundAnswer) return PresenceIntroStep.BACKGROUND;
-    return consent === null || offered
+    return consent === null ||
+      (offered && consent !== PresenceConsent.ACCEPTED)
       ? PresenceIntroStep.INTRO
       : PresenceIntroStep.NONE;
   }
 
   function choiceNow(): PresenceChoice {
     if (owner === null || consentUnknown) return PresenceChoice.NONE;
-    return consent === PresenceConsent.ACCEPTED
-      ? PresenceChoice.ON
-      : PresenceChoice.OFF;
+    if (consent !== PresenceConsent.ACCEPTED) return PresenceChoice.OFF;
+    return locationGranted === false
+      ? PresenceChoice.ON_WITHOUT_LOCATION
+      : PresenceChoice.ON;
   }
 
   function publish(): void {
     const step = stepNow();
     const choice = choiceNow();
-    if (step === current.step && choice === current.choice) return;
-    current = { step, choice };
+    if (
+      step === current.step &&
+      choice === current.choice &&
+      offered === current.offered
+    ) {
+      return;
+    }
+    current = { step, choice, offered };
     listeners.forEach(listener => {
       try {
         listener();
@@ -290,14 +313,44 @@ export function createPresenceController(
     }
   }
 
-  /** Removes the record's geofences, if this build has them and any may be there. Never waited for, never throws. */
+  /**
+   * Removes the record's geofences, if this build has them and any may be
+   * there. Never waited for; one the system refused is tried again at the
+   * next call (`clear` never rejects: it answers false).
+   */
   function clearFences(): void {
     if (!deps.geofences?.available || !fencesMayExist) return;
     fencesMayExist = false;
-    deps.geofences.clear().catch(err => {
-      fencesMayExist = true;
-      logger.error(LOG_SCOPE, err);
+    deps.geofences.clear().then(cleared => {
+      if (!cleared) fencesMayExist = true;
     });
+  }
+
+  /** Keeps the person's answer; false when it could not be kept (logged once). */
+  function keepAnswer(answer: PresenceConsent): boolean {
+    if (owner === null) return false;
+    const store = storeOf(owner);
+    if (!store) return false;
+    try {
+      store.saveConsent(answer);
+      return true;
+    } catch (err) {
+      logger.error(LOG_SCOPE, err);
+      return false;
+    }
+  }
+
+  /** Asks the system again whether the app may read the position, for the row; never a dialog. */
+  function refreshPermission(): void {
+    const asked = generation;
+    deps.location.granted().then(
+      granted => {
+        if (asked !== generation) return;
+        locationGranted = granted;
+        publish();
+      },
+      () => undefined,
+    );
   }
 
   function stopTimers(): void {
@@ -325,6 +378,11 @@ export function createPresenceController(
       forbiddenAt = now();
       stopTimers();
       clearFences();
+      if (forbiddenTimer) clearTimeout(forbiddenTimer);
+      forbiddenTimer = setTimeout(() => {
+        forbiddenTimer = null;
+        publish();
+      }, PRESENCE_FORBIDDEN_RETRY_MS);
       publish();
       return;
     }
@@ -466,8 +524,15 @@ export function createPresenceController(
     // What time alone settles: an inner exit past its flap window, memories no longer worth keeping.
     keep(store, usableFarms(store, now()), state => settleTracker(state, now()));
     const accepted = consent === PresenceConsent.ACCEPTED;
-    const recording =
-      accepted && !paused(store) && (await deps.location.granted());
+    let recording = false;
+    if (accepted && !paused(store)) {
+      recording = await deps.location.granted();
+      if (asked !== generation) return;
+      if (locationGranted !== recording) {
+        locationGranted = recording;
+        publish();
+      }
+    }
     if (asked !== generation) return;
     if (!recording) clearFences();
     if (recording) {
@@ -534,6 +599,9 @@ export function createPresenceController(
       backgroundAnswer?.(false);
       backgroundAnswer = null;
       offered = false;
+      locationGranted = null;
+      if (forbiddenTimer) clearTimeout(forbiddenTimer);
+      forbiddenTimer = null;
       owner = next;
       openedForOwner = false;
       consent = null;
@@ -570,10 +638,17 @@ export function createPresenceController(
         return;
       }
       if (owner === null || forbidden()) return;
+      // The 403 wait may have ended while the app was away.
+      publish();
       startFixTimer();
       const recent =
         lastFixAt !== null && now() - lastFixAt < PRESENCE_RESUME_GAP_MS;
-      if (!recent) check().catch(() => undefined);
+      if (!recent) {
+        check().catch(() => undefined);
+      } else if (consent === PresenceConsent.ACCEPTED) {
+        // Back from the phone's settings at once: the row says what the system allows now.
+        refreshPermission();
+      }
     },
 
     networkBack() {
@@ -582,45 +657,48 @@ export function createPresenceController(
     },
 
     async accept() {
-      const ownerId = owner;
-      if (ownerId === null) return;
-      const store = storeOf(ownerId);
-      if (!store) return;
-      try {
-        store.saveConsent(PresenceConsent.ACCEPTED);
-      } catch (err) {
-        logger.error(LOG_SCOPE, err);
+      if (owner === null) return;
+      if (!keepAnswer(PresenceConsent.ACCEPTED)) {
+        // Nothing is recorded without a kept «sí»: «Ahora no» for this session, asked again at the next launch.
+        consent = PresenceConsent.DECLINED;
+        offered = false;
+        publish();
         return;
       }
       consent = PresenceConsent.ACCEPTED;
-      offered = false;
       publish();
       const asked = generation;
-      const granted = await deps.location.ask();
-      if (!granted || asked !== generation) return;
-      const geofences = deps.geofences;
-      // Still the flow «Antes de empezar» opened: «all the time», separately, as Android 11+ requires.
-      if (geofences?.available) {
-        const goOn = geofences.asksInSettings ? await askAboutBackground() : true;
+      try {
+        const granted = await deps.location.ask();
         if (asked !== generation) return;
-        if (goOn) await geofences.askBackground();
-        if (asked !== generation) return;
+        locationGranted = granted;
+        publish();
+        if (!granted) return;
+        const geofences = deps.geofences;
+        // Still the flow «Antes de empezar» opened: «all the time», separately, as Android 11+ requires.
+        if (geofences?.available) {
+          const goOn = geofences.asksInSettings
+            ? await askAboutBackground()
+            : true;
+          if (asked !== generation) return;
+          if (goOn) await geofences.askBackground();
+          if (asked !== generation) return;
+        }
+        startFixTimer();
+        await check();
+      } finally {
+        if (asked === generation) {
+          offered = false;
+          publish();
+        }
       }
-      startFixTimer();
-      await check();
     },
 
     decline() {
       if (owner === null) return;
-      const store = storeOf(owner);
-      if (!store) return;
       const wasOn = consent === PresenceConsent.ACCEPTED;
-      try {
-        store.saveConsent(PresenceConsent.DECLINED);
-      } catch (err) {
-        logger.error(LOG_SCOPE, err);
-        return;
-      }
+      // Not kept: it still holds for this session; the next launch reads what is kept.
+      keepAnswer(PresenceConsent.DECLINED);
       consent = PresenceConsent.DECLINED;
       offered = false;
       // Whatever was started before is not to judge anything any more.
@@ -657,6 +735,8 @@ export function createPresenceController(
     detach() {
       attached = false;
       stopTimers();
+      if (forbiddenTimer) clearTimeout(forbiddenTimer);
+      forbiddenTimer = null;
       tries = 0;
     },
   };

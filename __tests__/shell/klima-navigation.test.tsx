@@ -102,20 +102,26 @@ jest.mock('../../src/facial/bridge', () => ({
 }));
 // --- the farm-entry record: no «Antes de empezar» due; the row of «Qué registra la app» ---
 let mockPresenceChoice = 'none';
+let mockIntro = { step: 'none', offered: false };
 const mockTurnOn = jest.fn();
 const mockTurnOff = jest.fn();
+const mockOpenSettings = jest.fn();
+const mockIntroDecline = jest.fn();
+const mockIntroBackground = jest.fn();
 jest.mock('../../src/onsite/presence/usePresence', () => ({
   usePresenceIntro: () => ({
-    step: 'none',
+    step: mockIntro.step,
+    offered: mockIntro.offered,
     withAppClosed: true,
     accept: jest.fn(async () => undefined),
-    decline: jest.fn(),
-    answerBackground: jest.fn(),
+    decline: mockIntroDecline,
+    answerBackground: mockIntroBackground,
   }),
   usePresenceChoice: () => ({
     choice: mockPresenceChoice,
     turnOn: mockTurnOn,
     turnOff: mockTurnOff,
+    openSettings: mockOpenSettings,
   }),
 }));
 jest.mock('../../src/shell/DiagnosticsScreen', () => {
@@ -417,6 +423,31 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
       }
     },
   );
+
+  it('«Antes de empezar» asked for from the row shows in place, over «Qué registra la app»: the gate leaves the Casa alone, and Android’s back is «Ahora no»', async () => {
+    mockIntro = { step: 'intro', offered: true };
+    mockIntroDecline.mockClear();
+    try {
+      const renderer = await openHome();
+      tap(renderer, 'Mi registro');
+      await flush();
+      tap(renderer, 'Qué registra la app');
+      await flush();
+      expect(frontTexts(renderer)).toEqual(
+        expect.arrayContaining(['Antes de empezar', 'ENTENDIDO, CONTINUAR']),
+      );
+      // The Klima stack is still there under it: «Mi registro» was not unmounted.
+      expect(textsOf(renderer)).toContain('Qué registra la app');
+      tap(renderer, 'Ahora no');
+      expect(mockIntroDecline).toHaveBeenCalledTimes(1);
+      expect(pressBack()).toBe(true);
+      await flush();
+      expect(mockIntroDecline).toHaveBeenCalledTimes(2);
+      expect(frontTexts(renderer)).toContain('Antes de empezar');
+    } finally {
+      mockIntro = { step: 'none', offered: false };
+    }
+  });
 
   it('the Jornada card opens attendance, and its strip brings the person back home', async () => {
     const renderer = await openHome();

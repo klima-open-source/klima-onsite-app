@@ -19,7 +19,7 @@
  * - No dialog to turn the location on (`showLocationDialog: false`): with the
  *   location off there is simply no reading. The app never insists.
  */
-import { PermissionsAndroid, Platform } from 'react-native';
+import { Linking, PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from 'react-native-geolocation-service';
 import type {
   AuthorizationResult,
@@ -92,6 +92,18 @@ export async function askLocationAccess(): Promise<boolean> {
 const ANDROID_BACKGROUND_PERMISSION_FROM_API = 29;
 /** From Android 11 (API 30) «all the time» is chosen on the app's settings page, not in a dialog. */
 const ANDROID_BACKGROUND_IN_SETTINGS_FROM_API = 30;
+
+/**
+ * The app's page in the phone's settings, where the person can give the
+ * location back (the attendance opens it the same way). Asks for nothing.
+ * False when it could not be opened.
+ */
+export function openAppSettings(): Promise<boolean> {
+  return Linking.openSettings().then(
+    () => true,
+    () => false,
+  );
+}
 
 /** Whether «all the time» is chosen on a settings page (Android 11+), so the app says so first. */
 export function backgroundAskOpensSettings(): boolean {

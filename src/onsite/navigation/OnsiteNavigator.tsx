@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
+import { BackHandler } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { AvisosScreen } from '../home/AvisosScreen';
 import { GuideScreen } from '../home/GuideScreen';
@@ -8,7 +9,10 @@ import { MyAccountScreen } from '../home/MyAccountScreen';
 import { SignOutProvider, useSignOutState } from '../home/sign-out';
 import { MyRecordScreen } from '../home/MyRecordScreen';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
-import { usePresenceChoice } from '../presence/usePresence';
+import { PresenceIntroStep } from '../presence/presence-controller';
+import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
+import { usePresenceChoice, usePresenceIntro } from '../presence/usePresence';
+import type { PresenceIntro } from '../presence/usePresence';
 import { OnsiteRoute } from './types';
 import type { OnsiteStackParams } from './types';
 
@@ -100,9 +104,57 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
   );
 }
 
-/** «Qué registra la app», with the farm-entry record's row for a person it is for. */
+/** «Ahora no» for the step of «Antes de empezar» that is showing. */
+function notNow(intro: PresenceIntro): void {
+  if (intro.step === PresenceIntroStep.BACKGROUND) {
+    intro.answerBackground(false);
+  } else {
+    intro.decline();
+  }
+}
+
+/**
+ * «Qué registra la app», with the farm-entry record's row for a person it is
+ * for. «Antes de empezar» asked for from that row shows here, in place of the
+ * screen and over the Klima stack, which stays mounted: after the answer the
+ * person is back on the row they tapped. While it shows, Android's back is
+ * «Ahora no», and so is leaving the screen any other way.
+ */
 function WhatWeRecordRoute(props: { onBack: () => void }): React.JSX.Element {
   const presence = usePresenceChoice();
+  const intro = usePresenceIntro();
+  const inPlace = intro.offered && intro.step !== PresenceIntroStep.NONE;
+  const latest = useRef({ intro, inPlace });
+  latest.current = { intro, inPlace };
+
+  useEffect(() => {
+    if (!inPlace) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      notNow(latest.current.intro);
+      return true;
+    });
+    return () => sub.remove();
+  }, [inPlace]);
+
+  // Left unanswered (an iOS swipe back): it was not a «sí».
+  useEffect(
+    () => () => {
+      if (latest.current.inPlace) notNow(latest.current.intro);
+    },
+    [],
+  );
+
+  if (intro.offered && intro.step !== PresenceIntroStep.NONE) {
+    return (
+      <PresenceIntroScreen
+        step={intro.step}
+        withAppClosed={intro.withAppClosed}
+        onContinue={intro.accept}
+        onNotNow={intro.decline}
+        onBackground={intro.answerBackground}
+      />
+    );
+  }
   return (
     <WhatWeRecordScreen
       onBack={props.onBack}
@@ -110,6 +162,7 @@ function WhatWeRecordRoute(props: { onBack: () => void }): React.JSX.Element {
         choice: presence.choice,
         onTurnOn: presence.turnOn,
         onTurnOff: presence.turnOff,
+        onOpenSettings: presence.openSettings,
       }}
     />
   );

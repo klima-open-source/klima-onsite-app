@@ -25,6 +25,7 @@ import {
   askLocationAccess,
   currentReading,
   hasLocationAccess,
+  openAppSettings,
 } from '../../platform/location';
 import { isConnected, onConnectivityRegained } from '../../platform/net-state';
 import { clockSignals } from '../../platform/clock';
@@ -126,6 +127,8 @@ export function PresenceProvider(props: {
 export interface PresenceIntro {
   /** Which screen of «Antes de empezar» is due now (none, the cards, or the Android 11+ line). */
   step: PresenceIntroStep;
+  /** The step due was asked for on «Qué registra la app»: it shows there, in place, not in the gate. */
+  offered: boolean;
   /** Whether this build records with the app closed: the first card says so, or says «mientras usas la app». */
   withAppClosed: boolean;
   /** «ENTENDIDO, CONTINUAR»: keeps the answer, then the system's dialog. */
@@ -154,6 +157,7 @@ export function usePresenceIntro(): PresenceIntro {
     usePresenceContext('usePresenceIntro');
   return {
     step: snapshot.step,
+    offered: snapshot.offered,
     withAppClosed,
     accept: controller.accept,
     decline: controller.decline,
@@ -168,6 +172,8 @@ export interface PresenceChoiceState {
   turnOn(): void;
   /** Stops the record, closes what was open and removes the geofences. */
   turnOff(): void;
+  /** The app's page in the phone's settings, to give the location back. */
+  openSettings(): void;
 }
 
 export function usePresenceChoice(): PresenceChoiceState {
@@ -176,5 +182,6 @@ export function usePresenceChoice(): PresenceChoiceState {
     choice: snapshot.choice,
     turnOn: controller.offerAgain,
     turnOff: controller.decline,
+    openSettings: openAppSettings,
   };
 }

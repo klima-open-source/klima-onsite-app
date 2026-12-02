@@ -135,12 +135,14 @@ jest.mock('../../src/facial/navigation/FacialNavigator', () => {
 });
 // --- the farm-entry record: whether «Antes de empezar» is due, and its answers ---
 let mockPresenceStep = 'none';
+let mockPresenceOffered = false;
 const mockPresenceAccept = jest.fn(async () => undefined);
 const mockPresenceDecline = jest.fn();
 const mockPresenceBackground = jest.fn();
 jest.mock('../../src/onsite/presence/usePresence', () => ({
   usePresenceIntro: () => ({
     step: mockPresenceStep,
+    offered: mockPresenceOffered,
     withAppClosed: true,
     accept: mockPresenceAccept,
     decline: mockPresenceDecline,
@@ -290,6 +292,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.useRealTimers();
   mockPresenceStep = 'none';
+  mockPresenceOffered = false;
   mockGate.mounts = 0;
   mockGate.unmounts = 0;
   mockInicio.renders = 0;
@@ -608,6 +611,14 @@ describe('RootNavigator: the first screen of every state', () => {
     const renderer = await open(signedIn(UserRole.OM_TECHNICIAN));
     press(renderer, 'CONTINUAR');
     expect(mockPresenceBackground).toHaveBeenCalledWith(true);
+  });
+
+  it('an intro asked for from «Qué registra la app» is not the gate’s: Klima stays in front', async () => {
+    mockPresenceStep = 'intro';
+    mockPresenceOffered = true;
+    const renderer = await open(signedIn(UserRole.OM_TECHNICIAN));
+    expect(textsOf(renderer)).not.toContain('Antes de empezar');
+    expect(textsOf(renderer)).toContain('No tienes acceso.');
   });
 
   it('signed out, «Antes de empezar» is never drawn', async () => {
