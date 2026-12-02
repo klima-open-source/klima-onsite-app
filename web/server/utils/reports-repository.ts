@@ -19,7 +19,7 @@ import type {
 } from '~/features/reports/types'
 import type { DayMessage } from '~/features/reports/discord-message'
 import type { Extraction } from '~/features/reports/extraction'
-import type { ComplianceRow } from '~/features/ranking/types'
+import type { AssignedSpan, ComplianceRow, MonthReport } from '~/features/ranking/types'
 import type {
   CrewEntry,
   LocationPing,
@@ -35,9 +35,11 @@ import type {
   SolarversoSyncItem,
 } from '~/features/schedule/types'
 import { z } from 'zod'
+import { APP_UTC_OFFSET } from '~/config/app'
 import { logger } from '~/core/logger'
 import { Region } from '~/features/assignments/types'
 import { WEEKLY_POSSIBLE } from '~/features/ranking/compliance'
+import { hangsOnTranscripts, monthRange, wasHeard } from '~/features/ranking/on-time'
 import { siteOf } from '~/features/reports/location'
 import {
   AbsenceSchema,
@@ -71,6 +73,7 @@ enum Table {
   REPORT_MEDIA = '/report_media',
   BLOCKERS = '/blockers',
   PUSH_SUBSCRIPTIONS = '/push_subscriptions',
+  PROJECT_ASSIGNMENTS = '/project_assignments',
 }
 
 enum Rpc {
@@ -1050,6 +1053,143 @@ export async function saveLocationPings(event: H3Event, pings: LocationPing[]): 
     body: { p_pings: pings },
   })
   return z.number().parse(saved)
+}
+
+// ─── Reportes a tiempo ───────────────────────────────────────────────────────
+// One person's month, read with her own token: her assignments and her reports, which the policies
+// let her read wherever she reported from (`reports_select`: the author's own). A project she left
+// more than 15 days ago is no longer hers to read: it comes back as null, and counts as no real one.
+
+const ProjectKindSchema = z.object({ is_test: z.boolean() }).nullable()
+
+const MonthAssignmentRowSchema = z.object({
+  assigned_at: z.string(),
+  ended_at: z.string().nullable(),
+  project: ProjectKindSchema,
+})
+
+const MonthReportRowSchema = z.object({
+  id: z.string(),
+  report_date: z.string(),
+  moment: z.enum(ReportMoment),
+  report_type: ReportTypeColumn,
+  extracted_at: z.string().nullable(),
+  resident_text: z.string().nullable(),
+  extraction_failed: z.boolean(),
+  project: ProjectKindSchema,
+})
+
+const NoteTranscriptRowSchema = z.object({
+  report_id: z.string(),
+  transcript: z.string().nullable(),
+})
+
+/** A person changes project a few times a year at most; a guard, not a page. */
+const MAX_MONTH_ASSIGNMENTS = 50
+/** A month of one person's reports, at most `MAX_REPORTS_PER_DAY` a day; a guard, not a page. */
+const MAX_MONTH_REPORTS = 31 * MAX_REPORTS_PER_DAY
+/** The voice notes of the few reports whose review could not be done; a guard, not a page. */
+const MAX_MONTH_NOTES = 1000
+
+function isRealProject(project: z.infer<typeof ProjectKindSchema>): boolean {
+  return project !== null && !project.is_test
+}
+
+/** Where a day begins in Bogotá, as a filter on an instant reads it. */
+function startOfDay(day: string): string {
+  return `${day}T00:00:00${APP_UTC_OFFSET}`
+}
+
+/** `userId`'s assignments that touch `month` (`YYYY-MM`): from when to when, and whether on a real project. */
+export async function listMyMonthAssignments(
+  event: H3Event,
+  userId: string,
+  month: string,
+): Promise<AssignedSpan[]> {
+  const { first, next } = monthRange(month)
+  const rows = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECT_ASSIGNMENTS, {
+    query: {
+      select: 'assigned_at,ended_at,project:projects(is_test)',
+      user_id: `eq.${userId}`,
+      assigned_at: `lt.${startOfDay(next)}`,
+      // Quoted: the instant's colons are reserved inside a logic tree.
+      or: `(ended_at.is.null,ended_at.gte."${startOfDay(first)}")`,
+      order: 'assigned_at',
+      limit: MAX_MONTH_ASSIGNMENTS,
+    },
+  })
+  const parsed = z.array(MonthAssignmentRowSchema).parse(rows)
+  logIfCapped(parsed, MAX_MONTH_ASSIGNMENTS, `Assignments of one person in ${month}`)
+  return parsed.map((row) => ({
+    from: row.assigned_at,
+    until: row.ended_at,
+    realProject: isRealProject(row.project),
+  }))
+}
+
+/**
+ * `userId`'s reports of `month` (`YYYY-MM`), by the day and the moment the
+ * server filed each one under — the capture's, not the arrival's — and
+ * whether it was heard (`wasHeard`). Asking only for hers is what makes them
+ * hers: the policies would also let her read her colleagues'. The voice notes
+ * are read only for the reports that hang on them (`hangsOnTranscripts`): a
+ * review that could not be done, a few a month at most.
+ */
+export async function listMyMonthReports(
+  event: H3Event,
+  userId: string,
+  month: string,
+): Promise<MonthReport[]> {
+  const { first, last } = monthRange(month)
+  const rows = await supabaseRequest(event, SupabaseApi.REST, Table.REPORTS, {
+    query: {
+      select:
+        'id,report_date,moment,report_type,extracted_at,resident_text,extraction_failed,project:projects(is_test)',
+      author_id: `eq.${userId}`,
+      and: `(report_date.gte.${first},report_date.lte.${last})`,
+      order: 'captured_at',
+      limit: MAX_MONTH_REPORTS,
+    },
+  })
+  const reports = z.array(MonthReportRowSchema).parse(rows)
+  logIfCapped(reports, MAX_MONTH_REPORTS, `Reports of one person in ${month}`)
+
+  const evidenceOf = (row: z.infer<typeof MonthReportRowSchema>) => ({
+    extractedAt: row.extracted_at,
+    residentText: row.resident_text,
+    extractionFailed: row.extraction_failed,
+  })
+  const hanging = reports.filter((row) => hangsOnTranscripts(evidenceOf(row)))
+  const transcripts = new Map<string, string[]>()
+  if (hanging.length > 0) {
+    const notes = await supabaseRequest(event, SupabaseApi.REST, Table.REPORT_MEDIA, {
+      query: {
+        select: 'report_id,transcript',
+        kind: `eq.${MediaKind.AUDIO}`,
+        report_id: `in.(${hanging.map((row) => row.id).join(',')})`,
+        order: 'created_at',
+        limit: MAX_MONTH_NOTES,
+      },
+    })
+    const parsed = z.array(NoteTranscriptRowSchema).parse(notes)
+    logIfCapped(
+      parsed,
+      MAX_MONTH_NOTES,
+      `Voice notes of one person's unreviewed reports in ${month}`,
+    )
+    for (const note of parsed) {
+      if (note.transcript === null) continue
+      transcripts.set(note.report_id, [...(transcripts.get(note.report_id) ?? []), note.transcript])
+    }
+  }
+
+  return reports.map((row) => ({
+    date: row.report_date,
+    moment: row.moment,
+    type: row.report_type,
+    realProject: isRealProject(row.project),
+    heard: wasHeard({ ...evidenceOf(row), transcripts: transcripts.get(row.id) ?? [] }),
+  }))
 }
 
 // ─── The weekly table ────────────────────────────────────────────────────────
