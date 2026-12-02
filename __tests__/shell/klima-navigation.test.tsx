@@ -63,6 +63,15 @@ jest.mock('../../src/onsite/notices/requests-db', () => ({
     return createRequestsStore(mockPhone.db);
   },
 }));
+// «Reportes a tiempo»: its copy on this test's own phone too.
+jest.mock('../../src/onsite/on-time/on-time-db', () => ({
+  openOnTimeStore: () => {
+    const { createOnTimeStore } = jest.requireActual(
+      '../../src/onsite/on-time/on-time-store',
+    );
+    return createOnTimeStore(mockPhone.db);
+  },
+}));
 
 // --- attendance: a stub module with a real nested stack ----------------------
 jest.mock('../../src/facial/FacialGate', () => {
@@ -281,6 +290,9 @@ function later() {
 
 /** What the server answers for «Lo que pediste». */
 let mockMine: unknown = { items: [], hasMore: false };
+/** Nothing expected of her yet, unless a test says otherwise: no number on «Mi registro». */
+const NOTHING_EXPECTED = { month: '2026-12', onTime: 0, expected: 0 };
+let mockOnTime: unknown = NOTHING_EXPECTED;
 
 beforeEach(async () => {
   jest.clearAllMocks();
@@ -288,11 +300,14 @@ beforeEach(async () => {
   mockPhone = newPhone();
   mockAuth = resident();
   mockMine = { items: [], hasMore: false };
+  mockOnTime = NOTHING_EXPECTED;
   mockProfiles = [{ personaId: 1, name: 'Ana' }];
   mockCurrentPersona = 1;
-  mockRequest.mockImplementation(async (path: string) =>
-    path === '/api/blockers/mine' ? mockMine : [PROJECT],
-  );
+  mockRequest.mockImplementation(async (path: string) => {
+    if (path === '/api/blockers/mine') return mockMine;
+    if (path === '/api/reports/on-time/mine') return mockOnTime;
+    return [PROJECT];
+  });
   mockMarks.mockResolvedValue([]);
   mockSignOut.mockResolvedValue(undefined);
   backHandlers.length = 0;
@@ -596,6 +611,28 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
         ),
         'Con las marcas de este teléfono.',
         'Lo aprueba tu líder.',
+      ]),
+    );
+  });
+
+  it('her reports on time reach «Mi registro», on its card and its screen, asked as her', async () => {
+    mockOnTime = { month: '2026-12', onTime: 38, expected: 40 };
+    const renderer = await openHome();
+    await settle();
+    expect(mockRequest).toHaveBeenCalledWith(
+      '/api/reports/on-time/mine',
+      expect.objectContaining({ sentAs: 'ana' }),
+    );
+    expect(frontLabels(renderer)).toContain(
+      'Mi registro. Reportes a tiempo en diciembre: 38 de 40.',
+    );
+
+    tap(renderer, 'Mi registro');
+    await settle();
+    expect(frontTexts(renderer)).toEqual(
+      expect.arrayContaining([
+        'Reportes a tiempo en diciembre: 38 de 40.',
+        'Cuenta la hora en que grabaste, aunque se haya enviado después.',
       ]),
     );
   });

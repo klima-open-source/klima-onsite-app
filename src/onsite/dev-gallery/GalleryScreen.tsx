@@ -34,6 +34,7 @@ import {
   TextRole,
   TextTone,
 } from '../../ui/tokens';
+import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import { recordLine } from '../day/jornada-lines';
@@ -50,6 +51,7 @@ import type { ReportView } from '../home/use-report';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
 import { menuItems } from '../menu/menu';
 import { NATIVE_SCREENS } from '../navigation/native-screens';
+import { onTimeShown } from '../on-time/on-time';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import {
   PresenceChoice,
@@ -66,6 +68,7 @@ import {
   SAMPLE_ATTENDANCE,
   SAMPLE_DAY,
   SAMPLE_JORNADAS,
+  SAMPLE_ON_TIME,
   SAMPLE_REQUESTS,
   SAMPLE_RESOLVED,
   SAMPLE_PROJECT,
@@ -146,6 +149,7 @@ function home(
   type: ReporterType = ReportType.SITE,
   jornada: Jornada | null = null,
   resolved: readonly MyBlocker[] = [],
+  onTime: MonthOnTime | null = null,
 ): React.JSX.Element {
   return (
     <ReporterHomeView
@@ -153,6 +157,7 @@ function home(
       project={SAMPLE_PROJECT}
       attendance={SAMPLE_ATTENDANCE}
       jornada={jornada}
+      onTime={onTime}
       snapshot={snapshot}
       resolved={resolved}
       report={report}
@@ -171,6 +176,7 @@ function home(
 function StoreHomeSample(props: {
   report: ReportView;
   jornada: Jornada | null;
+  onTime: MonthOnTime | null;
 }): React.JSX.Element {
   const [reportOpen, setReportOpen] = useState(false);
   useEffect(() => {
@@ -189,6 +195,7 @@ function StoreHomeSample(props: {
       project={SAMPLE_PROJECT}
       attendance={SAMPLE_STORE_ATTENDANCE}
       jornada={props.jornada}
+      onTime={props.onTime}
       snapshot={QUIET_OUTBOX}
       resolved={[]}
       report={props.report}
@@ -205,8 +212,24 @@ function StoreHomeSample(props: {
 function storeHome(
   report: ReportView,
   jornada: Jornada | null = null,
+  onTime: MonthOnTime | null = null,
 ): React.JSX.Element {
-  return <StoreHomeSample report={report} jornada={jornada} />;
+  return <StoreHomeSample report={report} jornada={jornada} onTime={onTime} />;
+}
+
+function myRecord(
+  record: string | null,
+  onTime: { line: string; copy: string | null } | null,
+): React.JSX.Element {
+  return (
+    <MyRecordScreen
+      record={record}
+      onTime={onTime}
+      onBack={noop}
+      onOpenWhatWeRecord={noop}
+      onOpenAccount={noop}
+    />
+  );
 }
 
 function jornadaScreen(
@@ -390,6 +413,7 @@ const STATES: ReadonlyArray<{
         project={SAMPLE_PROJECT}
         attendance={{ ...SAMPLE_ATTENDANCE, profiles: 2 }}
         jornada={SAMPLE_JORNADAS.running}
+        onTime={null}
         snapshot={QUIET_OUTBOX}
         resolved={[]}
         report={SAMPLE_REPORTS.idle}
@@ -498,25 +522,59 @@ const STATES: ReadonlyArray<{
   },
   {
     title: 'Mi registro',
-    render: () => (
-      <MyRecordScreen
-        record={null}
-        onBack={noop}
-        onOpenWhatWeRecord={noop}
-        onOpenAccount={noop}
-      />
-    ),
+    render: () => myRecord(null, null),
   },
   {
     title: 'Mi registro · con el tiempo extra del mes',
-    render: () => (
-      <MyRecordScreen
-        record={recordLine(SAMPLE_JORNADAS.running, SAMPLE_ATTENDANCE)}
-        onBack={noop}
-        onOpenWhatWeRecord={noop}
-        onOpenAccount={noop}
-      />
-    ),
+    render: () =>
+      myRecord(recordLine(SAMPLE_JORNADAS.running, SAMPLE_ATTENDANCE), null),
+  },
+  {
+    title: 'Mi registro · con reportes a tiempo y el tiempo extra del mes',
+    render: () =>
+      myRecord(
+        recordLine(SAMPLE_JORNADAS.running, SAMPLE_ATTENDANCE),
+        onTimeShown(SAMPLE_ON_TIME.fresh.copy, SAMPLE_ON_TIME.fresh.fresh),
+      ),
+  },
+  {
+    title: 'Mi registro · reportes a tiempo sin señal (la copia guardada)',
+    render: () =>
+      myRecord(
+        null,
+        onTimeShown(SAMPLE_ON_TIME.kept.copy, SAMPLE_ON_TIME.kept.fresh),
+      ),
+  },
+  {
+    title: 'Casa · Mi registro con reportes a tiempo y el tiempo extra',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        SAMPLE_JORNADAS.running,
+        [],
+        SAMPLE_ON_TIME.fresh.copy.count,
+      ),
+  },
+  {
+    title: 'Casa · Mi registro sin reportes esperados todavía (sin número)',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        [],
+        SAMPLE_ON_TIME.nothingExpected.copy.count,
+      ),
+  },
+  {
+    title: 'Casa del almacenista · Mi registro con reportes a tiempo',
+    render: () =>
+      storeHome(SAMPLE_REPORTS.idle, null, SAMPLE_ON_TIME.store.copy.count),
   },
   {
     title: 'Qué registra la app',

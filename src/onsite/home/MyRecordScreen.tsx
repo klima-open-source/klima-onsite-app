@@ -13,6 +13,8 @@ import {
   TextTone,
 } from '../../ui/tokens';
 import { JORNADA_TEXTS } from '../day/texts';
+import { REQUESTS_TEXTS } from '../notices/texts';
+import { ON_TIME_TEXTS } from '../on-time/texts';
 import { CASA_TEXTS, MY_RECORD_TEXTS } from './texts';
 
 const styles = StyleSheet.create({
@@ -23,15 +25,18 @@ const styles = StyleSheet.create({
 });
 
 /**
- * «Mi registro»: the month's estimated overtime when there is one — the same
- * line as the home's card, then where it comes from and who approves it —
- * and the rows that exist: what the app records and the account. The other
- * numbers of the prototype (reports on time) appear only once they have a
- * source.
+ * «Mi registro»: the person's reports on time this month when there is a count
+ * — the same line as the home's card, then how it is counted, and the date of
+ * the copy when it is the phone's —; the month's estimated overtime when there
+ * is one — the same line as the card, then where it comes from and who
+ * approves it —; and the rows that exist: what the app records and the
+ * account. Her own numbers only: nobody else's, and no comparison.
  */
 export function MyRecordScreen(props: {
   /** «Tiempo extra estimado de … en …: ….» (`recordLine`); null without one. */
   record: string | null;
+  /** «Reportes a tiempo en …: … de ….» and, when it is the copy on the phone, its date (`onTimeShown`); null without a count. */
+  onTime: { line: string; copy: string | null } | null;
   onBack: () => void;
   onOpenWhatWeRecord: () => void;
   onOpenAccount: () => void;
@@ -49,6 +54,28 @@ export function MyRecordScreen(props: {
           { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
         ]}
       >
+        {props.onTime ? (
+          <View style={styles.record}>
+            <Card variant={CardVariant.PLAIN}>
+              <JText role={TextRole.BODY_LG}>{props.onTime.line}</JText>
+              <View style={styles.line}>
+                <JText role={TextRole.BODY} tone={TextTone.SOFT}>
+                  {ON_TIME_TEXTS.howCounted}
+                </JText>
+                {props.onTime.copy ? (
+                  <>
+                    <JText role={TextRole.BODY} tone={TextTone.SOFT}>
+                      {props.onTime.copy}
+                    </JText>
+                    <JText role={TextRole.BODY} tone={TextTone.SOFT}>
+                      {REQUESTS_TEXTS.updatesWithSignal}
+                    </JText>
+                  </>
+                ) : null}
+              </View>
+            </Card>
+          </View>
+        ) : null}
         {props.record ? (
           <View style={styles.record}>
             <Card variant={CardVariant.PLAIN}>

@@ -35,6 +35,7 @@ import { HomeCards } from '../home/HomeCards';
 import type { HomeProject } from '../home/my-project';
 import { PendingCards, ReportBands, SentCards } from '../home/ReportPanel';
 import type { ReportView } from '../home/use-report';
+import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
@@ -64,6 +65,8 @@ interface StoreHomeViewProps {
   attendance: AttendanceSummary | null;
   /** The hours of this phone's marks, for the Jornada and «Mi registro» cards. */
   jornada: Jornada | null;
+  /** The person's own count of reports on time this month, for «Mi registro»'s card; null without one. */
+  onTime: MonthOnTime | null;
   snapshot: OutboxSnapshot;
   /** The requests resolved since the person last opened «Avisos», for its card. */
   resolved: readonly MyBlocker[];
@@ -127,6 +130,7 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
         <HomeCards
           attendance={props.attendance}
           jornada={props.jornada}
+          onTime={props.onTime}
           snapshot={props.snapshot}
           resolved={props.resolved}
           disabled={signingOut}

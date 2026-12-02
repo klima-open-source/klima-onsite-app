@@ -27,6 +27,7 @@ import {
   SCREEN_GUTTER,
   TextRole,
 } from '../../ui/tokens';
+import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
@@ -59,6 +60,8 @@ export interface ReporterHomeViewProps {
   attendance: AttendanceSummary | null;
   /** The hours of this phone's marks, for the Jornada and «Mi registro» cards. */
   jornada: Jornada | null;
+  /** The person's own count of reports on time this month, for «Mi registro»'s card; null without one. */
+  onTime: MonthOnTime | null;
   snapshot: OutboxSnapshot;
   /** The requests resolved since the person last opened «Avisos», for its card. */
   resolved: readonly MyBlocker[];
@@ -139,6 +142,7 @@ export function ReporterHomeView(
           <HomeCards
             attendance={props.attendance}
             jornada={props.jornada}
+            onTime={props.onTime}
             snapshot={props.snapshot}
             resolved={props.resolved}
             disabled={signingOut}

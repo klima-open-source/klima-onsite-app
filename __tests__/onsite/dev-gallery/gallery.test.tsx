@@ -311,6 +311,60 @@ describe('the development gallery', () => {
     expect(mockTouched).not.toHaveBeenCalled();
   });
 
+  it('shows her reports on time on «Mi registro» and its card: fresh, kept without signal, and none until something is expected', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    const shown = (state: string) => {
+      press(renderer, state);
+      const texts = textsOf(renderer);
+      const buttons = buttonLabels(renderer);
+      press(renderer, 'Volver a la galería');
+      return { texts, buttons };
+    };
+    expect(
+      shown('Mi registro · con reportes a tiempo y el tiempo extra del mes')
+        .texts,
+    ).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Reportes a tiempo en diciembre: 23 de 24.',
+        'Cuenta la hora en que grabaste, aunque se haya enviado después.',
+        'Tiempo extra estimado de Residente de prueba en diciembre: 5 h 42 min.',
+      ]),
+    );
+    expect(
+      shown('Mi registro · reportes a tiempo sin señal (la copia guardada)')
+        .texts,
+    ).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Reportes a tiempo en diciembre: 22 de 23.',
+        'Copia del 9 de diciembre, 5:40 p. m.',
+        'Se actualiza cuando haya señal.',
+      ]),
+    );
+    expect(
+      shown('Casa · Mi registro con reportes a tiempo y el tiempo extra')
+        .buttons,
+    ).toContain(
+      'Mi registro. Reportes a tiempo en diciembre: 23 de 24.\nTiempo extra estimado de Residente de prueba en diciembre: 5 h 42 min.',
+    );
+    expect(
+      shown('Casa · Mi registro sin reportes esperados todavía (sin número)')
+        .buttons,
+    ).toContain('Mi registro. Lo que registra la app y tu cuenta');
+    expect(
+      shown('Casa del almacenista · Mi registro con reportes a tiempo').buttons,
+    ).toContain('Mi registro. Reportes a tiempo en diciembre: 7 de 8.');
+    // Her own number only: nobody else's name, no comparison.
+    const record = shown(
+      'Mi registro · con reportes a tiempo y el tiempo extra del mes',
+    );
+    expect(record.texts.join(' ')).not.toMatch(
+      /puesto|ranking|tabla|primer|mejor|racha|seguidos/i,
+    );
+    expect(mockTouched).not.toHaveBeenCalled();
+  });
+
   it('shows «Antes de empezar» and the farm-entry row of «Qué registra la app» in each of their states', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     const shown = (state: string) => {

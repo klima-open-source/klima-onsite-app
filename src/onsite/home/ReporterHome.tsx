@@ -11,6 +11,7 @@ import type { ReportMoment, ReportType } from '~/features/reports/types';
 import type { User } from '~/types/user';
 import { useJornada } from '../day/use-jornada';
 import { useMyRequests } from '../notices/use-my-requests';
+import { useMyOnTime } from '../on-time/use-my-on-time';
 import type { AttendanceSummary } from './casa';
 import type { ReporterType } from './homes';
 import type { HomeProject } from './my-project';
@@ -50,6 +51,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
   });
   const { jornada } = useJornada();
   const { changed } = useMyRequests();
+  const onTime = useMyOnTime();
 
   if (home.cameraOpen) {
     return <ReportCamera report={home.report} onDone={home.closeCamera} />;
@@ -61,6 +63,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
       project={props.project}
       attendance={props.attendance}
       jornada={jornada}
+      onTime={onTime.copy?.count ?? null}
       snapshot={home.snapshot}
       resolved={changed}
       report={home.report}

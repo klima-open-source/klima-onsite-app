@@ -16,6 +16,8 @@ import { SignOutProvider, useSignOutState } from '../home/sign-out';
 import { MyRecordScreen } from '../home/MyRecordScreen';
 import { MenuEntry } from '../menu/menu';
 import { RequestsProvider } from '../notices/use-my-requests';
+import { onTimeShown } from '../on-time/on-time';
+import { OnTimeProvider, useMyOnTime } from '../on-time/use-my-on-time';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
 import { PresenceIntroStep } from '../presence/presence-controller';
 import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
@@ -35,15 +37,16 @@ type OnsiteNavigatorProps = Omit<KlimaCasaProps, 'homeNavigation'>;
  * after the first render changes what it shows without remounting anything.
  * Every pushed screen has the header's back arrow; the phone's back does the
  * same (the stack handles it). Nothing is more than two levels deep. The
- * hours of this phone's marks and «Lo que pediste» are read once for the whole
- * stack, and only for a person whose home shows them; the hours again each
- * time Klima is back in front from attendance, where a mark was just made.
+ * hours of this phone's marks, «Lo que pediste» and the reports on time are
+ * read once for the whole stack, and only for a person whose home shows them;
+ * the hours again each time Klima is back in front from attendance, where a
+ * mark was just made.
  */
 export default function OnsiteNavigator(
   props: OnsiteNavigatorProps,
 ): React.JSX.Element {
   const { user, start } = props;
-  // Hours and requests are read only for a person whose home shows them: the reporter's home on «Hoy».
+  // Hours, requests and reports on time are read only for a person whose home shows them: the reporter's home on «Hoy».
   const homeUser =
     user &&
     start.kind === LandingKind.SCREEN &&
@@ -60,7 +63,9 @@ export default function OnsiteNavigator(
       >
         <HoursReadOnReturn />
         <RequestsProvider userId={homeUser?.id ?? null}>
-          <Screens {...props} />
+          <OnTimeProvider userId={homeUser?.id ?? null}>
+            <Screens {...props} />
+          </OnTimeProvider>
         </RequestsProvider>
       </JornadaProvider>
     </SignOutProvider>
@@ -163,7 +168,7 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
   );
 }
 
-/** «Mi registro», with the month's number as the home's card shows it (the stack's hours). */
+/** «Mi registro», with the month's numbers as the home's card shows them (the stack's hours and count). */
 function MyRecordRoute(props: {
   attendance: AttendanceSummary | null;
   onBack: () => void;
@@ -171,9 +176,11 @@ function MyRecordRoute(props: {
   onOpenAccount: () => void;
 }): React.JSX.Element {
   const { jornada } = useJornada();
+  const onTime = useMyOnTime();
   return (
     <MyRecordScreen
       record={jornada ? recordLine(jornada, props.attendance) : null}
+      onTime={onTimeShown(onTime.copy, onTime.fresh)}
       onBack={props.onBack}
       onOpenWhatWeRecord={props.onOpenWhatWeRecord}
       onOpenAccount={props.onOpenAccount}

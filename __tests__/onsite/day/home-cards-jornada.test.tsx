@@ -9,6 +9,7 @@ import type { Jornada } from '../../../src/day/month-overtime';
 import { HomeCards } from '../../../src/onsite/home/HomeCards';
 import type { AttendanceSummary } from '../../../src/onsite/home/casa';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
+import type { MonthOnTime } from '~/features/ranking/types';
 import { buttonLabels, render, rerender } from '../../../test-support/screen';
 
 jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
@@ -33,11 +34,16 @@ const ANA: AttendanceSummary = {
   waiting: 0,
 };
 
-function cards(hours: Jornada | null, attendance: AttendanceSummary = ANA) {
+function cards(
+  hours: Jornada | null,
+  attendance: AttendanceSummary = ANA,
+  onTime: MonthOnTime | null = null,
+) {
   return (
     <HomeCards
       attendance={attendance}
       jornada={hours}
+      onTime={onTime}
       snapshot={QUIET}
       resolved={[]}
       disabled={false}
@@ -119,5 +125,38 @@ describe('the home cards, with the hours of this phone — always whose', () => 
     rerender(renderer, cards(jornada(COMPLETE), { ...ANA, profiles: 2 }));
     expect(buttonLabels(renderer)).not.toContain(NAMED_NUMBER);
     expect(buttonLabels(renderer)).toContain(PLAIN_RECORD);
+  });
+});
+
+describe('«Mi registro» with the month’s reports on time — hers, and only when there is a count', () => {
+  const DECEMBER: MonthOnTime = { month: '2026-12', onTime: 38, expected: 40 };
+  const ON_TIME = 'Reportes a tiempo en diciembre: 38 de 40.';
+
+  it('the count first, then the named overtime, each on its line', () => {
+    expect(
+      buttonLabels(render(cards(jornada(COMPLETE), ANA, DECEMBER))),
+    ).toContain(
+      `Mi registro. ${ON_TIME}\nTiempo extra estimado de Ana en diciembre: 2 h 30 min.`,
+    );
+  });
+
+  it('with two profiles on the phone, the count alone: the hours keep their rule', () => {
+    const shown = buttonLabels(
+      render(cards(jornada(COMPLETE), { ...ANA, profiles: 2 }, DECEMBER)),
+    );
+    expect(shown).toContain(`Mi registro. ${ON_TIME}`);
+    expect(
+      shown.some(
+        label => /\d+ (h|min)/.test(label) && label.startsWith('Mi registro'),
+      ),
+    ).toBe(false);
+  });
+
+  it('nothing expected of her yet this month: no count, never «0 de 0»', () => {
+    expect(
+      buttonLabels(
+        render(cards(null, ANA, { month: '2026-12', onTime: 0, expected: 0 })),
+      ),
+    ).toContain(PLAIN_RECORD);
   });
 });

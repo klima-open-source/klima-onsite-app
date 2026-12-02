@@ -2,23 +2,27 @@
  * The cards under a home's main action, each telling its state in one line
  * and opening its screen: «Qué contar» on a home that records a report there,
  * then «Jornada», «Avisos» and «Mi registro» on every home. Every line comes
- * from something real (`casa.ts`, this phone's marks, «Lo que pediste»);
- * none carries a number without a source — «Mi registro» shows the month's
- * estimated overtime, named, only once a day of the month has an entry and an
- * exit and the phone has a single attendance profile, and «Avisos» counts
- * only the requests resolved since the person last looked.
+ * from something real (`casa.ts`, this phone's marks, «Lo que pediste», the
+ * server's count of reports on time); none carries a number without a source
+ * — «Mi registro» shows the person's reports on time this month once
+ * something was expected of her, then the month's estimated overtime, named,
+ * only once a day of the month has an entry and an exit and the phone has a
+ * single attendance profile; «Avisos» counts only the requests resolved since
+ * the person last looked.
  */
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { CardVariant } from '../../ui/Card';
 import { StatusCard } from '../../ui/StatusCard';
 import { JORNADA_SPACE } from '../../ui/tokens';
+import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import { JornadaCard } from '../day/JornadaCard';
 import { recordLine } from '../day/jornada-lines';
 import { avisosCardLine } from '../notices/requests';
 import { REQUESTS_TEXTS } from '../notices/texts';
+import { onTimeLine } from '../on-time/on-time';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import type { AttendanceSummary } from './casa';
 import { CASA_TEXTS } from './texts';
@@ -27,6 +31,8 @@ import { CASA_TEXTS } from './texts';
 export const CARDS_GAP_DP = JORNADA_SPACE.xl;
 /** Where the cards begin: what the tests measure. */
 export const CASA_CARDS_TEST_ID = 'casa-cards';
+/** Between the numbers of «Mi registro»'s card: one per line. */
+const RECORD_LINE_BREAK = '\n';
 
 const styles = StyleSheet.create({
   cards: { marginTop: CARDS_GAP_DP },
@@ -37,6 +43,8 @@ export function HomeCards(props: {
   attendance: AttendanceSummary | null;
   /** The hours of this phone's marks; null while unread or with nobody's to read. */
   jornada: Jornada | null;
+  /** The person's own count of reports on time this month, from the server or its copy; null without one. */
+  onTime: MonthOnTime | null;
   snapshot: OutboxSnapshot;
   /** The requests resolved since the person last opened «Avisos», newest first. */
   resolved: readonly MyBlocker[];
@@ -48,6 +56,11 @@ export function HomeCards(props: {
   onOpenRecord: () => void;
 }): React.JSX.Element {
   const { guide, disabled } = props;
+  // Each number on its own line, only the ones that exist: the count, then the hours.
+  const record = [
+    onTimeLine(props.onTime),
+    props.jornada && recordLine(props.jornada, props.attendance),
+  ].filter((line): line is string => Boolean(line));
   return (
     <View style={styles.cards} testID={CASA_CARDS_TEST_ID}>
       {guide ? (
@@ -89,8 +102,9 @@ export function HomeCards(props: {
         variant={CardVariant.NAVY}
         title={CASA_TEXTS.recordTitle}
         line={
-          (props.jornada && recordLine(props.jornada, props.attendance)) ??
-          CASA_TEXTS.recordLine
+          record.length > 0
+            ? record.join(RECORD_LINE_BREAK)
+            : CASA_TEXTS.recordLine
         }
         disabled={disabled}
         onPress={props.onOpenRecord}
