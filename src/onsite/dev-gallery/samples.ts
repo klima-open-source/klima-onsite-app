@@ -4,6 +4,7 @@
  * camera, asks the network or the Keychain. The words the screens show are
  * their own (the texts modules); only the people, project and reports are made up.
  */
+import { ClaimableRole } from '~/features/people/types';
 import { APP_TIME_ZONE } from '~/config/app';
 import {
   ChecklistItem,
@@ -460,3 +461,23 @@ export function reportWithPending(reason: PendingReason): ReportView {
     pendings: [samplePending(reason)],
   };
 }
+
+/** What «Activar mi cuenta» draws, with a made-up person and a made-up authorization: nothing here is read from the phone. */
+export const SAMPLE_CLAIM = {
+  profile: {
+    personaId: 0,
+    name: 'Persona de prueba',
+    cedulaLast4: '0000',
+    markedToday: true,
+  },
+  consent: {
+    version: '2026-01-01',
+    text: 'Texto de prueba de la autorización de datos: aquí va el texto que aprueba jurídica.',
+  },
+  filled: {
+    company: 'Empresa de prueba',
+    role: ClaimableRole.STOREKEEPER,
+    code: 'ABC-234',
+    consent: true,
+  },
+} as const;

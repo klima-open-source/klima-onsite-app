@@ -1,3 +1,4 @@
+import { AccountPhase, accountPhaseOf } from '../onsite/account/account-phase';
 import { landingFor, LandingKind } from '../onsite/auth/access';
 import { SessionStatus } from '../onsite/auth/auth-service';
 import type { AuthState } from '../onsite/auth/auth-service';
@@ -9,13 +10,21 @@ import { ShellRoute } from './types';
 /**
  * Where the app opens. A phone with face profiles and no account opens
  * straight on attendance, as 1.3.3 did. Any session — restoring, expired or
- * live — opens on Klima; otherwise Inicio.
+ * live — opens on Klima; otherwise Inicio. The phone's own account (a field
+ * person's) is the one exception: while it waits on something it opens its
+ * own screen, and while it has claimed no one it counts as no session at all.
+ * Attendance is always one tap away from there.
  */
 export function firstRoute(state: {
   session: SessionStatus;
   hasFacialProfiles: boolean;
+  account?: AccountPhase;
 }): ShellRoute {
-  switch (state.session) {
+  const account = state.account ?? AccountPhase.NONE;
+  if (account === AccountPhase.WAITING) return ShellRoute.ESPERA;
+  const session =
+    account === AccountPhase.IDLE ? SessionStatus.SIGNED_OUT : state.session;
+  switch (session) {
     case SessionStatus.SIGNED_IN:
     case SessionStatus.EXPIRED:
     case SessionStatus.RESTORING:
@@ -51,6 +60,7 @@ export function decideEntry(state: {
   const route = firstRoute({
     session: auth.status,
     hasFacialProfiles: (state.faceProfiles ?? 0) > 0,
+    account: accountPhaseOf(auth),
   });
   const outdated =
     auth.profile !== null &&
@@ -111,4 +121,22 @@ export function routeAfterSessionChange(change: {
     });
   }
   return null;
+}
+
+/**
+ * «Esperando aprobación» follows the account: it goes to where the account now
+ * leads (Klima once approved, attendance or Inicio once the claim is withdrawn).
+ * Nothing else is ever moved from here — never attendance, never the form
+ * (which is also opened to send a refused claim again, while the account is
+ * still «rechazada»), never a screen the person is using.
+ */
+export function routeAfterAccountChange(change: {
+  current: ShellRoute;
+  /** `decideEntry(...).route` for the session as it is now. */
+  target: ShellRoute;
+}): ShellRoute | null {
+  const { current, target } = change;
+  return current === ShellRoute.ESPERA && target !== ShellRoute.ESPERA
+    ? target
+    : null;
 }

@@ -30,11 +30,16 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import FacialGate from '../facial/FacialGate';
 import FacialNavigator from '../facial/navigation/FacialNavigator';
 import type { RootStackParams } from '../facial/navigation/types';
+import { AccountPhase, accountPhaseOf } from '../onsite/account/account-phase';
+import { ClaimScreen } from '../onsite/account/ClaimScreen';
+import { useDeviceSignOut } from '../onsite/account/DeviceSignOutSheet';
+import { WaitingScreen } from '../onsite/account/WaitingScreen';
 import { canOpenInSession, homeScreen } from '../onsite/auth/access';
 import {
   SessionStatus,
   RESTORE_AUTO_RETRY_MS,
 } from '../onsite/auth/auth-service';
+import { SessionKind, sessionKind } from '../onsite/auth/session-kind';
 import { useSession } from '../onsite/auth/SessionProvider';
 import { SignInScreen } from '../onsite/auth/SignInScreen';
 import { PendingCapturesProvider } from '../onsite/home/pending-captures';
@@ -62,11 +67,18 @@ import { EntryScreen } from './EntryScreen';
 import { RenameNoticeSheet, useRenameNotice } from './RenameNotice';
 import type { RenameNotice } from './RenameNotice';
 import { ShellStripBar } from './ShellStrip';
-import { decideEntry, routeAfterSessionChange } from './entry';
+import { readLinkIdentity } from './attendance-identity';
+import { ClaimantGate } from './ClaimantGate';
+import {
+  decideEntry,
+  routeAfterAccountChange,
+  routeAfterSessionChange,
+} from './entry';
 import { shellStripFor, ShellStripKind } from './strip';
 import { STRIP_TEXTS } from './texts';
 import { AttendanceOrigin, ShellRoute } from './types';
 import type { ShellStackParams } from './types';
+import { useAccountInvite } from './use-account-invite';
 import { useAttendance } from './use-attendance-snapshot';
 
 const Stack = createNativeStackNavigator<ShellStackParams>();
@@ -160,6 +172,10 @@ function resetTo(route: ShellRoute): void {
 }
 
 function InicioRoute({ navigation }: ShellProps<ShellRoute.INICIO>) {
+  const attendance = useAttendance();
+  const invite = useAccountInvite(
+    (attendance.snapshot?.profiles.length ?? 0) > 0,
+  );
   return (
     <EntryScreen
       onAttendance={() =>
@@ -167,7 +183,16 @@ function InicioRoute({ navigation }: ShellProps<ShellRoute.INICIO>) {
           origin: AttendanceOrigin.ENTRY,
         })
       }
-      onAccount={() => navigation.navigate(ShellRoute.ENTRAR)}
+      onAccount={() => navigation.navigate(ShellRoute.ACTIVAR)}
+      onOffice={() => navigation.navigate(ShellRoute.ENTRAR)}
+      invite={
+        invite.visible
+          ? {
+              onActivate: () => navigation.navigate(ShellRoute.ACTIVAR),
+              onDismiss: invite.dismiss,
+            }
+          : undefined
+      }
       onLogoLongPress={
         __DEV__ ? () => navigation.navigate(ShellRoute.DIAGNOSTICO) : undefined
       }
@@ -198,11 +223,21 @@ function AsistenciaRoute({
           reportScreen: state.profile.client.reportScreen,
         })
       : null;
-  const strip = shellStripFor({ facialRoute, session: state.status, home });
+  const account = accountPhaseOf(state);
+  const strip = shellStripFor({
+    facialRoute,
+    session: state.status,
+    home,
+    account,
+  });
   const toKlima = () => resetTo(ShellRoute.KLIMA);
-  const hasSession = state.status !== SessionStatus.SIGNED_OUT;
+  // A phone's own account that has claimed no one is no session for the way back: there is nothing to go back to.
+  const hasSession =
+    state.status !== SessionStatus.SIGNED_OUT && account !== AccountPhase.IDLE;
   const backLabel =
-    home === OnsiteScreen.TABLERO
+    account === AccountPhase.WAITING
+      ? STRIP_TEXTS.backToAccount
+      : home === OnsiteScreen.TABLERO
       ? STRIP_TEXTS.backToBoard
       : STRIP_TEXTS.backToHome;
 
@@ -222,8 +257,8 @@ function AsistenciaRoute({
           <ShellStripBar
             strip={strip}
             onPress={() =>
-              strip.kind === ShellStripKind.SIGN_IN
-                ? navigation.navigate(ShellRoute.ENTRAR)
+              strip.kind === ShellStripKind.ACTIVATE
+                ? navigation.navigate(ShellRoute.ACTIVAR)
                 : toKlima()
             }
           />
@@ -262,8 +297,73 @@ function EntrarRoute({ navigation, route }: ShellProps<ShellRoute.ENTRAR>) {
   );
 }
 
-function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
+function ActivarRoute({ navigation }: ShellProps<ShellRoute.ACTIVAR>) {
+  const openAttendance = () =>
+    navigation.navigate(ShellRoute.ASISTENCIA, {
+      origin: AttendanceOrigin.ENTRY,
+    });
+  return (
+    <ClaimantGate onOpenAttendance={openAttendance}>
+      <ClaimScreen
+        readIdentity={readLinkIdentity}
+        onBack={() =>
+          navigation.canGoBack()
+            ? navigation.goBack()
+            : resetTo(ShellRoute.INICIO)
+        }
+        onOpenAttendance={openAttendance}
+        onOffice={() => navigation.navigate(ShellRoute.ENTRAR)}
+        onSent={() => resetTo(ShellRoute.ESPERA)}
+      />
+    </ClaimantGate>
+  );
+}
+
+function EsperaRoute({ navigation }: ShellProps<ShellRoute.ESPERA>) {
+  const openAttendance = () =>
+    navigation.navigate(ShellRoute.ASISTENCIA, {
+      origin: AttendanceOrigin.ENTRY,
+    });
+  return (
+    <ClaimantGate onOpenAttendance={openAttendance}>
+      <WaitingScreen
+        onMarkAttendance={openAttendance}
+        onSendAgain={() => navigation.navigate(ShellRoute.ACTIVAR)}
+      />
+    </ClaimantGate>
+  );
+}
+
+/**
+ * Klima's home opens only for the profile that holds the account, when it is a phone's own account; and leaving
+ * such an account asks first (it cannot be undone from the phone). The office's sessions pass through both.
+ */
+function KlimaRoute(props: ShellProps<ShellRoute.KLIMA>) {
   const { state, signOut } = useSession();
+  const leaving = useDeviceSignOut(
+    signOut,
+    state.status === SessionStatus.SIGNED_IN &&
+      sessionKind(state.profile) === SessionKind.DEVICE,
+  );
+  return (
+    <ClaimantGate
+      onOpenAttendance={() =>
+        props.navigation.navigate(ShellRoute.ASISTENCIA, {
+          origin: AttendanceOrigin.MINE,
+        })
+      }
+    >
+      <KlimaContent {...props} signOut={leaving.request} />
+      {leaving.sheet}
+    </ClaimantGate>
+  );
+}
+
+function KlimaContent({
+  navigation,
+  signOut,
+}: ShellProps<ShellRoute.KLIMA> & { signOut: () => Promise<void> }) {
+  const { state } = useSession();
   const attendance = useAttendance();
   const presence = usePresenceIntro();
   // The home's hold, passed on to the farm-entry record: while a capture is under way
@@ -356,6 +456,7 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
           }),
         signIn: email =>
           navigation.navigate(ShellRoute.ENTRAR, email ? { email } : undefined),
+        activate: () => navigation.navigate(ShellRoute.ACTIVAR),
         signOut,
         openDiagnostics: __DEV__
           ? () => navigation.navigate(ShellRoute.DIAGNOSTICO)
@@ -366,8 +467,9 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
 }
 
 /**
- * The app: one NavigationContainer, the four doors (Inicio, Asistencia,
- * Entrar, Klima) and what changes between them as the session does.
+ * The app: one NavigationContainer, the doors (Inicio, Asistencia, Entrar,
+ * Klima, and the field person's Activar and Espera) and what changes between
+ * them as the session does.
  *
  * A phone with no session waits for the attendance read (a neutral screen, at
  * most `ATTENDANCE_BRIDGE_TIMEOUT_MS`) so that one with face profiles opens
@@ -379,8 +481,11 @@ export default function RootNavigator(): React.JSX.Element {
   const { state } = useSession();
   const attendance = useAttendance();
   const [entered, setEntered] = useState(false);
-  const ready =
-    entered || state.status !== SessionStatus.SIGNED_OUT || attendance.settled;
+  // A phone's own account that has claimed no one is, for where the app opens, a phone with no session.
+  const opensOnAttendanceIfAny =
+    state.status === SessionStatus.SIGNED_OUT ||
+    accountPhaseOf(state) === AccountPhase.IDLE;
+  const ready = entered || !opensOnAttendanceIfAny || attendance.settled;
   useEffect(() => {
     if (ready) setEntered(true);
   }, [ready]);
@@ -404,6 +509,8 @@ export default function RootNavigator(): React.JSX.Element {
 const NAVY_ROUTES: ReadonlySet<ShellRoute> = new Set([
   ShellRoute.INICIO,
   ShellRoute.ENTRAR,
+  ShellRoute.ACTIVAR,
+  ShellRoute.ESPERA,
   ShellRoute.KLIMA,
   ShellRoute.DIAGNOSTICO,
 ]);
@@ -511,7 +618,10 @@ function Shell(): React.JSX.Element {
   // attendance — never after the person did anything.
   useEffect(() => {
     if (
-      state.status !== SessionStatus.SIGNED_OUT ||
+      !(
+        state.status === SessionStatus.SIGNED_OUT ||
+        accountPhaseOf(state) === AccountPhase.IDLE
+      ) ||
       !faceProfiles ||
       attendance.firstReadUnknown !== true ||
       lateRedirected.current ||
@@ -525,7 +635,7 @@ function Shell(): React.JSX.Element {
       lateRedirected.current = true;
       resetTo(ShellRoute.ASISTENCIA);
     }
-  }, [state.status, faceProfiles, attendance.firstReadUnknown]);
+  }, [state, faceProfiles, attendance.firstReadUnknown]);
 
   const previous = useRef(state.status);
   useEffect(() => {
@@ -542,6 +652,23 @@ function Shell(): React.JSX.Element {
     });
     if (target) resetTo(target);
   }, [state.status, faceProfiles]);
+
+  // «Esperando aprobación» follows the account: approved, it opens the home; withdrawn, it leaves.
+  useEffect(() => {
+    if (!navigationRef.isReady()) return;
+    const root = navigationRef.getRootState();
+    const target = decideEntry({
+      auth: state,
+      faceProfiles,
+      hasProject: project !== null,
+      appVersion: NATIVE_APP_VERSION,
+    }).route;
+    const move = routeAfterAccountChange({
+      current: root.routes[root.index].name as ShellRoute,
+      target,
+    });
+    if (move) resetTo(move);
+  }, [state, faceProfiles, project]);
 
   // Restoring: try again on foreground, and every few seconds a bounded number of times
   // (the signal may be back — but a profile that keeps coming back malformed must not
@@ -596,6 +723,11 @@ function Shell(): React.JSX.Element {
                 initialParams={{ origin: AttendanceOrigin.ENTRY }}
               />
               <Stack.Screen name={ShellRoute.ENTRAR} component={EntrarRoute} />
+              <Stack.Screen
+                name={ShellRoute.ACTIVAR}
+                component={ActivarRoute}
+              />
+              <Stack.Screen name={ShellRoute.ESPERA} component={EsperaRoute} />
               <Stack.Screen name={ShellRoute.KLIMA} component={KlimaRoute} />
               {__DEV__ ? (
                 <Stack.Screen name={ShellRoute.DIAGNOSTICO}>

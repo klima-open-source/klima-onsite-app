@@ -88,6 +88,64 @@ describe('the development gallery', () => {
     expect(mockTouched).not.toHaveBeenCalled();
   });
 
+  it('shows every state of «Activar mi cuenta» and of the account that waits, with made-up people only', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    const shown = (state: string) => {
+      press(renderer, state);
+      const texts = textsOf(renderer);
+      press(renderer, 'Volver a la galería');
+      return texts;
+    };
+    expect(shown('Activar mi cuenta')).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Persona de prueba',
+        'Cédula terminada en 0000',
+        'Código de la obra',
+        'Autorizo el uso de mis datos para darme la cuenta.',
+      ]),
+    );
+    expect(shown('Activar mi cuenta · sin marca de hoy')).toContain(
+      'Marca tu entrada primero',
+    );
+    expect(shown('Activar mi cuenta · sin señal')).toContain(
+      'Necesitas señal para activar tu cuenta. Sin señal puedes marcar asistencia, como siempre.',
+    );
+    expect(shown('Activar mi cuenta · sin perfil de asistencia')).toContain(
+      'Primero tu asistencia',
+    );
+    expect(shown('Activar mi cuenta · todavía no disponible')).toContain(
+      'Se abre pronto',
+    );
+    expect(
+      shown('Activar mi cuenta · el código no es de ninguna obra'),
+    ).toContain('Ese código no es de ninguna obra. Pídeselo a tu residente.');
+    expect(shown('Esperando aprobación')).toContain('Esperando aprobación');
+    expect(shown('Esperando aprobación · sin señal')).toContain(
+      'Sin señal. Preguntamos cuando vuelva.',
+    );
+    expect(shown('No aprobaron tu cuenta')).toContain('No aprobaron tu cuenta');
+    expect(shown('Tu cuenta está desactivada')).toContain(
+      'Tu cuenta está desactivada',
+    );
+    expect(shown('Tu cuenta fue aprobada')).toContain('Tu cuenta fue aprobada');
+    expect(shown('Cuenta de otra persona (otro perfil tiene el teléfono)')).toContain(
+      'Esta cuenta es de Persona de prueba. Para abrirla, esa persona debe marcar con su cara.',
+    );
+    expect(shown('Cuenta de otra persona · sin poder comprobar quién eres')).toContain(
+      'No pudimos comprobar quién eres. Abre la asistencia e inténtalo de nuevo.',
+    );
+    expect(
+      shown('Cuenta de otra persona · su perfil ya no está en el teléfono'),
+    ).toContain('La persona que activó esta cuenta ya no está en este teléfono.');
+    expect(
+      shown(
+        'Inicio · invitación a activar la cuenta (ya hay perfil de asistencia)',
+      ),
+    ).toContain('¿Reportas en tu obra?');
+    expect(mockTouched).not.toHaveBeenCalled();
+  });
+
   it('shows the signed-in screens a reporter sees: the home in its states, the guide, Avisos and the account', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     expect(buttonLabels(renderer)).toEqual(
