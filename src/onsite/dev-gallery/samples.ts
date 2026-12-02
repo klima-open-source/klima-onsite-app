@@ -5,7 +5,11 @@
  * their own (the texts modules); only the people, project and reports are made up.
  */
 import { APP_TIME_ZONE } from '~/config/app';
-import { ChecklistItem } from '~/features/reports/checklist';
+import {
+  ChecklistItem,
+  SafetyPoint,
+  StorePoint,
+} from '~/features/reports/checklist';
 import { PHOTOS_FULL_LINE } from '~/features/reports/media';
 import { SyncStage } from '~/features/reports/outbox';
 import type { OutboxEntry, OutboxMedia } from '~/features/reports/outbox';
@@ -219,9 +223,40 @@ const HEARD_REVIEW: OutboxEntry['review'] = {
   unusablePhotoIds: [],
 };
 
+/** What the review of an SST's report heard: all but what is pending. */
+const SAFETY_HEARD_REVIEW: OutboxEntry['review'] = {
+  ...HEARD_REVIEW,
+  covered: [
+    SafetyPoint.TALK,
+    SafetyPoint.PROTECTION,
+    SafetyPoint.HAZARDS,
+    SafetyPoint.INCIDENTS,
+  ],
+  missing: [SafetyPoint.PENDING],
+};
+
+/** What the review of a store report heard: all but what does not add up. */
+const STORE_HEARD_REVIEW: OutboxEntry['review'] = {
+  ...HEARD_REVIEW,
+  covered: [StorePoint.MOVEMENTS, StorePoint.RUNNING_LOW, StorePoint.EXPECTED],
+  missing: [StorePoint.ISSUES],
+};
+
 /** The home just after ENVIAR, for a report as the outbox holds it. */
 function sentReport(sent: OutboxEntry): ReportView {
   return { ...IDLE, sent: { entry: sent, state: sentStateOf(sent, false) } };
+}
+
+/** A report sent, gone out and heard by the review. */
+function heard(review: OutboxEntry['review']): ReportView {
+  return sentReport(
+    entry(CAPTURED, {
+      capturing: false,
+      stage: SyncStage.DONE,
+      needsReview: false,
+      review,
+    }),
+  );
 }
 
 /** The report in each state the home can show. */
@@ -240,14 +275,9 @@ export const SAMPLE_REPORTS = {
     canSend: true,
   },
   sentWaiting: sentReport(entry(CAPTURED, { capturing: false })),
-  sentHeard: sentReport(
-    entry(CAPTURED, {
-      capturing: false,
-      stage: SyncStage.DONE,
-      needsReview: false,
-      review: HEARD_REVIEW,
-    }),
-  ),
+  sentHeard: heard(HEARD_REVIEW),
+  safetySentHeard: heard(SAFETY_HEARD_REVIEW),
+  storeSentHeard: heard(STORE_HEARD_REVIEW),
 } satisfies Record<string, ReportView>;
 
 /** A report with a capture pending for `reason`. */

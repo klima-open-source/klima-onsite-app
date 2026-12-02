@@ -112,6 +112,62 @@ describe('the development gallery', () => {
     );
   });
 
+  it('shows the SST’s home and the storekeeper’s home and report, with their own points', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    const shown = (state: string) => {
+      press(renderer, state);
+      const texts = textsOf(renderer);
+      const buttons = buttonLabels(renderer);
+      press(renderer, 'Volver a la galería');
+      return { texts, buttons };
+    };
+    const sstIdle = shown('Casa de SST · en reposo');
+    expect(sstIdle.texts).toEqual(
+      expect.arrayContaining([BANNER, 'SST · 0000 · Obra de prueba']),
+    );
+    expect(sstIdle.buttons).toContain(
+      'Qué contar. Charla · Protección y permisos · Riesgos · Incidentes · Pendientes',
+    );
+    expect(
+      shown('Casa de SST · enviado, con lo que oyó la revisión').texts,
+    ).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Entendí',
+        '✓ Charla',
+        'Te faltó contar',
+        'Pendientes',
+      ]),
+    );
+    expect(shown('Qué contar · seguridad, mañana').texts).toEqual(
+      expect.arrayContaining([BANNER, '1 · Charla', 'La charla de hoy']),
+    );
+    const store = shown('Casa del almacenista');
+    expect(store.texts).toEqual(
+      expect.arrayContaining([BANNER, 'Almacén · 0000']),
+    );
+    expect(store.buttons).toContain('REPORTE DE AUDIO. Cómo va el almacén');
+    expect(
+      shown('Casa del almacenista · enviado, con lo que oyó la revisión').texts,
+    ).toEqual(
+      expect.arrayContaining([BANNER, 'Entendí', '✓ Movimientos', 'Novedades']),
+    );
+    expect(shown('Reporte del almacén').texts).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Reporte del almacén',
+        'Qué entró y salió que no registraste',
+      ]),
+    );
+    expect(shown('Reporte del almacén · grabando').texts).toEqual(
+      expect.arrayContaining([BANNER, '1:12', 'Toca para parar']),
+    );
+    expect(shown('Qué contar · almacén').texts).toEqual(
+      expect.arrayContaining([BANNER, '1 · Movimientos']),
+    );
+    expect(mockTouched).not.toHaveBeenCalled();
+  });
+
   it('shows «Antes de empezar» and the farm-entry row of «Qué registra la app» in each of their states', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     const shown = (state: string) => {

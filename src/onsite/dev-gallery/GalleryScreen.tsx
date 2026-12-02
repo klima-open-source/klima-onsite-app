@@ -1,7 +1,8 @@
 /**
  * «Galería de pantallas», development builds only: the real screens of Klima
- * for a signed-in reporter — which an emulator cannot reach without an
- * account — each with fixed sample data and under a banner that says so.
+ * for a signed-in reporter — the resident, the SST, the storekeeper — which an
+ * emulator cannot reach without an account, each with fixed sample data and
+ * under a banner that says so.
  * Opened from its row of the diagnostics (`GalleryRow`) on its own route
  * (`GALLERY_ROUTE`): this file is the shell's only door, required only when
  * `__DEV__`, so a release bundle carries none of it — not even its name. Its screens are the pure views: nothing
@@ -37,6 +38,7 @@ import { MyAccountView } from '../home/MyAccountScreen';
 import { MyRecordScreen } from '../home/MyRecordScreen';
 import { ProjectLoadingScreen } from '../home/ProjectLoadingScreen';
 import { ProjectProblem } from '../home/use-my-project';
+import type { ReporterType } from '../home/homes';
 import { ReporterHomeView } from '../home/ReporterHomeView';
 import type { ReportView } from '../home/use-report';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
@@ -49,6 +51,8 @@ import {
 } from '../presence/presence-controller';
 import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
 import { PendingReason } from '../report/capture-keeper';
+import { StoreHomeView } from '../store/StoreHomeView';
+import { StoreReportScreen } from '../store/StoreReportScreen';
 import {
   QUIET_OUTBOX,
   REFUSED_OUTBOX,
@@ -128,10 +132,11 @@ function home(
   report: ReportView,
   snapshot: OutboxSnapshot = QUIET_OUTBOX,
   signingOut = false,
+  type: ReporterType = ReportType.SITE,
 ): React.JSX.Element {
   return (
     <ReporterHomeView
-      type={ReportType.SITE}
+      type={type}
       project={SAMPLE_PROJECT}
       attendance={SAMPLE_ATTENDANCE}
       snapshot={snapshot}
@@ -143,6 +148,39 @@ function home(
       onOpenGuide={noop}
       onOpenAvisos={noop}
       onOpenRecord={noop}
+    />
+  );
+}
+
+function storeHome(report: ReportView): React.JSX.Element {
+  return (
+    <StoreHomeView
+      project={SAMPLE_PROJECT}
+      attendance={SAMPLE_ATTENDANCE}
+      snapshot={QUIET_OUTBOX}
+      report={report}
+      signingOut={false}
+      onOpenReport={noop}
+      onSendNow={noop}
+      onOpenAttendance={noop}
+      onOpenAvisos={noop}
+      onOpenRecord={noop}
+    />
+  );
+}
+
+function storeReport(report: ReportView): React.JSX.Element {
+  return (
+    <StoreReportScreen
+      project={SAMPLE_PROJECT}
+      snapshot={QUIET_OUTBOX}
+      report={report}
+      signingOut={false}
+      onBack={noop}
+      onOpenCamera={noop}
+      onSendNow={noop}
+      onOpenAvisos={noop}
+      onOpenGuide={noop}
     />
   );
 }
@@ -209,6 +247,57 @@ const STATES: ReadonlyArray<{
       <GuideScreen
         moment={ReportMoment.AFTERNOON}
         type={ReportType.SITE}
+        onBack={noop}
+      />
+    ),
+  },
+  {
+    title: 'Casa de SST · en reposo',
+    render: () =>
+      home(SAMPLE_REPORTS.idle, QUIET_OUTBOX, false, ReportType.SAFETY),
+  },
+  {
+    title: 'Casa de SST · enviado, con lo que oyó la revisión',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.safetySentHeard,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SAFETY,
+      ),
+  },
+  {
+    title: 'Qué contar · seguridad, mañana',
+    render: () => (
+      <GuideScreen
+        moment={ReportMoment.MORNING}
+        type={ReportType.SAFETY}
+        onBack={noop}
+      />
+    ),
+  },
+  {
+    title: 'Casa del almacenista',
+    render: () => storeHome(SAMPLE_REPORTS.idle),
+  },
+  {
+    title: 'Casa del almacenista · enviado, con lo que oyó la revisión',
+    render: () => storeHome(SAMPLE_REPORTS.storeSentHeard),
+  },
+  {
+    title: 'Reporte del almacén',
+    render: () => storeReport(SAMPLE_REPORTS.idle),
+  },
+  {
+    title: 'Reporte del almacén · grabando',
+    render: () => storeReport(SAMPLE_REPORTS.recording),
+  },
+  {
+    title: 'Qué contar · almacén',
+    render: () => (
+      <GuideScreen
+        moment={ReportMoment.MIDDAY}
+        type={ReportType.STORE}
         onBack={noop}
       />
     ),
