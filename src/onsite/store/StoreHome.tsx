@@ -8,8 +8,9 @@
  * goes home too, except while the microphone is open or the audio is being
  * saved: then it says why and stays. Nothing here is sample data.
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { BackHandler } from 'react-native';
+import { NavigationContext } from '@react-navigation/native';
 import type { ReporterHomeProps } from '../home/ReporterHome';
 import { ReportCamera, useReportHome } from '../home/use-report-home';
 import { StoreHomeView } from './StoreHomeView';
@@ -33,15 +34,18 @@ export function StoreHome(props: StoreHomeProps): React.JSX.Element {
     else setReportOpen(false);
   }, [leaveLine, tell]);
 
-  // Android's back on the report's screen: home, unless the recording comes first.
+  // Android's back on the report's screen: home, unless the recording comes first. With a
+  // screen opened over the home (the guide, Avisos), back is that screen's: the stack's.
+  const navigation = useContext(NavigationContext);
   useEffect(() => {
     if (!reportOpen) return undefined;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (navigation && !navigation.isFocused()) return false;
       leaveReport();
       return true;
     });
     return () => sub.remove();
-  }, [reportOpen, leaveReport]);
+  }, [reportOpen, leaveReport, navigation]);
 
   if (home.cameraOpen) {
     return <ReportCamera report={report} onDone={home.closeCamera} />;

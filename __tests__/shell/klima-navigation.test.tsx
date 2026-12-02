@@ -570,3 +570,80 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     expect(mockRequest).not.toHaveBeenCalled();
   });
 });
+
+describe('Klima navigation: the SST’s and the storekeeper’s homes', () => {
+  function signedInAs(role: UserRole): AuthState {
+    const base = resident();
+    const profile = base.profile as NonNullable<AuthState['profile']>;
+    return {
+      ...base,
+      profile: { ...profile, user: { ...profile.user, role } },
+    } as AuthState;
+  }
+
+  async function openAs(
+    role: UserRole,
+    header: string,
+  ): Promise<TestRenderer.ReactTestRenderer> {
+    mockAuth = signedInAs(role);
+    const renderer = render(
+      <AttendanceProvider>
+        <RootNavigator />
+      </AttendanceProvider>,
+    );
+    await settle();
+    await flush();
+    expect(textsOf(renderer)).toContain(header);
+    return renderer;
+  }
+
+  it('an SST opens on the SST home, and «Qué contar» shows the five safety points', async () => {
+    const renderer = await openAs(
+      UserRole.SAFETY_OFFICER,
+      'SST · 0054 · Magangué Occidente',
+    );
+    tap(renderer, 'Qué contar');
+    await flush();
+    expect(frontTexts(renderer)).toEqual(
+      expect.arrayContaining([
+        '1 · Charla',
+        '2 · Protección y permisos',
+        '3 · Riesgos',
+        '4 · Incidentes',
+        '5 · Pendientes',
+      ]),
+    );
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(frontTexts(renderer)).toContain('SST · 0054 · Magangué Occidente');
+  });
+
+  it('the storekeeper: the report one tap away; its «Qué contar», and back walks to the report, then home', async () => {
+    const renderer = await openAs(UserRole.STOREKEEPER, 'Almacén · 0054');
+    tap(renderer, 'REPORTE DE AUDIO');
+    await flush();
+    expect(frontTexts(renderer)).toContain('Reporte del almacén');
+
+    tap(renderer, 'Qué contar');
+    await flush();
+    expect(frontTexts(renderer)).toEqual(
+      expect.arrayContaining(['1 · Movimientos', '4 · Novedades']),
+    );
+
+    // Android's back leaves the guide for the report it was opened from…
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(frontTexts(renderer)).toContain('Reporte del almacén');
+    expect(frontLabels(renderer)).toEqual(
+      expect.arrayContaining(['AUDIO. Toca y habla', 'ENVIAR']),
+    );
+
+    // …and from the report, home.
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(frontTexts(renderer)).toContain('Almacén · 0054');
+    expect(frontLabels(renderer)).toContain(
+      'REPORTE DE AUDIO. Cómo va el almacén',
+    );
+  });
+});
