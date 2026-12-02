@@ -930,6 +930,70 @@ where p.in_operation and not p.under_construction
   and not exists (select 1 from public.om_visits v where v.project_id = p.id);
 ```
 
+## Desplegar el registro de ingreso a las minigranjas (`20261202050000_site_presence`)
+
+El teléfono de cada cuenta avisa «entré / salí de la granja X a la hora T» (`POST /api/presence/events`) y baja el
+catálogo de granjas que vigila (`GET /api/presence/farms`). **Ninguna coordenada de una persona llega al servidor**: el
+teléfono decide adentro si está en el área de una granja y manda solo el hecho.
+
+**Va con las migraciones de O&M, no antes.** Usa objetos de `20261202000000_oym_role_terms` (`has_app_role`,
+`is_auditor`, `is_demo_account`, `is_om_technician`, `has_accepted_terms`, `terms_versions.covers_site_presence`),
+`20261202010000_oym_farms` (`projects.in_operation`, `om_effective_point`, `om_regions`) y `20261202020000_oym_visits`
+(`om_forbid_change`, `om_try_timestamptz`). Ninguna está en producción todavía; cuándo salen lo decide el dueño. No usa
+ni toca nada de 025000–040000.
+
+**Orden:** las de O&M como dice arriba (de menor a mayor, cada una sola), y esta **después de la 040000**, también
+sola. Aplicarla antes de 025000–040000 funciona, pero deja el historial de migraciones fuera de orden (la CLI pedirá
+`--include-all` para las saltadas).
+
+1. **Fuera de hora pico.** Una llamada `begin; <el archivo completo>; commit;` (o `psql --single-transaction`), nunca
+   `apply_migration`. La primera sentencia del archivo pone `lock_timeout = '3s'` para esa transacción. Toma SHARE ROW
+   EXCLUSIVE sobre `projects` y `auth.users` solo mientras crea las llaves foráneas (las lecturas siguen; las escrituras
+   esperan ese momento). Si responde `canceling statement due to lock timeout`, **no se aplicó nada**: espera un momento
+   y vuelve a enviar la misma llamada.
+2. **Comprobar** (las dos dan `true`):
+
+   ```sql
+   select to_regprocedure('public.record_presence_events(jsonb)') is not null
+      and to_regprocedure('public.presence_farms()') is not null;
+   select relrowsecurity from pg_class where oid = 'public.site_presence_events'::regclass;
+   ```
+
+3. **Después, desplegar el código.** Antes de la migración las rutas responden 404 y el teléfono guarda los ingresos
+   para reenviarlos, así que el orden contrario no pierde nada; aun así, este es el orden.
+4. **El «Max rows» de la API de Supabase** (Settings → API) debe ser al menos 1000: el catálogo sirve hasta 1000
+   granjas, y con un tope menor saldría cortado sin aviso. Si alguna vez llega a 1000, el servidor lo deja en el
+   registro con el ámbito `presence`.
+
+**Antes de encender el registro en el teléfono para cualquier rol que no sea técnico de O&M:** la base guarda los
+ingresos de esas cuentas **solo** si la persona aceptó un texto de términos marcado como que cubre el registro de
+ingreso de todas las cuentas (`terms_versions.covers_site_presence = true`); si no, cada ingreso responde
+`sin_terminos` y no se guarda nada. El texto vigente (`2026-12-01`) cubre solo al técnico (su cláusula de la sección 2),
+así que sus ingresos se guardan con lo que ya aceptó. Cuando jurídica apruebe el texto con la cláusula de registro de
+ingreso (§R.6.4 del diseño), su migración lo publica con la marca, en el mismo despliegue que lo pone en
+`app/features/terms/text.ts` (`TERMS_VERSION`, `TERMS_TEXT`) y con `TERMS_REQUIRED_ROLES` para todos en la app nativa:
+
+```sql
+insert into public.terms_versions (version, text_sha256, covers_site_presence)
+values ('<AAAA-MM-DD>', '<sha256 del texto, en hex>', true);
+```
+
+**Granjas sin punto:** las que Solarverso no ubica (sitio vacío o en (0, 0)) y nadie corrigió **no entran al
+catálogo**: ningún teléfono las vigila. Para verlas, solo lectura:
+
+```sql
+select p.code, p.name from public.projects p
+where p.active and not p.is_test and (p.under_construction or p.in_operation)
+  and not exists (select 1 from public.om_effective_point(p.id))
+order by p.code;
+```
+
+Hoy un punto se corrige solo desde la base (`select public.set_farm_point(<id>, <lat>, <lon>, <radio>, '<motivo>')`,
+con la sesión de un admin); no hay pantalla.
+
+**Quién lee los ingresos:** cada persona los suyos y auditoría (`app_metadata.auditor = true`) todos; nadie más, ni la
+oficina sin la bandera. Nadie los cambia ni los borra (la retención llegará en su propia migración).
+
 ## El día del lanzamiento: qué decirle a la gente
 
 Dos mensajes listos para reenviar, antes de las 6:00 a. m.
