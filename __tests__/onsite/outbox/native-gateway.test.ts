@@ -248,8 +248,8 @@ describe('createNativeGateway: the four calls of one report', () => {
   it('a review answer is checked: what the screen reads must be there', async () => {
     const minimal = {
       status: ReviewStatus.REVIEWED,
-      covered: [ChecklistItem.WORK],
-      missing: [ChecklistItem.OVERTIME],
+      covered: [ChecklistItem.DONE],
+      missing: [ChecklistItem.SUPPLIES],
       inaudible: false,
     };
     const { api } = fakeApi(async () => minimal);
@@ -269,13 +269,13 @@ describe('createNativeGateway: the four calls of one report', () => {
     for (const newer of [
       {
         status: 'revisado_parcial',
-        covered: [ChecklistItem.WORK],
+        covered: [ChecklistItem.DONE],
         missing: [],
         inaudible: false,
       },
       {
         status: ReviewStatus.REVIEWED,
-        covered: [ChecklistItem.WORK, 'clima'],
+        covered: [ChecklistItem.DONE, 'clima'],
         missing: [],
         inaudible: false,
       },

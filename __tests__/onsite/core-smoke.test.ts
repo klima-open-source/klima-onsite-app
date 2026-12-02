@@ -28,8 +28,8 @@ function clone<T>(value: T): T {
 
 const REVIEWED: ReviewOutcome = {
   status: ReviewStatus.REVIEWED,
-  covered: [ChecklistItem.ATTENDANCE],
-  missing: [ChecklistItem.OVERTIME],
+  covered: [ChecklistItem.PEOPLE],
+  missing: [ChecklistItem.SUPPLIES],
   prompt: null,
   inaudible: false,
   unusablePhotoIds: [],
