@@ -76,16 +76,17 @@ describe('formatDayMessage', () => {
         '**0054 · Magangué Occidente** — lunes 30 de noviembre',
         '',
         '**Mañana** · Alvaro Pérez · 6:52 a. m. · 📍 En obra',
-        '**Qué van a hacer y qué hicieron**',
+        '**Qué se logró**',
         '• ✅ Hincado MG2 — 80 %',
-        '• 🔜 Cajas BT',
-        '**Problemas y logros**',
-        '• ⚠️ Falta cable de 35 mm (materiales)',
         '• 🏆 Se terminó el cerramiento',
-        '**Gente, faltas y horas extra**',
+        '**Qué sigue**',
+        '• 🔜 Cajas BT',
+        '**Personal**',
         '• Gente: Solé 6 · Eléctricos del Norte 4',
         '• Faltaron: 2 de Solé (permiso)',
         '• Horas extra: 3 personas, 2 h (descargue)',
+        '**Materiales y equipos**',
+        '• ⚠️ Falta cable de 35 mm (materiales)',
         '',
         '**Mediodía** · sin reporte',
         '**Tarde** · sin reporte',
@@ -217,12 +218,12 @@ describe('formatDayMessage', () => {
         '**0054 · Magangué Occidente** — lunes 30 de noviembre',
         '',
         '**Mañana** · Alvaro Pérez · 6:52 a. m. · 📍 En obra',
-        '**Qué van a hacer y qué hicieron**',
+        '**Qué sigue**',
         '• 🔜 Fundida de postes',
-        '**Problemas y logros**',
-        '• ⚠️ No ha llegado el tracker (materiales)',
-        '**Gente, faltas y horas extra**',
+        '**Personal**',
         '• Gente: Construyendo 3',
+        '**Materiales y equipos**',
+        '• ⚠️ No ha llegado el tracker (materiales)',
         '📝 Llovió desde las 9',
       ].join('\n'),
     )
@@ -241,11 +242,48 @@ describe('formatDayMessage', () => {
       ),
     )
 
-    expect(message).not.toContain('Qué van a hacer')
-    expect(message).not.toContain('Problemas y logros')
-    expect(message).toContain(
-      '**Gente, faltas y horas extra**\n• Gente: Solé 5\n📝 Llegó la interventoría.',
+    for (const title of ['Qué se logró', 'Qué sigue', 'Materiales y equipos', 'Qué los frena']) {
+      expect(message).not.toContain(title)
+    }
+    expect(message).toContain('**Personal**\n• Gente: Solé 5\n📝 Llegó la interventoría.')
+  })
+
+  it('sections follow the five points, and the other blockers go under what stops them', () => {
+    const message = formatDayMessage(
+      day([
+        report(ReportMoment.MIDDAY, '2026-11-30T16:00:00.000Z', {
+          activities: [
+            { description: 'Zanja MT', status: ActivityStatus.NOT_DONE, progressPct: null, varianceReason: VarianceReason.WEATHER },
+          ],
+          problems: [
+            { description: 'permiso del predio 3 sin firmar', category: VarianceReason.LAND },
+            { description: 'retro varada', category: VarianceReason.EQUIPMENT },
+          ],
+        }),
+      ]),
     )
+
+    const titles = [...message.matchAll(/^\*\*(Qué se logró|Qué sigue|Personal|Materiales y equipos|Qué los frena)\*\*$/gm)]
+    expect(titles.map((match) => match[1])).toEqual(['Qué se logró', 'Materiales y equipos', 'Qué los frena'])
+    expect(message).toContain('**Materiales y equipos**\n• ⚠️ Retro varada (maquinaria)')
+    expect(message).toContain('**Qué los frena**\n• ⚠️ Permiso del predio 3 sin firmar (predio)')
+  })
+
+  it('a report from before keeps all its lines', () => {
+    // Everything the four old sections held is still said, now under the five titles.
+    const message = formatDayMessage(day([MORNING]))
+    for (const line of [
+      'Hincado MG2 — 80 %',
+      'Cajas BT',
+      'Falta cable de 35 mm',
+      'Se terminó el cerramiento',
+      'Gente: Solé 6',
+      'Faltaron: 2 de Solé (permiso)',
+      'Horas extra: 3 personas, 2 h (descargue)',
+    ]) {
+      expect(message).toContain(line)
+    }
+    expect(message).not.toMatch(/Qué van a hacer|Problemas y logros|Gente, faltas/)
   })
 
   it('the oldest reports give way when the day does not fit', () => {

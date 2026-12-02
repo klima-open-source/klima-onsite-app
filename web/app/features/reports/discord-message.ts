@@ -1,8 +1,9 @@
 /**
  * The project's message of the day in its Discord thread: one per project and
  * day, written again with every report that arrives, in the office's order —
- * each report's moment, author, time and stamp; what they will do and did;
- * problems and achievements; people, absences and overtime. Each report's
+ * each report's moment, author, time and stamp; then its five points — what
+ * was achieved, what comes next, people, supplies and equipment, what stops the
+ * work. Each report's
  * files go in messages of their own, below it. Projects that share a terrain
  * share the day: each thread of the terrain gets the same reports, under a
  * header that names its project and the others.
@@ -12,7 +13,6 @@
  * and the board shows the same text whole (`limit` without end).
  */
 import type { Absence, CrewEntry, Overtime } from '~/features/reports/schemas'
-import type { VarianceReason } from '~/features/reports/types'
 import { APP_TIME_ZONE, APP_UTC_OFFSET } from '~/config/app'
 import {
   REPORT_MOMENT_LABELS,
@@ -20,7 +20,7 @@ import {
   VARIANCE_REASON_SHORT_LABELS,
 } from '~/features/reports/labels'
 import { startedMoments } from '~/features/reports/moments'
-import { ActivityStatus, ReportMoment, SiteStatus } from '~/features/reports/types'
+import { ActivityStatus, ReportMoment, SiteStatus, VarianceReason } from '~/features/reports/types'
 import { dayAndMonth, timeOfDay, weekdayName } from '~/utils/date'
 import { joinedWithY } from '~/utils/string'
 
@@ -184,26 +184,39 @@ function section(title: string, lines: string[]): string[] {
   return lines.length > 0 ? [`**${title}**`, ...lines] : []
 }
 
+/** What stops the work for lack of material or machine: the supplies section, not the blockers one. */
+const SUPPLY_CATEGORIES: readonly VarianceReason[] = [
+  VarianceReason.MATERIALS,
+  VarianceReason.EQUIPMENT,
+]
+
+function problemLine(problem: DayProblem): string {
+  return `• ⚠️ ${capitalized(plain(problem.description))} (${VARIANCE_REASON_SHORT_LABELS[problem.category]})`
+}
+
 /**
- * What the report holds, by the office's sections: what a review read in it,
- * or what the old form had typed in it (that one is never reviewed). Empty
- * for a report nothing structured is known of yet.
+ * What the report holds, by the five points the resident was asked for: what
+ * was achieved, what comes next, people, supplies and equipment, what stops the
+ * work. What a review read in it, or what the old form had typed in it (that
+ * one is never reviewed). Empty for a report nothing structured is known of yet.
  */
 function readLines(report: DayReport): string[] {
+  const planned = (activity: DayActivity) => activity.status === ActivityStatus.PLANNED
+  const supplies = report.problems.filter((problem) => SUPPLY_CATEGORIES.includes(problem.category))
+  const blockers = report.problems.filter((problem) => !SUPPLY_CATEGORIES.includes(problem.category))
   const lines = [
-    ...section('Qué van a hacer y qué hicieron', report.activities.map(activityLine)),
-    ...section('Problemas y logros', [
-      ...report.problems.map(
-        (problem) =>
-          `• ⚠️ ${capitalized(plain(problem.description))} (${VARIANCE_REASON_SHORT_LABELS[problem.category]})`,
-      ),
+    ...section('Qué se logró', [
+      ...report.activities.filter((activity) => !planned(activity)).map(activityLine),
       ...report.achievements.map((achievement) => `• 🏆 ${capitalized(plain(achievement))}`),
     ]),
-    ...section('Gente, faltas y horas extra', [
+    ...section('Qué sigue', report.activities.filter(planned).map(activityLine)),
+    ...section('Personal', [
       ...crewLine(report.crew),
       ...absencesLine(report.absences),
       ...overtimeLine(report.overtime),
     ]),
+    ...section('Materiales y equipos', supplies.map(problemLine)),
+    ...section('Qué los frena', blockers.map(problemLine)),
   ]
   return report.notes ? [...lines, `📝 ${plain(report.notes)}`] : lines
 }
