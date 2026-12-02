@@ -729,6 +729,21 @@ $$;
 
 revoke execute on function public.claims_maintenance() from public, anon, authenticated;
 
+-- What a phone needs to know BEFORE it makes an anonymous account: whether claims are open and whether the consent
+-- text is published (the claim names the latest one). Two booleans, no counts, for anyone: a visitor can ask, so nobody
+-- needs a session — and a phone that learns «closed» makes no account that would wait for nothing.
+create function public.claim_availability() returns table (claims_open boolean, consent_published boolean)
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select s.claims_open, exists (select 1 from public.account_consent_versions)
+  from public.claim_settings s
+$$;
+
+revoke execute on function public.claim_availability() from public;
+grant execute on function public.claim_availability() to anon, authenticated;
+
 -- ─── The account's own functions ─────────────────────────────────────────────
 
 -- Where the account stands. `activa` when it has a role of the app (a token's or an approved one); then, from what
@@ -951,7 +966,11 @@ returns table (
   duplicate_pending boolean,
   held_for_office boolean,
   can_decide boolean,
-  created_at timestamptz
+  -- Why the caller cannot decide it, in words for her screen; null when she can.
+  cannot_decide_reason text,
+  created_at timestamptz,
+  -- How many pending claims the caller may see in all (not only this page); 0 on a page past the end.
+  total integer
 )
 language plpgsql
 security definer
@@ -983,11 +1002,10 @@ begin
             where d.cedula_hmac = c.cedula_hmac and d.status = 'pendiente' and d.id <> c.id and d.user_id is distinct from c.user_id
               and (public.jwt_role() = 'admin' or public.is_project_member(d.project_id))),
     c.pos > (select s.approver_window from public.claim_settings s),
-    case public.jwt_role()
-      when 'admin' then true
-      else coalesce(x.role, c.requested_role) = 'almacenista' and (x.id is null or x.user_id is not null)
-    end,
-    c.created_at
+    v.reason is null,
+    v.reason,
+    c.created_at,
+    (count(*) over ())::integer
   from pending c
   join public.projects p on p.id = c.project_id
   left join public.people x on x.cedula_hmac = c.cedula_hmac
@@ -995,7 +1013,12 @@ begin
     select public.jwt_role() = 'admin'
            or x.user_id = c.user_id
            or exists (select 1 from public.project_assignments a
-                      where a.user_id = x.user_id and a.ended_at is null and public.is_project_member(a.project_id)) as registered_shown
+                      where a.user_id = x.user_id and a.ended_at is null and public.is_project_member(a.project_id)) as registered_shown,
+           case
+             when public.jwt_role() = 'admin' then null
+             when x.id is not null then 'Es una persona ya registrada (otro teléfono, otra obra o sin cuenta): lo resuelve la oficina.'
+             when c.requested_role <> 'almacenista' then 'Solo la oficina da el rol de residente o de SST.'
+           end as reason
   ) v
   where c.user_id <> auth.uid()
     and (public.jwt_role() = 'admin'
@@ -1011,7 +1034,7 @@ grant execute on function public.pending_claims(integer, integer) to authenticat
 
 -- ─── The people an approver can retire ───────────────────────────────────────
 
--- The people of the caller's project, so that a resident has the id `retire_person` takes: those with a role and a
+-- The people of the caller's project, so that a resident has the id `retire_person` takes: the storekeepers with a
 -- place on her own project (exactly the one `retire_person` checks), not herself; the office, every person, retired
 -- and orphaned included. `can_retire` says whether she may retire that one (a resident only a storekeeper). Never the
 -- digest. Oldest names first, a page at a time.
@@ -1043,12 +1066,12 @@ begin
   select
     x.id, x.full_name, x.cedula_last4, x.company, x.role, x.status, a.project_id, pr.code, pr.name,
     coalesce(a.assigned_at, x.created_at),
-    case public.jwt_role() when 'admin' then x.status = 'activo' else x.role = 'almacenista' and x.status = 'activo' end
+    x.status = 'activo'
   from public.people x
   left join public.project_assignments a on a.user_id = x.user_id and a.ended_at is null
   left join public.projects pr on pr.id = a.project_id
   where public.jwt_role() = 'admin'
-     or (x.status = 'activo' and x.user_id is distinct from auth.uid()
+     or (x.status = 'activo' and x.role = 'almacenista' and x.user_id is distinct from auth.uid()
          and exists (select 1 from public.project_assignments mine
                      where mine.user_id = auth.uid() and mine.ended_at is null and mine.project_id = a.project_id))
   order by x.full_name, x.id
@@ -1114,8 +1137,11 @@ begin
   -- promote her. A person whose account was deleted is bound to a new one only by the office.
   if v_person.id is not null then
     v_role := v_person.role;
-    if v_person.user_id is null and public.jwt_role() <> 'admin' then
-      raise exception 'Esa persona se queda sin cuenta. Lo resuelve la oficina.' using errcode = '42501';
+    -- A person who already exists — a new phone, an orphaned person, a move to another project — is the office's:
+    -- a resident cannot re-bind or move someone, whichever project she is at, or an accomplice account with a known
+    -- cédula would take over a storekeeper of any project.
+    if public.jwt_role() <> 'admin' then
+      raise exception 'Esa persona ya está registrada. Lo resuelve la oficina.' using errcode = '42501';
     end if;
   end if;
 
@@ -1364,6 +1390,33 @@ grant execute on function public.set_claim_settings(boolean, boolean) to authent
 
 -- Changes the named limits, within sane ranges; only an admin, and every change is kept. The ranges keep a mistake (or
 -- an account that was taken) from opening the queue wide or shutting it for good; beyond them, a migration.
+-- The bounds of each limit, in one place: `set_claim_limits` checks against them and the office's screen reads them,
+-- so the page never keeps a copy that could drift.
+create function public.claim_limit_ranges() returns table (limit_name text, min_value integer, max_value integer)
+language plpgsql stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Solo la oficina ve esto.' using errcode = '42501';
+  end if;
+  return query
+  select v.n, v.lo, v.hi from (values
+    ('approver_window', 5, 100),
+    ('max_pending_per_project', 10, 1000),
+    ('max_claims_per_project_day', 10, 500),
+    ('max_claims_per_account_day', 1, 10),
+    ('max_claims_per_digest_account_day', 1, 10),
+    ('pending_days', 3, 60),
+    ('retention_days', 7, 365)
+  ) as v (n, lo, hi);
+end;
+$$;
+
+revoke execute on function public.claim_limit_ranges() from public, anon;
+grant execute on function public.claim_limit_ranges() to authenticated;
+
 create function public.set_claim_limits(
   p_approver_window integer,
   p_max_pending_per_project integer,
@@ -1381,13 +1434,20 @@ begin
   if not public.is_admin() then
     raise exception 'Solo la oficina cambia esto.' using errcode = '42501';
   end if;
-  if p_approver_window is null or p_approver_window not between 5 and 100
-     or p_max_pending_per_project is null or p_max_pending_per_project not between 10 and 1000
-     or p_max_claims_per_project_day is null or p_max_claims_per_project_day not between 10 and 500
-     or p_max_claims_per_account_day is null or p_max_claims_per_account_day not between 1 and 10
-     or p_max_claims_per_digest_account_day is null or p_max_claims_per_digest_account_day not between 1 and 10
-     or p_pending_days is null or p_pending_days not between 3 and 60
-     or p_retention_days is null or p_retention_days not between 7 and 365 then
+  if exists (
+    select 1
+    from (values
+      ('approver_window', p_approver_window),
+      ('max_pending_per_project', p_max_pending_per_project),
+      ('max_claims_per_project_day', p_max_claims_per_project_day),
+      ('max_claims_per_account_day', p_max_claims_per_account_day),
+      ('max_claims_per_digest_account_day', p_max_claims_per_digest_account_day),
+      ('pending_days', p_pending_days),
+      ('retention_days', p_retention_days)
+    ) as v (n, val)
+    join public.claim_limit_ranges() r on r.limit_name = v.n
+    where v.val is null or v.val not between r.min_value and r.max_value
+  ) then
     raise exception 'Un límite está fuera de lo razonable.' using errcode = '22023';
   end if;
   insert into public.claim_settings_log (changed_by, changed_by_name, before, after)

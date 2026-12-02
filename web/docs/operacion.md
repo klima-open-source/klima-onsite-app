@@ -748,6 +748,15 @@ cada punto es condición del siguiente.
 aprobó sigue valiendo); `NUXT_DEVICE_ACCOUNTS_ENABLED` vacía y un nuevo despliegue cierra la ruta de las cuentas; y
 «Allow anonymous sign-ins» apagado en Supabase cierra el registro directo (el único que el servidor no controla).
 
+**La empresa de una solicitud es texto libre que escribe la persona** (de 1 a 80 caracteres, sin espacios de sobra): no
+está verificada contra nada y el aprobador la lee como un dato más para reconocerla, no como una garantía.
+
+**Antes de crear una cuenta anónima** el teléfono pregunta `GET /api/auth/native/config` (sin sesión; solo dice si los
+reclamos están abiertos y si el texto de autorización está publicado, con caché de 30 s). Mientras los reclamos estén
+cerrados `/device` responde 503 «Todavía no se reciben solicitudes» y **no crea ninguna cuenta** (así no se acumulan
+huérfanas). Una persona ya registrada que cambia de teléfono, de obra o que quedó sin cuenta **solo la aprueba la oficina**;
+la tarjeta del residente lo dice con su motivo.
+
 **Para el dueño:**
 - **La cédula se normaliza así, y no se podrá cambiar después:** se quitan espacios, puntos, comas, guiones y los ceros
   de la izquierda, y deben quedar de 5 a 12 dígitos; cambiar esa regla después equivale a perder la pimienta (nadie se
