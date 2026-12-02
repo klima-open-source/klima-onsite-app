@@ -597,8 +597,11 @@ watch(
     </Sheet>
 
     <div class="flex min-h-0 flex-1 flex-col px-4 pt-1.5 pb-2">
-      <!-- The list of what to tell, or today's reports, in the same room: AUDIO never moves. -->
-      <div class="relative">
+      <!--
+        The list of what to tell, or today's reports, in the same room. On a small screen this
+        is what gives way — it scrolls — so AUDIO, FOTO and ENVIAR are never covered or pushed off.
+      -->
+      <div class="relative min-h-0 shrink overflow-y-auto">
         <div :class="listingToday && 'invisible'">
           <p class="text-lg leading-6 font-medium text-foreground/80">{{ when }}</p>
           <PointsList class="mt-1.5" :review="marks" :moment="moment" />
@@ -625,8 +628,8 @@ watch(
         />
       </div>
 
-      <!-- Held to the bottom, not centred: what changes above it never moves AUDIO. -->
-      <div class="flex min-h-0 flex-1 flex-col items-center justify-end gap-1 pt-2">
+      <!-- Held to the bottom, not centred, and never shrunk: what changes above it never moves AUDIO. -->
+      <div class="mt-auto flex shrink-0 flex-col items-center gap-1 pt-2">
         <!-- A voice note the phone could not keep: «Reintentar» and «Descartar audio» in AUDIO's place. -->
         <div
           v-if="unsaved"
@@ -748,7 +751,7 @@ watch(
       </div>
 
       <!-- Within reach of the thumb, and always in the same place. -->
-      <div class="grid gap-2">
+      <div class="grid shrink-0 gap-2">
         <PhotoButton
           :count="photoCount"
           :processing="isAddingPhoto"

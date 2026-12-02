@@ -3,12 +3,13 @@ import type { Component } from 'vue'
 import type { ReviewMarks } from '~/features/reports/report-screen'
 import type { ReportMoment } from '~/features/reports/types'
 import { CircleAlertIcon, CircleCheckBigIcon, CircleIcon } from '@lucide/vue'
+import type { ChecklistItem } from '~/features/reports/checklist'
 import { CHECKLIST, CHECKLIST_TITLES, checklistLabel } from '~/features/reports/checklist'
 import { listTitle, PointState, pointState } from '~/features/reports/report-screen'
 
 /**
- * The five things to tell, always the same and always in the same place, each
- * with its short title and what to tell about it at this moment of the day. The
+ * The five things to tell, always the same and always in the same place, one
+ * line each; tapping one shows what to tell about it at this moment of the day. The
  * review marks each one where it is — said, or missing — by its icon and its
  * weight as well as its colour, so it reads in full sun and for someone who
  * does not tell red from green.
@@ -29,6 +30,8 @@ const STATE_LABELS: Record<PointState, string> = {
 }
 
 const titleId = useId()
+/** The point whose phrase for this moment is showing: one at a time, so the list stays a line each. */
+const open = ref<ChecklistItem | null>(null)
 const points = computed(() =>
   CHECKLIST.map((item) => ({
     item,
@@ -48,29 +51,31 @@ const points = computed(() =>
         v-for="point in points"
         :key="point.item"
         :class="[
-          '-mx-1.5 flex items-center gap-2.5 rounded-md px-1.5 py-0.5 text-xl leading-6 [@media(max-height:740px)]:text-lg',
+          '-mx-1.5 rounded-md px-1.5 text-xl leading-6 [@media(max-height:740px)]:text-lg',
           point.state === PointState.COVERED && 'text-foreground/75',
           point.state === PointState.MISSING &&
             'bg-warning/25 font-bold outline-2 -outline-offset-2 outline-foreground',
         ]"
       >
-        <component
-          :is="STATE_ICONS[point.state]"
-          :class="['size-6 shrink-0', point.state === PointState.MISSING && 'stroke-3']"
-          aria-hidden="true"
-        />
-        <span class="flex flex-col">
+        <button
+          type="button"
+          class="flex w-full items-center gap-2.5 py-0.5 text-left"
+          :aria-expanded="open === point.item"
+          @click="open = open === point.item ? null : point.item"
+        >
+          <component
+            :is="STATE_ICONS[point.state]"
+            :class="['size-6 shrink-0', point.state === PointState.MISSING && 'stroke-3']"
+            aria-hidden="true"
+          />
           <span>
             {{ CHECKLIST_TITLES[point.item] }}
             <span class="sr-only">: {{ STATE_LABELS[point.state] }}</span>
           </span>
-          <span
-            v-if="point.state !== PointState.COVERED"
-            class="text-foreground/75 text-sm leading-4 font-normal"
-          >
-            {{ point.description }}
-          </span>
-        </span>
+        </button>
+        <p v-if="open === point.item" class="pb-1 pl-[34px] text-base leading-5 font-normal">
+          {{ point.description }}
+        </p>
       </li>
     </ul>
   </section>
