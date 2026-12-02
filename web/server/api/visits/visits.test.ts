@@ -3,6 +3,7 @@ import type { Permission } from '~/config/permissions'
 import type { User } from '~/types/user'
 import type * as Supabase from '~~/server/utils/supabase'
 import type * as PublishVisit from '~~/server/utils/publish-visit'
+import type * as VisitAlerts from '~~/server/utils/visit-alerts'
 import type * as VisitReview from '~~/server/utils/visit-review'
 import { createHash } from 'node:crypto'
 import { isError } from 'h3'
@@ -45,6 +46,9 @@ vi.mock('~~/server/utils/publish-visit', async (importOriginal) => ({
 
 const visitReview = vi.hoisted(() => ({ reviewVisit: vi.fn<typeof VisitReview.reviewVisit>() }))
 vi.mock('~~/server/utils/visit-review', () => visitReview)
+
+const visitAlerts = vi.hoisted(() => ({ checkVisitAlerts: vi.fn<typeof VisitAlerts.checkVisitAlerts>() }))
+vi.mock('~~/server/utils/visit-alerts', () => visitAlerts)
 
 let body: unknown = null
 vi.stubGlobal('readBody', async () => body)
@@ -106,7 +110,12 @@ function eventAs(role: UserRole, id?: string) {
       accessToken: 'token',
       params: id === undefined ? {} : { id },
     },
-  } as unknown as H3Event & { context: { requirePermission: typeof requirePermission } }
+    // What runs after the answer: the alerts. Kept, never awaited by the handler.
+    waitUntil: vi.fn(),
+  } as unknown as H3Event & {
+    context: { requirePermission: typeof requirePermission }
+    waitUntil: ReturnType<typeof vi.fn<(promise: Promise<unknown>) => void>>
+  }
 }
 
 async function statusOf(promise: Promise<unknown>): Promise<number> {
@@ -151,6 +160,7 @@ beforeEach(() => {
   parts = []
   visitReview.reviewVisit.mockReset()
   publishVisit.publishVisit.mockReset()
+  visitAlerts.checkVisitAlerts.mockReset()
   headers.sent = {}
   headers.asked = {}
   setResponseStatus.mockClear()
@@ -242,6 +252,29 @@ describe('POST /api/visits', () => {
     ])
     expect(logger.error).not.toHaveBeenCalled()
     for (const spy of Object.values(logs)) expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('the technician\'s request never waits for or fails on the alerts', async () => {
+    supabase.supabaseRequest.mockResolvedValue(null)
+    // Alerts that never finish: the answer does not wait for them.
+    const pending = new Promise<void>(() => undefined)
+    visitAlerts.checkVisitAlerts.mockReturnValue(pending)
+    body = OPEN
+
+    const event = eventAs(UserRole.OM_TECHNICIAN)
+    await expect(open(event)).resolves.toBeNull()
+
+    expect(visitAlerts.checkVisitAlerts).toHaveBeenCalledWith(event, VISIT)
+    expect(event.waitUntil).toHaveBeenCalledWith(pending)
+    expect(setResponseStatus).toHaveBeenCalledWith(event, 204)
+  })
+
+  it('a refused opening evaluates nothing', async () => {
+    supabase.supabaseRequest.mockRejectedValue(createError({ statusCode: 403, statusMessage: 'denied' }))
+    body = OPEN
+
+    expect(await statusOf(open(eventAs(UserRole.OM_TECHNICIAN)))).toBe(403)
+    expect(visitAlerts.checkVisitAlerts).not.toHaveBeenCalled()
   })
 
   it('the same visit sent again is one more call that answers the same', async () => {
@@ -1160,6 +1193,25 @@ describe('POST /api/visits/[id]/publish', () => {
 
     expect(event.context.requirePermission).toHaveBeenCalledWith('visits:create')
     expect(publishVisit.publishVisit).toHaveBeenCalledWith(event, VISIT)
+  })
+
+  it('the technician\'s request never waits for or fails on the alerts', async () => {
+    publishVisit.publishVisit.mockResolvedValue(VisitPublishOutcome.PUBLISHED)
+    const pending = new Promise<void>(() => undefined)
+    visitAlerts.checkVisitAlerts.mockReturnValue(pending)
+
+    const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+    await expect(publish(event)).resolves.toEqual({ outcome: VisitPublishOutcome.PUBLISHED })
+
+    expect(visitAlerts.checkVisitAlerts).toHaveBeenCalledWith(event, VISIT)
+    expect(event.waitUntil).toHaveBeenCalledWith(pending)
+  })
+
+  it('a publish that fails evaluates nothing now: the daily sweep will', async () => {
+    publishVisit.publishVisit.mockRejectedValue(createError({ statusCode: 500, statusMessage: 'Discord' }))
+
+    expect(await statusOf(publish(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(500)
+    expect(visitAlerts.checkVisitAlerts).not.toHaveBeenCalled()
   })
 
   it('nowhere to post is an answer, not an error: the phone has nothing left to do', async () => {

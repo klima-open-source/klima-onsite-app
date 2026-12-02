@@ -16,6 +16,7 @@ const TEST_RUNTIME_CONFIG = {
   supabaseKey: 'publishable-test-key',
   discordBotToken: 'bot-test-token',
   discordApiUrl: 'https://discord.test/api/v10',
+  discordSecurityChannelId: '1500000000000000001',
   solarversoApiUrl: 'https://solarverso.test/api',
   solarversoAuthUrl: 'https://solarverso.test/token/',
   solarversoUsername: '',

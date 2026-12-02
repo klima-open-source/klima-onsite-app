@@ -1,6 +1,7 @@
 import { correctedCapturedAt } from '~/features/reports/moments'
 import { VisitOpenRequestSchema } from '~/features/visits/schemas'
 import { parseOrRefuse } from '~~/server/utils/request'
+import { checkVisitAlerts } from '~~/server/utils/visit-alerts'
 import { openVisit } from '~~/server/utils/visits-repository'
 
 /**
@@ -19,6 +20,7 @@ export default defineEventHandler(async (event) => {
   const clientOpenedAt = openedAt === visit.openedAt ? null : visit.openedAt
 
   await openVisit(event, { ...visit, openedAt, clientOpenedAt })
+  event.waitUntil(checkVisitAlerts(event, visit.id))
 
   setResponseStatus(event, 204)
   return null
