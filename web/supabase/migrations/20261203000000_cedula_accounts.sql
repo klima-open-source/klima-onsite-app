@@ -51,7 +51,7 @@ create type public.claim_outcome as enum (
   'demasiadas_solicitudes', 'demasiados_codigos', 'reclamos_cerrados', 'cola_llena'
 );
 create type public.account_status as enum ('sin_reclamar', 'pendiente', 'activa', 'rechazada', 'desactivada');
-create type public.person_event as enum ('retirada');
+create type public.person_event as enum ('retirada', 'reinstalada');
 
 -- ─── Tables ──────────────────────────────────────────────────────────────────
 -- Every foreign key to `auth.users` is `on delete set null` (the claim attempts, which are only a counter, cascade):
@@ -68,19 +68,36 @@ create table public.claim_settings (
   approver_window integer not null default 25 check (approver_window between 1 and 200),
   -- Pending claims of a project: past this, new ones are told `cola_llena`.
   max_pending_per_project integer not null default 100 check (max_pending_per_project >= 1),
-  -- Claims received by a project in 24 hours, whatever became of them.
+  -- Claims of a project from the last 24 hours that are still pending or were approved: a claim an approver rejected
+  -- (or that expired) frees its place at once, so the limit is not a lever to lock a project out.
   max_claims_per_project_day integer not null default 40 check (max_claims_per_project_day >= 1),
-  -- Claims with the same cédula digest in 24 hours, from any account.
-  max_claims_per_digest_day integer not null default 3 check (max_claims_per_digest_day >= 1),
+  -- Claims one ACCOUNT makes in 24 hours, whatever became of them.
+  max_claims_per_account_day integer not null default 5 check (max_claims_per_account_day >= 1),
+  -- Claims one account makes with the SAME cédula digest in 24 hours (correcting itself over and over). Nothing
+  -- counts across accounts: someone else's claims never stop a person from claiming her own cédula.
+  max_claims_per_digest_account_day integer not null default 3 check (max_claims_per_digest_account_day >= 1),
   -- A claim nobody decides is closed after these days.
   pending_days integer not null default 14 check (pending_days >= 1),
   -- A rejected or expired claim keeps its name and digest for these days, then it is blanked.
   retention_days integer not null default 30 check (retention_days >= 1),
+  -- When the queue's upkeep (expiry, blanking, attempts) last ran: at most once a minute.
+  maintenance_at timestamptz not null default '-infinity',
   updated_at timestamptz not null default now(),
   updated_by uuid references auth.users (id) on delete set null
 );
 create index claim_settings_updated_by_idx on public.claim_settings (updated_by);
 insert into public.claim_settings (id) values (true);
+
+-- Every change of the switches and the limits, as it was: who, when, from what to what. Nobody rewrites it.
+create table public.claim_settings_log (
+  id uuid primary key default gen_random_uuid(),
+  changed_by uuid references auth.users (id) on delete set null,
+  changed_by_name text,
+  changed_at timestamptz not null default now(),
+  before jsonb not null,
+  after jsonb not null
+);
+create index claim_settings_log_changed_by_idx on public.claim_settings_log (changed_by);
 
 -- A person, created when someone approves her. One per cédula digest, one per account.
 create table public.people (
@@ -109,6 +126,8 @@ create table public.people_events (
   person_id uuid not null references public.people (id),
   event public.person_event not null,
   actor uuid references auth.users (id) on delete set null,
+  -- Who the actor was called when she did it: the record outlives her account.
+  actor_name text check (char_length(actor_name) <= 120),
   created_at timestamptz not null default now()
 );
 create index people_events_person_idx on public.people_events (person_id);
@@ -125,7 +144,9 @@ create table public.account_consent_versions (
 -- The code of a project, as a digest: it is shown once, when it is set or rotated.
 create table public.project_join_codes (
   project_id uuid primary key references public.projects (id),
-  code_sha256 text not null unique check (code_sha256 ~ '^[0-9a-f]{64}$'),
+  -- sha256(salt || ':' || code), with a random salt of its own per project and per rotation.
+  code_sha256 text not null check (code_sha256 ~ '^[0-9a-f]{64}$'),
+  code_salt text not null check (code_salt ~ '^[0-9a-f]{32}$'),
   rotated_at timestamptz not null default now(),
   rotated_by uuid references auth.users (id) on delete set null
 );
@@ -183,6 +204,8 @@ create table public.claim_decisions (
   decision public.claim_status not null check (decision <> 'pendiente'),
   -- Null for an expiry, and once the account of the one who decided was deleted.
   decided_by uuid references auth.users (id) on delete set null,
+  -- What the one who decided was called at that moment: the record outlives her account.
+  decided_by_name text check (char_length(decided_by_name) <= 120),
   decided_role public.claimable_role,
   -- In a phone change, the account that lost the link.
   previous_user_id uuid references auth.users (id) on delete set null,
@@ -210,6 +233,7 @@ create index claim_attempts_created_idx on public.claim_attempts (created_at);
 -- the claims (it would tell her whether the cédula has a phone); the office reads them.
 
 alter table public.claim_settings enable row level security;
+alter table public.claim_settings_log enable row level security;
 alter table public.people enable row level security;
 alter table public.people_events enable row level security;
 alter table public.account_consent_versions enable row level security;
@@ -218,10 +242,10 @@ alter table public.account_claims enable row level security;
 alter table public.claim_decisions enable row level security;
 alter table public.claim_attempts enable row level security;
 
-revoke all on public.claim_settings, public.people, public.people_events, public.account_consent_versions,
+revoke all on public.claim_settings, public.claim_settings_log, public.people, public.people_events, public.account_consent_versions,
   public.project_join_codes, public.account_claims, public.claim_decisions, public.claim_attempts from anon, authenticated;
 
-grant select on public.claim_settings, public.people_events, public.claim_decisions, public.account_consent_versions
+grant select on public.claim_settings, public.claim_settings_log, public.people_events, public.claim_decisions, public.account_consent_versions
   to authenticated;
 grant select (id, full_name, cedula_last4, company, role, user_id, status, created_by, created_at, retired_at, retired_by)
   on public.people to authenticated;
@@ -232,6 +256,7 @@ grant select (id, user_id, project_id, solarverso_id, requested_role, kind, cedu
 grant select (project_id, rotated_at, rotated_by) on public.project_join_codes to authenticated;
 
 create policy claim_settings_select on public.claim_settings for select to authenticated using (public.is_admin());
+create policy claim_settings_log_select on public.claim_settings_log for select to authenticated using (public.is_admin());
 create policy people_select on public.people for select to authenticated using (public.is_admin());
 create policy people_events_select on public.people_events for select to authenticated using (public.is_admin());
 create policy account_claims_select on public.account_claims for select to authenticated using (public.is_admin());
@@ -245,7 +270,7 @@ create policy account_consent_versions_select on public.account_consent_versions
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'service_role') then
-    revoke insert, update, delete, truncate on public.claim_decisions, public.people_events from service_role;
+    revoke insert, update, delete, truncate on public.claim_decisions, public.people_events, public.claim_settings_log from service_role;
   end if;
 end $$;
 
@@ -298,6 +323,28 @@ create trigger people_events_append_only
 create trigger people_events_no_truncate
   before truncate on public.people_events
   for each statement execute function public.people_events_append_only();
+
+create function public.claim_settings_log_append_only() returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if tg_op = 'UPDATE' and (new.changed_by is null or new.changed_by = old.changed_by)
+     and (to_jsonb(new) - 'changed_by') = (to_jsonb(old) - 'changed_by') then
+    return new;
+  end if;
+  raise exception 'El registro de cambios de los límites solo se agrega: no se cambia ni se borra.';
+end;
+$$;
+
+revoke execute on function public.claim_settings_log_append_only() from public, anon, authenticated;
+
+create trigger claim_settings_log_append_only
+  before update or delete on public.claim_settings_log
+  for each row execute function public.claim_settings_log_append_only();
+create trigger claim_settings_log_no_truncate
+  before truncate on public.claim_settings_log
+  for each statement execute function public.claim_settings_log_append_only();
 
 -- A claim changes in three ways only: once, from pending to decided (the columns of the decision); when the database
 -- blanks a rejected or expired one (name, company, digest, project hint, erased_at); and when the account it names is
@@ -616,14 +663,14 @@ $$;
 revoke execute on function public.new_join_code() from public, anon, authenticated;
 
 -- The digest a code is stored and looked up by.
-create function public.join_code_digest(p_code text) returns text
+create function public.join_code_digest(p_salt text, p_code text) returns text
 language sql immutable
 set search_path = ''
 as $$
-  select encode(sha256(convert_to(p_code, 'UTF8')), 'hex')
+  select encode(sha256(convert_to(p_salt || ':' || p_code, 'UTF8')), 'hex')
 $$;
 
-revoke execute on function public.join_code_digest(text) from public, anon, authenticated;
+revoke execute on function public.join_code_digest(text, text) from public, anon, authenticated;
 
 -- What keeps the queue bounded without a job: the expiry of claims nobody decided, the blanking of rejected and
 -- expired ones after the retention, and the deletion of the wrong-code counter after a week. Each does at most a few
@@ -637,6 +684,12 @@ declare
   s public.claim_settings;
 begin
   select * into s from public.claim_settings;
+  -- At most once a minute, by one caller (the others go on): the cost of a call is reading this one row. The work
+  -- is three statements over partial indexes, each limited to 300 rows, so a backlog is cleared over several minutes.
+  if s.maintenance_at > now() - interval '1 minute' or not pg_try_advisory_xact_lock(hashtextextended('claims_maintenance', 0)) then
+    return;
+  end if;
+  update public.claim_settings set maintenance_at = now();
 
   with expired as (
     update public.account_claims c
@@ -766,7 +819,7 @@ begin
   if p_code is not null or s.claim_requires_code then
     select j.project_id into v_project
     from public.project_join_codes j join public.projects p on p.id = j.project_id
-    where j.code_sha256 = public.join_code_digest(coalesce(p_code, '')) and p.active;
+    where j.code_sha256 = public.join_code_digest(j.code_salt, coalesce(p_code, '')) and p.active;
   else
     select p.id into v_project from public.projects p where p.solarverso_id = p_solarverso_id and p.active;
   end if;
@@ -785,15 +838,20 @@ begin
   if exists (select 1 from public.account_claims c where c.user_id = v_uid and c.status = 'pendiente') then
     return 'solicitud_pendiente';
   end if;
-  if (select count(*) from public.account_claims c where c.user_id = v_uid and c.created_at > now() - interval '24 hours') >= 5
+  -- The limits of THIS account only: nothing another account did can stop her, so nothing here tells her whether
+  -- a cédula had activity today.
+  if (select count(*) from public.account_claims c where c.user_id = v_uid and c.created_at > now() - interval '24 hours')
+       >= s.max_claims_per_account_day
      or (select count(*) from public.account_claims c
-         where c.cedula_hmac = p_cedula_hmac and c.erased_at is null and c.created_at > now() - interval '24 hours')
-        >= s.max_claims_per_digest_day then
+         where c.user_id = v_uid and c.cedula_hmac = p_cedula_hmac and c.created_at > now() - interval '24 hours')
+        >= s.max_claims_per_digest_account_day then
     return 'demasiadas_solicitudes';
   end if;
+  -- The project's queue: what waits and what was approved today. A rejected or expired claim frees its place.
   if (select count(*) from public.account_claims c where c.project_id = v_project and c.status = 'pendiente') >= s.max_pending_per_project
      or (select count(*) from public.account_claims c
-         where c.project_id = v_project and c.created_at > now() - interval '24 hours') >= s.max_claims_per_project_day then
+         where c.project_id = v_project and c.status in ('pendiente', 'aprobada')
+           and c.created_at > now() - interval '24 hours') >= s.max_claims_per_project_day then
     return 'cola_llena';
   end if;
 
@@ -874,6 +932,8 @@ returns table (
   effective_role public.claimable_role,
   kind public.claim_kind,
   cedula_linked boolean,
+  person_orphaned boolean,
+  duplicate_pending boolean,
   held_for_office boolean,
   can_decide boolean,
   created_at timestamptz
@@ -900,13 +960,16 @@ begin
     coalesce(x.full_name, c.claimed_name),
     x.id is not null and x.full_name is distinct from c.claimed_name,
     c.cedula_last4, c.company, c.project_id, p.code, p.name, c.requested_role,
-    coalesce(case when x.user_id is not null then x.role end, c.requested_role),
+    coalesce(x.role, c.requested_role),
     c.kind,
     x.user_id is not null,
+    x.id is not null and x.user_id is null and x.status = 'activo',
+    exists (select 1 from public.account_claims d
+            where d.cedula_hmac = c.cedula_hmac and d.status = 'pendiente' and d.id <> c.id and d.user_id is distinct from c.user_id),
     c.pos > (select s.approver_window from public.claim_settings s),
     case public.jwt_role()
       when 'admin' then true
-      else coalesce(case when x.user_id is not null then x.role end, c.requested_role) = 'almacenista'
+      else coalesce(x.role, c.requested_role) = 'almacenista' and (x.id is null or x.user_id is not null)
     end,
     c.created_at
   from pending c
@@ -954,7 +1017,8 @@ begin
      or not public.claim_visible_ok(v_claim.project_id, v_claim.created_at, v_claim.id) then
     raise exception 'No puedes decidir esa solicitud.' using errcode = '42501';
   end if;
-  if v_claim.status <> 'pendiente' or v_claim.user_id is null then
+  if v_claim.status <> 'pendiente' or v_claim.user_id is null
+     or v_claim.created_at < now() - make_interval(days => (select s.pending_days from public.claim_settings s)) then
     raise exception 'Esa solicitud ya se decidió.' using errcode = '22023';
   end if;
 
@@ -973,9 +1037,13 @@ begin
      and v_claim.kind <> 'cambio_de_telefono' then
     raise exception 'Esa cédula ya tiene cuenta. Lo resuelve la oficina.' using errcode = '22023';
   end if;
-  -- A person who has a role keeps it: a transfer or a phone change moves her, it does not promote her.
-  if v_person.id is not null and v_person.user_id is not null then
+  -- A person who exists keeps her role: a transfer, a phone change or a new account for her moves her, it does not
+  -- promote her. A person whose account was deleted is bound to a new one only by the office.
+  if v_person.id is not null then
     v_role := v_person.role;
+    if v_person.user_id is null and public.jwt_role() <> 'admin' then
+      raise exception 'Esa persona se queda sin cuenta. Lo resuelve la oficina.' using errcode = '42501';
+    end if;
   end if;
 
   if not public.claim_decider_ok(v_claim.project_id, v_role, v_claim.created_at, v_claim.id) then
@@ -1020,8 +1088,8 @@ begin
   update public.account_claims
   set status = 'aprobada', decided_by = v_uid, decided_at = now(), decided_role = v_role
   where id = v_claim.id;
-  insert into public.claim_decisions (claim_id, decision, decided_by, decided_role, previous_user_id)
-  values (v_claim.id, 'aprobada', v_uid, v_role, v_previous);
+  insert into public.claim_decisions (claim_id, decision, decided_by, decided_by_name, decided_role, previous_user_id)
+  values (v_claim.id, 'aprobada', v_uid, left(public.author_display_name(), 120), v_role, v_previous);
 end;
 $$;
 
@@ -1048,13 +1116,15 @@ begin
      or not public.claim_visible_ok(v_claim.project_id, v_claim.created_at, v_claim.id) then
     raise exception 'No puedes decidir esa solicitud.' using errcode = '42501';
   end if;
-  if v_claim.status <> 'pendiente' then
+  if v_claim.status <> 'pendiente'
+     or v_claim.created_at < now() - make_interval(days => (select s.pending_days from public.claim_settings s)) then
     raise exception 'Esa solicitud ya se decidió.' using errcode = '22023';
   end if;
   perform public.check_decider_rate();
 
   update public.account_claims set status = 'rechazada', decided_by = v_uid, decided_at = now() where id = v_claim.id;
-  insert into public.claim_decisions (claim_id, decision, decided_by) values (v_claim.id, 'rechazada', v_uid);
+  insert into public.claim_decisions (claim_id, decision, decided_by, decided_by_name)
+  values (v_claim.id, 'rechazada', v_uid, left(public.author_display_name(), 120));
 end;
 $$;
 
@@ -1094,12 +1164,39 @@ begin
   perform public.check_decider_rate();
 
   update public.people set status = 'retirado', retired_at = now(), retired_by = v_uid where id = v_person.id;
-  insert into public.people_events (person_id, event, actor) values (v_person.id, 'retirada', v_uid);
+  insert into public.people_events (person_id, event, actor, actor_name)
+  values (v_person.id, 'retirada', v_uid, left(public.author_display_name(), 120));
 end;
 $$;
 
 revoke execute on function public.retire_person(uuid) from public, anon;
 grant execute on function public.retire_person(uuid) to authenticated;
+
+-- Undoes a retirement made by mistake: only the office. The role applies again at once; the project does not come
+-- back (the office assigns it again), and the event is kept next to the retirement.
+create function public.reinstate_person(p_person_id uuid) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_person public.people;
+begin
+  if not public.is_admin() then
+    raise exception 'Solo la oficina reintegra a una persona.' using errcode = '42501';
+  end if;
+  select * into v_person from public.people p where p.id = p_person_id for update;
+  if not found or v_person.status <> 'retirado' then
+    raise exception 'Esa persona no está retirada.' using errcode = '22023';
+  end if;
+  update public.people set status = 'activo', retired_at = null, retired_by = null where id = v_person.id;
+  insert into public.people_events (person_id, event, actor, actor_name)
+  values (v_person.id, 'reinstalada', auth.uid(), left(public.author_display_name(), 120));
+end;
+$$;
+
+revoke execute on function public.reinstate_person(uuid) from public, anon;
+grant execute on function public.reinstate_person(uuid) to authenticated;
 
 -- Blanks the name, company and digest of one claim of a stranger (rejected or expired), keeping the row and its
 -- decisions: what remains is that it happened, when and who decided. The office, or the operator at the SQL editor
@@ -1180,6 +1277,10 @@ begin
   if p_claims_open is null or p_claim_requires_code is null then
     raise exception 'Faltan datos.' using errcode = '22023';
   end if;
+  insert into public.claim_settings_log (changed_by, changed_by_name, before, after)
+  select auth.uid(), left(public.author_display_name(), 120), to_jsonb(s) - 'maintenance_at',
+         to_jsonb(s) - 'maintenance_at' || jsonb_build_object('claims_open', p_claims_open, 'claim_requires_code', p_claim_requires_code)
+  from public.claim_settings s;
   update public.claim_settings
   set claims_open = p_claims_open, claim_requires_code = p_claim_requires_code, updated_at = now(), updated_by = auth.uid();
 end;
@@ -1187,6 +1288,53 @@ $$;
 
 revoke execute on function public.set_claim_settings(boolean, boolean) from public, anon;
 grant execute on function public.set_claim_settings(boolean, boolean) to authenticated;
+
+-- Changes the named limits, within sane ranges; only an admin, and every change is kept. The ranges keep a mistake (or
+-- an account that was taken) from opening the queue wide or shutting it for good; beyond them, a migration.
+create function public.set_claim_limits(
+  p_approver_window integer,
+  p_max_pending_per_project integer,
+  p_max_claims_per_project_day integer,
+  p_max_claims_per_account_day integer,
+  p_max_claims_per_digest_account_day integer,
+  p_pending_days integer,
+  p_retention_days integer
+) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Solo la oficina cambia esto.' using errcode = '42501';
+  end if;
+  if p_approver_window is null or p_approver_window not between 5 and 100
+     or p_max_pending_per_project is null or p_max_pending_per_project not between 10 and 1000
+     or p_max_claims_per_project_day is null or p_max_claims_per_project_day not between 10 and 500
+     or p_max_claims_per_account_day is null or p_max_claims_per_account_day not between 1 and 10
+     or p_max_claims_per_digest_account_day is null or p_max_claims_per_digest_account_day not between 1 and 10
+     or p_pending_days is null or p_pending_days not between 3 and 60
+     or p_retention_days is null or p_retention_days not between 7 and 365 then
+    raise exception 'Un límite está fuera de lo razonable.' using errcode = '22023';
+  end if;
+  insert into public.claim_settings_log (changed_by, changed_by_name, before, after)
+  select auth.uid(), left(public.author_display_name(), 120), to_jsonb(s) - 'maintenance_at',
+         to_jsonb(s) - 'maintenance_at' || jsonb_build_object(
+           'approver_window', p_approver_window, 'max_pending_per_project', p_max_pending_per_project,
+           'max_claims_per_project_day', p_max_claims_per_project_day, 'max_claims_per_account_day', p_max_claims_per_account_day,
+           'max_claims_per_digest_account_day', p_max_claims_per_digest_account_day, 'pending_days', p_pending_days,
+           'retention_days', p_retention_days)
+  from public.claim_settings s;
+  update public.claim_settings
+  set approver_window = p_approver_window, max_pending_per_project = p_max_pending_per_project,
+      max_claims_per_project_day = p_max_claims_per_project_day, max_claims_per_account_day = p_max_claims_per_account_day,
+      max_claims_per_digest_account_day = p_max_claims_per_digest_account_day, pending_days = p_pending_days,
+      retention_days = p_retention_days, updated_at = now(), updated_by = auth.uid();
+end;
+$$;
+
+revoke execute on function public.set_claim_limits(integer, integer, integer, integer, integer, integer, integer) from public, anon;
+grant execute on function public.set_claim_limits(integer, integer, integer, integer, integer, integer, integer) to authenticated;
 
 -- When the code of the caller's project was last set (null if never): the code itself is stored as a digest and
 -- cannot be read again.
@@ -1219,6 +1367,7 @@ declare
   v_own uuid;
   v_project uuid;
   v_code text;
+  v_salt text;
   i integer;
 begin
   if auth.uid() is null or public.jwt_role() not in ('admin', 'residente') then
@@ -1241,13 +1390,15 @@ begin
   for i in 1..10 loop
     begin
       v_code := public.new_join_code();
-      insert into public.project_join_codes (project_id, code_sha256, rotated_by)
-      values (v_project, public.join_code_digest(v_code), auth.uid())
+      -- Never a code another project already has (salts differ, so it is looked up digest by digest).
+      continue when exists (select 1 from public.project_join_codes j
+                            where j.project_id <> v_project and j.code_sha256 = public.join_code_digest(j.code_salt, v_code));
+      v_salt := encode(uuid_send(gen_random_uuid()), 'hex');
+      insert into public.project_join_codes (project_id, code_sha256, code_salt, rotated_by)
+      values (v_project, public.join_code_digest(v_salt, v_code), v_salt, auth.uid())
       on conflict (project_id) do update
-        set code_sha256 = excluded.code_sha256, rotated_at = now(), rotated_by = excluded.rotated_by;
+        set code_sha256 = excluded.code_sha256, code_salt = excluded.code_salt, rotated_at = now(), rotated_by = excluded.rotated_by;
       return v_code;
-    exception when unique_violation then
-      null;
     end;
   end loop;
   raise exception 'No se pudo crear el código. Intenta otra vez.' using errcode = '55000';

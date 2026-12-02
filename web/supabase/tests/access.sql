@@ -13334,7 +13334,7 @@ select public.approve_claim((select id from public.pending_claims(100, 0) order 
 reset role;
 rollback;
 
-\echo '156d. the queue is bounded in the database: per project, per day, per digest, and it expires'
+\echo '156d. the queue is bounded in the database: per project and day (a rejection frees its place), per account, and it expires'
 begin;
 select test.cedula_setup();
 do $$
@@ -13342,28 +13342,31 @@ declare
   v_code text := test.code_of('ana');
   v_uid uuid;
   v_uids uuid[] := '{}';
+  v_claim uuid;
   i integer;
 begin
-  -- Per digest: three accounts with the same cédula in a day, and the fourth is told as if it were its own limit.
   for i in 1..4 loop
     v_uid := gen_random_uuid();
     insert into auth.users (id, raw_app_meta_data) values (v_uid, '{"provider":"anonymous"}');
     v_uids := v_uids || v_uid;
   end loop;
+  -- Nothing counts across accounts: four accounts with the same cédula are all received (the approver sees the duplicates).
   assert test.claim_uid(v_uids[1], '5550001111', v_code) = 'recibido';
   assert test.claim_uid(v_uids[2], '5550001111', v_code) = 'recibido';
   assert test.claim_uid(v_uids[3], '5550001111', v_code) = 'recibido';
-  assert test.claim_uid(v_uids[4], '5550001111', v_code) = 'demasiadas_solicitudes', 'the fourth claim of one digest is refused like an account''s own limit';
-  assert test.claim_uid(v_uids[4], '5550002222', v_code) = 'recibido', 'and another cédula is not touched';
-  -- Per project and day: the cap is a setting.
+  assert test.claim_uid(v_uids[4], '5550001111', v_code) = 'recibido', 'a fourth account with the same cédula is received like the others';
+  -- Per project and day: the cap is a setting, and counts what waits and what was approved.
   update public.claim_settings set max_claims_per_project_day = 4;
   v_uid := gen_random_uuid();
   insert into auth.users (id, raw_app_meta_data) values (v_uid, '{"provider":"anonymous"}');
   assert test.claim_uid(v_uid, '5550003333', v_code) = 'cola_llena', 'past the day''s limit of the project, the queue is full';
+  v_claim := (select id from public.account_claims where user_id = v_uids[1]);
+  perform test.sign_in_as('ana');
+  perform public.reject_claim(v_claim);
+  reset role;
+  assert test.claim_uid(v_uid, '5550003333', v_code) = 'recibido', 'a rejection frees its place at once';
   update public.claim_settings set max_claims_per_project_day = 40, max_pending_per_project = 4;
-  assert test.claim_uid(v_uid, '5550003333', v_code) = 'cola_llena', 'and past the pending ones of the project too';
   update public.claim_settings set max_pending_per_project = 100;
-  assert test.claim_uid(v_uid, '5550003333', v_code) = 'recibido', 'with room, it is received';
   -- The other project's queue is its own.
   assert test.claim('omar', '5550004444', 'almacenista', test.code_of('beto')) = 'recibido';
 end $$;
@@ -13377,10 +13380,14 @@ begin
   update public.account_claims set created_at = now() - interval '15 days' where id = v_claim;
   set local session_replication_role = origin;
   assert test.json_as('ana', 'select to_jsonb(count(*)) from public.pending_claims(100, 0)') is not null, 'the resident reads the list';
-  assert (select status::text from public.account_claims where id = v_claim) = 'vencida', 'a claim of 15 days is expired by the first call that touches the queue';
+  assert (select status::text from public.account_claims where id = v_claim) = 'pendiente', 'the upkeep runs at most once a minute: not yet';
+  perform test.refuses('ana', format($q$select public.approve_claim(%L, 'almacenista')$q$, v_claim), '22023');
+  update public.claim_settings set maintenance_at = '-infinity';
+  assert test.json_as('ana', 'select to_jsonb(count(*)) from public.pending_claims(100, 0)') is not null, 'the resident reads the list again';
+  assert (select status::text from public.account_claims where id = v_claim) = 'vencida', 'a claim of 15 days is expired by the first call that touches the queue after the minute';
   assert (select count(*) from public.claim_decisions where claim_id = v_claim and decision = 'vencida' and decided_by is null) = 1, 'with a record, nobody decided it';
   perform test.expect_error(format($q$select public.approve_claim(%L, 'almacenista')$q$, v_claim), '22023');
-  assert (select status::text from public.account_claims where cedula_hmac = test.hmac('5550002222')) = 'pendiente', 'a young one is not touched';
+  assert (select status::text from public.account_claims where cedula_hmac = test.hmac('5550003333')) = 'pendiente', 'a young one is not touched';
 end $$;
 select test.refuses('ana', format($q$select public.approve_claim(%L, 'almacenista')$q$, (select id from public.account_claims where cedula_hmac = test.hmac('5550001111') order by created_at limit 1)), '22023');
 do $$
@@ -13797,7 +13804,7 @@ begin
      and not has_column_privilege('anon', 'public.people', 'cedula_hmac', 'select')
      and not has_column_privilege('anon', 'public.account_claims', 'cedula_hmac', 'select'),
     'no API role reads a digest, by column';
-  foreach v_table in array array['people', 'people_events', 'account_claims', 'claim_decisions', 'project_join_codes', 'account_consent_versions', 'claim_attempts', 'claim_settings'] loop
+  foreach v_table in array array['people', 'people_events', 'account_claims', 'claim_decisions', 'project_join_codes', 'account_consent_versions', 'claim_attempts', 'claim_settings', 'claim_settings_log'] loop
     assert (select relrowsecurity from pg_class where oid = ('public.' || v_table)::regclass), v_table || ' has RLS on';
     assert not has_table_privilege('authenticated', 'public.' || v_table, 'insert') and not has_table_privilege('authenticated', 'public.' || v_table, 'update')
        and not has_table_privilege('authenticated', 'public.' || v_table, 'delete') and not has_table_privilege('authenticated', 'public.' || v_table, 'truncate'),
@@ -13808,35 +13815,36 @@ begin
   assert (select array_agg(policyname::text order by policyname) from pg_policies where tablename = 'people') = array['people_select'], 'people: one policy, a read';
   assert (select array_agg(policyname::text order by policyname) from pg_policies where tablename = 'account_claims') = array['account_claims_select'], 'claims: one policy, a read';
   assert (select array_agg(cmd order by cmd) from pg_policies where schemaname = 'public' and tablename in
-          ('people', 'people_events', 'account_claims', 'claim_decisions', 'project_join_codes', 'account_consent_versions', 'claim_settings'))
-      = array['SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT'],
+          ('people', 'people_events', 'account_claims', 'claim_decisions', 'project_join_codes', 'account_consent_versions', 'claim_settings', 'claim_settings_log'))
+      = array['SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT', 'SELECT'],
     'every policy of the new tables is for reading: all writes go through the functions';
   -- Which functions are for whom.
   assert (select array_agg(p.proname::text order by p.proname) from pg_proc p
           where p.pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', p.oid, 'execute')
             and p.proname = any(array['claim_account', 'cancel_my_claim', 'my_account_status', 'my_role', 'pending_claims', 'approve_claim', 'reject_claim',
                                       'join_code_status', 'rotate_join_code', 'approved_role', 'approved_name', 'retire_person', 'erase_claim',
-                                      'erase_claims_of', 'set_claim_settings']))
+                                      'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits']))
       = array['approve_claim', 'approved_name', 'approved_role', 'cancel_my_claim', 'claim_account', 'erase_claim', 'erase_claims_of', 'join_code_status',
-              'my_account_status', 'my_role', 'pending_claims', 'reject_claim', 'retire_person', 'rotate_join_code', 'set_claim_settings'],
+              'my_account_status', 'my_role', 'pending_claims', 'reinstate_person', 'reject_claim', 'retire_person', 'rotate_join_code',
+              'set_claim_limits', 'set_claim_settings'],
     'the account''s functions are executable by a session';
   assert (select array_agg(p.proname::text order by p.proname) from pg_proc p
           where p.pronamespace = 'public'::regnamespace and has_function_privilege('anon', p.oid, 'execute')
             and p.proname = any(array['claim_account', 'cancel_my_claim', 'my_account_status', 'my_role', 'pending_claims', 'approve_claim', 'reject_claim',
                                       'join_code_status', 'rotate_join_code', 'approved_role', 'approved_name', 'retire_person', 'erase_claim',
-                                      'erase_claims_of', 'set_claim_settings']))
+                                      'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits']))
       = array['approved_name', 'approved_role'], 'a visitor reaches only the two helpers the role helper needs, which answer null without a session';
   assert (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef
           and p.proname in ('claim_account', 'cancel_my_claim', 'my_account_status', 'pending_claims', 'approve_claim', 'reject_claim',
                             'join_code_status', 'rotate_join_code', 'approved_role', 'approved_name', 'new_join_code', 'check_decider_rate',
-                            'retire_person', 'erase_claim', 'erase_claims_of', 'set_claim_settings', 'claims_maintenance', 'account_role',
-                            'account_meta')
-          and exists (select 1 from unnest(p.proconfig) c where c like 'search_path=%')) = 19,
-    'the nineteen that read or write the tables run with the owner''s rights and fix their search path';
+                            'retire_person', 'erase_claim', 'erase_claims_of', 'set_claim_settings', 'reinstate_person', 'set_claim_limits', 'claims_maintenance', 'account_role',
+                            'account_meta', 'reinstate_person', 'set_claim_limits')
+          and exists (select 1 from unnest(p.proconfig) c where c like 'search_path=%')) = 21,
+    'the twenty-one that read or write the tables run with the owner''s rights and fix their search path';
   assert not has_function_privilege('authenticated', 'public.new_join_code()', 'execute')
      and not has_function_privilege('authenticated', 'public.check_decider_rate()', 'execute')
      and not has_function_privilege('authenticated', 'public.claims_maintenance()', 'execute')
-     and not has_function_privilege('authenticated', 'public.join_code_digest(text)', 'execute')
+     and not has_function_privilege('authenticated', 'public.join_code_digest(text, text)', 'execute')
      and not has_function_privilege('authenticated', 'public.account_role(uuid)', 'execute')
      and not has_function_privilege('authenticated', 'public.account_meta(uuid, jsonb)', 'execute')
      and not has_function_privilege('authenticated', 'public.claim_in_window(uuid, timestamptz, uuid)', 'execute')
@@ -13852,12 +13860,12 @@ begin
       'account_claims_consent_idx', 'claim_decisions_claim_idx', 'claim_decisions_decided_by_idx', 'claim_decisions_previous_user_idx',
       'project_join_codes_rotated_by_idx', 'claim_attempts_user_created_idx', 'claim_attempts_created_idx', 'account_claims_project_created_idx',
       'account_claims_pending_created_idx', 'account_claims_to_erase_idx', 'people_events_person_idx', 'people_events_actor_idx',
-      'claim_settings_updated_by_idx')) = 21, 'the indexes are there';
+      'claim_settings_updated_by_idx', 'claim_settings_log_changed_by_idx')) = 22, 'the indexes are there';
   assert exists (select 1 from pg_indexes where indexname = 'people_cedula_hmac_key') and exists (select 1 from pg_indexes where indexname = 'people_user_id_key'),
     'one person per cédula digest, one person per account';
   -- The tables that are never rewritten.
   assert (select count(*) from pg_trigger where not tgisinternal and tgrelid in ('public.claim_decisions'::regclass, 'public.account_claims'::regclass, 'public.people'::regclass,
-                                                                         'public.people_events'::regclass)) = 9,
+                                                                         'public.people_events'::regclass, 'public.claim_settings_log'::regclass)) = 11,
     'the guards on the claims, the decisions and the people are there';
   assert (select count(*) from pg_trigger where not tgisinternal and tgname in ('location_pings_require_role', 'usage_events_require_role', 'push_subscriptions_require_role')) = 3,
     'and the three writers that did not need a role now do';
@@ -13994,7 +14002,9 @@ begin
   v_old := test.code_of('ana');
   assert v_old ~ '^[2-9A-HJ-NP-Z]{6}$', 'the resident gets the code, once';
   assert (select code_sha256 from public.project_join_codes where project_id = '10000000-0000-0000-0000-000000000001')
-       = encode(sha256(convert_to(v_old, 'UTF8')), 'hex'), 'what is stored is its digest';
+       = encode(sha256(convert_to((select code_salt from public.project_join_codes where project_id = '10000000-0000-0000-0000-000000000001') || ':' || v_old, 'UTF8')), 'hex'),
+    'what is stored is its digest, with a salt of its own';
+  assert not has_column_privilege('authenticated', 'public.project_join_codes', 'code_salt', 'select'), 'the salt is not read by the API either';
   assert not exists (select 1 from public.project_join_codes j where to_jsonb(j)::text like '%' || v_old || '%'), 'and the code is nowhere in the clear';
   assert test.count_as('ana', 'select count(*) from public.project_join_codes') = 1 and test.count_as('beto', 'select count(*) from public.project_join_codes') = 0
      and test.count_as('nora', 'select count(*) from public.project_join_codes') = 0,
@@ -14121,10 +14131,12 @@ begin
   set local session_replication_role = replica;
   update public.account_claims set decided_at = now() - interval '31 days' where user_id = '00000000-0000-0000-0000-0000ce0000a3';
   set local session_replication_role = origin;
+  update public.claim_settings set maintenance_at = '-infinity';
   perform test.json_as('dario', 'select to_jsonb(count(*)) from public.pending_claims(10, 0)');
   assert (select claimed_name from public.account_claims where user_id = '00000000-0000-0000-0000-0000ce0000a3') = 'Borrado', 'after the retention it is blanked';
   -- The wrong-code counter is deleted after a week.
   insert into public.claim_attempts (user_id, created_at) values ('00000000-0000-0000-0000-0000ce0000a4', now() - interval '8 days');
+  update public.claim_settings set maintenance_at = '-infinity';
   perform test.json_as('dario', 'select to_jsonb(count(*)) from public.pending_claims(10, 0)');
   assert (select count(*) from public.claim_attempts where user_id = '00000000-0000-0000-0000-0000ce0000a4') = 0, 'and so are the old attempts';
   -- Deleting the account in the dashboard: erase what she left, then the user goes; nothing of these tables blocks it.
@@ -14190,6 +14202,195 @@ begin
     'a token with a role (even one the app does not know) keeps its grace exactly as it was';
   assert test.json_as('rita', $q$select to_jsonb(public.can_report_in('10000000-0000-0000-0000-000000000001'))$q$) = 'false',
     'an account with no role at all does not';
+end $$;
+rollback;
+
+\echo '166. the daily limits are no lever: rejecting frees the project''s place at once, and one account''s claims never stop another with the same cédula'
+begin;
+select test.cedula_setup();
+create temp table fakes (uid uuid) on commit drop;
+do $$
+declare
+  v_code text := test.code_of('ana');
+  v_uid uuid;
+  v_fresh text;
+  v_other text;
+  v_claim uuid;
+  i integer;
+begin
+  -- Forty fakes fill the project's day; the real claim is told the queue is full.
+  for i in 1..40 loop
+    v_uid := gen_random_uuid();
+    insert into auth.users (id, raw_app_meta_data) values (v_uid, '{"provider":"anonymous"}');
+    insert into fakes values (v_uid);
+    assert test.claim_uid(v_uid, '66000000' || lpad(i::text, 2, '0'), v_code) = 'recibido', format('fake %s', i);
+  end loop;
+  assert test.claim('nora', '1660000001', 'almacenista', v_code) = 'cola_llena', 'the real one is told the queue is full';
+  -- The resident rejects one fake: the real one is received at once, with no 24 hours to wait.
+  v_claim := (select c.id from public.account_claims c join fakes f on f.uid = c.user_id order by c.created_at, c.id limit 1);
+  perform test.sign_in_as('ana');
+  perform public.reject_claim(v_claim);
+  reset role;
+  assert test.claim('nora', '1660000001', 'almacenista', v_code) = 'recibido', 'a rejection frees the place at once';
+  -- Probe 2: three claims of one account with a cédula (each cancelled), and then another account with the same cédula.
+  v_uid := gen_random_uuid();
+  insert into auth.users (id, raw_app_meta_data) values (v_uid, '{"provider":"anonymous"}');
+  update public.claim_settings set max_claims_per_project_day = 500;
+  for i in 1..3 loop
+    assert test.claim_uid(v_uid, '1660000099', v_code) = 'recibido', format('her claim %s with that cédula', i);
+    perform set_config('request.jwt.claims', json_build_object('sub', v_uid, 'is_anonymous', true)::text, true);
+    perform set_config('role', 'authenticated', true);
+    perform public.cancel_my_claim();
+    reset role;
+  end loop;
+  assert test.claim_uid(v_uid, '1660000099', v_code) = 'demasiadas_solicitudes', 'correcting herself a fourth time with the same cédula reaches her own limit';
+  v_fresh := test.claim('omar', '1660000002', 'almacenista', v_code);
+  v_other := test.claim('paco', '1660000099', 'almacenista', v_code);
+  assert v_other = 'recibido' and v_other = v_fresh, 'another account with that cédula is received, the same as with a cédula nobody used: no activity is told';
+  -- A third account on the same cédula: the approver is shown the duplicates, nothing is refused.
+  assert test.claim('rita', '1660000099', 'almacenista', v_code) = 'recibido';
+  assert (select count(*) from jsonb_array_elements(test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(200, 0) p$q$)) e
+          where (e ->> 'duplicate_pending')::boolean) = 2, 'the office sees both claims flagged as duplicates';
+end $$;
+rollback;
+
+\echo '167. the office changes the limits within sane ranges, and every change of a switch or a limit is kept'
+begin;
+select test.cedula_setup();
+do $$
+begin
+  perform test.refuses('ana', $q$select public.set_claim_limits(25, 100, 40, 5, 3, 14, 30)$q$);
+  perform test.refuses('carla', $q$select public.set_claim_limits(25, 100, 40, 5, 3, 14, 30)$q$);
+  perform test.refuses('nora', $q$select public.set_claim_limits(25, 100, 40, 5, 3, 14, 30)$q$);
+  perform test.refuses('anon', $q$select public.set_claim_limits(25, 100, 40, 5, 3, 14, 30)$q$);
+  perform test.refuses('dario', $q$select public.set_claim_limits(1, 100, 40, 5, 3, 14, 30)$q$, '22023');
+  perform test.refuses('dario', $q$select public.set_claim_limits(25, 100000, 40, 5, 3, 14, 30)$q$, '22023');
+  perform test.refuses('dario', $q$select public.set_claim_limits(25, 100, 40, 0, 3, 14, 30)$q$, '22023');
+  perform test.refuses('dario', $q$select public.set_claim_limits(25, 100, 40, 5, 3, 1, 30)$q$, '22023');
+  perform test.refuses('dario', $q$select public.set_claim_limits(25, 100, 40, 5, 3, 14, null)$q$, '22023');
+  assert (select count(*) from public.claim_settings_log) = 0, 'a refusal leaves nothing';
+  perform test.sign_in_as('dario');
+  perform public.set_claim_limits(10, 50, 20, 4, 2, 7, 60);
+  perform public.set_claim_settings(false, true);
+  reset role;
+  assert (select approver_window || '/' || max_pending_per_project || '/' || max_claims_per_project_day || '/' || max_claims_per_account_day
+                 || '/' || max_claims_per_digest_account_day || '/' || pending_days || '/' || retention_days from public.claim_settings) = '10/50/20/4/2/7/60',
+    'the limits changed';
+  assert (select count(*) from public.claim_settings_log where changed_by = '00000000-0000-0000-0000-00000000000d' and changed_by_name = 'Darío Admin') = 2,
+    'both changes are kept, with who and under what name';
+  assert (select (before ->> 'approver_window') || '>' || (after ->> 'approver_window') from public.claim_settings_log
+          where after ? 'approver_window' and (after ->> 'approver_window') = '10' and (before ->> 'approver_window') = '25') = '25>10', 'from what to what';
+  assert (select (after ->> 'claims_open')::boolean from public.claim_settings_log order by changed_at desc, id limit 1) is not null, 'also the switches';
+  assert test.count_as('dario', 'select count(*) from public.claim_settings_log') = 2 and test.count_as('ana', 'select count(*) from public.claim_settings_log') = 0, 'only the office reads the log';
+  perform test.expect_error($q$update public.claim_settings_log set changed_at = changed_at + interval '1 day'$q$, 'P0001');
+  perform test.expect_error($q$delete from public.claim_settings_log$q$, 'P0001');
+  perform test.expect_error($q$truncate public.claim_settings_log$q$, 'P0001');
+end $$;
+rollback;
+
+\echo '168. the office reverses a retirement; decisions keep the approver''s name; an orphaned person is the office''s; the salt differs by project and by rotation'
+begin;
+select test.cedula_setup();
+do $$
+declare
+  v_code1 text := test.code_of('ana');
+  v_zoe constant uuid := '00000000-0000-0000-0000-0000ce0000f1';
+  v_person uuid;
+  v_salt1 text;
+  v_salt2 text;
+begin
+  insert into auth.users (id, raw_app_meta_data) values (v_zoe, '{}');
+  assert test.claim('nora', '1680000001', 'almacenista', v_code1) = 'recibido';
+  assert test.claim('omar', '1680000002', 'almacenista', v_code1) = 'recibido';
+  -- An approver whose account is deleted afterwards: an office account made for the test.
+  perform set_config('request.jwt.claims', json_build_object('sub', v_zoe, 'app_metadata', json_build_object('role', 'admin', 'name', 'Zoé Admin'))::text, true);
+  perform set_config('role', 'authenticated', true);
+  perform public.reject_claim(test.claim_of('omar'));
+  reset role;
+  perform test.sign_in_as('ana');
+  perform public.approve_claim(test.claim_of('nora'), 'almacenista');
+  reset role;
+  select id into v_person from public.people where cedula_hmac = test.hmac('1680000001');
+  assert (select decided_by_name from public.claim_decisions where decided_by = v_zoe) = 'Zoé Admin', 'the decision keeps the name of who decided';
+  assert (select decided_by_name from public.claim_decisions where decision = 'aprobada' and decided_by = '00000000-0000-0000-0000-00000000000a') = 'Ana Residente', 'also an approval';
+  delete from auth.users where id = v_zoe;
+  assert (select decided_by_name || '/' || coalesce(decided_by::text, 'null') from public.claim_decisions where decided_by_name = 'Zoé Admin') = 'Zoé Admin/null',
+    'and it survives the deletion of her account';
+  -- Retire and reinstate.
+  perform test.sign_in_as('ana');
+  perform public.retire_person(v_person);
+  reset role;
+  assert (select actor_name from public.people_events where person_id = v_person and event = 'retirada') = 'Ana Residente', 'the retirement keeps the name too';
+  perform test.refuses('ana', format($q$select public.reinstate_person(%L)$q$, v_person));
+  perform test.refuses('beto', format($q$select public.reinstate_person(%L)$q$, v_person));
+  perform test.refuses('carla', format($q$select public.reinstate_person(%L)$q$, v_person));
+  perform test.refuses('nora', format($q$select public.reinstate_person(%L)$q$, v_person));
+  perform test.refuses('anon', format($q$select public.reinstate_person(%L)$q$, v_person));
+  assert test.json_as('nora', 'select to_jsonb(public.has_app_role())') = 'false', 'still retired';
+  perform test.sign_in_as('dario');
+  perform public.reinstate_person(v_person);
+  reset role;
+  assert test.json_as('nora', 'select to_jsonb(public.my_role())') = '"almacenista"', 'the role applies again at once';
+  assert not exists (select 1 from public.project_assignments where user_id = '00000000-0000-0000-0000-0000ce0000a1' and ended_at is null),
+    'the project does not come back: the office assigns it again';
+  assert (select count(*) from public.people_events where person_id = v_person and event = 'reinstalada' and actor_name = 'Darío Admin') = 1, 'the reinstatement is kept';
+  perform test.refuses('dario', format($q$select public.reinstate_person(%L)$q$, v_person), '22023');
+  -- An orphaned person: her account was deleted; another one claims her cédula.
+  update public.people set user_id = null where id = v_person;
+  assert test.claim('paco', '1680000001', 'almacenista', v_code1) = 'recibido';
+  assert (select kind::text from public.account_claims where user_id = '00000000-0000-0000-0000-0000ce0000a3') = 'nuevo', 'it comes as a new claim';
+  assert (test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(10, 0) p$q$) -> 0 ->> 'person_orphaned')::boolean
+     and (test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(10, 0) p$q$) -> 0 ->> 'effective_role') = 'almacenista'
+     and not (test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.pending_claims(10, 0) p$q$) -> 0 ->> 'can_decide')::boolean,
+    'the card says the person exists with no account, with the role she has, and that the resident cannot decide it';
+  perform test.refuses('ana', format($q$select public.approve_claim(%L, 'almacenista')$q$, test.claim_of('paco')));
+  perform test.sign_in_as('dario');
+  perform public.approve_claim(test.claim_of('paco'), 'residente');
+  reset role;
+  assert (select role::text || '/' || user_id::text from public.people where id = v_person) = 'almacenista/00000000-0000-0000-0000-0000ce0000a3',
+    'the office bound her to the new account, and her role is the one she had, whatever it chose';
+  -- The salt.
+  perform test.sign_in_as('beto');
+  perform public.rotate_join_code();
+  reset role;
+  select code_salt into v_salt1 from public.project_join_codes where project_id = '10000000-0000-0000-0000-000000000001';
+  select code_salt into v_salt2 from public.project_join_codes where project_id = '10000000-0000-0000-0000-000000000002';
+  assert v_salt1 <> v_salt2, 'each project has its own salt';
+  perform test.sign_in_as('ana');
+  perform public.rotate_join_code();
+  reset role;
+  assert (select code_salt from public.project_join_codes where project_id = '10000000-0000-0000-0000-000000000001') <> v_salt1, 'and rotating renews it';
+end $$;
+rollback;
+
+\echo '169. the queue''s upkeep runs at most once a minute and clears a backlog in batches'
+begin;
+select test.cedula_setup();
+do $$
+declare
+  v_code text := test.code_of('ana');
+  v_uid uuid;
+  i integer;
+begin
+  update public.claim_settings set maintenance_at = '-infinity';
+  perform test.json_as('dario', 'select to_jsonb(count(*)) from public.pending_claims(10, 0)');
+  assert (select maintenance_at from public.claim_settings) > now() - interval '1 minute', 'a call that finds it due runs it and says when';
+  -- 350 old claims: a pass clears 300 and the next, a minute later, the rest.
+  for i in 1..350 loop
+    v_uid := gen_random_uuid();
+    insert into auth.users (id, raw_app_meta_data) values (v_uid, '{"provider":"anonymous"}');
+    insert into public.account_claims (user_id, project_id, requested_role, kind, cedula_hmac, cedula_last4, claimed_name, company, consent_version, created_at)
+    values (v_uid, '10000000-0000-0000-0000-000000000001', 'almacenista', 'nuevo', test.hmac('69' || i), '0000', 'Persona vieja', 'Solé', '2026-12-03', now() - interval '20 days');
+  end loop;
+  perform test.json_as('dario', 'select to_jsonb(count(*)) from public.pending_claims(10, 0)');
+  assert (select count(*) from public.account_claims where status = 'pendiente') = 350, 'not run again within the minute';
+  update public.claim_settings set maintenance_at = '-infinity';
+  perform test.json_as('dario', 'select to_jsonb(count(*)) from public.pending_claims(10, 0)');
+  assert (select count(*) from public.account_claims where status = 'vencida') = 300, 'a pass clears at most 300';
+  update public.claim_settings set maintenance_at = '-infinity';
+  perform test.json_as('dario', 'select to_jsonb(count(*)) from public.pending_claims(10, 0)');
+  assert (select count(*) from public.account_claims where status = 'vencida') = 350 and (select count(*) from public.claim_decisions where decision = 'vencida') = 350,
+    'the next pass the rest, each with its record';
 end $$;
 rollback;
 
