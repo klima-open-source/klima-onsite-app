@@ -17,13 +17,15 @@ Qué hacer en el día a día con Klima Onsite. Para cómo está construida, ver
    | `calidad`        | Ingenieros de calidad                         | Ve el tablero y los reportes de todas las obras y envía avisos; no asigna               |
    | `admin`          | Ingenieros de proyectos (Medellín)            | Todo lo anterior, y asigna obras y regionales en `/asignaciones`; reporta si tiene obra |
    | `coordinador`    | Se conserva para las cuentas que ya lo tienen | Igual que `calidad`                                                                     |
+   | `sst`            | Seguridad y salud en el trabajo de una obra   | Envía el reporte de seguridad por voz en su obra (mañana y tarde); ve su terreno        |
+   | `almacenista`    | Almacenista de una obra                       | Envía el reporte del almacén por voz en su obra (uno al día, desde las 11:00)           |
 
    Sin rol la cuenta entra pero no puede hacer nada. Solo un admin de Supabase puede escribir
    `app_metadata`; la app no lo permite desde ningún lado. Si el panel no deja editarlo, se hace por
    SQL (ver «Después del despliegue», paso de roles). El nombre es el que sale en Discord, en
    el tablero y en la tabla de la semana; sin él se usa la parte del correo antes de la @.
 
-3. **Obra** (residentes, y líderes o admins que reporten): ver abajo.
+3. **Obra** (residentes, SST, almacenistas, y líderes o admins que reporten): ver abajo.
 4. **Líder regional:** además, sus regionales (ver abajo). Sin regional no ve ninguna obra.
 5. **Primer ingreso.** Entrega el correo y la contraseña. Que abra la app con **señal** la primera
    vez: ahí descarga su obra y la copia para trabajar sin señal. El celular le pedirá permiso de
@@ -50,6 +52,68 @@ Para saber si ya la instaló, mira `/uso`.
   un terreno y se separan (ver «Terrenos»).
 - **Líderes regionales:** qué regionales sigue cada líder. La cuenta necesita además el rol
   `lider_regional`: sin el rol, las regionales no le dan nada.
+
+## SST y almacenistas (roles `sst` y `almacenista`)
+
+Reportan por voz como un residente, cada uno con su propia lista (seguridad: charla, protección y permisos, riesgos,
+incidentes y pendientes; almacén: movimientos, por agotarse, lo que llega y novedades), desde la misma pantalla de campo
+de la web. Su obra la da un admin en `/asignaciones`, como la de un residente (salen en la misma lista con su rol);
+**nunca** se le da obra a un operario ni a un vigilante: la asignación abre la lectura de los reportes del terreno. Sus
+reportes salen en el hilo de la obra como bloque propio («🦺 Seguridad», «📦 Almacén»), no cuentan en el tablero ni en
+la tabla de la semana de nadie, y el robot les recuerda: al SST en la mañana y en la tarde, al almacenista en la tarde si
+no envió el del día desde las 11:00. Un pendiente del SST queda en el tablero («🦺 Pendientes de seguridad») hasta
+que ella misma lo cierre en un reporte. Cada reporte cuenta por el tipo con que se guardó: si alguien cambia de rol, lo
+que mandó antes sigue contando como lo que era. Antes de cambiarle el rol a alguien que ya tenía obra, mira la nota de
+abajo: la asignación se mira aparte del rol.
+
+**Desplegar, en este orden exacto** (cada migración en su propia transacción: `begin; <archivo>; commit;` o
+`psql --single-transaction`, nunca dos juntas, nunca `apply_migration` sin su `lock_timeout`):
+
+1. Las migraciones de O&M `20261202000000` … `20261202050000`, cada una según sus propias instrucciones. Van antes
+   porque `20261202060000` reemplaza `has_app_role`, que crea `20261202000000`: al revés, la de O&M fallaría después
+   (la función ya existiría) y el historial quedaría fuera de orden.
+2. `20261202060000_reporting_roles` (solo funciones: lista de roles, asignar, la lista del admin y quién cuenta como
+   residente asignado en el cronograma).
+3. `20261202070000_safety_work_reason`, sola y **confirmada** (`commit`): agrega el motivo `seguridad_trabajo`, y un
+   valor nuevo de un enum no se puede usar en la transacción que lo agrega.
+4. `20261202080000_safety_store_reports`, **fuera de hora pico**: el tipo de reporte, la charla, las observaciones, la
+   regla de bloqueos por tipo, el tablero, la tabla de la semana y los recordatorios. Bloqueos que toma, hasta el
+   `commit`: `reports` en ACCESS EXCLUSIVE solo en el catálogo (las dos columnas no se escriben en ninguna fila y el
+   rango de asistentes entra NOT VALID, sin recorrer la tabla), y luego SHARE ROW EXCLUSIVE para su disparador y la
+   llave foránea de la tabla nueva; `blockers` en SHARE ROW EXCLUSIVE para su disparador. Mientras tanto los reportes
+   esperan; se leen.
+5. `20261202090000_validate_talk_attendees`: valida el rango de asistentes sobre las filas que había (todas vacías).
+   Toma SHARE UPDATE EXCLUSIVE sobre `reports`: recorre la tabla, pero los reportes se siguen leyendo y escribiendo.
+   Va aparte porque, dentro de la transacción de la 080000, recorrería la tabla con el bloqueo exclusivo puesto.
+
+Cada una pone `lock_timeout = '3s'`; si responde `canceling statement due to lock timeout`, no se aplicó nada: vuelve a
+enviarla.
+
+6. **Comprobar** (da `true`):
+
+   ```sql
+   select to_regprocedure('public.stamp_report_type()') is not null
+      and to_regprocedure('public.check_blocker_report_type()') is not null
+      and to_regprocedure('public.assigned_residents(public.projects)') is not null
+      and (select relrowsecurity from pg_class where oid = 'public.report_safety_observations'::regclass)
+      and (select convalidated from pg_constraint where conname = 'reports_talk_attendees_range')
+      and 'seguridad_trabajo' = any (enum_range(null::public.variance_reason)::text[]);
+   ```
+
+7. **Desplegar el código.** Si Vercel despliega `main` al fusionar, fusionar **es** desplegar: los pasos 1–6 van antes.
+   (Si el código llegara antes que las migraciones, `/cronograma` no se cae: lee el campo como antes de estos roles y lo
+   deja en el registro con el ámbito `cronograma`. Esa tolerancia es temporal y se quita cuando las migraciones estén en
+   producción.)
+8. **Solo entonces** se le da a alguien el rol `sst` o `almacenista` en `app_metadata` y su obra en `/asignaciones`.
+
+**Dos trampas que el código no puede evitar:**
+
+- **Nunca dar los roles nuevos mientras siga en línea una versión anterior del código.** Con la 060000 aplicada, la
+  lista de `/asignaciones` del código viejo se cae para **todos** los admins en cuanto exista una persona con rol `sst` o
+  `almacenista` (el código viejo no conoce esos roles), y esa persona no puede entrar a nada.
+- **Nunca devolver la web a una versión anterior a esta una vez exista un pendiente del SST** (un bloqueo
+  `seguridad_trabajo`). El código viejo no conoce ese motivo: a los residentes de esa obra les deja de cargar la obra
+  (`GET /api/projects`) y la publicación en Discord del terreno falla. Desde aquí, solo se corrige hacia adelante.
 
 ## Técnicos de O&M (rol `tecnico_oym`)
 
@@ -1033,6 +1097,18 @@ Dos mensajes listos para reenviar, antes de las 6:00 a. m.
 > de 18. Las rachas empiezan de cero.
 
 ## Límites conocidos
+
+- **Un pendiente del SST solo lo cierra un SST** (por la regla de bloqueos por tipo). Si la obra se queda sin SST, el
+  pendiente sigue en el tablero («🦺 Pendientes de seguridad») sin que nadie de la app lo pueda cerrar: ni el
+  residente, ni el almacenista, ni la oficina. Hasta TR.5, dos remedios: (1) un admin le asigna la obra a un SST en
+  `/asignaciones` y ese SST dice en su reporte que ya se corrigió; (2) el operador lo cierra a mano en el editor SQL de
+  Supabase (no hay pantalla, y la app no puede: nadie tiene permiso de escribir bloqueos), dejando sin reporte de
+  cierre, que es justo el caso que la regla no mira:
+
+  ```sql
+  update public.blockers set status = 'cerrado', closed_at = now()
+  where id = '<id del pendiente>' and category = 'seguridad_trabajo' and status = 'abierto';
+  ```
 
 - **iPhone:** las notificaciones (recordatorios y avisos) solo funcionan con la app **instalada**
   en la pantalla de inicio; en Safari sin instalar no se ofrecen. Además, el envío en segundo plano

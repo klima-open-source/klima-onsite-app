@@ -1,14 +1,15 @@
 import type { ExtractionInput } from '~/features/reports/extraction'
 import { describe, expect, it } from 'vitest'
 import { ChecklistItem } from '~/features/reports/checklist'
-import {
-  EXTRACTION_SYSTEM_PROMPT,
-  extractionPrompt,
-  parseExtraction,
-  ReplyFault,
-  replyFault,
-} from '~/features/reports/extraction'
+import { ReplyFault, replyFault, SITE_READER } from '~/features/reports/extraction'
 import { ActivityStatus, ReportMoment, VarianceReason, Weather } from '~/features/reports/types'
+
+// The site report's reader, under the names its parts had when they were exported one by one.
+const {
+  systemPrompt: EXTRACTION_SYSTEM_PROMPT,
+  prompt: extractionPrompt,
+  parse: parseExtraction,
+} = SITE_READER
 
 const OPEN_BLOCKER_ID = '6f1c2a7e-0d7b-4d8e-9a51-3c2f1b0e4a11'
 const NEW_BLOCKER_ID = '0b9f3c1d-7e2a-4c5b-8d6e-1f2a3b4c5d6e'
@@ -432,6 +433,22 @@ describe('parseExtraction', () => {
       },
     ])
     expect(parsed && Object.keys(parsed)).toEqual(['extraction', 'covered', 'noReport'])
+  })
+})
+
+describe('the SST\'s reason on a resident\'s report', () => {
+  it('is never offered, and one Claude sends anyway is not taken', () => {
+    expect(EXTRACTION_SYSTEM_PROMPT).not.toContain(VarianceReason.SAFETY_WORK)
+    const parsed = parseExtraction(
+      reply({
+        bloqueos_nuevos: [{ descripcion: 'arnés roto', categoria: 'seguridad_trabajo' }],
+        actividades: [{ descripcion: 'Hincado', estado: 'no_hecha', motivo: 'seguridad_trabajo' }],
+      }),
+      AFTERNOON,
+      newId,
+    )
+    expect(parsed?.extraction.newBlockers[0]?.category).toBe(VarianceReason.OTHER)
+    expect(parsed?.extraction.activities[0]?.varianceReason).toBeNull()
   })
 })
 

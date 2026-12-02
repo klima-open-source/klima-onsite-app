@@ -1,6 +1,13 @@
 import type { DayMessage } from './discord-message'
 import { describe, expect, it } from 'vitest'
-import { ActivityStatus, ReportMoment, SiteStatus, VarianceReason } from '~/features/reports/types'
+import {
+  ActivityStatus,
+  ReportMoment,
+  ReportType,
+  SafetyObservationKind,
+  SiteStatus,
+  VarianceReason,
+} from '~/features/reports/types'
 import { DISCORD_CONTENT_LIMIT, formatDayMessage } from './discord-message'
 
 type DayReport = DayMessage['reports'][number]
@@ -11,6 +18,7 @@ function report(
   overrides: Partial<DayReport> = {},
 ): DayReport {
   return {
+    type: ReportType.SITE,
     moment,
     authorName: 'Alvaro Pérez',
     capturedAt,
@@ -18,6 +26,9 @@ function report(
     siteDistanceM: 40,
     activities: [],
     problems: [],
+    safetyTopic: null,
+    talkAttendees: null,
+    safetyObservations: [],
     achievements: [],
     crew: [],
     absences: [],
@@ -58,7 +69,9 @@ const MORNING = report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', {
       varianceReason: null,
     },
   ],
-  problems: [{ description: 'falta cable de 35 mm', category: VarianceReason.MATERIALS }],
+  problems: [
+    { description: 'falta cable de 35 mm', category: VarianceReason.MATERIALS, owner: null, dueDate: null },
+  ],
   achievements: ['Se terminó el cerramiento'],
   crew: [
     { company: 'Solé', role: 'Ayudantes', count: 4 },
@@ -207,7 +220,9 @@ describe('formatDayMessage', () => {
           varianceReason: null,
         },
       ],
-      problems: [{ description: 'No ha llegado el tracker', category: VarianceReason.MATERIALS }],
+      problems: [
+        { description: 'No ha llegado el tracker', category: VarianceReason.MATERIALS, owner: null, dueDate: null },
+      ],
       crew: [{ company: 'Construyendo', role: 'Oficiales', count: 3 }],
       notes: 'Llovió desde las 9',
       voiceNotes: 0,
@@ -256,8 +271,8 @@ describe('formatDayMessage', () => {
             { description: 'Zanja MT', status: ActivityStatus.NOT_DONE, progressPct: null, varianceReason: VarianceReason.WEATHER },
           ],
           problems: [
-            { description: 'permiso del predio 3 sin firmar', category: VarianceReason.LAND },
-            { description: 'retro varada', category: VarianceReason.EQUIPMENT },
+            { description: 'permiso del predio 3 sin firmar', category: VarianceReason.LAND, owner: null, dueDate: null },
+            { description: 'retro varada', category: VarianceReason.EQUIPMENT, owner: null, dueDate: null },
           ],
         }),
       ]),
@@ -394,5 +409,196 @@ describe('an afternoon report with tomorrow\'s plan, the weather and the safety 
     expect(
       formatDayMessage(day([afternoon], '2026-11-30T22:00:00.000Z'), Number.POSITIVE_INFINITY),
     ).toBe(expected)
+  })
+})
+
+describe('the SST\'s and the storekeeper\'s reports in the day\'s message', () => {
+  // 12:10Z is 7:10 a. m. on site; 22:20Z is 5:20 p. m.
+  const SAFETY = report(ReportMoment.MORNING, '2026-11-30T12:10:00.000Z', {
+    type: ReportType.SAFETY,
+    authorName: 'Laura Gómez',
+    safetyTopic: 'Trabajo en alturas',
+    talkAttendees: 22,
+    safetyObservations: [
+      { kind: SafetyObservationKind.MISSING_PPE, description: 'dos sin guantes dieléctricos', area: null },
+      { kind: SafetyObservationKind.UNSAFE_CONDITION, description: 'zanja de media tensión sin señalizar', area: 'bloque 3' },
+    ],
+    problems: [
+      { description: 'señalizar la zanja', category: VarianceReason.SAFETY_WORK, owner: 'Construyendo', dueDate: '2026-12-01' },
+    ],
+    notes: 'Seguridad: casi accidente con la retro, sin lesión.',
+  })
+  const STORE = report(ReportMoment.AFTERNOON, '2026-11-30T22:20:00.000Z', {
+    type: ReportType.STORE,
+    authorName: 'Luis Sánchez',
+    siteStatus: SiteStatus.OFF_SITE,
+    problems: [{ description: 'pulidora prestada sin devolver', category: VarianceReason.SECURITY, owner: null, dueDate: null }],
+    notes: 'Movimiento: salieron 3 rollos de cable\nPor agotarse: tornillería M8',
+  })
+
+  it('each is a block of its own, labelled, after the site\'s moments, in the same thread', () => {
+    expect(formatDayMessage(day([STORE, MORNING, SAFETY])).slice(formatDayMessage(day([MORNING])).length)).toBe(
+      [
+        '',
+        '',
+        '🦺 **Seguridad** · Laura Gómez · 7:10 a. m. · 📍 En obra',
+        '**Charla**',
+        '• Trabajo en alturas — 22 personas',
+        '**Protección y permisos**',
+        '• ⚠️ Dos sin guantes dieléctricos (sin EPP)',
+        '**Riesgos**',
+        '• ⚠️ Zanja de media tensión sin señalizar (condición insegura) — bloque 3',
+        '**Pendientes**',
+        '• 🔧 Señalizar la zanja — Construyendo, para el 1 de diciembre',
+        '📝 Seguridad: casi accidente con la retro, sin lesión.',
+        '',
+        '📦 **Almacén** · Luis Sánchez · 5:20 p. m.',
+        '**Novedades**',
+        '• ⚠️ Pulidora prestada sin devolver (seguridad)',
+        '📝 Movimiento: salieron 3 rollos de cable',
+        '📝 Por agotarse: tornillería M8',
+      ].join('\n'),
+    )
+  })
+
+  it('the site\'s part of the message is the same as without them: a moment only they reported is still «sin reporte»', () => {
+    const alone = formatDayMessage(day([MORNING]))
+    const withThem = formatDayMessage(day([MORNING, SAFETY, STORE]))
+    expect(withThem.startsWith(alone)).toBe(true)
+    expect(withThem).toContain('**Tarde** · sin reporte')
+    expect(formatDayMessage(day([SAFETY]))).toContain('**Mañana** · sin reporte')
+  })
+
+  it('a talk with only its attendees, or only its topic, says what it has', () => {
+    const attendees = formatDayMessage(day([{ ...SAFETY, safetyTopic: null, talkAttendees: 1 }]))
+    expect(attendees).toContain('**Charla**\n• 1 persona\n')
+    const topic = formatDayMessage(day([{ ...SAFETY, talkAttendees: null }]))
+    expect(topic).toContain('**Charla**\n• Trabajo en alturas\n')
+  })
+
+  it('a pending item says who and for when only when it was said', () => {
+    const plain = formatDayMessage(
+      day([{ ...SAFETY, problems: [{ description: 'conos', category: VarianceReason.SAFETY_WORK, owner: null, dueDate: null }] }]),
+    )
+    expect(plain).toContain('**Pendientes**\n• 🔧 Conos\n')
+  })
+
+  it('an unread one shows what was said, under its own label', () => {
+    const unread = { ...SAFETY, safetyTopic: null, talkAttendees: null, safetyObservations: [], problems: [], notes: null, transcripts: ['Todo en orden'] }
+    expect(formatDayMessage(day([unread]))).toContain('🦺 **Seguridad** · Laura Gómez · 7:10 a. m. · 📍 En obra\n🎙️ Todo en orden')
+  })
+})
+
+describe('a long day with the SST\'s and the storekeeper\'s blocks: who gives way first', () => {
+  const long = (who: string) =>
+    Array.from({ length: 6 }, (_, item) => ({
+      description: `Actividad ${who}.${item} con una descripción larga de la obra en curso`,
+      status: ActivityStatus.DONE,
+      progressPct: null,
+      varianceReason: null,
+    }))
+  const notes = (who: string) => `Novedad ${who}: `.concat('una nota larga sobre lo que pasó en la obra; '.repeat(4))
+  // In the order of the day: 6:30 SST, 6:52 resident, 12:10 resident, 5:20 p. m. store, 5:30 p. m. resident.
+  const SST = report(ReportMoment.MORNING, '2026-11-30T11:30:00.000Z', {
+    type: ReportType.SAFETY,
+    authorName: 'Laura Gómez',
+    safetyTopic: 'Trabajo en alturas',
+    notes: notes('SST'),
+  })
+  const RESIDENT_MORNING = report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', { activities: long('M') })
+  const RESIDENT_MIDDAY = report(ReportMoment.MIDDAY, '2026-11-30T17:10:00.000Z', { activities: long('D') })
+  const STORE = report(ReportMoment.AFTERNOON, '2026-11-30T22:20:00.000Z', {
+    type: ReportType.STORE,
+    authorName: 'Luis Sánchez',
+    notes: notes('almacén'),
+  })
+  const RESIDENT_AFTERNOON = report(ReportMoment.AFTERNOON, '2026-11-30T22:30:00.000Z', { activities: long('T') })
+
+  /** The headers cut down to their first line, in the order the message shows them. */
+  function cut(message: string): string[] {
+    return message
+      .split('\n')
+      .filter((line) => line.endsWith('(completo en el tablero)'))
+      .map((line) => {
+        const [, name, time] = line.split(' · ')
+        return `${name} ${time?.replace(/ ….*$/, '')}`
+      })
+  }
+
+  /** The message cut one more report than `limit` needs: each step gives up exactly one more block. */
+  function steps(reports: DayMessage['reports']): string[][] {
+    const all: string[][] = []
+    let limit = Number.POSITIVE_INFINITY
+    for (let step = 0; step < reports.length; step++) {
+      const message = formatDayMessage(day(reports), limit)
+      limit = message.length - 1
+      all.push(cut(formatDayMessage(day(reports), limit)))
+    }
+    return all
+  }
+
+  it('the oldest report gives way first, whoever wrote it, and the resident\'s latest last', () => {
+    const order = steps([RESIDENT_AFTERNOON, STORE, RESIDENT_MIDDAY, RESIDENT_MORNING, SST])
+    expect(order.map((names) => names.length)).toEqual([1, 2, 3, 4, 5])
+    expect(order.at(-1)).toEqual([
+      'Alvaro Pérez 6:52 a. m.',
+      'Alvaro Pérez 12:10 p. m.',
+      'Alvaro Pérez 5:30 p. m.',
+      'Laura Gómez 6:30 a. m.',
+      'Luis Sánchez 5:20 p. m.',
+    ])
+    // Cut in the order they were captured: 6:30, 6:52, 12:10, 5:20 p. m., 5:30 p. m.
+    const firstCut = (who: string) => order.findIndex((names) => names.includes(who))
+    expect(
+      ['Laura Gómez 6:30 a. m.', 'Alvaro Pérez 6:52 a. m.', 'Alvaro Pérez 12:10 p. m.', 'Luis Sánchez 5:20 p. m.', 'Alvaro Pérez 5:30 p. m.'].map(
+        firstCut,
+      ),
+    ).toEqual([0, 1, 2, 3, 4])
+  })
+
+  it('a block that tells of an accident is the last of all to give way, even the oldest', () => {
+    const accident = { ...SST, notes: `Seguridad: casi accidente, la retro pasó cerca de la línea. ${notes('SST')}` }
+    const order = steps([accident, RESIDENT_MORNING, RESIDENT_MIDDAY, STORE, RESIDENT_AFTERNOON])
+    const firstCut = (who: string) => order.findIndex((names) => names.includes(who))
+    expect(
+      ['Alvaro Pérez 6:52 a. m.', 'Alvaro Pérez 12:10 p. m.', 'Luis Sánchez 5:20 p. m.', 'Alvaro Pérez 5:30 p. m.', 'Laura Gómez 6:30 a. m.'].map(
+        firstCut,
+      ),
+    ).toEqual([0, 1, 2, 3, 4])
+    // A resident's accident too.
+    const residentAccident = { ...RESIDENT_MORNING, notes: 'Seguridad: un ayudante se cortó la mano, leve.' }
+    const withResident = steps([SST, residentAccident, RESIDENT_MIDDAY])
+    expect(withResident[0]).toEqual(['Laura Gómez 6:30 a. m.'])
+    expect(withResident[1]).toEqual(['Alvaro Pérez 12:10 p. m.', 'Laura Gómez 6:30 a. m.'])
+  })
+})
+
+describe('a quiet SST day in the message', () => {
+  const QUIET = report(ReportMoment.MORNING, '2026-11-30T11:30:00.000Z', {
+    type: ReportType.SAFETY,
+    authorName: 'Laura Gómez',
+    safetyTopic: 'Trabajo en alturas',
+    notes: 'Sin incidentes.',
+  })
+
+  it('says so in its block, under the talk', () => {
+    expect(formatDayMessage(day([QUIET]))).toContain(
+      '🦺 **Seguridad** · Laura Gómez · 6:30 a. m. · 📍 En obra\n**Charla**\n• Trabajo en alturas\n📝 Sin incidentes.',
+    )
+  })
+
+  it('is no incident: on a long day it gives way in its turn, the oldest first', () => {
+    const long = report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', {
+      activities: Array.from({ length: 6 }, (_, item) => ({
+        description: `Actividad ${item} con una descripción larga de la obra en curso`,
+        status: ActivityStatus.DONE,
+        progressPct: null,
+        varianceReason: null,
+      })),
+    })
+    const full = formatDayMessage(day([long, QUIET]), Number.POSITIVE_INFINITY)
+    const message = formatDayMessage(day([long, QUIET]), full.length - 1)
+    expect(message).toContain('Laura Gómez · 6:30 a. m. · 📍 En obra … (completo en el tablero)')
+    expect(message).not.toContain('Alvaro Pérez · 6:52 a. m. · 📍 En obra … (completo en el tablero)')
   })
 })

@@ -156,6 +156,35 @@ de «lo que entendimos», ni pregunta por responsable y fecha. La app no habla: 
 La respuesta conserva vacías las llaves que lee la app vieja guardada en los teléfonos (`prompt`,
 `summary`, `plan`, `tomorrowPlan`, `unusablePhotoIds`).
 
+**El reporte de seguridad y el del almacén** (`20261202080000`). Cada reporte tiene un tipo,
+`report_type`: `obra` (residente, líder o admin), `sst` o `almacen`. Lo pone la base, por el rol de
+quien envía (`stamp_report_type`, en cada insert), nunca por lo que diga el teléfono, y nunca rechaza
+un reporte por eso. Misma tubería, mismo modelo, mismos parámetros y misma guarda de inyección; lo
+que cambia es el lector (`extraction-safety.ts`, `extraction-store.ts`) y su lista (`checklistFor`):
+
+- **Seguridad**, cinco puntos: `charla` (Charla), `proteccion` (Protección y permisos), `riesgos`,
+  `incidentes` y `pendientes`. La charla va a `safety_topic` y `talk_attendees`; protección y
+  riesgos, a `report_safety_observations` (`epp_faltante`, `permiso_faltante`,
+  `condicion_insegura`, `acto_inseguro`, con descripción y área); cada incidente o casi accidente, a
+  las notas con «Seguridad:», y un día tranquilo como «Sin incidentes.», sin esa marca (hasta los
+  eventos de seguridad de TR.3); los pendientes, a `blockers` de motivo `seguridad_trabajo`, con
+  responsable y fecha si se dijeron.
+- **Almacén**, cuatro puntos: `movimientos`, `por_agotarse`, `esperado` y `novedades`. Los tres
+  primeros quedan en las notas, una línea cada uno con su marcador («Movimiento:», «Por agotarse:»,
+  «Llega:»), hasta los suministros de TR.3; lo que no cuadra es un bloqueo de motivo `seguridad`.
+
+Cada tipo abre y cierra solo los bloqueos que le tocan, por cualquier camino: la obra abre y cierra
+los de la obra; el SST, sus pendientes; el almacén abre solo los de orden público y no cierra
+ninguno. La base lo exige con un disparador en `blockers` (`blockers_report_type_rule`, con
+`report_may_open` y `report_may_close`): un reporte o una revisión que abra o cierre otro se
+rechaza entero (22023, nunca un permiso negado), nunca se recategoriza. Por la app no se llega
+ahí: `POST /api/reports` deja fuera lo que el tipo no puede tocar (`ownBlockers`), lo registra y
+guarda el resto del reporte, porque un reporte de campo vale más que una referencia vieja a un
+bloqueo; la revisión y `GET /api/projects` solo muestran los que el tipo de la persona puede
+cerrar (`reasonsClosedBy`), y una revisión que la base rechace queda como revisión fallida: el
+reporte sale igual. La pantalla de campo de la web elige la lista por el
+rol (`reportTypeOf`).
+
 **Reglas para no inventar.**
 
 - Lo dictado o escrito por el residente va entre etiquetas y se trata como información, nunca como
@@ -227,7 +256,9 @@ cuyo único poder son funciones `security definer` que exigen ese rol:
 `release_reminder_slots`, `forget_push_subscription` y `apply_solarverso_sync`. Cada persona se
 reclama **antes** de enviar, así que una corrida doble no avisa dos veces. Una sola notificación por
 persona, día y turno: a quien tiene una asignación vigente en una obra activa, real y en
-construcción y no ha enviado el reporte de ese momento (cuenta aunque no esté publicado), y el de
+construcción y no ha enviado el reporte de ese momento (cuenta aunque no esté publicado) —cada rol
+en sus momentos: residente, líder y admin los tres; el SST mañana y tarde; el almacenista solo en la
+tarde, si no envió el del día desde las 11:00—, y el de
 oficina a los `admin` y líderes regionales que no lo han enviado ese día; solo a quien activó los
 recordatorios (se ofrecen tras el primer reporte enviado, en el menú y, el de oficina, en
 `/avisos`; en iPhone solo con la app instalada). Cada una caduca cuando termina su momento, y
@@ -329,11 +360,13 @@ scripts/
 | `reports.site_status`, `site_distance_m`                                      | El sello de ubicación y a qué distancia del sitio se escribió                                                                                                                               | Las de `reports`                                                                                                                                                                               |
 | `reports.resident_text`, `resident_text_at`                                   | Lo que el residente escribió en vez de hablar, y cuándo cambió por última vez                                                                                                               | Las de `reports`                                                                                                                                                                               |
 | `reports.achievements`, `absences`, `overtime`                                | Logros, ausencias y horas extra (con `check` de forma y de tamaño)                                                                                                                          | Las de `reports`                                                                                                                                                                               |
-| `reports.weather`, `safety_topic`, `tomorrow_plan`, `contractor_issues`       | Dato histórico: lo que guardaron los reportes de antes del rediseño. Ya no se piden ni se extraen                                                                                           | Las de `reports`                                                                                                                                                                               |
+| `reports.weather`, `safety_topic`, `tomorrow_plan`, `contractor_issues`       | Clima, charla de seguridad y plan de mañana: la revisión los vuelve a leer (la charla, también la del SST). Los incumplimientos de contratistas son dato histórico: ya no se extraen        | Las de `reports`                                                                                                                                                                               |
 | `reports.extracted_at`, `review_count`, `last_review_ms`, `extraction_failed` | Cuándo se leyó, cuántas revisiones tuvo, cuánto tardó la última y si la última falló                                                                                                        | Las de `reports`                                                                                                                                                                               |
 | `report_activities`                                                           | Actividades del reporte: estado, avance %, motivo, partida (`edt`)                                                                                                                          | Se leen como su reporte; solo las escriben `submit_report` y `apply_report_extraction`                                                                                                         |
 | `report_media`                                                                | Fotos y notas de voz (con transcripción y ubicación de cada una); el archivo vive en el bucket privado `report-media`                                                                       | Autor, hasta 15 días y en la carpeta de su reporte, solo con las columnas que manda el servidor; transcripción y publicación, por funciones                                                    |
 | `blockers`                                                                    | Problemas que frenan la obra: tipo, abierto/cerrado, qué reporte lo abrió y lo cerró                                                                                                        | Se leen en la obra; solo los escriben `submit_report` y `apply_report_extraction`                                                                                                              |
+| `reports.report_type`, `talk_attendees`                                       | De quién es el reporte (`obra`, `sst`, `almacen`, por el rol) y cuántos asistieron a la charla (solo en uno de SST)                                                                         | Los de `reports`; el tipo lo pone `stamp_report_type`                                                                                                                                          |
+| `report_safety_observations`                                                  | Lo que vio el SST: tipo, descripción, área, en orden                                                                                                                                        | Se leen como su reporte; solo las escribe `apply_report_extraction`, en un reporte de SST                                                                                                      |
 | `project_day_messages`                                                        | El mensaje de Discord de cada obra y día, en su hilo; en un terreno, uno por obra                                                                                                           | Se lee como los reportes de la obra; solo lo escriben `record_day_message` y `record_site_day_message`                                                                                         |
 | `report_media_posts`                                                          | En qué hilos del terreno salió ya cada foto o nota de voz, y con qué mensaje                                                                                                                | Se lee como el archivo; solo lo escribe `record_media_posts`                                                                                                                                   |
 | `location_pings`                                                              | Un punto cada vez que se abre la app: quién, cuándo, dónde, precisión                                                                                                                       | Cada quien lee los suyos y los supervisores todos; nadie escribe directo                                                                                                                       |
@@ -388,7 +421,8 @@ escribir. Una cuenta nueva no tiene rol y no puede hacer nada. Un solo rol por c
 
 - **Reportar:** el permiso `reports:create` y una asignación vigente (o terminada hace menos de 15
   días, para lo que quedó grabado): `can_report_in`. Un líder regional o un admin con obra reporta
-  en ella.
+  en ella, y también el SST (`sst`) y el almacenista (`almacenista`), cada uno con su propio reporte
+  (`20261202060000`): solo `assign_project` les da obra, y nunca al Operario ni al vigilante.
 - **Leer su terreno:** quien tiene asignada hoy una obra lee los reportes, bloqueos, archivos y
   mensajes del día de todas las obras de su terreno (`is_project_member`), y publica en sus hilos.
   Solo lee: el reporte se guarda en la obra asignada.
@@ -410,6 +444,10 @@ escribir. Una cuenta nueva no tiene rol y no puede hacer nada. Un solo rol por c
 | `usage:read`                      |           |                |           x           |   x   | Ver cómo se usa la app (`/uso`)                                                         |
 | `assignments:manage`              |           |                |                       |   x   | Asignar obras, regionales de obra y regionales de líder (`/asignaciones`)               |
 
+El SST y el almacenista tienen exactamente `projects:read`, `reports:create`, `ranking:read`,
+`notices:read`, `usage:write`, `terms:accept` y `presence:write`: lo de un residente menos los
+visitantes, que llegan con su propia tarea, igual que la bitácora de material.
+
 La pantalla de inicio la decide `homeFor` (`features/assignments/home.ts`): con obra y permiso de
 reportar, el reporte; sin obra y con tablero, el tablero; sin obra ni tablero, «¿Cuál es tu obra?».
 
@@ -423,6 +461,7 @@ handler de `server/api/` sin `requirePermission` lo detecta `endpoints.guard.tes
 | `lider_regional`         | Lee las obras, reportes, bloqueos y archivos de sus regionales; reporta solo en la obra que un admin le asigne               |
 | `coordinador`, `calidad` | Leen todas las obras, ubicaciones y avisos; no reportan ni asignan                                                           |
 | `admin`                  | Lee todo, asigna obras y regionales, crea proyectos; reporta si tiene obra                                                   |
+| `sst`, `almacenista`     | Como un residente: leen su terreno y reportan en su obra, que solo un admin les da; nada de auditoría ni de visitantes       |
 | `robot_recordatorios`    | No tiene obra ni supervisa: solo sus funciones de recordatorios y de Solarverso; sin permisos en la app                      |
 
 Son dos controles independientes: los permisos de la app deciden qué pantallas y endpoints se
@@ -461,7 +500,10 @@ residentes nunca hablan con Solarverso y la app nunca lo espera para dejar repor
   detuvieron, suministros cuya fecha de llegada pasó sin estar en campo, hitos vencidos, retraso
   frente al contrato y obras que Solarverso ya no tiene en construcción. Dice de cuándo es la copia.
   Sigue por obra, y cada obra de un terreno muestra el estado de campo del terreno: sus residentes,
-  su último reporte y sus problemas abiertos.
+  su último reporte y sus problemas abiertos. El SST y el almacenista no cuentan como residente asignado
+  (`assigned_residents`; todos los demás asignados cuentan como antes): una obra con solo SST o
+  almacenista sigue «sin residente»; el último
+  reporte es de obra y los pendientes del SST no cuentan como problemas.
 - Solarverso devuelve también cédulas y correos de personas; el parser los descarta y nunca llegan
   a la base.
 
@@ -474,6 +516,18 @@ sus obras y hasta tres problemas abiertos, los más viejos primero. Primero sale
 ve lo suyo (`project_day_board` corre con sus permisos): el líder, su regional; quien lee todo,
 todas, con filtro por regional. Al tocar un momento se abre el día completo, como lo dice Discord
 pero sin recortar.
+
+Los momentos cuentan solo los reportes de la obra: uno del SST o del almacenista en el mismo momento
+no lo llena ni pasa a ser el último, y en el mensaje del día va como bloque propio («🦺 Seguridad»,
+«📦 Almacén») después de los momentos, en el mismo hilo. Si el día no cabe en Discord, los reportes
+se recortan a su primera línea del más viejo al más nuevo según su hora, sean de obra, del SST o del
+almacén, y uno que cuente un accidente o casi accidente («Seguridad:») se recorta de último. Un
+pendiente del SST no está entre los problemas que frenan la obra (ni en el tablero ni en el
+cronograma): el tablero lo muestra aparte, «🦺 Pendientes de seguridad», mientras siga abierto, sea
+cual sea el día que se mire. Una novedad del almacén sí frena la obra. «Quién trabaja» sigue siendo
+todo el que tiene obra asignada en el terreno, también el SST y el almacenista. La tabla de la
+semana y los recordatorios cuentan cada reporte por el tipo con que se guardó, nunca por el rol que
+la persona tenga hoy.
 
 ## Tabla de la semana y racha
 
@@ -490,8 +544,9 @@ persona con una asignación vigente en una obra activa que no es de prueba y en 
   atrás como máximo.
 - **`today_moments`**: los momentos de hoy.
 
-Solo nombre, código de la obra y cuentas: ni correos ni contenido. La responde a cualquier rol de
-la app y a nadie más (ni al robot). `GET /api/compliance` (`ranking:read`) la ordena
+Solo nombre, código de la obra y cuentas: ni correos ni contenido. Las filas son residentes, líderes
+regionales y admins con obra: el SST y el almacenista la leen pero no están en ella, y sus reportes
+no le cuentan a nadie. La responde a cualquier rol de la app que la lee y a nadie más (ni al robot). `GET /api/compliance` (`ranking:read`) la ordena
 (`features/ranking/compliance.ts`: más momentos primero, luego la racha, luego el nombre) y devuelve
 también la fila propia. `/ranking` la muestra («Reportes a tiempo», «11 de 18») con la fila propia
 resaltada; bajo «Reportes de hoy» el residente ve su renglón («Día completo. Racha: 3 días
@@ -623,6 +678,8 @@ reglas también viven allí:
 | Terreno                    | `projects.site_group`, `site_projects`                     | Las obras que comparten sitio; quien tiene una las cubre todas y su reporte sale en el hilo de cada una            |
 | Regional                   | `Region` (`cesar_guajira`, `santander`, `sabana_costa`)    | Grupo de obras que sigue un líder regional; cada obra lleva la suya, nula hasta que un admin la pone               |
 | Puntos                     | `ChecklistItem`, `CHECKLIST`                               | Los cinco puntos de qué contar, que la revisión marca como dichos o faltantes                                      |
+| Tipo de reporte            | `ReportType` (`obra`, `sst`, `almacen`), `report_type`     | De quién es el reporte y con qué lista: lo pone la base por el rol de quien lo envía                               |
+| Observación de seguridad   | `SafetyObservationKind`, `report_safety_observations`      | Lo que vio el SST: sin EPP, sin permiso, condición o acto inseguro                                                 |
 | Revisión                   | `reviewReport`, `ReviewOutcome`                            | Lectura que hace Claude de lo dicho: guarda los datos y marca los renglones                                        |
 | Personal                   | `crew`                                                     | Cantidad de personas por empresa y cargo                                                                           |
 | Ausencia                   | `Absence`, `reports.absences`                              | Personas de Solé o de un contratista que no llegaron                                                               |

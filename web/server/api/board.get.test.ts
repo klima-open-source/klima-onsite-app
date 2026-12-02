@@ -32,6 +32,7 @@ const dbRow = (code: string, assignees: string[]): BoardMomentRow => ({
   lastSiteStatus: null,
   openBlockers: [],
   siteCodes: [code],
+  safetyPendings: [],
 })
 
 function eventAsCoordinator() {

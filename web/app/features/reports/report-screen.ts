@@ -5,7 +5,7 @@
  * where the phone is never decides what the resident may do.
  */
 import type { InstallEnv } from '~/features/install/types'
-import type { ChecklistItem } from '~/features/reports/checklist'
+import type { ReportPoint } from '~/features/reports/checklist'
 import type { CaptureTimes, OutboxMedia } from '~/features/reports/outbox'
 import type { ReviewOutcome } from '~/features/reports/review'
 import type { TodayReport } from '~/features/reports/today'
@@ -42,13 +42,18 @@ export type ReviewMarks = Pick<ReviewOutcome, 'status' | 'covered' | 'missing' |
  * marks on the list (`marksOnScreen`); with none — before any review, or when
  * it could not be done — ENVIAR is the filled button: it never waits for one.
  * What is missing is what the list shows as missing, so the button and the
- * title never disagree.
+ * title never disagree. `points`: the list on the screen (`checklistFor`), the
+ * resident's unless said.
  */
-export function primaryAction(state: { said: boolean; review: ReviewMarks | null }): PrimaryAction {
-  const { said, review } = state
+export function primaryAction(state: {
+  said: boolean
+  review: ReviewMarks | null
+  points?: readonly ReportPoint[]
+}): PrimaryAction {
+  const { said, review, points = CHECKLIST } = state
   if (!said) return PrimaryAction.RECORD
   if (review?.status !== ReviewStatus.REVIEWED) return PrimaryAction.SEND
-  if (nothingHeard(review) || missingPoints(review).length > 0) {
+  if (nothingHeard(review) || missingPoints(review, points).length > 0) {
     return PrimaryAction.RECORD_MISSING
   }
   return PrimaryAction.SEND
@@ -92,10 +97,7 @@ function nothingHeard(review: ReviewMarks): boolean {
  * the points stay as they were; when only the last note was silent, what the
  * earlier ones said keeps its marks.
  */
-export function pointState(
-  item: ChecklistItem,
-  review: ReviewMarks | null | undefined,
-): PointState {
+export function pointState(item: ReportPoint, review: ReviewMarks | null | undefined): PointState {
   if (review?.status !== ReviewStatus.REVIEWED) return PointState.PENDING
   if (review.covered.includes(item)) return PointState.COVERED
   if (!nothingHeard(review) && review.missing.includes(item)) return PointState.MISSING
@@ -103,8 +105,8 @@ export function pointState(
 }
 
 /** The points the list shows as missing. */
-function missingPoints(review: ReviewMarks): ChecklistItem[] {
-  return CHECKLIST.filter((item) => pointState(item, review) === PointState.MISSING)
+function missingPoints(review: ReviewMarks, points: readonly ReportPoint[]): ReportPoint[] {
+  return points.filter((item) => pointState(item, review) === PointState.MISSING)
 }
 
 /**
@@ -112,9 +114,13 @@ function missingPoints(review: ReviewMarks): ChecklistItem[] {
  * missing: null when nothing is missing, nothing was heard (that has its own
  * line) or there is no review.
  */
-export function missingStatus(review: ReviewMarks | null, moment: ReportMoment): string | null {
+export function missingStatus(
+  review: ReviewMarks | null,
+  moment: ReportMoment,
+  points: readonly ReportPoint[] = CHECKLIST,
+): string | null {
   if (!review || review.status !== ReviewStatus.REVIEWED || nothingHeard(review)) return null
-  return missingLine(missingPoints(review), moment)
+  return missingLine(missingPoints(review, points), moment)
 }
 
 /**
@@ -136,14 +142,17 @@ export function marksOnScreen(
  * The list's title, counted on the marks it shows: what to tell until every
  * point is said or something is flagged; then «Completo:» or how much is missing.
  */
-export function listTitle(review: ReviewMarks | null): string {
+export function listTitle(
+  review: ReviewMarks | null,
+  points: readonly ReportPoint[] = CHECKLIST,
+): string {
   if (review?.status !== ReviewStatus.REVIEWED || nothingHeard(review)) {
     return 'Cuenta en el audio:'
   }
-  const missing = missingPoints(review)
+  const missing = missingPoints(review, points)
   if (missing.length === 1) return 'Te faltó una cosa:'
   if (missing.length > 1) return `Te faltaron ${missing.length} cosas:`
-  const allSaid = CHECKLIST.every((item) => pointState(item, review) === PointState.COVERED)
+  const allSaid = points.every((item) => pointState(item, review) === PointState.COVERED)
   return allSaid ? 'Completo:' : 'Cuenta en el audio:'
 }
 

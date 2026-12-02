@@ -8,9 +8,11 @@ import type * as Repository from '~~/server/utils/reports-repository'
 import type * as Transcription from '~~/server/utils/transcription'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { logger } from '~/core/logger'
-import { ChecklistItem } from '~/features/reports/checklist'
+import { ChecklistItem, SafetyPoint, SITE_REASONS, StorePoint } from '~/features/reports/checklist'
+import { SITE_READER } from '~/features/reports/extraction'
 import { ReviewStatus } from '~/features/reports/review'
-import { ActivityStatus, MediaKind, ReportMoment } from '~/features/reports/types'
+import { ActivityStatus, MediaKind, ReportMoment, ReportType, VarianceReason } from '~/features/reports/types'
+import { apiError } from '~~/server/utils/api-error'
 import { ensureExtracted, reviewReport } from '~~/server/utils/report-review'
 
 // How a review is carried out: what is saved, in what order, and when Claude
@@ -67,6 +69,7 @@ function report(
     id,
     projectId: PROJECT_ID,
     authorId: USER_ID,
+    reportType: ReportType.SITE,
     moment,
     reportDate: '2026-11-30',
     discordMessageId: null,
@@ -647,5 +650,98 @@ describe('a reply Claude gave that cannot be read', () => {
 
     expect(create).toHaveBeenCalledTimes(1)
     expect(outcome.status).toBe(ReviewStatus.UNAVAILABLE)
+  })
+})
+
+describe('the SST\'s and the storekeeper\'s reports', () => {
+  /** What a request asks of Claude besides its words: the same for every type of report. */
+  function settings(call: number) {
+    const [body, options] = create.mock.calls[call]!
+    const { system: _system, messages: _messages, ...rest } = body
+    return { rest, options }
+  }
+
+  it('an SST report is read with its own points, through the same call: only the words change', async () => {
+    holds(
+      report(MORNING_ID, ReportMoment.MORNING, { media: [voiceNote('note-1')] }),
+      report(AFTERNOON_ID, ReportMoment.MORNING, { reportType: ReportType.SAFETY, media: [voiceNote('note-2')] }),
+    )
+    transcribe.mockResolvedValue('Charla de trabajo en alturas con 22 personas. Sin incidentes.')
+    claudeAnswers(
+      { cubiertos: ['asistencia'] },
+      { charla: 'Trabajo en alturas', asistentes: 22, notas: 'Seguridad: sin incidentes.', cubiertos: ['charla', 'incidentes'] },
+    )
+
+    await reviewReport(event, MORNING_ID, USER_ID)
+    const outcome = await reviewReport(event, AFTERNOON_ID, USER_ID)
+
+    const [site, safety] = create.mock.calls.map(([body]) => body)
+    expect(site?.system).toBe(SITE_READER.systemPrompt)
+    expect(safety?.system).toContain('reporte de seguridad')
+    expect(JSON.stringify(safety?.messages)).toContain('- charla (Charla): La charla de hoy')
+    expect(settings(1)).toEqual(settings(0))
+
+    expect(repository.findOpenBlockers).toHaveBeenNthCalledWith(1, event, PROJECT_ID, MORNING_ID, SITE_REASONS)
+    expect(repository.findOpenBlockers).toHaveBeenNthCalledWith(2, event, PROJECT_ID, AFTERNOON_ID, [
+      VarianceReason.SAFETY_WORK,
+    ])
+    expect(repository.saveExtraction).toHaveBeenLastCalledWith(
+      event,
+      AFTERNOON_ID,
+      expect.objectContaining({ safetyTopic: 'Trabajo en alturas', talkAttendees: 22, notes: 'Seguridad: sin incidentes.' }),
+      expect.any(Number),
+    )
+    expect(outcome.covered).toEqual([SafetyPoint.TALK, SafetyPoint.INCIDENTS])
+    expect(outcome.missing).toEqual([SafetyPoint.PROTECTION, SafetyPoint.HAZARDS, SafetyPoint.PENDING])
+  })
+
+  it('a store report closes nothing, and a silent one misses its own four points', async () => {
+    holds(report(AFTERNOON_ID, ReportMoment.AFTERNOON, { reportType: ReportType.STORE, media: [voiceNote('note-1')] }))
+    transcribe.mockResolvedValue('')
+
+    const outcome = await reviewReport(event, AFTERNOON_ID, USER_ID)
+
+    expect(outcome.inaudible).toBe(true)
+    expect(outcome.missing).toEqual([
+      StorePoint.MOVEMENTS,
+      StorePoint.RUNNING_LOW,
+      StorePoint.EXPECTED,
+      StorePoint.ISSUES,
+    ])
+    expect(repository.findOpenBlockers).toHaveBeenCalledWith(event, PROJECT_ID, AFTERNOON_ID, [])
+  })
+
+  it('a review that could not be done marks nothing, whatever the report\'s list', async () => {
+    holds(report(AFTERNOON_ID, ReportMoment.AFTERNOON, { reportType: ReportType.SAFETY, residentText: 'Todo en orden' }))
+    modelAccess.mockResolvedValue(null)
+
+    const outcome = await reviewReport(event, AFTERNOON_ID, USER_ID)
+    expect(outcome).toMatchObject({ status: ReviewStatus.UNAVAILABLE, covered: [], missing: [] })
+  })
+})
+
+describe('a review the database refuses for its blockers', () => {
+  it('is recorded as a failed review: the saved report is never held back, and nothing throws', async () => {
+    holds(report(AFTERNOON_ID, ReportMoment.AFTERNOON, { reportType: ReportType.SAFETY, media: [voiceNote('note-1')] }))
+    transcribe.mockResolvedValue('Se corrigió lo de la zanja.')
+    claudeAnswers({ pendientes_resueltos: [], cubiertos: ['pendientes'] })
+    // The blockers' rule refuses what the review would write (PostgREST answers it as a bad request).
+    repository.saveExtraction.mockRejectedValue(apiError('BAD_REQUEST', 'El servidor no aceptó los datos del reporte.'))
+
+    const outcome = await reviewReport(event, AFTERNOON_ID, USER_ID)
+
+    expect(outcome).toMatchObject({ status: ReviewStatus.UNAVAILABLE, covered: [], missing: [] })
+    expect(repository.recordReviewFailure).toHaveBeenCalledWith(event, AFTERNOON_ID, expect.any(Number))
+    expect(logger.error).toHaveBeenCalledWith('report-review', expect.anything())
+  })
+
+  it('a database that is down is still an error to try again, not a failed review', async () => {
+    holds(report(AFTERNOON_ID, ReportMoment.AFTERNOON, { media: [voiceNote('note-1')] }))
+    transcribe.mockResolvedValue('Terminamos el hincado.')
+    claudeAnswers({ cubiertos: ['trabajo'] })
+    repository.saveExtraction.mockRejectedValue(apiError('SERVER_ERROR', 'No pudimos guardar en este momento.'))
+
+    await expect(reviewReport(event, AFTERNOON_ID, USER_ID)).rejects.toMatchObject({ data: { status: 'SERVER_ERROR' } })
+    expect(repository.recordReviewFailure).not.toHaveBeenCalled()
   })
 })

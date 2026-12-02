@@ -1,5 +1,5 @@
 import type { Permission } from '~/config/permissions'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { NAVIGATION_ITEMS } from '~/config/navigation'
 import { AUTH_ROUTE_PERMISSIONS, ROLE_PERMISSIONS } from '~/config/permissions'
@@ -65,6 +65,13 @@ describe('hasPermission', () => {
     [UserRole.QUALITY, 'assignments:manage', false],
     [UserRole.REGIONAL_LEADER, 'assignments:manage', false],
     [UserRole.RESIDENT, 'assignments:manage', false],
+    // The SST and the storekeeper report on their project and read nothing of the office's.
+    [UserRole.SAFETY_OFFICER, 'reports:create', true],
+    [UserRole.SAFETY_OFFICER, 'board:read', false],
+    [UserRole.SAFETY_OFFICER, 'assignments:manage', false],
+    [UserRole.STOREKEEPER, 'reports:create', true],
+    [UserRole.STOREKEEPER, 'board:read', false],
+    [UserRole.STOREKEEPER, 'usage:read', false],
   ]
 
   it.each(matrix)('%s %s the permission %s', (role, permission, expected) => {
@@ -232,14 +239,63 @@ describe('the farm entry permission', () => {
   })
 
   it('the database knows the same roles (has_app_role): one the app adds and the database does not would be refused there', () => {
-    const sql = readFileSync(
-      new URL('../../supabase/migrations/20261202000000_oym_role_terms.sql', import.meta.url),
-      'utf8',
-    )
+    const migrations = new URL('../../supabase/migrations/', import.meta.url)
+    // The definition in force: the last migration that writes the function.
+    const sql =
+      readdirSync(migrations)
+        .filter((name) => name.endsWith('.sql'))
+        .toSorted()
+        .map((name) => readFileSync(new URL(name, migrations), 'utf8'))
+        .findLast((text) => text.includes('function public.has_app_role()')) ?? ''
     const listed = /function public\.has_app_role\(\)[^]*?jwt_role\(\) in \(([^)]*)\)/.exec(sql)?.[1] ?? ''
     expect([...listed.matchAll(/'([^']+)'/g)].map((match) => match[1]).toSorted()).toEqual(
       Object.values(UserRole).toSorted(),
     )
+  })
+})
+
+describe('the SST and the storekeeper', () => {
+  // Their report and what every role of the app holds. Visitors (TV.1) and the material log (TV.4) come
+  // with their own tasks: no permission before its consumer.
+  const REPORTER = [
+    'projects:read',
+    'reports:create',
+    'ranking:read',
+    'notices:read',
+    'usage:write',
+    'terms:accept',
+    'presence:write',
+  ].toSorted()
+
+  it.each([UserRole.SAFETY_OFFICER, UserRole.STOREKEEPER])('%s holds exactly what reporting on a project needs', (role) => {
+    expect([...ROLE_PERMISSIONS[role]].toSorted()).toEqual(REPORTER)
+  })
+
+  it.each([UserRole.SAFETY_OFFICER, UserRole.STOREKEEPER])(
+    '%s reads nothing of the office and reports no visitors yet',
+    (role) => {
+      for (const permission of [
+        'board:read',
+        'notices:send',
+        'usage:read',
+        'assignments:manage',
+        'projects:manage',
+        'visits:create',
+        'visits:read',
+        'visits:audit',
+        'visitors:report',
+        'visitors:read',
+      ] as const) {
+        expect(hasPermission(ROLE_PERMISSIONS, role, permission)).toBe(false)
+      }
+    },
+  )
+
+  it('the Operario and the vigilante are not roles of the app yet: they hold nothing', () => {
+    for (const role of ['trabajador', 'vigilante']) {
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'reports:create')).toBe(false)
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'projects:read')).toBe(false)
+    }
   })
 })
 

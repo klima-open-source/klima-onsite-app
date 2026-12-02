@@ -37,18 +37,29 @@ import { logger } from '~/core/logger'
 import { Region } from '~/features/assignments/types'
 import { WEEKLY_POSSIBLE } from '~/features/ranking/compliance'
 import { siteOf } from '~/features/reports/location'
-import { AbsenceSchema, CrewEntrySchema, OvertimeSchema } from '~/features/reports/schemas'
+import {
+  AbsenceSchema,
+  CrewEntrySchema,
+  OvertimeSchema,
+  SafetyObservationSchema,
+} from '~/features/reports/schemas'
 import {
   ActivityStatus,
   BlockerStatus,
   MediaKind,
   ReportMoment,
+  ReportType,
   SiteStatus,
   VarianceReason,
 } from '~/features/reports/types'
 import { logIfCapped } from '~~/server/utils/capacity'
 import { apiError } from '~~/server/utils/api-error'
-import { isStorageDuplicate, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
+import {
+  isMissingColumn,
+  isStorageDuplicate,
+  SupabaseApi,
+  supabaseRequest,
+} from '~~/server/utils/supabase'
 
 const REPORT_MEDIA_BUCKET = 'report-media'
 
@@ -118,7 +129,8 @@ const ProjectRowSchema = z.object({
   site_longitude: z.number().nullable(),
   site_codes: z.array(z.string()),
   site_thread_codes: z.array(z.string()),
-  blockers: z.array(BlockerRowSchema),
+  // Not asked for when the caller's report closes none.
+  blockers: z.array(BlockerRowSchema).default([]),
 })
 
 const MediaRowSchema = z.object({
@@ -144,11 +156,15 @@ export function lenientList<T extends z.ZodType>(schema: T) {
     )
 }
 
+/** Whose report: one saved before the database stamped a type is the site's. */
+const ReportTypeColumn = z.enum(ReportType).catch(ReportType.SITE)
+
 const ReportRowSchema = z.object({
   id: z.string(),
   project_id: z.string(),
   author_id: z.string(),
   author_name: z.string(),
+  report_type: ReportTypeColumn,
   moment: z.enum(ReportMoment),
   report_date: z.string(),
   captured_at: z.string(),
@@ -187,6 +203,8 @@ const BoardMomentRowSchema = z.object({
   last_site_status: z.enum(SiteStatus).nullable(),
   open_blockers: z.array(z.string()),
   site_codes: z.array(z.string()),
+  // A database before 20261202080000 has none: nothing to show yet.
+  safety_pendings: z.array(z.string()).catch([]),
 })
 
 type BlockerRow = z.infer<typeof BlockerRowSchema>
@@ -212,21 +230,35 @@ const BLOCKER_COLUMNS =
 // ─── Projects ────────────────────────────────────────────────────────────────
 
 /**
- * The project the user is assigned to today, with its open blockers and the
+ * The project the user is assigned to today, with the open blockers their
+ * report may close (`reasons`, from `reasonsClosedBy`: the app cached on phones
+ * offers these to close, and a report that closes another is refused) and the
  * codes of its terrain: a list of one, or of none. Still a list because the app
  * a phone has in its cache reads it as one. Filtered by assignment explicitly:
  * a coordinator's policies let them read every project, and a resident's the
  * one they just left and the rest of her terrain, but "my project" is a
  * narrower question than "what may I see".
  */
-export async function listAssignedProjects(event: H3Event, userId: string): Promise<Project[]> {
+export async function listAssignedProjects(
+  event: H3Event,
+  userId: string,
+  reasons: readonly VarianceReason[],
+): Promise<Project[]> {
+  const columns = 'id,code,name,region,site_latitude,site_longitude,site_codes,site_thread_codes,project_assignments!inner(user_id)'
+  const blockers: Record<string, string> =
+    reasons.length > 0
+      ? {
+          'blockers.status': `eq.${BlockerStatus.OPEN}`,
+          'blockers.category': `in.(${reasons.join(',')})`,
+          'blockers.order': 'created_at',
+        }
+      : {}
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
     query: {
-      select: `id,code,name,region,site_latitude,site_longitude,site_codes,site_thread_codes,project_assignments!inner(user_id),blockers(${BLOCKER_COLUMNS})`,
+      select: reasons.length > 0 ? `${columns},blockers(${BLOCKER_COLUMNS})` : columns,
       'project_assignments.user_id': `eq.${userId}`,
       'project_assignments.ended_at': 'is.null',
-      'blockers.status': `eq.${BlockerStatus.OPEN}`,
-      'blockers.order': 'created_at',
+      ...blockers,
       active: 'eq.true',
       order: 'code',
       limit: MAX_ASSIGNED_PROJECTS,
@@ -357,6 +389,8 @@ export interface PublishableReport {
   authorId: string
   authorName: string
   reportDate: string
+  /** Whose report, as the database stamped it from the sender's role: it decides the review's list. */
+  reportType: ReportType
   /** The part of the day the server filed it under, from the capture time. */
   moment: ReportMoment
   capturedAt: string
@@ -391,6 +425,7 @@ function toPublishableReport(row: ReportRow): PublishableReport {
     projectName: `${row.project.code} ${row.project.name}`,
     authorId: row.author_id,
     authorName: row.author_name,
+    reportType: row.report_type,
     moment: row.moment,
     capturedAt: row.captured_at,
     reportDate: row.report_date,
@@ -461,6 +496,7 @@ export function findDayReports(
 }
 
 const DayReportRowSchema = z.object({
+  report_type: ReportTypeColumn,
   author_name: z.string(),
   moment: z.enum(ReportMoment),
   captured_at: z.string(),
@@ -480,9 +516,19 @@ const DayReportRowSchema = z.object({
       variance_reason: z.enum(VarianceReason).nullable(),
     }),
   ),
-  problems: z.array(z.object({ description: z.string(), category: z.enum(VarianceReason) })),
+  problems: z.array(
+    z.object({
+      description: z.string(),
+      category: z.enum(VarianceReason),
+      owner: z.string().nullable().catch(null),
+      due_date: z.string().nullable().catch(null),
+    }),
+  ),
   transcripts: z.array(z.string()),
   voice_notes: z.number(),
+  safety_topic: z.string().nullable().catch(null),
+  talk_attendees: z.number().nullable().catch(null),
+  safety_observations: lenientList(SafetyObservationSchema),
 })
 
 const SiteDayProjectRowSchema = z.object({
@@ -552,6 +598,7 @@ export async function loadProjectDay(
       siteCodes: row.site.map((project) => project.code),
       reportDate: date,
       reports: row.reports.map((report) => ({
+        type: report.report_type,
         moment: report.moment,
         authorName: report.author_name,
         capturedAt: report.captured_at,
@@ -563,7 +610,12 @@ export async function loadProjectDay(
           progressPct: activity.progress_pct,
           varianceReason: activity.variance_reason,
         })),
-        problems: report.problems,
+        problems: report.problems.map((problem) => ({
+          description: problem.description,
+          category: problem.category,
+          owner: problem.owner,
+          dueDate: problem.due_date,
+        })),
         achievements: report.achievements,
         crew: report.crew,
         absences: report.absences,
@@ -572,6 +624,9 @@ export async function loadProjectDay(
         transcripts: report.transcripts,
         residentText: report.resident_text,
         voiceNotes: report.voice_notes,
+        safetyTopic: report.safety_topic,
+        talkAttendees: report.talk_attendees,
+        safetyObservations: report.safety_observations,
       })),
     },
   }
@@ -636,23 +691,52 @@ export async function recordMediaPosts(
   })
 }
 
+const BlockerReasonRowSchema = z.object({ id: z.string(), category: z.enum(VarianceReason) })
+
+/**
+ * Which of these blockers are open in the project, with their reason, for a
+ * report that says it closes them: what its type may not close is left out
+ * before it is saved. Ids of another project, or already closed, are not there
+ * (the report would not close them either).
+ */
+export async function findOpenBlockerReasons(
+  event: H3Event,
+  projectId: string,
+  blockerIds: readonly string[],
+): Promise<Array<{ id: string; category: VarianceReason }>> {
+  const rows = await supabaseRequest(event, SupabaseApi.REST, Table.BLOCKERS, {
+    query: {
+      select: 'id,category',
+      project_id: `eq.${projectId}`,
+      status: `eq.${BlockerStatus.OPEN}`,
+      id: `in.(${blockerIds.join(',')})`,
+      limit: MAX_BLOCKERS_PER_REPORT,
+    },
+  })
+  return z.array(BlockerReasonRowSchema).parse(rows)
+}
+
 const OpenBlockerRowSchema = z.object({ id: z.string(), description: z.string() })
 
 /**
- * The project's open blockers, oldest first, for a review of `reportId` to
- * close. Those the report itself opened are left out: its review writes them
- * anew from what was said, and one listed as already open would be dropped.
+ * The project's open blockers of these reasons (`reasonsClosedBy`), oldest
+ * first, for a review of `reportId` to close; none at all for a review that
+ * closes none. Those the report itself opened are left out: its review writes
+ * them anew from what was said, and one listed as already open would be dropped.
  */
 export async function findOpenBlockers(
   event: H3Event,
   projectId: string,
   reportId: string,
+  reasons: readonly VarianceReason[],
 ): Promise<Array<{ id: string; description: string }>> {
+  if (reasons.length === 0) return []
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.BLOCKERS, {
     query: {
       select: 'id,description',
       project_id: `eq.${projectId}`,
       status: `eq.${BlockerStatus.OPEN}`,
+      category: `in.(${reasons.join(',')})`,
       or: `(opened_report_id.is.null,opened_report_id.neq.${reportId})`,
       order: 'created_at',
       limit: MAX_BLOCKERS_PER_REPORT,
@@ -783,6 +867,7 @@ export async function loadDayBoard(event: H3Event, date: string): Promise<BoardM
       lastSiteStatus: row.last_site_status,
       openBlockers: row.open_blockers,
       siteCodes: row.site_codes,
+      safetyPendings: row.safety_pendings,
     }))
 }
 
@@ -793,50 +878,102 @@ const FieldStatusRowSchema = z.object({
   solarverso_id: z.number().nullable(),
   site_codes: z.array(z.string()),
   keeps_site_work: z.boolean(),
-  project_assignments: z.array(z.object({ user_id: z.string() })),
-  blockers: z.array(z.object({ id: z.string() })),
+  /** Who counts as the resident assigned (`assigned_residents`): everyone assigned but an SST or a storekeeper. */
+  assigned_residents: z.number().int().min(0),
+  blockers: z.array(z.object({ id: z.string(), category: z.enum(VarianceReason) })),
   reports: z.array(z.object({ report_date: z.string() })),
 })
 
+/** The same, as a database without 20261202060000 and 080000 answers (`loadFieldStatus`'s fallback). */
+const LegacyFieldStatusRowSchema = FieldStatusRowSchema.omit({ assigned_residents: true }).extend({
+  project_assignments: z.array(z.object({ user_id: z.string() })),
+})
+
+/** Works first: a cap that cuts, cuts farms that already operate, never works. */
+const FIELD_STATUS_ORDER = 'under_construction.desc,in_operation,code'
+
 /**
- * What the field side says of each active project the user may see, for
- * `/cronograma`: who works there, its open blockers, the last day anyone
- * reported up to `date`, the codes of its terrain, and whether an admin keeps
- * it in works.
+ * The field side as a database without the safety and store migrations answers
+ * it: everyone assigned counts as a resident, and any report as the last one —
+ * what the schedule said before those roles existed. Only while code is deployed
+ * ahead of 20261202060000–080000 (the deploy order puts the migrations first):
+ * remove it, with its caller's fallback, once they are in production.
  */
-export async function loadFieldStatus(event: H3Event, date: string): Promise<FieldStatus[]> {
+async function loadLegacyFieldStatus(event: H3Event, date: string) {
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
     query: {
-      // The hint names the one relation meant: blockers also join reports to projects.
       select:
-        'id,code,name,solarverso_id,site_codes,keeps_site_work,project_assignments(user_id),blockers(id),reports!reports_project_id_fkey(report_date)',
+        'id,code,name,solarverso_id,site_codes,keeps_site_work,project_assignments(user_id),blockers(id,category),reports!reports_project_id_fkey(report_date)',
       active: 'eq.true',
       'project_assignments.ended_at': 'is.null',
       'blockers.status': `eq.${BlockerStatus.OPEN}`,
       'reports.report_date': `lte.${date}`,
       'reports.order': 'report_date.desc',
       'reports.limit': 1,
-      // Works first: a cap that cuts, cuts farms that already operate, never works.
-      order: 'under_construction.desc,in_operation,code',
+      order: FIELD_STATUS_ORDER,
       limit: MAX_PROJECTS,
     },
   })
+  return z
+    .array(LegacyFieldStatusRowSchema)
+    .parse(rows)
+    .map(({ project_assignments, ...row }) => ({ ...row, assigned_residents: project_assignments.length }))
+}
 
-  const parsed = z.array(FieldStatusRowSchema).parse(rows)
+/**
+ * What the field side says of each active project the user may see, for
+ * `/cronograma`: how many count as the resident assigned (everyone assigned but
+ * an SST or a storekeeper, as it counted before those roles existed), its
+ * open blockers (what stops the work: an SST's pending items of safety are
+ * not), the last day a site report came up to `date` (an SST's or a
+ * storekeeper's is not one), the codes of its terrain, and whether an admin
+ * keeps it in works. A database the safety and store migrations have not
+ * reached yet is read the way it was before them, and the fall back logged.
+ */
+export async function loadFieldStatus(event: H3Event, date: string): Promise<FieldStatus[]> {
+  const answer = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
+    query: {
+      // The hint names the one relation meant: blockers also join reports to projects.
+      select:
+        'id,code,name,solarverso_id,site_codes,keeps_site_work,assigned_residents,blockers(id,category),reports!reports_project_id_fkey(report_date)',
+      active: 'eq.true',
+      'blockers.status': `eq.${BlockerStatus.OPEN}`,
+      'reports.report_type': `eq.${ReportType.SITE}`,
+      'reports.report_date': `lte.${date}`,
+      'reports.order': 'report_date.desc',
+      'reports.limit': 1,
+      order: FIELD_STATUS_ORDER,
+      limit: MAX_PROJECTS,
+    },
+    tolerate: isMissingColumn,
+  })
+
+  let parsed: Array<z.infer<typeof FieldStatusRowSchema>>
+  if (answer === null) {
+    logger.error(
+      'cronograma',
+      new Error(
+        'The schedule reads the field as before the SST and storekeeper roles: 20261202060000–080000 are not applied.',
+      ),
+    )
+    parsed = await loadLegacyFieldStatus(event, date)
+  } else {
+    parsed = z.array(FieldStatusRowSchema).parse(answer)
+  }
   logIfCapped(parsed, MAX_PROJECTS, 'The field status of the projects')
 
-  return parsed
-    .map((row) => ({
-      projectId: row.id,
-      code: row.code,
-      name: row.name,
-      solarversoId: row.solarverso_id,
-      residents: row.project_assignments.length,
-      lastReportDate: row.reports[0]?.report_date ?? null,
-      openBlockers: row.blockers.length,
-      siteCodes: row.site_codes,
-      keepsSiteWork: row.keeps_site_work,
-    }))
+  return parsed.map((row) => ({
+    projectId: row.id,
+    code: row.code,
+    name: row.name,
+    solarversoId: row.solarverso_id,
+    residents: row.assigned_residents,
+    lastReportDate: row.reports[0]?.report_date ?? null,
+    // What stops the work: an SST's pending items of safety are not (they have their place on the board).
+    openBlockers: row.blockers.filter((blocker) => blocker.category !== VarianceReason.SAFETY_WORK).length,
+    siteCodes: row.site_codes,
+    keepsSiteWork: row.keeps_site_work,
+  }))
 }
 
 // ─── Location ────────────────────────────────────────────────────────────────

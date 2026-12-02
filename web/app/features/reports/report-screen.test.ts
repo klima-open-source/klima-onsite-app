@@ -2,7 +2,7 @@ import type { OutboxEntry } from '~/features/reports/outbox'
 import type { ReviewOutcome } from '~/features/reports/review'
 import { describe, expect, it } from 'vitest'
 import { AppError, normalizeError } from '~/core/errors'
-import { CHECKLIST, ChecklistItem } from '~/features/reports/checklist'
+import { CHECKLIST, checklistFor, ChecklistItem, SafetyPoint, StorePoint } from '~/features/reports/checklist'
 import { MAX_PHOTOS_PER_REPORT, MicrophoneProblem } from '~/features/reports/media'
 import { ABANDONED_AFTER_MINUTES, FileStorage, SyncStage } from '~/features/reports/outbox'
 import {
@@ -36,7 +36,7 @@ import {
 } from '~/features/reports/report-screen'
 import { ReviewStatus } from '~/features/reports/review'
 import { entryInProgress } from '~/features/reports/today'
-import { MediaKind, ReportMoment } from '~/features/reports/types'
+import { MediaKind, ReportMoment, ReportType } from '~/features/reports/types'
 
 function review(overrides: Partial<ReviewOutcome> = {}): ReviewOutcome {
   return {
@@ -146,6 +146,38 @@ describe('listTitle', () => {
   it('counts nothing as missing when nothing at all was heard: the status asks to repeat', () => {
     const nothingHeard = review({ inaudible: true, missing: [...Object.values(ChecklistItem)] })
     expect(listTitle(nothingHeard)).toBe('Cuenta en el audio:')
+  })
+})
+
+describe('the SST\'s and the storekeeper\'s lists on the screen', () => {
+  const SAFETY = checklistFor(ReportType.SAFETY)
+  const STORE = checklistFor(ReportType.STORE)
+
+  it('a safety review that said everything is complete on its own list', () => {
+    const allSaid = review({ covered: [...SAFETY] })
+    expect(listTitle(allSaid, SAFETY)).toBe('Completo:')
+    expect(primaryAction({ said: true, review: allSaid, points: SAFETY })).toBe(PrimaryAction.SEND)
+    // Read against the resident's list it would never be complete: the list is the report's.
+    expect(listTitle(allSaid)).toBe('Cuenta en el audio:')
+  })
+
+  it('counts and names what is missing of the report\'s own points', () => {
+    const missing = review({ covered: [SafetyPoint.TALK], missing: [SafetyPoint.PROTECTION, SafetyPoint.PENDING] })
+    expect(listTitle(missing, SAFETY)).toBe('Te faltaron 2 cosas:')
+    expect(primaryAction({ said: true, review: missing, points: SAFETY })).toBe(PrimaryAction.RECORD_MISSING)
+    expect(pointState(SafetyPoint.PROTECTION, missing)).toBe(PointState.MISSING)
+    expect(pointState(SafetyPoint.TALK, missing)).toBe(PointState.COVERED)
+
+    const one = review({ covered: [StorePoint.MOVEMENTS], missing: [StorePoint.RUNNING_LOW] })
+    expect(missingStatus(one, ReportMoment.AFTERNOON, STORE)).toBe('Te faltó contar qué está por agotarse.')
+    expect(listTitle(one, STORE)).toBe('Te faltó una cosa:')
+  })
+
+  it('a resident\'s screen is unchanged: her list is the default one', () => {
+    const missing = review({ missing: [ChecklistItem.PEOPLE] })
+    expect(listTitle(missing)).toBe(listTitle(missing, CHECKLIST))
+    expect(missingStatus(missing, ReportMoment.MORNING)).toBe('Te faltó contar si está toda la gente.')
+    expect(primaryAction({ said: true, review: missing })).toBe(PrimaryAction.RECORD_MISSING)
   })
 })
 

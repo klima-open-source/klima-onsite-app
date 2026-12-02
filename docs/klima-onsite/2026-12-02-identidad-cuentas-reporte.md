@@ -2757,6 +2757,11 @@ tablero nueva en una migración propia (`board_day_signals(p_date date)`), `web/
 
 **Pruebas**: `materials for today come first in their section`; `an accident with incapacity is posted once, after
 the save`; `the board row keeps its shape and the signals come apart`.
+**Requisito agregado (de TS.2, revisión):** un pendiente del SST (`seguridad_trabajo`) solo lo cierra un reporte de SST
+(`blockers_report_type_rule`). TR.5 debe dar un camino para el que queda **huérfano** (la obra se queda sin SST):
+que la oficina o el residente con obra lo cierren o lo reasignen desde el tablero, con quién y por qué, extendiendo la
+regla en la base (hoy solo un cierre sin reporte, a mano por el operador, lo evita; `docs/operacion.md`, «Límites
+conocidos»).
 
 **Commit**: `feat(reports): el día en Discord por los cinco puntos y aviso inmediato de accidentes`
 

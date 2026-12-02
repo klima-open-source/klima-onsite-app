@@ -11,6 +11,7 @@ import type { ErrorCode } from '~/core/errors'
 import type { OutboxEntry } from '~/features/reports/outbox'
 import { z } from 'zod'
 import { InstallMode } from '~/features/install/types'
+import type { ReportPoint } from '~/features/reports/checklist'
 import { CHECKLIST, ChecklistItem } from '~/features/reports/checklist'
 import { momentOf } from '~/features/reports/moments'
 import { ReviewStatus } from '~/features/reports/review'
@@ -292,8 +293,11 @@ export function reportSentProps(
   }
 }
 
-/** The points of the list among `points`: a review saved before it held others the server would refuse. */
-function knownPoints(points: readonly ChecklistItem[]): ChecklistItem[] {
+/**
+ * The points of the site's list among `points`: a review saved before it held others the server
+ * would refuse, and the SST's and the storekeeper's points are not counted here.
+ */
+function knownPoints(points: readonly ReportPoint[]): ChecklistItem[] {
   return CHECKLIST.filter((item) => points.includes(item))
 }
 

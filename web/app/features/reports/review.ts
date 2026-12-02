@@ -1,6 +1,7 @@
 /**
  * What the resident sees after each capture: which of the five points are
- * covered and which are missing. Nothing else — the review marks, it does not
+ * covered and which are missing — or, for the SST and the storekeeper, which
+ * points of their own list. Nothing else — the review marks, it does not
  * write sentences.
  *
  * Claude says what it heard covered; the data has the last word only to add:
@@ -8,14 +9,19 @@
  * same marks. Pure: the server builds it, the phone shows it.
  */
 import type { Extraction, ExtractionReply } from '~/features/reports/extraction'
+import type { ReportPoint } from '~/features/reports/checklist'
 import {
-  CHECKLIST,
+  checklistFor,
   ChecklistItem,
   missingLine,
   NoteMarker,
+  notesSay,
   pointOfBlocker,
+  pointOfObservation,
+  SafetyPoint,
+  StorePoint,
 } from '~/features/reports/checklist'
-import { ReportMoment, VarianceReason } from '~/features/reports/types'
+import { ReportMoment, ReportType, VarianceReason } from '~/features/reports/types'
 
 export enum ReviewStatus {
   REVIEWED = 'revisado',
@@ -25,9 +31,9 @@ export enum ReviewStatus {
 
 export interface ReviewOutcome {
   status: ReviewStatus
-  /** Points of the list, in the list's order. */
-  covered: ChecklistItem[]
-  missing: ChecklistItem[]
+  /** Points of the report's list, in the list's order. */
+  covered: ReportPoint[]
+  missing: ReportPoint[]
   /**
    * The recording was empty or close to it. With nothing heard before it,
    * nothing was reviewed; after notes that were heard, the rest is what those said.
@@ -85,18 +91,8 @@ const OVERNIGHT_CATEGORIES: readonly VarianceReason[] = [
   VarianceReason.LAND,
 ]
 
-/**
- * Whether a note starts with the marker: at the start of the notes or of a
- * sentence, never inside another one («la interventoría llegó: a las 9»).
- */
-function notesSay(notes: string | null, marker: NoteMarker): boolean {
-  return (notes ?? '')
-    .split(/[.;\n]+/)
-    .some((note) => note.trim().toLowerCase().startsWith(marker.toLowerCase()))
-}
-
-/** What each point holds, as the data proves it at this moment of the day. */
-function proofs(extraction: Extraction, moment: ReportMoment): Record<ChecklistItem, boolean> {
+/** What each point of the site report holds, as the data proves it at this moment of the day. */
+function siteProofs(extraction: Extraction, moment: ReportMoment): Record<ChecklistItem, boolean> {
   const morning = moment === ReportMoment.MORNING
   const afternoon = moment === ReportMoment.AFTERNOON
 
@@ -128,21 +124,63 @@ function proofs(extraction: Extraction, moment: ReportMoment): Record<ChecklistI
   }
 }
 
-/**
- * The points covered: what Claude marked, plus what the data proves. The data
- * only adds, never takes away.
- */
-export function coverageOf(
-  claimed: readonly ChecklistItem[],
-  extraction: Extraction,
-  moment: ReportMoment,
-): { covered: ChecklistItem[]; missing: ChecklistItem[] } {
-  const proven = proofs(extraction, moment)
-  const isCovered = (item: ChecklistItem) => claimed.includes(item) || proven[item]
+/** What each point of the safety report holds, as the data proves it. */
+function safetyProofs(extraction: Extraction): Record<SafetyPoint, boolean> {
+  const observed = (point: SafetyPoint) =>
+    (extraction.safetyObservations ?? []).some(
+      (observation) => pointOfObservation(observation.kind) === point,
+    )
 
   return {
-    covered: CHECKLIST.filter(isCovered),
-    missing: CHECKLIST.filter((item) => !isCovered(item)),
+    [SafetyPoint.TALK]: extraction.safetyTopic !== null || (extraction.talkAttendees ?? null) !== null,
+    [SafetyPoint.PROTECTION]: observed(SafetyPoint.PROTECTION),
+    [SafetyPoint.HAZARDS]: observed(SafetyPoint.HAZARDS),
+    [SafetyPoint.INCIDENTS]:
+      notesSay(extraction.notes, NoteMarker.SAFETY) ||
+      notesSay(extraction.notes, NoteMarker.NO_INCIDENTS),
+    [SafetyPoint.PENDING]:
+      extraction.newBlockers.some((blocker) => blocker.category === VarianceReason.SAFETY_WORK) ||
+      extraction.closedBlockerIds.length > 0,
+  }
+}
+
+/** What each point of the store report holds, as the data proves it. */
+function storeProofs(extraction: Extraction): Record<StorePoint, boolean> {
+  return {
+    [StorePoint.MOVEMENTS]: notesSay(extraction.notes, NoteMarker.MOVED),
+    [StorePoint.RUNNING_LOW]: notesSay(extraction.notes, NoteMarker.RUNNING_LOW),
+    [StorePoint.EXPECTED]: notesSay(extraction.notes, NoteMarker.EXPECTED),
+    [StorePoint.ISSUES]: extraction.newBlockers.length > 0,
+  }
+}
+
+const PROOFS: Record<
+  ReportType,
+  (extraction: Extraction, moment: ReportMoment) => Partial<Record<ReportPoint, boolean>>
+> = {
+  [ReportType.SITE]: siteProofs,
+  [ReportType.SAFETY]: safetyProofs,
+  [ReportType.STORE]: storeProofs,
+}
+
+/**
+ * The points of the report's list covered: what Claude marked, plus what the
+ * data proves. The data only adds, never takes away; a point of another list
+ * is never one of these.
+ */
+export function coverageOf(
+  claimed: readonly ReportPoint[],
+  extraction: Extraction,
+  moment: ReportMoment,
+  type: ReportType,
+): { covered: ReportPoint[]; missing: ReportPoint[] } {
+  const proven = PROOFS[type](extraction, moment)
+  const isCovered = (item: ReportPoint) => claimed.includes(item) || proven[item] === true
+  const list = checklistFor(type)
+
+  return {
+    covered: list.filter(isCovered),
+    missing: list.filter((item) => !isCovered(item)),
   }
 }
 
@@ -162,15 +200,16 @@ function nothingReviewed(status: ReviewStatus): ReviewOutcome {
 
 /**
  * The answer to a review. A recording with nothing in it — or nothing Claude
- * heard as being about the work — misses all five points; so does one whose
- * last note came out silent, though what the earlier ones said still counts.
- * A review Claude could not do blocks nothing and marks nothing.
+ * heard as being about the work — misses every point of its list; so does one
+ * whose last note came out silent, though what the earlier ones said still
+ * counts. A review Claude could not do blocks nothing and marks nothing.
  */
 export function buildReviewOutcome(args: {
   reply: ExtractionReply | null
   transcripts: string[]
   residentText: string | null
   moment: ReportMoment
+  type: ReportType
 }): ReviewOutcome {
   const { reply } = args
 
@@ -178,13 +217,13 @@ export function buildReviewOutcome(args: {
     return {
       ...nothingReviewed(ReviewStatus.REVIEWED),
       inaudible: true,
-      missing: [...CHECKLIST],
+      missing: [...checklistFor(args.type)],
       prompt: INAUDIBLE_PROMPT,
     }
   }
   if (!reply) return nothingReviewed(ReviewStatus.UNAVAILABLE)
 
-  const coverage = coverageOf(reply.covered, reply.extraction, args.moment)
+  const coverage = coverageOf(reply.covered, reply.extraction, args.moment, args.type)
   const inaudible = lastNoteInaudible(args.transcripts, args.residentText)
   return {
     ...nothingReviewed(ReviewStatus.REVIEWED),

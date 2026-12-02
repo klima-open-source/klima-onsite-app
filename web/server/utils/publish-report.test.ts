@@ -7,7 +7,7 @@ import type * as Repository from '~~/server/utils/reports-repository'
 import { createFetch } from 'ofetch'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { logger } from '~/core/logger'
-import { MediaKind, ReportMoment, SiteStatus } from '~/features/reports/types'
+import { MediaKind, ReportMoment, ReportType, SiteStatus } from '~/features/reports/types'
 import { apiError } from '~~/server/utils/api-error'
 import { DiscordEdit, messageNonce } from '~~/server/utils/discord'
 import { PublishOutcome, publishReport } from '~~/server/utils/publish-report'
@@ -161,6 +161,7 @@ function save(
       authorId,
       authorName: NAMES[authorId] ?? 'Sin nombre',
       reportDate: DAY,
+      reportType: ReportType.SITE,
       moment,
       capturedAt,
       discordMessageId: null,
@@ -173,6 +174,7 @@ function save(
       media,
     },
     day: {
+      type: ReportType.SITE,
       moment,
       authorName: NAMES[authorId] ?? 'Sin nombre',
       capturedAt,
@@ -188,6 +190,9 @@ function save(
       transcripts: [],
       residentText: null,
       voiceNotes: 1,
+      safetyTopic: null,
+      talkAttendees: null,
+      safetyObservations: [],
       ...day,
     },
   })
@@ -520,6 +525,28 @@ describe('publishReport', () => {
       '📎 Mediodía · 12:10 p. m. · Ana Residente',
     ])
     expectEveryFilePostedOnce()
+  })
+
+  it("an SST's report goes to the same thread, as a block of its own, and its files under its label", async () => {
+    save('r1', ANA, ReportMoment.MORNING, '2026-11-30T11:52:00.000Z')
+    save('r2', BETO, ReportMoment.MORNING, '2026-11-30T12:10:00.000Z', [photo('p1')], {
+      type: ReportType.SAFETY,
+      safetyTopic: 'Trabajo en alturas',
+    })
+    const sst = reports.find((item) => item.report.id === 'r2')
+    if (sst) sst.report.reportType = ReportType.SAFETY
+
+    expect(await publishReport(event, 'r2', BETO)).toBe(PublishOutcome.PUBLISHED)
+
+    const [message] = dayMessages()
+    expect(dayMessages()).toHaveLength(1)
+    expect(message?.content).toContain('**Mañana** · Ana Residente · 6:52 a. m. · 📍 En obra')
+    expect(message?.content).toContain(
+      '🦺 **Seguridad** · Beto Díaz · 7:10 a. m. · 📍 En obra\n**Charla**\n• Trabajo en alturas',
+    )
+    expect(fileMessages().map((item) => item.content)).toEqual([
+      '📎 Seguridad · 7:10 a. m. · Beto Díaz',
+    ])
   })
 
   it('a morning report publishes on its own', async () => {

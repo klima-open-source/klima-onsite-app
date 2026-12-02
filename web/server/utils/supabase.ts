@@ -94,6 +94,23 @@ export function isStorageMissing(err: unknown): boolean {
   )
 }
 
+/**
+ * PostgREST answering that a column the query names is not there — a migration
+ * the code reads is not applied yet. Undefined column (42703), or the schema
+ * cache without it (PGRST204).
+ */
+const MISSING_COLUMN_CODES: readonly string[] = ['42703', 'PGRST204']
+
+export function isMissingColumn(err: unknown): boolean {
+  if (!(err instanceof FetchError)) return false
+  const data: unknown = err.data
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    MISSING_COLUMN_CODES.includes(String((data as { code?: unknown }).code))
+  )
+}
+
 export async function supabaseRequest(
   event: H3Event,
   api: SupabaseApi,

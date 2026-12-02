@@ -146,6 +146,18 @@ function openDay(row: BoardRow) {
                     </li>
                   </ul>
                 </div>
+                <div v-if="row.safetyPendings.length > 0" class="text-sm">
+                  <p class="text-xs text-muted-foreground">🦺 Pendientes de seguridad</p>
+                  <ul class="list-disc pl-5">
+                    <li
+                      v-for="(pending, index) in row.safetyPendings"
+                      :key="index"
+                      class="first-letter:uppercase"
+                    >
+                      {{ pending }}
+                    </li>
+                  </ul>
+                </div>
               </CardContent>
             </Card>
           </li>
@@ -189,6 +201,18 @@ function openDay(row: BoardRow) {
                     </li>
                   </ul>
                   <span v-else class="text-muted-foreground">—</span>
+                  <template v-if="row.safetyPendings.length > 0">
+                    <p class="mt-2 text-xs text-muted-foreground">🦺 Pendientes de seguridad</p>
+                    <ul class="flex flex-col gap-1 text-sm">
+                      <li
+                        v-for="(pending, index) in row.safetyPendings"
+                        :key="index"
+                        class="first-letter:uppercase"
+                      >
+                        {{ pending }}
+                      </li>
+                    </ul>
+                  </template>
                 </GTableCell>
               </GTableRow>
             </GTableBody>

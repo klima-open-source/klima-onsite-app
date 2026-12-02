@@ -1,7 +1,10 @@
 /**
  * The review of a voice report: what the resident has said and typed so far,
  * read by Claude, saved as the report's data, and answered with which of the
- * five points it covers. The photos are not part of it: nothing is read from them.
+ * five points it covers. An SST's or a storekeeper's report is reviewed the
+ * same way, with the reader of its type (`READERS`): its own points and
+ * prompt, the same model, parameters and guard. The photos are not part of
+ * it: nothing is read from them.
  *
  * The decisions are pure and live in `~/features/reports/` — the prompt and
  * the parser in `extraction.ts`, the answer in `review.ts`. This file fetches,
@@ -10,20 +13,19 @@
  * the answer is "unavailable", and the report is read again before it is posted.
  */
 import type { H3Event } from 'h3'
-import type { ExtractionInput, ExtractionReply } from '~/features/reports/extraction'
+import type { ExtractionInput, ExtractionReply, ReportReader } from '~/features/reports/extraction'
 import type { ReviewOutcome } from '~/features/reports/review'
 import type { ModelAccess } from '~~/server/utils/claude'
 import type { PublishableReport } from '~~/server/utils/reports-repository'
+import type { ErrorCode } from '~/core/errors'
+import { normalizeError } from '~/core/errors'
 import { logger } from '~/core/logger'
-import {
-  EXTRACTION_SYSTEM_PROMPT,
-  extractionPrompt,
-  parseExtraction,
-  replyFault,
-} from '~/features/reports/extraction'
+import { reasonsClosedBy } from '~/features/reports/checklist'
+import { replyFault, SITE_READER } from '~/features/reports/extraction'
+import { SAFETY_READER } from '~/features/reports/extraction-safety'
+import { STORE_READER } from '~/features/reports/extraction-store'
 import { buildReviewOutcome, isInaudible } from '~/features/reports/review'
-import type { ReportMoment } from '~/features/reports/types'
-import { MediaKind } from '~/features/reports/types'
+import { MediaKind, ReportType } from '~/features/reports/types'
 import { apiError } from '~~/server/utils/api-error'
 import { modelAccess, replyText } from '~~/server/utils/claude'
 import { createDownloader, ensureTranscripts } from '~~/server/utils/report-media'
@@ -61,9 +63,20 @@ const REVIEW_MAX_RETRIES = 0
 const MAX_READ_ATTEMPTS = 2
 const MIN_RETRY_MS = 8_000
 
+/** What the database answers when it will not take what a review would save. */
+const REFUSED: readonly ErrorCode[] = ['BAD_REQUEST', 'FORBIDDEN']
+
+/** How each type of report is read: its points, its prompt and its parser. */
+const READERS: Record<ReportType, ReportReader> = {
+  [ReportType.SITE]: SITE_READER,
+  [ReportType.SAFETY]: SAFETY_READER,
+  [ReportType.STORE]: STORE_READER,
+}
+
 /** Claude's reading of the report, or null when there is none to be had. Never throws. */
 async function extract(
   access: ModelAccess,
+  reader: ReportReader,
   input: ExtractionInput,
 ): Promise<ExtractionReply | null> {
   const startedAt = performance.now()
@@ -76,8 +89,8 @@ async function extract(
           max_tokens: MAX_TOKENS,
           // Turning a few voice notes into a report is light work, and the resident is waiting.
           output_config: { effort: 'low' },
-          system: EXTRACTION_SYSTEM_PROMPT,
-          messages: [{ role: 'user', content: extractionPrompt(input) }],
+          system: reader.systemPrompt,
+          messages: [{ role: 'user', content: reader.prompt(input) }],
         },
         { timeout },
       )
@@ -85,7 +98,7 @@ async function extract(
       const text = replyText(response)
       if (text === null) return null
 
-      const reply = parseExtraction(text, input, () => crypto.randomUUID())
+      const reply = reader.parse(text, input, () => crypto.randomUUID())
       if (reply) return reply
 
       // What the log says about the reply is never the reply: it is the resident's speech.
@@ -139,8 +152,14 @@ function isReadable(report: PublishableReport): boolean {
 }
 
 /** The answer when nothing is read: nothing heard, nothing marked, nothing written. */
-function notReviewed(moment: ReportMoment): ReviewOutcome {
-  return buildReviewOutcome({ reply: null, transcripts: [], residentText: null, moment })
+function notReviewed(report: PublishableReport): ReviewOutcome {
+  return buildReviewOutcome({
+    reply: null,
+    transcripts: [],
+    residentText: null,
+    moment: report.moment,
+    type: report.reportType,
+  })
 }
 
 /**
@@ -168,7 +187,7 @@ export async function reviewReport(
   }
 
   // Not a failure: there is nothing to try again.
-  if (!isReadable(report)) return notReviewed(report.moment)
+  if (!isReadable(report)) return notReviewed(report)
 
   const download = createDownloader({ download: (path) => downloadReportMedia(event, path) })
   const notes = report.media.filter((media) => media.kind === MediaKind.AUDIO)
@@ -177,7 +196,7 @@ export async function reviewReport(
     ensureTranscripts(event, notes, download, {
       saveTranscript: (mediaId, text) => saveTranscript(event, mediaId, text),
     }),
-    findOpenBlockers(event, report.projectId, report.id),
+    findOpenBlockers(event, report.projectId, report.id, reasonsClosedBy(report.reportType)),
   ])
 
   const outcome = (reply: ExtractionReply | null) =>
@@ -186,12 +205,13 @@ export async function reviewReport(
       transcripts,
       residentText: report.residentText,
       moment: report.moment,
+      type: report.reportType,
     })
   // Nothing was reviewed, so nothing is marked — not even a note that came out
   // silent: the failure is what is reported.
   const failed = async () => {
     await recordReviewFailure(event, reportId, elapsedMs())
-    return notReviewed(report.moment)
+    return notReviewed(report)
   }
 
   // A note Groq could not read this time may hold just what is missing: better
@@ -222,12 +242,21 @@ export async function reviewReport(
     openBlockers,
   }
 
-  const reply = await extract(access, input)
+  const reply = await extract(access, READERS[report.reportType], input)
   if (!reply) return failed()
   // Noise, or what Whisper invented over it: answered as nothing heard, and nothing is recorded.
   if (reply.noReport) return outcome(reply)
 
-  await saveExtraction(event, reportId, reply.extraction, elapsedMs())
+  try {
+    await saveExtraction(event, reportId, reply.extraction, elapsedMs())
+  } catch (err) {
+    // The database refused what the review would write (the blockers' rule is the one way it can): a review
+    // never holds a report back, so it is a failed review, and the report goes out as said. Anything else
+    // (the database out of reach) is still an error the phone tries again.
+    if (!REFUSED.includes(normalizeError(err).code)) throw err
+    logger.error('report-review', err)
+    return failed()
+  }
   return outcome(reply)
 }
 

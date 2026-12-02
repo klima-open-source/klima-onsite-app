@@ -30,6 +30,7 @@ function dbRow(overrides: Partial<BoardMomentRow>): BoardMomentRow {
     lastSiteStatus: null,
     openBlockers: [],
     siteCodes: ['0054'],
+    safetyPendings: [],
     ...overrides,
   }
 }
@@ -44,6 +45,7 @@ function row(code: string, overrides: Partial<BoardRow> = {}): BoardRow {
     moments: { [MORNING]: null, [MIDDAY]: null, [AFTERNOON]: null },
     openBlockers: [],
     siteCodes: [code],
+    safetyPendings: [],
     ...overrides,
   }
 }
@@ -108,6 +110,7 @@ describe('toBoardRows', () => {
         },
         openBlockers: ['Falta cable de 35 mm'],
         siteCodes: ['0054'],
+        safetyPendings: [],
       },
       {
         projectId: 'p-0063',
@@ -118,6 +121,7 @@ describe('toBoardRows', () => {
         moments: { [MORNING]: null, [MIDDAY]: null, [AFTERNOON]: null },
         openBlockers: [],
         siteCodes: ['0063'],
+        safetyPendings: [],
       },
     ])
   })
@@ -256,5 +260,14 @@ describe('dropIdleOperatingFarms', () => {
     const mixed = row('0054', { assignees: [], siteCodes: ['0054', '0071'] })
     const farms = row('0071', { assignees: [], siteCodes: ['0071', '0072'] })
     expect(dropIdleOperatingFarms([mixed, farms], operating).map((r) => r.code)).toEqual(['0054'])
+  })
+})
+
+describe('the SST\'s pending items on the board', () => {
+  it('a terrain carries its open pending items of safety, apart from what stops the work', () => {
+    const [row] = toBoardRows([
+      dbRow({ openBlockers: ['Falta cable de 35 mm'], safetyPendings: ['señalizar la zanja'] }),
+    ])
+    expect(row).toMatchObject({ openBlockers: ['Falta cable de 35 mm'], safetyPendings: ['señalizar la zanja'] })
   })
 })
