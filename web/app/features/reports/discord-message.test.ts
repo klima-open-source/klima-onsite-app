@@ -1,6 +1,13 @@
 import type { DayMessage } from './discord-message'
 import { describe, expect, it } from 'vitest'
-import { ActivityStatus, ReportMoment, SiteStatus, VarianceReason } from '~/features/reports/types'
+import {
+  ActivityStatus,
+  ReportMoment,
+  ReportType,
+  SafetyObservationKind,
+  SiteStatus,
+  VarianceReason,
+} from '~/features/reports/types'
 import { DISCORD_CONTENT_LIMIT, formatDayMessage } from './discord-message'
 
 type DayReport = DayMessage['reports'][number]
@@ -11,6 +18,7 @@ function report(
   overrides: Partial<DayReport> = {},
 ): DayReport {
   return {
+    type: ReportType.SITE,
     moment,
     authorName: 'Alvaro Pérez',
     capturedAt,
@@ -18,6 +26,9 @@ function report(
     siteDistanceM: 40,
     activities: [],
     problems: [],
+    safetyTopic: null,
+    talkAttendees: null,
+    safetyObservations: [],
     achievements: [],
     crew: [],
     absences: [],
@@ -58,7 +69,9 @@ const MORNING = report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', {
       varianceReason: null,
     },
   ],
-  problems: [{ description: 'falta cable de 35 mm', category: VarianceReason.MATERIALS }],
+  problems: [
+    { description: 'falta cable de 35 mm', category: VarianceReason.MATERIALS, owner: null, dueDate: null },
+  ],
   achievements: ['Se terminó el cerramiento'],
   crew: [
     { company: 'Solé', role: 'Ayudantes', count: 4 },
@@ -207,7 +220,9 @@ describe('formatDayMessage', () => {
           varianceReason: null,
         },
       ],
-      problems: [{ description: 'No ha llegado el tracker', category: VarianceReason.MATERIALS }],
+      problems: [
+        { description: 'No ha llegado el tracker', category: VarianceReason.MATERIALS, owner: null, dueDate: null },
+      ],
       crew: [{ company: 'Construyendo', role: 'Oficiales', count: 3 }],
       notes: 'Llovió desde las 9',
       voiceNotes: 0,
@@ -256,8 +271,8 @@ describe('formatDayMessage', () => {
             { description: 'Zanja MT', status: ActivityStatus.NOT_DONE, progressPct: null, varianceReason: VarianceReason.WEATHER },
           ],
           problems: [
-            { description: 'permiso del predio 3 sin firmar', category: VarianceReason.LAND },
-            { description: 'retro varada', category: VarianceReason.EQUIPMENT },
+            { description: 'permiso del predio 3 sin firmar', category: VarianceReason.LAND, owner: null, dueDate: null },
+            { description: 'retro varada', category: VarianceReason.EQUIPMENT, owner: null, dueDate: null },
           ],
         }),
       ]),
@@ -394,5 +409,82 @@ describe('an afternoon report with tomorrow\'s plan, the weather and the safety 
     expect(
       formatDayMessage(day([afternoon], '2026-11-30T22:00:00.000Z'), Number.POSITIVE_INFINITY),
     ).toBe(expected)
+  })
+})
+
+describe('the SST\'s and the storekeeper\'s reports in the day\'s message', () => {
+  // 12:10Z is 7:10 a. m. on site; 22:20Z is 5:20 p. m.
+  const SAFETY = report(ReportMoment.MORNING, '2026-11-30T12:10:00.000Z', {
+    type: ReportType.SAFETY,
+    authorName: 'Laura Gómez',
+    safetyTopic: 'Trabajo en alturas',
+    talkAttendees: 22,
+    safetyObservations: [
+      { kind: SafetyObservationKind.MISSING_PPE, description: 'dos sin guantes dieléctricos', area: null },
+      { kind: SafetyObservationKind.UNSAFE_CONDITION, description: 'zanja de media tensión sin señalizar', area: 'bloque 3' },
+    ],
+    problems: [
+      { description: 'señalizar la zanja', category: VarianceReason.SAFETY_WORK, owner: 'Construyendo', dueDate: '2026-12-01' },
+    ],
+    notes: 'Seguridad: sin incidentes.',
+  })
+  const STORE = report(ReportMoment.AFTERNOON, '2026-11-30T22:20:00.000Z', {
+    type: ReportType.STORE,
+    authorName: 'Luis Sánchez',
+    siteStatus: SiteStatus.OFF_SITE,
+    problems: [{ description: 'pulidora prestada sin devolver', category: VarianceReason.SECURITY, owner: null, dueDate: null }],
+    notes: 'Movimiento: salieron 3 rollos de cable\nPor agotarse: tornillería M8',
+  })
+
+  it('each is a block of its own, labelled, after the site\'s moments, in the same thread', () => {
+    expect(formatDayMessage(day([STORE, MORNING, SAFETY])).slice(formatDayMessage(day([MORNING])).length)).toBe(
+      [
+        '',
+        '',
+        '🦺 **Seguridad** · Laura Gómez · 7:10 a. m. · 📍 En obra',
+        '**Charla**',
+        '• Trabajo en alturas — 22 personas',
+        '**Protección y permisos**',
+        '• ⚠️ Dos sin guantes dieléctricos (sin EPP)',
+        '**Riesgos**',
+        '• ⚠️ Zanja de media tensión sin señalizar (condición insegura) — bloque 3',
+        '**Pendientes**',
+        '• 🔧 Señalizar la zanja — Construyendo, para el 1 de diciembre',
+        '📝 Seguridad: sin incidentes.',
+        '',
+        '📦 **Almacén** · Luis Sánchez · 5:20 p. m.',
+        '**Novedades**',
+        '• ⚠️ Pulidora prestada sin devolver (seguridad)',
+        '📝 Movimiento: salieron 3 rollos de cable',
+        '📝 Por agotarse: tornillería M8',
+      ].join('\n'),
+    )
+  })
+
+  it('the site\'s part of the message is the same as without them: a moment only they reported is still «sin reporte»', () => {
+    const alone = formatDayMessage(day([MORNING]))
+    const withThem = formatDayMessage(day([MORNING, SAFETY, STORE]))
+    expect(withThem.startsWith(alone)).toBe(true)
+    expect(withThem).toContain('**Tarde** · sin reporte')
+    expect(formatDayMessage(day([SAFETY]))).toContain('**Mañana** · sin reporte')
+  })
+
+  it('a talk with only its attendees, or only its topic, says what it has', () => {
+    const attendees = formatDayMessage(day([{ ...SAFETY, safetyTopic: null, talkAttendees: 1 }]))
+    expect(attendees).toContain('**Charla**\n• 1 persona\n')
+    const topic = formatDayMessage(day([{ ...SAFETY, talkAttendees: null }]))
+    expect(topic).toContain('**Charla**\n• Trabajo en alturas\n')
+  })
+
+  it('a pending item says who and for when only when it was said', () => {
+    const plain = formatDayMessage(
+      day([{ ...SAFETY, problems: [{ description: 'conos', category: VarianceReason.SAFETY_WORK, owner: null, dueDate: null }] }]),
+    )
+    expect(plain).toContain('**Pendientes**\n• 🔧 Conos\n')
+  })
+
+  it('an unread one shows what was said, under its own label', () => {
+    const unread = { ...SAFETY, safetyTopic: null, talkAttendees: null, safetyObservations: [], problems: [], notes: null, transcripts: ['Todo en orden'] }
+    expect(formatDayMessage(day([unread]))).toContain('🦺 **Seguridad** · Laura Gómez · 7:10 a. m. · 📍 En obra\n🎙️ Todo en orden')
   })
 })

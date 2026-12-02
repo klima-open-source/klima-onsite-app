@@ -17,13 +17,15 @@ Qué hacer en el día a día con Klima Onsite. Para cómo está construida, ver
    | `calidad`        | Ingenieros de calidad                         | Ve el tablero y los reportes de todas las obras y envía avisos; no asigna               |
    | `admin`          | Ingenieros de proyectos (Medellín)            | Todo lo anterior, y asigna obras y regionales en `/asignaciones`; reporta si tiene obra |
    | `coordinador`    | Se conserva para las cuentas que ya lo tienen | Igual que `calidad`                                                                     |
+   | `sst`            | Seguridad y salud en el trabajo de una obra   | Envía el reporte de seguridad por voz en su obra (mañana y tarde); ve su terreno        |
+   | `almacenista`    | Almacenista de una obra                       | Envía el reporte del almacén por voz en su obra (uno al día, desde las 11:00)           |
 
    Sin rol la cuenta entra pero no puede hacer nada. Solo un admin de Supabase puede escribir
    `app_metadata`; la app no lo permite desde ningún lado. Si el panel no deja editarlo, se hace por
    SQL (ver «Después del despliegue», paso de roles). El nombre es el que sale en Discord, en
    el tablero y en la tabla de la semana; sin él se usa la parte del correo antes de la @.
 
-3. **Obra** (residentes, y líderes o admins que reporten): ver abajo.
+3. **Obra** (residentes, SST, almacenistas, y líderes o admins que reporten): ver abajo.
 4. **Líder regional:** además, sus regionales (ver abajo). Sin regional no ve ninguna obra.
 5. **Primer ingreso.** Entrega el correo y la contraseña. Que abra la app con **señal** la primera
    vez: ahí descarga su obra y la copia para trabajar sin señal. El celular le pedirá permiso de
@@ -50,6 +52,34 @@ Para saber si ya la instaló, mira `/uso`.
   un terreno y se separan (ver «Terrenos»).
 - **Líderes regionales:** qué regionales sigue cada líder. La cuenta necesita además el rol
   `lider_regional`: sin el rol, las regionales no le dan nada.
+
+## SST y almacenistas (roles `sst` y `almacenista`)
+
+Reportan por voz como un residente, cada uno con su propia lista (seguridad: charla, protección y permisos, riesgos,
+incidentes y pendientes; almacén: movimientos, por agotarse, lo que llega y novedades), desde la misma pantalla de campo
+de la web. Su obra la da un admin en `/asignaciones`, como la de un residente (salen en la misma lista con su rol);
+**nunca** se le da obra a un operario ni a un vigilante: la asignación abre la lectura de los reportes del terreno. Sus
+reportes salen en el hilo de la obra como bloque propio («🦺 Seguridad», «📦 Almacén»), no cuentan en el tablero ni en
+la tabla de la semana de nadie, y el robot les recuerda: al SST en la mañana y en la tarde, al almacenista en la tarde si
+no envió el del día desde las 11:00. Antes de cambiarle el rol a alguien que ya tenía obra, mira la nota de abajo: la
+asignación se mira aparte del rol.
+
+**Migraciones, en este orden y cada una en su propia transacción** (`begin; <archivo>; commit;`, nunca dos juntas):
+`20261202060000_reporting_roles` (solo funciones), `20261202070000_safety_work_reason` (agrega el motivo
+`seguridad_trabajo`; un valor nuevo de un enum no se puede usar en la transacción que lo agrega, por eso va solo) y
+`20261202080000_safety_store_reports` (el tipo de reporte, la charla y las observaciones). Cada una pone
+`lock_timeout = '3s'`; si responde `canceling statement due to lock timeout`, no se aplicó nada: vuelve a enviarla. La
+080000 toma `reports` un instante (agregar dos columnas sin reescribir, el disparador y la llave foránea): fuera de hora
+pico. Las tres van después de las de O&M (usan `has_app_role` de `20261202000000`). Después, desplegar el código: el de
+antes sigue funcionando con ellas, y el nuevo lee un reporte sin tipo como de obra.
+
+Comprobar (da `true`):
+
+```sql
+select to_regprocedure('public.stamp_report_type()') is not null
+   and (select relrowsecurity from pg_class where oid = 'public.report_safety_observations'::regclass)
+   and 'seguridad_trabajo' = any (enum_range(null::public.variance_reason)::text[]);
+```
 
 ## Técnicos de O&M (rol `tecnico_oym`)
 

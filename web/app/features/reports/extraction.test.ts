@@ -435,6 +435,22 @@ describe('parseExtraction', () => {
   })
 })
 
+describe('the SST\'s reason on a resident\'s report', () => {
+  it('is never offered, and one Claude sends anyway is not taken', () => {
+    expect(EXTRACTION_SYSTEM_PROMPT).not.toContain(VarianceReason.SAFETY_WORK)
+    const parsed = parseExtraction(
+      reply({
+        bloqueos_nuevos: [{ descripcion: 'arnés roto', categoria: 'seguridad_trabajo' }],
+        actividades: [{ descripcion: 'Hincado', estado: 'no_hecha', motivo: 'seguridad_trabajo' }],
+      }),
+      AFTERNOON,
+      newId,
+    )
+    expect(parsed?.extraction.newBlockers[0]?.category).toBe(VarianceReason.OTHER)
+    expect(parsed?.extraction.activities[0]?.varianceReason).toBeNull()
+  })
+})
+
 describe('EXTRACTION_SYSTEM_PROMPT', () => {
   // Each line was measured in the live test (2026-11-29; synthetic Spanish voices
   // through the real APIs) before it was written here.

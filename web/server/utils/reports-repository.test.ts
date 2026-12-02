@@ -3,10 +3,18 @@ import type * as Supabase from '~~/server/utils/supabase'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { OvertimeSchema } from '~/features/reports/schemas'
 import { logger } from '~/core/logger'
-import { MediaKind, ReportMoment } from '~/features/reports/types'
+import {
+  MediaKind,
+  ReportMoment,
+  ReportType,
+  SafetyObservationKind,
+  SiteStatus,
+  VarianceReason,
+} from '~/features/reports/types'
 import { compareSchedule } from '~/features/schedule/compare'
 import { ScheduleAlertKind } from '~/features/schedule/types'
 import {
+  findOpenBlockers,
   findPublishableReport,
   lenientList,
   listAssignedProjects,
@@ -319,5 +327,101 @@ describe('the schedule after a copy that brought a farm', () => {
     // The staffed construction project is linked; the unstaffed one still appears, unlinked.
     expect(rows.find((r) => r.code === '0054')?.alerts.map((a) => a.kind)).not.toContain(ScheduleAlertKind.NOT_LINKED)
     expect(rows.find((r) => r.code === '0055')?.alerts.map((a) => a.kind)).toContain(ScheduleAlertKind.NO_RESIDENT)
+  })
+})
+
+describe('the SST\'s and the storekeeper\'s reports', () => {
+  const reportRow = {
+    id: 'r1',
+    project_id: 'p54',
+    author_id: 'sara',
+    author_name: 'Sara Seguridad',
+    moment: ReportMoment.MORNING,
+    report_date: '2026-11-30',
+    captured_at: '2026-11-30T12:10:00+00:00',
+    crew: [],
+    discord_message_id: null,
+    resident_text: null,
+    extracted_at: null,
+    review_count: 0,
+    extraction_failed: false,
+    project: { code: '0054', name: 'Magangué Occidente' },
+    activities: [],
+    media: [],
+  }
+
+  it('a saved report says whose it is, as the database stamped it; one from before the type is the site\'s', async () => {
+    supabaseRequest.mockResolvedValueOnce([{ ...reportRow, report_type: ReportType.SAFETY }])
+    expect((await findPublishableReport(event, 'r1'))?.reportType).toBe(ReportType.SAFETY)
+
+    supabaseRequest.mockResolvedValueOnce([reportRow])
+    expect((await findPublishableReport(event, 'r1'))?.reportType).toBe(ReportType.SITE)
+  })
+
+  it('the day carries each report\'s type, an SST\'s talk and observations, and who answers for a problem and when', async () => {
+    supabaseRequest.mockResolvedValue({
+      code: '0054',
+      name: 'Magangué Occidente',
+      message_id: null,
+      site: [],
+      reports: [
+        {
+          report_type: ReportType.SAFETY,
+          author_name: 'Sara Seguridad',
+          moment: ReportMoment.MORNING,
+          captured_at: '2026-11-30T12:10:00+00:00',
+          site_status: SiteStatus.ON_SITE,
+          site_distance_m: 20,
+          resident_text: null,
+          notes: 'Seguridad: sin incidentes.',
+          crew: [],
+          absences: [],
+          overtime: [],
+          achievements: [],
+          safety_topic: 'Trabajo en alturas',
+          talk_attendees: 22,
+          safety_observations: [
+            { kind: SafetyObservationKind.MISSING_PPE, description: 'dos sin guantes', area: null },
+            { kind: 'otra_cosa', description: 'x', area: null },
+          ],
+          activities: [],
+          problems: [
+            { description: 'señalizar la zanja', category: VarianceReason.SAFETY_WORK, owner: 'Construyendo', due_date: '2026-12-01' },
+          ],
+          transcripts: [],
+          voice_notes: 1,
+        },
+      ],
+    })
+
+    const [report] = (await loadProjectDay(event, 'p54', '2026-11-30')).day.reports
+    expect(report).toMatchObject({
+      type: ReportType.SAFETY,
+      safetyTopic: 'Trabajo en alturas',
+      talkAttendees: 22,
+      safetyObservations: [{ kind: SafetyObservationKind.MISSING_PPE, description: 'dos sin guantes', area: null }],
+      problems: [
+        { description: 'señalizar la zanja', category: VarianceReason.SAFETY_WORK, owner: 'Construyendo', dueDate: '2026-12-01' },
+      ],
+    })
+  })
+
+  it('a review is shown only the open blockers its type may close, and a store review none at all', async () => {
+    supabaseRequest.mockResolvedValue([])
+    await findOpenBlockers(event, 'p54', 'r1', [VarianceReason.SAFETY_WORK])
+    expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({ category: 'in.(seguridad_trabajo)' })
+
+    supabaseRequest.mockClear()
+    expect(await findOpenBlockers(event, 'p54', 'r1', [])).toEqual([])
+    expect(supabaseRequest).not.toHaveBeenCalled()
+  })
+
+  it('the schedule counts the site\'s reports and the blockers that stop the work, not the SST\'s pending items', async () => {
+    supabaseRequest.mockResolvedValue([])
+    await loadFieldStatus(event, '2026-11-30')
+    expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({
+      'reports.report_type': `eq.${ReportType.SITE}`,
+      'blockers.category': `neq.${VarianceReason.SAFETY_WORK}`,
+    })
   })
 })

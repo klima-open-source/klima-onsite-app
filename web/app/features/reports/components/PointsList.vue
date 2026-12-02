@@ -3,18 +3,23 @@ import type { Component } from 'vue'
 import type { ReviewMarks } from '~/features/reports/report-screen'
 import type { ReportMoment } from '~/features/reports/types'
 import { ChevronDownIcon, CircleAlertIcon, CircleCheckBigIcon, CircleIcon } from '@lucide/vue'
-import type { ChecklistItem } from '~/features/reports/checklist'
-import { CHECKLIST, CHECKLIST_TITLES, checklistLabel } from '~/features/reports/checklist'
+import type { ReportPoint } from '~/features/reports/checklist'
+import { CHECKLIST_TITLES, checklistLabel } from '~/features/reports/checklist'
 import { listTitle, PointState, pointState } from '~/features/reports/report-screen'
 
 /**
- * The five things to tell, always the same and always in the same place, one
+ * The things to tell — the resident's five, or the SST's or the storekeeper's
+ * own (`points`) — always the same and always in the same place, one
  * line each; tapping one shows what to tell about it at this moment of the day. The
  * review marks each one where it is — said, or missing — by its icon and its
  * weight as well as its colour, so it reads in full sun and for someone who
  * does not tell red from green.
  */
-const props = defineProps<{ review: ReviewMarks | null; moment: ReportMoment }>()
+const props = defineProps<{
+  review: ReviewMarks | null
+  moment: ReportMoment
+  points: readonly ReportPoint[]
+}>()
 
 const STATE_ICONS: Record<PointState, Component> = {
   [PointState.PENDING]: CircleIcon,
@@ -31,9 +36,9 @@ const STATE_LABELS: Record<PointState, string> = {
 
 const titleId = useId()
 /** The point whose phrase for this moment is showing: one at a time, so the list stays a line each. */
-const open = ref<ChecklistItem | null>(null)
-const points = computed(() =>
-  CHECKLIST.map((item) => ({
+const open = ref<ReportPoint | null>(null)
+const rows = computed(() =>
+  props.points.map((item) => ({
     item,
     state: pointState(item, props.review),
     description: checklistLabel(item, props.moment),
@@ -44,11 +49,11 @@ const points = computed(() =>
 <template>
   <section :aria-labelledby="titleId">
     <h2 :id="titleId" class="text-lg leading-6 font-bold" aria-live="polite">
-      {{ listTitle(review) }}
+      {{ listTitle(review, points) }}
     </h2>
     <ul class="mt-1 flex flex-col">
       <li
-        v-for="point in points"
+        v-for="point in rows"
         :key="point.item"
         :class="[
           '-mx-1.5 rounded-md px-1.5 text-xl leading-6 [@media(max-height:740px)]:text-lg',

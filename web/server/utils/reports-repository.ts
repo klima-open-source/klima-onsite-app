@@ -37,12 +37,18 @@ import { logger } from '~/core/logger'
 import { Region } from '~/features/assignments/types'
 import { WEEKLY_POSSIBLE } from '~/features/ranking/compliance'
 import { siteOf } from '~/features/reports/location'
-import { AbsenceSchema, CrewEntrySchema, OvertimeSchema } from '~/features/reports/schemas'
+import {
+  AbsenceSchema,
+  CrewEntrySchema,
+  OvertimeSchema,
+  SafetyObservationSchema,
+} from '~/features/reports/schemas'
 import {
   ActivityStatus,
   BlockerStatus,
   MediaKind,
   ReportMoment,
+  ReportType,
   SiteStatus,
   VarianceReason,
 } from '~/features/reports/types'
@@ -144,11 +150,15 @@ export function lenientList<T extends z.ZodType>(schema: T) {
     )
 }
 
+/** Whose report: one saved before the database stamped a type is the site's. */
+const ReportTypeColumn = z.enum(ReportType).catch(ReportType.SITE)
+
 const ReportRowSchema = z.object({
   id: z.string(),
   project_id: z.string(),
   author_id: z.string(),
   author_name: z.string(),
+  report_type: ReportTypeColumn,
   moment: z.enum(ReportMoment),
   report_date: z.string(),
   captured_at: z.string(),
@@ -357,6 +367,8 @@ export interface PublishableReport {
   authorId: string
   authorName: string
   reportDate: string
+  /** Whose report, as the database stamped it from the sender's role: it decides the review's list. */
+  reportType: ReportType
   /** The part of the day the server filed it under, from the capture time. */
   moment: ReportMoment
   capturedAt: string
@@ -391,6 +403,7 @@ function toPublishableReport(row: ReportRow): PublishableReport {
     projectName: `${row.project.code} ${row.project.name}`,
     authorId: row.author_id,
     authorName: row.author_name,
+    reportType: row.report_type,
     moment: row.moment,
     capturedAt: row.captured_at,
     reportDate: row.report_date,
@@ -461,6 +474,7 @@ export function findDayReports(
 }
 
 const DayReportRowSchema = z.object({
+  report_type: ReportTypeColumn,
   author_name: z.string(),
   moment: z.enum(ReportMoment),
   captured_at: z.string(),
@@ -480,9 +494,19 @@ const DayReportRowSchema = z.object({
       variance_reason: z.enum(VarianceReason).nullable(),
     }),
   ),
-  problems: z.array(z.object({ description: z.string(), category: z.enum(VarianceReason) })),
+  problems: z.array(
+    z.object({
+      description: z.string(),
+      category: z.enum(VarianceReason),
+      owner: z.string().nullable().catch(null),
+      due_date: z.string().nullable().catch(null),
+    }),
+  ),
   transcripts: z.array(z.string()),
   voice_notes: z.number(),
+  safety_topic: z.string().nullable().catch(null),
+  talk_attendees: z.number().nullable().catch(null),
+  safety_observations: lenientList(SafetyObservationSchema),
 })
 
 const SiteDayProjectRowSchema = z.object({
@@ -552,6 +576,7 @@ export async function loadProjectDay(
       siteCodes: row.site.map((project) => project.code),
       reportDate: date,
       reports: row.reports.map((report) => ({
+        type: report.report_type,
         moment: report.moment,
         authorName: report.author_name,
         capturedAt: report.captured_at,
@@ -563,7 +588,12 @@ export async function loadProjectDay(
           progressPct: activity.progress_pct,
           varianceReason: activity.variance_reason,
         })),
-        problems: report.problems,
+        problems: report.problems.map((problem) => ({
+          description: problem.description,
+          category: problem.category,
+          owner: problem.owner,
+          dueDate: problem.due_date,
+        })),
         achievements: report.achievements,
         crew: report.crew,
         absences: report.absences,
@@ -572,6 +602,9 @@ export async function loadProjectDay(
         transcripts: report.transcripts,
         residentText: report.resident_text,
         voiceNotes: report.voice_notes,
+        safetyTopic: report.safety_topic,
+        talkAttendees: report.talk_attendees,
+        safetyObservations: report.safety_observations,
       })),
     },
   }
@@ -639,20 +672,24 @@ export async function recordMediaPosts(
 const OpenBlockerRowSchema = z.object({ id: z.string(), description: z.string() })
 
 /**
- * The project's open blockers, oldest first, for a review of `reportId` to
- * close. Those the report itself opened are left out: its review writes them
- * anew from what was said, and one listed as already open would be dropped.
+ * The project's open blockers of these reasons (`reasonsClosedBy`), oldest
+ * first, for a review of `reportId` to close; none at all for a review that
+ * closes none. Those the report itself opened are left out: its review writes
+ * them anew from what was said, and one listed as already open would be dropped.
  */
 export async function findOpenBlockers(
   event: H3Event,
   projectId: string,
   reportId: string,
+  reasons: readonly VarianceReason[],
 ): Promise<Array<{ id: string; description: string }>> {
+  if (reasons.length === 0) return []
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.BLOCKERS, {
     query: {
       select: 'id,description',
       project_id: `eq.${projectId}`,
       status: `eq.${BlockerStatus.OPEN}`,
+      category: `in.(${reasons.join(',')})`,
       or: `(opened_report_id.is.null,opened_report_id.neq.${reportId})`,
       order: 'created_at',
       limit: MAX_BLOCKERS_PER_REPORT,
@@ -800,9 +837,10 @@ const FieldStatusRowSchema = z.object({
 
 /**
  * What the field side says of each active project the user may see, for
- * `/cronograma`: who works there, its open blockers, the last day anyone
- * reported up to `date`, the codes of its terrain, and whether an admin keeps
- * it in works.
+ * `/cronograma`: who works there, its open blockers (what stops the work: an
+ * SST's pending items of safety are not), the last day a site report came up
+ * to `date` (an SST's or a storekeeper's is not one), the codes of its terrain,
+ * and whether an admin keeps it in works.
  */
 export async function loadFieldStatus(event: H3Event, date: string): Promise<FieldStatus[]> {
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
@@ -813,6 +851,8 @@ export async function loadFieldStatus(event: H3Event, date: string): Promise<Fie
       active: 'eq.true',
       'project_assignments.ended_at': 'is.null',
       'blockers.status': `eq.${BlockerStatus.OPEN}`,
+      'blockers.category': `neq.${VarianceReason.SAFETY_WORK}`,
+      'reports.report_type': `eq.${ReportType.SITE}`,
       'reports.report_date': `lte.${date}`,
       'reports.order': 'report_date.desc',
       'reports.limit': 1,

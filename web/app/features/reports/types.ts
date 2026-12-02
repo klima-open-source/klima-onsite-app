@@ -15,6 +15,25 @@ export enum ReportMoment {
   AFTERNOON = 'tarde',
 }
 
+/**
+ * Whose report it is, which decides its list of points: the site's (a resident's, a regional leader's or
+ * an admin's), the SST's or the storekeeper's. The database stamps it from the sender's role, never from
+ * what the phone says.
+ */
+export enum ReportType {
+  SITE = 'obra',
+  SAFETY = 'sst',
+  STORE = 'almacen',
+}
+
+/** What an SST saw of protection, permits and hazards. */
+export enum SafetyObservationKind {
+  UNSAFE_CONDITION = 'condicion_insegura',
+  UNSAFE_ACT = 'acto_inseguro',
+  MISSING_PPE = 'epp_faltante',
+  MISSING_PERMIT = 'permiso_faltante',
+}
+
 /** Whether a report was written on the project's site, as the server stamped it. */
 export enum SiteStatus {
   ON_SITE = 'en_obra',
@@ -52,6 +71,8 @@ export enum VarianceReason {
   SECURITY = 'seguridad',
   LAND = 'predio',
   OTHER = 'otro',
+  /** What an SST asks to correct: never offered to a resident's review. */
+  SAFETY_WORK = 'seguridad_trabajo',
 }
 
 export enum MediaKind {

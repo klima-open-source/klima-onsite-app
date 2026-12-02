@@ -6,11 +6,22 @@
  * with a short title that never changes and a description worded by the moment
  * of the day. A missing point never blocks a report.
  *
+ * The SST and the storekeeper report the same way with lists of their own
+ * (`checklistFor`): five points of safety, four of the store. Every point of
+ * every list has a value of its own, so a review's marks name one point of one
+ * report.
+ *
  * The values of the points that were already asked (`trabajo`, `asistencia`,
  * `problemas_logros`) are kept: the app cached on phones compares what the
  * review sends with its own list, and ignores a value it does not know.
  */
-import { ReportMoment, VarianceReason } from '~/features/reports/types'
+import {
+  ReportMoment,
+  ReportType,
+  SafetyObservationKind,
+  VarianceReason,
+} from '~/features/reports/types'
+import { UserRole } from '~/types/user'
 
 export enum ChecklistItem {
   DONE = 'trabajo',
@@ -20,10 +31,74 @@ export enum ChecklistItem {
   BLOCKERS = 'problemas_logros',
 }
 
+/** The safety report's points: the talk, protection and permits, hazards, incidents, what to correct. */
+export enum SafetyPoint {
+  TALK = 'charla',
+  PROTECTION = 'proteccion',
+  HAZARDS = 'riesgos',
+  INCIDENTS = 'incidentes',
+  PENDING = 'pendientes',
+}
+
+/** The store report's points: what moved unlogged, what runs low, what is expected, what does not add up. */
+export enum StorePoint {
+  MOVEMENTS = 'movimientos',
+  RUNNING_LOW = 'por_agotarse',
+  EXPECTED = 'esperado',
+  ISSUES = 'novedades',
+}
+
+/** A point of any report's list. */
+export type ReportPoint = ChecklistItem | SafetyPoint | StorePoint
+
 /** What a note of the report starts with when it says one of these: the prompt asks for it, the review looks for it. */
 export enum NoteMarker {
   SAFETY = 'Seguridad:',
   ARRIVED = 'Llegó:',
+  /** The store: what came in or went out without being logged. */
+  MOVED = 'Movimiento:',
+  /** The store: what is about to run out. */
+  RUNNING_LOW = 'Por agotarse:',
+  /** The store: what is expected to arrive, and when. */
+  EXPECTED = 'Llega:',
+}
+
+/**
+ * The reasons a site report gives a blocker or a missed activity: every one but
+ * the SST's, which is never offered to a resident's review.
+ */
+export const SITE_REASONS: readonly VarianceReason[] = Object.values(VarianceReason).filter(
+  (reason) => reason !== VarianceReason.SAFETY_WORK,
+)
+
+const SAFETY_REASONS: readonly VarianceReason[] = [VarianceReason.SAFETY_WORK]
+
+/**
+ * The open blockers a review of each type may close, and so the ones it is
+ * shown: a site report the site's, an SST's its pending items of safety, a
+ * store report none. The database holds the same rule (`apply_report_extraction`).
+ */
+const CLOSABLE_REASONS: Record<ReportType, readonly VarianceReason[]> = {
+  [ReportType.SITE]: SITE_REASONS,
+  [ReportType.SAFETY]: SAFETY_REASONS,
+  [ReportType.STORE]: [],
+}
+
+export function reasonsClosedBy(type: ReportType): readonly VarianceReason[] {
+  return CLOSABLE_REASONS[type]
+}
+
+/** The point of the safety report each kind of observation answers. */
+const OBSERVATION_POINTS: Record<SafetyObservationKind, SafetyPoint> = {
+  [SafetyObservationKind.MISSING_PPE]: SafetyPoint.PROTECTION,
+  [SafetyObservationKind.MISSING_PERMIT]: SafetyPoint.PROTECTION,
+  [SafetyObservationKind.UNSAFE_CONDITION]: SafetyPoint.HAZARDS,
+  [SafetyObservationKind.UNSAFE_ACT]: SafetyPoint.HAZARDS,
+}
+
+/** The point an SST's observation belongs to: protection and permits, or hazards. */
+export function pointOfObservation(kind: SafetyObservationKind): SafetyPoint {
+  return OBSERVATION_POINTS[kind]
 }
 
 /** The blockers that are a missing material or machine: supplies, not what stops the work. */
@@ -46,13 +121,58 @@ export const CHECKLIST: readonly ChecklistItem[] = [
   ChecklistItem.BLOCKERS,
 ]
 
+const SAFETY_CHECKLIST: readonly SafetyPoint[] = [
+  SafetyPoint.TALK,
+  SafetyPoint.PROTECTION,
+  SafetyPoint.HAZARDS,
+  SafetyPoint.INCIDENTS,
+  SafetyPoint.PENDING,
+]
+
+const STORE_CHECKLIST: readonly StorePoint[] = [
+  StorePoint.MOVEMENTS,
+  StorePoint.RUNNING_LOW,
+  StorePoint.EXPECTED,
+  StorePoint.ISSUES,
+]
+
+const CHECKLISTS: Record<ReportType, readonly ReportPoint[]> = {
+  [ReportType.SITE]: CHECKLIST,
+  [ReportType.SAFETY]: SAFETY_CHECKLIST,
+  [ReportType.STORE]: STORE_CHECKLIST,
+}
+
+/** The points a report of this type asks for, in the order the office reads them. */
+export function checklistFor(type: ReportType): readonly ReportPoint[] {
+  return CHECKLISTS[type]
+}
+
+/**
+ * Whose report a person sends, by their role: the database stamps the same
+ * (`stamp_report_type`), so the screen asks for the list the review will listen for.
+ */
+export function reportTypeOf(role: string | null | undefined): ReportType {
+  if (role === UserRole.SAFETY_OFFICER) return ReportType.SAFETY
+  if (role === UserRole.STOREKEEPER) return ReportType.STORE
+  return ReportType.SITE
+}
+
 /** What each point is called, at any hour. */
-export const CHECKLIST_TITLES: Record<ChecklistItem, string> = {
+export const CHECKLIST_TITLES: Record<ReportPoint, string> = {
   [ChecklistItem.DONE]: 'Qué se logró',
   [ChecklistItem.PLAN]: 'Qué sigue',
   [ChecklistItem.PEOPLE]: 'Personal',
   [ChecklistItem.SUPPLIES]: 'Materiales y equipos',
   [ChecklistItem.BLOCKERS]: 'Qué los frena',
+  [SafetyPoint.TALK]: 'Charla',
+  [SafetyPoint.PROTECTION]: 'Protección y permisos',
+  [SafetyPoint.HAZARDS]: 'Riesgos',
+  [SafetyPoint.INCIDENTS]: 'Incidentes',
+  [SafetyPoint.PENDING]: 'Pendientes',
+  [StorePoint.MOVEMENTS]: 'Movimientos',
+  [StorePoint.RUNNING_LOW]: 'Por agotarse',
+  [StorePoint.EXPECTED]: 'Lo que llega',
+  [StorePoint.ISSUES]: 'Novedades',
 }
 
 interface MomentWords {
@@ -70,7 +190,83 @@ const BLOCKERS_WORDS: MomentWords = {
   missing: 'Te faltó contar si algo los frena o hubo accidentes.',
 }
 
-const WORDS: Record<ChecklistItem, Record<ReportMoment, MomentWords>> = {
+/** The same words at every moment: a point the hour does not change. */
+function allDay(words: MomentWords): Record<ReportMoment, MomentWords> {
+  return {
+    [ReportMoment.MORNING]: words,
+    [ReportMoment.MIDDAY]: words,
+    [ReportMoment.AFTERNOON]: words,
+  }
+}
+
+const PENDING_WORDS: MomentWords = {
+  label: 'Qué falta corregir y quién',
+  help: 'Quién lo corrige y para cuándo.',
+  missing: 'Te faltó contar qué falta corregir y quién.',
+}
+
+/**
+ * The SST reports in the morning and the afternoon (one at midday counts too):
+ * the talk and what was seen read the same all day; by the afternoon, what is
+ * pending is what is left.
+ */
+const SAFETY_WORDS: Record<SafetyPoint, Record<ReportMoment, MomentWords>> = {
+  [SafetyPoint.TALK]: allDay({
+    label: 'La charla de hoy',
+    help: 'Si se dio, el tema y cuántos asistieron.',
+    missing: 'Te faltó contar la charla de hoy.',
+  }),
+  [SafetyPoint.PROTECTION]: allDay({
+    label: 'Personal, protección y permisos',
+    help: 'Si todos tienen sus elementos y los permisos de trabajo al día: alturas, eléctrico, excavación.',
+    missing: 'Te faltó contar si todos tienen protección y permisos.',
+  }),
+  [SafetyPoint.HAZARDS]: allDay({
+    label: 'Riesgos que viste',
+    help: 'Condiciones o actos inseguros, y dónde.',
+    missing: 'Te faltó contar qué riesgos viste.',
+  }),
+  [SafetyPoint.INCIDENTS]: allDay({
+    label: 'Incidentes o casi accidentes',
+    help: 'Qué pasó y a quién, o que no hubo.',
+    missing: 'Te faltó contar si hubo incidentes.',
+  }),
+  [SafetyPoint.PENDING]: {
+    [ReportMoment.MORNING]: PENDING_WORDS,
+    [ReportMoment.MIDDAY]: PENDING_WORDS,
+    [ReportMoment.AFTERNOON]: {
+      label: 'Qué quedó por corregir y quién',
+      help: 'Quién lo corrige y para cuándo; lo ya corregido, también.',
+      missing: 'Te faltó contar qué quedó por corregir.',
+    },
+  },
+}
+
+/** The storekeeper reports once a day, from 11:00: the same words at any hour. */
+const STORE_WORDS: Record<StorePoint, Record<ReportMoment, MomentWords>> = {
+  [StorePoint.MOVEMENTS]: allDay({
+    label: 'Qué entró y salió que no registraste',
+    help: 'Lo que no quedó registrado: qué, cuánto y para quién.',
+    missing: 'Te faltó contar qué entró o salió sin registrar.',
+  }),
+  [StorePoint.RUNNING_LOW]: allDay({
+    label: 'Qué está por agotarse',
+    help: 'Tornillería, conectores, cable, combustible.',
+    missing: 'Te faltó contar qué está por agotarse.',
+  }),
+  [StorePoint.EXPECTED]: allDay({
+    label: 'Qué se espera que llegue',
+    help: 'Qué y cuándo, para que el residente lo sepa.',
+    missing: 'Te faltó contar qué se espera que llegue.',
+  }),
+  [StorePoint.ISSUES]: allDay({
+    label: 'Faltantes, daños o algo que no cuadra',
+    help: 'También herramienta prestada sin devolver.',
+    missing: 'Te faltó contar si hubo faltantes o daños.',
+  }),
+}
+
+const SITE_WORDS: Record<ChecklistItem, Record<ReportMoment, MomentWords>> = {
   [ChecklistItem.DONE]: {
     [ReportMoment.MORNING]: {
       label: 'Cómo encontraron la obra',
@@ -149,13 +345,19 @@ const WORDS: Record<ChecklistItem, Record<ReportMoment, MomentWords>> = {
   },
 }
 
+const WORDS: Record<ReportPoint, Record<ReportMoment, MomentWords>> = {
+  ...SITE_WORDS,
+  ...SAFETY_WORDS,
+  ...STORE_WORDS,
+}
+
 /** What to tell about a point at this moment, to read before recording. */
-export function checklistLabel(item: ChecklistItem, moment: ReportMoment): string {
+export function checklistLabel(item: ReportPoint, moment: ReportMoment): string {
   return WORDS[item][moment].label
 }
 
 /** What counts as telling it: for the one reading the audio. */
-export function checklistHelp(item: ChecklistItem, moment: ReportMoment): string {
+export function checklistHelp(item: ReportPoint, moment: ReportMoment): string {
   return WORDS[item][moment].help
 }
 
@@ -163,10 +365,7 @@ export function checklistHelp(item: ChecklistItem, moment: ReportMoment): string
  * The one sentence a review leaves when points are missing, and what the app
  * cached on phones shows in place of its own: null when nothing is.
  */
-export function missingLine(
-  missing: readonly ChecklistItem[],
-  moment: ReportMoment,
-): string | null {
+export function missingLine(missing: readonly ReportPoint[], moment: ReportMoment): string | null {
   const [only, ...others] = missing
   if (only === undefined) return null
   if (others.length === 0) return WORDS[only][moment].missing

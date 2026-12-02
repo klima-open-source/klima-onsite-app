@@ -38,8 +38,8 @@ import type {
 import { APP_TIME_ZONE } from '~/config/app'
 import { AppError, normalizeError } from '~/core/errors'
 import { logger } from '~/core/logger'
-import { formatDayMessage, plain } from '~/features/reports/discord-message'
-import { MEDIA_KIND_LABELS, REPORT_MOMENT_LABELS } from '~/features/reports/labels'
+import { formatDayMessage, plain, reportLabel } from '~/features/reports/discord-message'
+import { MEDIA_KIND_LABELS } from '~/features/reports/labels'
 import { timeOfDay } from '~/utils/date'
 import { apiError } from '~~/server/utils/api-error'
 import {
@@ -298,7 +298,8 @@ async function postFiles(
   marked: Set<string>,
   download: (media: StoredMedia) => Promise<Blob>,
 ): Promise<void> {
-  const content = `📎 ${REPORT_MOMENT_LABELS[report.moment]} · ${timeOfDay(report.capturedAt, APP_TIME_ZONE)} · ${plain(report.authorName)}`
+  const label = reportLabel({ type: report.reportType, moment: report.moment })
+  const content = `📎 ${label} · ${timeOfDay(report.capturedAt, APP_TIME_ZONE)} · ${plain(report.authorName)}`
   const numbered = report.media.map((media, index) => ({ media, index }))
   const postedIn = (media: StoredMedia) => posts.get(media.id) ?? new Map<string, string>()
   const pending = numbered.filter(

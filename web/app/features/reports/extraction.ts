@@ -14,9 +14,11 @@ import type {
   NewBlocker,
   Overtime,
   ReportActivity,
+  SafetyObservation,
 } from '~/features/reports/schemas'
 import { z } from 'zod'
 import { APP_LOCALE } from '~/config/app'
+import type { ReportPoint } from '~/features/reports/checklist'
 import {
   CHECKLIST,
   CHECKLIST_TITLES,
@@ -25,6 +27,7 @@ import {
   ChecklistItem,
   NoteMarker,
   pointOfBlocker,
+  SITE_REASONS,
 } from '~/features/reports/checklist'
 import { REPORT_MOMENT_LABELS, VARIANCE_REASON_LABELS } from '~/features/reports/labels'
 import { asPromptData, clipReply } from '~/features/reports/prompt-text'
@@ -36,7 +39,7 @@ import {
   ReportActivitySchema,
 } from '~/features/reports/schemas'
 import { ActivityStatus, ReportMoment, VarianceReason, Weather } from '~/features/reports/types'
-import { slugify } from '~/utils/string'
+import { capitalize, slugify } from '~/utils/string'
 
 /** Everything a review takes from what the resident said: the whole report, each time. */
 export interface Extraction {
@@ -53,6 +56,10 @@ export interface Extraction {
   weather: Weather | null
   /** The topic of the safety talk. */
   safetyTopic: string | null
+  /** How many attended the safety talk: an SST's report says it, a resident's never carries it. */
+  talkAttendees?: number | null
+  /** What an SST saw of protection, permits and hazards: an SST's report alone. */
+  safetyObservations?: SafetyObservation[]
 }
 
 export interface ExtractionInput {
@@ -67,10 +74,21 @@ export interface ExtractionInput {
   openBlockers: Array<{ id: string; description: string }>
 }
 
+/**
+ * How a review reads one type of report: what Claude is told, and how its
+ * answer becomes the report's data. One per type (the site's here, the SST's
+ * and the store's beside it), the same call and the same guard for all.
+ */
+export interface ReportReader {
+  systemPrompt: string
+  prompt: (input: ExtractionInput) => string
+  parse: (reply: string, input: ExtractionInput, newId: () => string) => ExtractionReply | null
+}
+
 export interface ExtractionReply {
   extraction: Extraction
-  /** The points of the list Claude heard covered. */
-  covered: ChecklistItem[]
+  /** The points of the report's list Claude heard covered. */
+  covered: ReportPoint[]
   /**
    * Nothing said or typed is about the work: noise, silence, or a sentence
    * Whisper invented. Heard as nothing, and nothing in it is kept.
@@ -79,7 +97,7 @@ export interface ExtractionReply {
 }
 
 /** The database's limits (`schemas.ts` and the checks in the migrations). */
-const MAX_ITEMS = {
+export const MAX_ITEMS = {
   activities: 40,
   crew: 40,
   newBlockers: 20,
@@ -90,7 +108,7 @@ const MAX_ITEMS = {
   tomorrowPlan: 30,
 } as const
 
-const MAX_CHARS = {
+export const MAX_CHARS = {
   /** A company, a role, a person, a blocker's owner. */
   name: 80,
   activity: 200,
@@ -156,7 +174,7 @@ Reglas:
 
 Valores permitidos:
 - estado: ${choices(Object.values(ActivityStatus))}
-- motivo y categoria: ${choices(Object.values(VarianceReason).map((reason) => `${reason} (${VARIANCE_REASON_LABELS[reason]})`))}
+- motivo y categoria: ${choices(SITE_REASONS.map((reason) => `${reason} (${VARIANCE_REASON_LABELS[reason]})`))}
 - clima: ${choices(Object.values(Weather))}
 - cubiertos: ${choices(CHECKLIST)}
 
@@ -177,7 +195,7 @@ Responde solo con un objeto JSON en una sola línea, sin texto antes ni después
 }`
 
 /** A real day written `YYYY-MM-DD`: the database casts it, and `2026-02-30` would fail the save. */
-function isCalendarDate(text: string): boolean {
+export function isCalendarDate(text: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false
   const date = new Date(`${text}T00:00:00Z`)
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === text
@@ -190,8 +208,26 @@ function weekdayOf(isoDate: string): string {
   )
 }
 
-/** The report so far, laid out as plain text for Claude to read. */
-export function extractionPrompt(input: ExtractionInput): string {
+/** Who a report's prompt says is speaking, and what it calls the open items it lists to close. */
+export interface PromptVoice {
+  /** «el residente»: who said and typed what follows. */
+  writer: string
+  /** «Bloqueos abiertos»: the heading of what the review may close, numbered B1, B2… */
+  openItems: string
+}
+
+const RESIDENT_VOICE: PromptVoice = { writer: 'el residente', openItems: 'Bloqueos abiertos' }
+
+/**
+ * The report so far, laid out as plain text for Claude to read, with the points
+ * of its list worded for its moment. What was said and typed goes in fenced
+ * as data, whoever said it.
+ */
+export function reportPrompt(
+  input: ExtractionInput,
+  points: readonly ReportPoint[],
+  voice: PromptVoice,
+): string {
   const weekday = isCalendarDate(input.reportDate) ? ` (${weekdayOf(input.reportDate)})` : ''
   const lines: string[] = [
     `Proyecto: ${input.projectName}`,
@@ -199,14 +235,14 @@ export function extractionPrompt(input: ExtractionInput): string {
     `Reporte: ${REPORT_MOMENT_LABELS[input.moment]}`,
     '',
     '## Puntos de la lista de este reporte',
-    ...CHECKLIST.map(
+    ...points.map(
       (item) =>
         `- ${item} (${CHECKLIST_TITLES[item]}): ${checklistLabel(item, input.moment)}. ${checklistHelp(item, input.moment)}`,
     ),
   ]
 
   if (input.openBlockers.length > 0) {
-    lines.push('', '## Bloqueos abiertos')
+    lines.push('', `## ${voice.openItems}`)
     input.openBlockers.forEach((blocker, index) =>
       lines.push(`B${index + 1}. <escrito>${asPromptData(blocker.description)}</escrito>`),
     )
@@ -221,15 +257,20 @@ export function extractionPrompt(input: ExtractionInput): string {
   if (input.residentText) {
     lines.push(
       '',
-      '## Lo que escribió el residente',
+      `## Lo que escribió ${voice.writer}`,
       `<escrito>${asPromptData(input.residentText)}</escrito>`,
     )
   }
   if (input.transcripts.length === 0 && !input.residentText) {
-    lines.push('', 'El residente todavía no ha dicho ni escrito nada.')
+    lines.push('', `${capitalize(voice.writer)} todavía no ha dicho ni escrito nada.`)
   }
 
   return lines.join('\n')
+}
+
+/** The resident's report so far, as Claude reads it. */
+export function extractionPrompt(input: ExtractionInput): string {
+  return reportPrompt(input, CHECKLIST, RESIDENT_VOICE)
 }
 
 // ─── Reading the answer ──────────────────────────────────────────────────────
@@ -239,13 +280,15 @@ export function extractionPrompt(input: ExtractionInput): string {
 // empty; one the report cannot do without drops the item.
 
 /** A list Claude left out, or sent as something else, reads as empty. */
-const replyList = z.array(z.unknown()).catch([])
+export const replyList = z.array(z.unknown()).catch([])
 const replyText = z.string().catch('')
-const replyOptionalText = z.string().nullable().catch(null)
-const replyReason = z.enum(VarianceReason).nullable().catch(null)
+export const replyOptionalText = z.string().nullable().catch(null)
+/** A reason of the site's: the SST's is never offered to a resident's review, nor taken from it. */
+const siteReason = z.enum(VarianceReason).refine((reason) => SITE_REASONS.includes(reason))
+const replyReason = siteReason.nullable().catch(null)
 const replyPercent = z.number().min(0).max(100).transform(Math.round).nullable().catch(null)
 
-function optionalClip(text: string | null, max: number): string | null {
+export function optionalClip(text: string | null, max: number): string | null {
   return text === null ? null : clipReply(text, max) || null
 }
 
@@ -265,8 +308,6 @@ const ReplySchema = z.object({
   // Only a plain `true` says nothing was heard: anything else keeps the report.
   sin_reporte: z.boolean().catch(false),
 })
-
-const REPLY_KEYS = Object.keys(ReplySchema.shape)
 
 /**
  * An activity as Claude names it. What it says of the work is its status: done
@@ -341,7 +382,7 @@ const OvertimeReply = z
 const NewBlockerReply = z
   .object({
     descripcion: z.string(),
-    categoria: z.enum(VarianceReason).catch(VarianceReason.OTHER),
+    categoria: siteReason.catch(VarianceReason.OTHER),
     responsable: replyOptionalText,
     fecha: replyOptionalText,
   })
@@ -354,7 +395,7 @@ const NewBlockerReply = z
   .pipe(NewBlockerSchema.omit({ id: true }))
 
 /** The items that read as valid, at most `max` of them. Each bad one is dropped on its own. */
-function listOf<S extends z.ZodType>(
+export function listOf<S extends z.ZodType>(
   schema: S,
   items: readonly unknown[],
   max: number,
@@ -368,7 +409,7 @@ function listOf<S extends z.ZodType>(
 }
 
 /** Whether Claude heard something here that could not be kept — a headcount with no company, say. */
-function dropsAny(schema: z.ZodType, items: readonly unknown[]): boolean {
+export function dropsAny(schema: z.ZodType, items: readonly unknown[]): boolean {
   return items.some((item) => !schema.safeParse(item).success)
 }
 
@@ -399,7 +440,7 @@ function incompletePoints(
 function blockerCategoryOf(item: unknown): VarianceReason {
   const category =
     typeof item === 'object' && item !== null && 'categoria' in item ? item.categoria : undefined
-  return z.enum(VarianceReason).catch(VarianceReason.OTHER).parse(category)
+  return siteReason.catch(VarianceReason.OTHER).parse(category)
 }
 
 /** Where a reply stops being the agreed JSON: what a log needs to tell a cut-off answer from a wrong one. */
@@ -431,6 +472,41 @@ export function replyFault(reply: string): ReplyFault {
 }
 
 /**
+ * The agreed JSON in Claude's answer, read with `schema` — or null when there
+ * is none: not JSON, or an object with none of the keys asked for. Null keeps
+ * whatever an earlier review saved, rather than overwriting it with nothing.
+ */
+export function readReply<S extends z.ZodObject>(reply: string, schema: S): z.output<S> | null {
+  const read = replyJson(reply)
+  if ('fault' in read) return null
+  const json = read.json
+  const keys = Object.keys(schema.shape)
+  if (typeof json !== 'object' || json === null || !keys.some((key) => key in json)) return null
+  const parsed = schema.safeParse(json)
+  return parsed.success ? parsed.data : null
+}
+
+/** The open items a review was shown that the answer says were resolved, by their number (1 for B1). */
+export function resolvedIds(
+  numbers: readonly unknown[],
+  open: ExtractionInput['openBlockers'],
+): string[] {
+  const resolved = new Set(numbers)
+  return open
+    .filter((_, index) => resolved.has(index + 1))
+    .map((blocker) => blocker.id)
+    .slice(0, MAX_ITEMS.closedBlockerIds)
+}
+
+/** Claude's texts of a list, each on one line and within `max`; anything else is dropped. */
+export function textsOf(items: readonly unknown[], max: number, limit: number): string[] {
+  return items
+    .flatMap((item) => (typeof item === 'string' ? [clipReply(item, max)] : []))
+    .filter(Boolean)
+    .slice(0, limit)
+}
+
+/**
  * Reads Claude's answer. Anything that is not the agreed JSON yields null —
  * and the report keeps whatever an earlier review saved, rather than being
  * overwritten with nothing.
@@ -440,17 +516,9 @@ export function parseExtraction(
   input: ExtractionInput,
   newId: () => string,
 ): ExtractionReply | null {
-  const read = replyJson(reply)
-  if ('fault' in read) return null
-  const json = read.json
-  if (typeof json !== 'object' || json === null || !REPLY_KEYS.some((key) => key in json)) {
-    return null
-  }
-  const parsed = ReplySchema.safeParse(json)
-  if (!parsed.success) return null
-  const answer = parsed.data
+  const answer = readReply(reply, ReplySchema)
+  if (!answer) return null
 
-  const resolved = new Set(answer.bloqueos_resueltos)
   const incomplete = incompletePoints(answer, input.moment)
 
   return {
@@ -462,23 +530,10 @@ export function parseExtraction(
       newBlockers: listOf(NewBlockerReply, answer.bloqueos_nuevos, MAX_ITEMS.newBlockers).map(
         (blocker) => ({ id: newId(), ...blocker }),
       ),
-      closedBlockerIds: input.openBlockers
-        .filter((_, index) => resolved.has(index + 1))
-        .map((blocker) => blocker.id)
-        .slice(0, MAX_ITEMS.closedBlockerIds),
-      achievements: answer.logros
-        .flatMap((item) =>
-          typeof item === 'string' ? [clipReply(item, MAX_CHARS.achievement)] : [],
-        )
-        .filter(Boolean)
-        .slice(0, MAX_ITEMS.achievements),
+      closedBlockerIds: resolvedIds(answer.bloqueos_resueltos, input.openBlockers),
+      achievements: textsOf(answer.logros, MAX_CHARS.achievement, MAX_ITEMS.achievements),
       notes: optionalClip(answer.notas, MAX_CHARS.notes),
-      tomorrowPlan: answer.plan_manana
-        .flatMap((item) =>
-          typeof item === 'string' ? [clipReply(item, MAX_CHARS.tomorrowPlanLine)] : [],
-        )
-        .filter(Boolean)
-        .slice(0, MAX_ITEMS.tomorrowPlan),
+      tomorrowPlan: textsOf(answer.plan_manana, MAX_CHARS.tomorrowPlanLine, MAX_ITEMS.tomorrowPlan),
       weather: answer.clima,
       safetyTopic: optionalClip(answer.charla, MAX_CHARS.safetyTopic),
     },
@@ -487,4 +542,11 @@ export function parseExtraction(
     ),
     noReport: answer.sin_reporte,
   }
+}
+
+/** The site report's reader: the resident's five points. */
+export const SITE_READER: ReportReader = {
+  systemPrompt: EXTRACTION_SYSTEM_PROMPT,
+  prompt: extractionPrompt,
+  parse: parseExtraction,
 }

@@ -15,6 +15,7 @@ import PhotoButton from '~/features/reports/components/PhotoButton.vue'
 import PointsList from '~/features/reports/components/PointsList.vue'
 import RecordButton from '~/features/reports/components/RecordButton.vue'
 import TodayList from '~/features/reports/components/TodayList.vue'
+import { checklistFor, reportTypeOf } from '~/features/reports/checklist'
 import {
   audioHint,
   canSend,
@@ -46,7 +47,8 @@ import { reportSentProps, reviewShownProps, UsageEvent } from '~/features/usage/
  * The resident's one screen, the same for every report of the day. Top to
  * bottom, and nothing ever changes place: the project and ☰; when this is;
  * the five things to tell, marked by the review where they are; one status
- * line; AUDIO; what is saved; FOTO and ENVIAR. After ENVIAR, and when it opens
+ * line; AUDIO; what is saved; FOTO and ENVIAR. The SST and the storekeeper get
+ * the same screen with the points of their own report (`checklistFor`). After ENVIAR, and when it opens
  * with reports already sent, today's reports take the list's place until AUDIO
  * starts the next one.
  *
@@ -81,6 +83,9 @@ const {
   checkFiles,
   sync,
 } = useOutbox()
+const { user } = useAuth()
+/** The points this person's report asks for: the server types the report by the same role. */
+const points = computed(() => checklistFor(reportTypeOf(user.value?.role)))
 const {
   now,
   entry,
@@ -97,7 +102,7 @@ const {
   addPhoto,
   saveText,
   send,
-} = useVoiceReport(toRef(props, 'project'))
+} = useVoiceReport(toRef(props, 'project'), points)
 const { current, freshSince, requestFix } = useSiteLocation()
 const online = useOnline()
 const { track } = useUsage()
@@ -236,7 +241,7 @@ const status = computed(() =>
     nothingRecorded: nothingRecorded.value,
     reviewing: isReviewing.value,
     inaudible: marks.value?.inaudible === true,
-    missing: missingStatus(marks.value, moment.value),
+    missing: missingStatus(marks.value, moment.value, points.value),
     photosFull: photosFull.value,
   }),
 )
@@ -616,7 +621,7 @@ watch(
       >
         <div :class="listingToday && 'invisible'">
           <p class="text-lg leading-6 font-medium text-foreground/80">{{ when }}</p>
-          <PointsList class="mt-1.5" :review="marks" :moment="moment" />
+          <PointsList class="mt-1.5" :review="marks" :moment="moment" :points="points" />
         </div>
         <TodayList
           v-if="listingToday"

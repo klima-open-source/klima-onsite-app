@@ -4,7 +4,13 @@
  * endpoint validates against it again before touching the database.
  */
 import { z } from 'zod'
-import { ActivityStatus, MediaKind, VarianceReason, Weather } from '~/features/reports/types'
+import {
+  ActivityStatus,
+  MediaKind,
+  SafetyObservationKind,
+  VarianceReason,
+  Weather,
+} from '~/features/reports/types'
 
 // `guid`, not `uuid`: ids come from the database as well as from the phone, and
 // Postgres accepts any UUID-shaped value, not only the RFC versions.
@@ -46,6 +52,13 @@ export const NewBlockerSchema = z.object({
   category: z.enum(VarianceReason),
   owner: text(80).nullable(),
   dueDate: z.string().regex(ISO_DATE).nullable(),
+})
+
+/** Something an SST saw of protection, permits or hazards; the database's limits (`report_safety_observations`). */
+export const SafetyObservationSchema = z.object({
+  kind: z.enum(SafetyObservationKind),
+  description: requiredText(300, 'Describe lo que viste.'),
+  area: text(80).min(1).nullable(),
 })
 
 export const AbsenceSchema = z.object({
@@ -116,6 +129,7 @@ export const ReportSubmissionRequestSchema = ReportSubmissionSchema.extend({
 export type CrewEntry = z.infer<typeof CrewEntrySchema>
 export type ReportActivity = z.infer<typeof ReportActivitySchema>
 export type NewBlocker = z.infer<typeof NewBlockerSchema>
+export type SafetyObservation = z.infer<typeof SafetyObservationSchema>
 export type GeoPoint = z.infer<typeof GeoPointSchema>
 export type Absence = z.infer<typeof AbsenceSchema>
 export type Overtime = z.infer<typeof OvertimeSchema>

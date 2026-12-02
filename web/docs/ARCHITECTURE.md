@@ -156,6 +156,26 @@ de «lo que entendimos», ni pregunta por responsable y fecha. La app no habla: 
 La respuesta conserva vacías las llaves que lee la app vieja guardada en los teléfonos (`prompt`,
 `summary`, `plan`, `tomorrowPlan`, `unusablePhotoIds`).
 
+**El reporte de seguridad y el del almacén** (`20261202080000`). Cada reporte tiene un tipo,
+`report_type`: `obra` (residente, líder o admin), `sst` o `almacen`. Lo pone la base, por el rol de
+quien envía (`stamp_report_type`, en cada insert), nunca por lo que diga el teléfono, y nunca rechaza
+un reporte por eso. Misma tubería, mismo modelo, mismos parámetros y misma guarda de inyección; lo
+que cambia es el lector (`extraction-safety.ts`, `extraction-store.ts`) y su lista (`checklistFor`):
+
+- **Seguridad**, cinco puntos: `charla` (Charla), `proteccion` (Protección y permisos), `riesgos`,
+  `incidentes` y `pendientes`. La charla va a `safety_topic` y `talk_attendees`; protección y
+  riesgos, a `report_safety_observations` (`epp_faltante`, `permiso_faltante`,
+  `condicion_insegura`, `acto_inseguro`, con descripción y área); los incidentes, a las notas con
+  «Seguridad:» (hasta los eventos de seguridad de TR.3); los pendientes, a `blockers` de motivo
+  `seguridad_trabajo`, con responsable y fecha si se dijeron.
+- **Almacén**, cuatro puntos: `movimientos`, `por_agotarse`, `esperado` y `novedades`. Los tres
+  primeros quedan en las notas, una línea cada uno con su marcador («Movimiento:», «Por agotarse:»,
+  «Llega:»), hasta los suministros de TR.3; lo que no cuadra es un bloqueo de motivo `seguridad`.
+
+Cada tipo cierra solo los bloqueos que le tocan (la base lo exige en `apply_report_extraction` y la
+revisión solo le muestra esos): la obra, los de la obra; el SST, sus pendientes; el almacén, ninguno.
+La pantalla de campo de la web elige la lista por el rol (`reportTypeOf`).
+
 **Reglas para no inventar.**
 
 - Lo dictado o escrito por el residente va entre etiquetas y se trata como información, nunca como
@@ -336,6 +356,8 @@ scripts/
 | `report_activities`                                                           | Actividades del reporte: estado, avance %, motivo, partida (`edt`)                                                                                                                          | Se leen como su reporte; solo las escriben `submit_report` y `apply_report_extraction`                                                                                                         |
 | `report_media`                                                                | Fotos y notas de voz (con transcripción y ubicación de cada una); el archivo vive en el bucket privado `report-media`                                                                       | Autor, hasta 15 días y en la carpeta de su reporte, solo con las columnas que manda el servidor; transcripción y publicación, por funciones                                                    |
 | `blockers`                                                                    | Problemas que frenan la obra: tipo, abierto/cerrado, qué reporte lo abrió y lo cerró                                                                                                        | Se leen en la obra; solo los escriben `submit_report` y `apply_report_extraction`                                                                                                              |
+| `reports.report_type`, `talk_attendees`                                       | De quién es el reporte (`obra`, `sst`, `almacen`, por el rol) y cuántos asistieron a la charla (solo en uno de SST)                                                                         | Los de `reports`; el tipo lo pone `stamp_report_type`                                                                                                                                          |
+| `report_safety_observations`                                                  | Lo que vio el SST: tipo, descripción, área, en orden                                                                                                                                        | Se leen como su reporte; solo las escribe `apply_report_extraction`, en un reporte de SST                                                                                                      |
 | `project_day_messages`                                                        | El mensaje de Discord de cada obra y día, en su hilo; en un terreno, uno por obra                                                                                                           | Se lee como los reportes de la obra; solo lo escriben `record_day_message` y `record_site_day_message`                                                                                         |
 | `report_media_posts`                                                          | En qué hilos del terreno salió ya cada foto o nota de voz, y con qué mensaje                                                                                                                | Se lee como el archivo; solo lo escribe `record_media_posts`                                                                                                                                   |
 | `location_pings`                                                              | Un punto cada vez que se abre la app: quién, cuándo, dónde, precisión                                                                                                                       | Cada quien lee los suyos y los supervisores todos; nadie escribe directo                                                                                                                       |
@@ -482,6 +504,13 @@ sus obras y hasta tres problemas abiertos, los más viejos primero. Primero sale
 ve lo suyo (`project_day_board` corre con sus permisos): el líder, su regional; quien lee todo,
 todas, con filtro por regional. Al tocar un momento se abre el día completo, como lo dice Discord
 pero sin recortar.
+
+Los momentos cuentan solo los reportes de la obra: uno del SST o del almacenista en el mismo momento
+no lo llena ni pasa a ser el último, y en el mensaje del día va como bloque propio («🦺 Seguridad»,
+«📦 Almacén») después de los momentos, en el mismo hilo. Un pendiente del SST no está entre los
+problemas que frenan la obra (ni en el tablero ni en el cronograma); una novedad del almacén sí.
+«Quién trabaja» sigue siendo todo el que tiene obra asignada en el terreno, también el SST y el
+almacenista.
 
 ## Tabla de la semana y racha
 
@@ -632,6 +661,8 @@ reglas también viven allí:
 | Terreno                    | `projects.site_group`, `site_projects`                     | Las obras que comparten sitio; quien tiene una las cubre todas y su reporte sale en el hilo de cada una            |
 | Regional                   | `Region` (`cesar_guajira`, `santander`, `sabana_costa`)    | Grupo de obras que sigue un líder regional; cada obra lleva la suya, nula hasta que un admin la pone               |
 | Puntos                     | `ChecklistItem`, `CHECKLIST`                               | Los cinco puntos de qué contar, que la revisión marca como dichos o faltantes                                      |
+| Tipo de reporte            | `ReportType` (`obra`, `sst`, `almacen`), `report_type`     | De quién es el reporte y con qué lista: lo pone la base por el rol de quien lo envía                               |
+| Observación de seguridad   | `SafetyObservationKind`, `report_safety_observations`      | Lo que vio el SST: sin EPP, sin permiso, condición o acto inseguro                                                 |
 | Revisión                   | `reviewReport`, `ReviewOutcome`                            | Lectura que hace Claude de lo dicho: guarda los datos y marca los renglones                                        |
 | Personal                   | `crew`                                                     | Cantidad de personas por empresa y cargo                                                                           |
 | Ausencia                   | `Absence`, `reports.absences`                              | Personas de Solé o de un contratista que no llegaron                                                               |

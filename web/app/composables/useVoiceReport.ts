@@ -10,6 +10,7 @@
  * Client-only: use it in a component rendered inside `<ClientOnly>`.
  */
 import type { Ref } from 'vue'
+import type { ReportPoint } from '~/features/reports/checklist'
 import type { Project } from '~/features/reports/types'
 import type { CapturedMedia } from '~/features/reports/outbox'
 import type { GeoPoint } from '~/features/reports/schemas'
@@ -35,7 +36,8 @@ function validPoint(at: GeoPoint | null): GeoPoint | null {
   return at && GeoPointSchema.safeParse(at).success ? at : null
 }
 
-export function useVoiceReport(project: Ref<Project>) {
+/** `points`: the list the person's report asks for (`checklistFor`), for the filled button to agree with it. */
+export function useVoiceReport(project: Ref<Project>, points: Ref<readonly ReportPoint[]>) {
   const { entries, isSyncing, startReport, addCapture, setResidentText, finish } = useOutbox()
   const { current } = useSiteLocation()
   const online = useOnline()
@@ -80,7 +82,9 @@ export function useVoiceReport(project: Ref<Project>) {
       : null
   })
   /** The one filled button: AUDIO, what is missing or ENVIAR. */
-  const primary = computed(() => primaryAction({ said: saidSomething.value, review: marks.value }))
+  const primary = computed(() =>
+    primaryAction({ said: saidSomething.value, review: marks.value, points: points.value }),
+  )
 
   /** The part of the day the report on screen belongs to: its first capture's, or now. */
   const moment = computed(() => momentOf(entry.value?.submission.capturedAt ?? now.value))
