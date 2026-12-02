@@ -9,6 +9,10 @@ import type {
   OnsiteResponse,
 } from '../../../src/onsite/net/api';
 import { PRESENCE_MAX_EVENTS_PER_REQUEST } from '~/features/presence/rules';
+import {
+  PresenceEventSchema,
+  PresenceEventsRequestSchema,
+} from '~/features/presence/schemas';
 import { PresenceKind, PresenceOutcome } from '~/features/presence/types';
 import {
   CatalogAnswerKind,
@@ -259,6 +263,63 @@ describe('the facts', () => {
     expect(JSON.stringify(calls[0].init.body)).not.toMatch(
       /latitude|longitude|accuracy|distance/,
     );
+  });
+
+  it('what it sends is what the server’s own schema reads, field for field (accountId, exitObserved and the signals included)', async () => {
+    const owner = '3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f';
+    const { api, calls } = fakeApi(
+      ok({
+        results: [
+          { id: null, outcome: 'guardado' },
+          { id: null, outcome: 'guardado' },
+          { id: null, outcome: 'guardado' },
+        ],
+      }),
+    );
+    await createPresenceGateway({
+      api,
+      signal: RUN.signal,
+      sentAs: owner,
+      deviceId: '9d6f5a4b-3c2d-4e1f-8a0b-9c8d7e6f5a4b',
+      now: () => NOW,
+    }).sendEvents([
+      event({ id: '1a2b3c4d-0000-4000-8000-000000000001', ownerId: owner }),
+      event({
+        id: '1a2b3c4d-0000-4000-8000-000000000002',
+        ownerId: owner,
+        kind: PresenceKind.DEPARTURE,
+        exitObserved: true,
+      }),
+      event({
+        id: '1a2b3c4d-0000-4000-8000-000000000003',
+        ownerId: owner,
+        kind: PresenceKind.DEPARTURE,
+        exitObserved: false,
+        radiusM: null,
+        mocked: null,
+        elapsedMs: null,
+        bootCount: null,
+        autoTime: null,
+      }),
+    ]);
+    const body = calls[0].init.body as {
+      clientNow: string;
+      events: Array<Record<string, unknown>>;
+    };
+    const batch = PresenceEventsRequestSchema.parse(body);
+    expect(batch.clientNow).toBe(body.clientNow);
+    for (const sent of body.events) {
+      // Nothing dropped as unreadable, nothing changed: an arrival's missing `exitObserved` reads as empty.
+      expect(PresenceEventSchema.parse(sent)).toEqual({
+        ...sent,
+        exitObserved: sent.exitObserved ?? null,
+      });
+    }
+    expect(body.events.map(sent => [sent.accountId, sent.exitObserved])).toEqual([
+      [owner, undefined],
+      [owner, true],
+      [owner, false],
+    ]);
   });
 
   it('every outcome the contract names is read; one it does not is still final', async () => {
