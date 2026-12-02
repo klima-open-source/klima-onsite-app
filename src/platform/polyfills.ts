@@ -40,3 +40,16 @@ function installRandomUuid(): void {
 }
 
 installRandomUuid();
+
+/**
+ * A fresh v4 UUID for the app's own ids (the outbox's runtime holder). Never
+ * throws: with no random source at all, `Math.random` stands in — an id that
+ * only has to differ from another runtime's, not to be secret.
+ */
+export function randomUuid(): string {
+  const source = (globalThis as { crypto?: RandomSource }).crypto;
+  if (typeof source?.randomUUID === 'function') return source.randomUUID();
+  const bytes = new Uint8Array(UUID_BYTES);
+  if (source) return uuidFromBytes(source.getRandomValues(bytes));
+  return uuidFromBytes(bytes.map(() => Math.floor(Math.random() * 256)));
+}

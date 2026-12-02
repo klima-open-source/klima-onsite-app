@@ -64,6 +64,25 @@ describe('polyfills', () => {
     });
   });
 
+  it('randomUuid gives the engine’s id, and still a v4 id with no random source at all', () => {
+    withCrypto(
+      { getRandomValues: array => array, randomUUID: () => 'native-id' },
+      () => {
+        expect(loadPolyfills().randomUuid()).toBe('native-id');
+      },
+    );
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    delete (globalThis as { crypto?: unknown }).crypto;
+    try {
+      const { randomUuid } = loadPolyfills();
+      const ids = [randomUuid(), randomUuid()];
+      for (const id of ids) expect(z.guid().safeParse(id).success).toBe(true);
+      expect(ids[0]).not.toBe(ids[1]);
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'crypto', original);
+    }
+  });
+
   it('an existing randomUUID is left alone', () => {
     const existing = () => 'native-id';
     const stub: CryptoStub = {

@@ -1,0 +1,142 @@
+/**
+ * The outbox in the app: one controller for the whole runtime, mounted under
+ * the session, and wired to what sets it going (spec §5.3, «Cuándo corre»):
+ *
+ * - the app starting with a session, a sign-in, a restored session (the person
+ *   becomes known);
+ * - the app coming to the front (`AppState` → `active`); going to the
+ *   background stops the retry timer;
+ * - the network coming back (NetInfo: from none to some);
+ * - a capture saved and «Enviar ahora» (`useOutbox`, for the screens).
+ *
+ * `onsite.db` is opened by the first run or read that has a person to do it
+ * for: a phone that only marks attendance never creates it. Nothing here waits
+ * for the outbox or looks at the app's version: a report is never held back.
+ */
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { AppState } from 'react-native';
+import { createAttendanceBridge } from '../../facial/bridge';
+import { isConnected, onConnectivityRegained } from '../../platform/net-state';
+import { randomUuid } from '../../platform/polyfills';
+import { filesReadable } from '../../platform/protected-data';
+import { SessionStatus } from '../auth/auth-service';
+import { useSession } from '../auth/SessionProvider';
+import { bogotaDay } from '../version';
+import { createAttendanceSender } from './attendance-sender';
+import { openOnsiteDb } from './db';
+import { createOnsiteFiles } from './files';
+import { createSqliteLease } from './lease';
+import { createOutboxController } from './outbox-controller';
+import type { OutboxController, OutboxSnapshot } from './outbox-controller';
+import { createOnsiteRunner } from './runner';
+import type { OutboxDb } from './runner';
+import { createSqliteOutboxStore } from './sqlite-store';
+
+/** Who holds the lease: this app's runtime (the background task brings its own, T2.13). */
+enum LeaseHolderRole {
+  APP = 'app',
+}
+
+/** `onsite.db` (opened once per runtime), with the store and the lease over that one connection. */
+function openOutboxDb(): OutboxDb {
+  const db = openOnsiteDb();
+  const files = createOnsiteFiles();
+  return {
+    store: createSqliteOutboxStore(db, files),
+    lease: createSqliteLease(db),
+    files,
+  };
+}
+
+const OutboxContext = createContext<OutboxController | null>(null);
+
+export function OutboxProvider(props: {
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const { state, api, epoch } = useSession();
+  // Only a live session sends: an expired one has no token, a restoring one no person yet.
+  const ownerId =
+    state.status === SessionStatus.SIGNED_IN ? state.profile.user.id : null;
+  const owner = useRef(ownerId);
+
+  const [controller] = useState(() =>
+    createOutboxController({
+      runner: events =>
+        createOnsiteRunner({
+          open: openOutboxDb,
+          api,
+          tokens: { epoch },
+          ownerId: () => owner.current,
+          isConnected,
+          filesReadable,
+          today: () => bogotaDay(),
+          holder: `${LeaseHolderRole.APP}:${randomUuid()}`,
+          events,
+        }),
+      ownerId: () => owner.current,
+      isActive: () => AppState.currentState === 'active',
+      sendAttendance: createAttendanceSender({
+        bridge: createAttendanceBridge(),
+        isConnected,
+      }),
+    }),
+  );
+
+  // The person: the app starting with one, a sign-in, a restore, a sign-out.
+  useEffect(() => {
+    owner.current = ownerId;
+    controller.sessionChanged();
+  }, [controller, ownerId]);
+
+  useEffect(() => {
+    const appState = AppState.addEventListener('change', next => {
+      // `inactive` (a system sheet over the app) is neither.
+      if (next === 'active') controller.setActive(true);
+      if (next === 'background') controller.setActive(false);
+    });
+    const stopWatchingNetwork = onConnectivityRegained(() => {
+      controller.trigger().catch(() => undefined);
+    });
+    return () => {
+      appState.remove();
+      stopWatchingNetwork();
+      controller.dispose();
+    };
+  }, [controller]);
+
+  return (
+    <OutboxContext.Provider value={controller}>
+      {props.children}
+    </OutboxContext.Provider>
+  );
+}
+
+export interface OutboxView {
+  snapshot: OutboxSnapshot;
+  /** «Enviar ahora». */
+  sendNow(): Promise<void>;
+  /** After a capture is saved (its file and its entry): send it, or queue it for when there is signal. */
+  afterCapture(): Promise<void>;
+}
+
+/** What the screens show of the outbox, and the two ways they ask it to send. */
+export function useOutbox(): OutboxView {
+  const controller = useContext(OutboxContext);
+  if (!controller) throw new Error('useOutbox needs an OutboxProvider above it.');
+  const snapshot = useSyncExternalStore(
+    controller.subscribe,
+    controller.snapshot,
+  );
+  return {
+    snapshot,
+    sendNow: controller.sendNow,
+    afterCapture: controller.afterCapture,
+  };
+}

@@ -26,6 +26,11 @@ export interface SessionContextValue {
   signOut(): Promise<void>;
   /** Tries again to bring the profile back while RESTORING: call it on foreground and when the signal returns. */
   retryRestore(): Promise<void>;
+  /**
+   * Changes with every sign-in and sign-out, the moment it starts
+   * (`TokenSource.epoch`): work begun for one person stops when it moves.
+   */
+  epoch(): number;
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null);
@@ -115,10 +120,11 @@ export function SessionProvider(props: {
   );
   const signOut = useCallback(() => service.signOut(), [service]);
   const retryRestore = useCallback(() => service.retryRestore(), [service]);
+  const epoch = useCallback(() => service.epoch(), [service]);
 
   const value = useMemo<SessionContextValue | null>(
-    () => state && { state, api, signIn, signOut, retryRestore },
-    [state, api, signIn, signOut, retryRestore],
+    () => state && { state, api, signIn, signOut, retryRestore, epoch },
+    [state, api, signIn, signOut, retryRestore, epoch],
   );
 
   return (
