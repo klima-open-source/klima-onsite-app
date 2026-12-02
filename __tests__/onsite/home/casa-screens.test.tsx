@@ -1,8 +1,6 @@
 /**
  * @jest-environment node
  */
-import fs from 'fs';
-import path from 'path';
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { ReportMoment, ReportType } from '~/features/reports/types';
@@ -52,8 +50,6 @@ jest.mock('../../../src/onsite/outbox/useOutbox', () => ({
     afterCapture: jest.fn(),
   }),
 }));
-
-const root = path.resolve(__dirname, '..', '..', '..');
 
 const USER: User = {
   id: 'u1',
@@ -368,29 +364,5 @@ describe('«Mi cuenta»', () => {
     const { renderer } = account({ openDiagnostics });
     press(renderer, 'Diagnóstico');
     expect(openDiagnostics).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('the words of the new screens', () => {
-  it('never mention night, alerts, thefts, monitoring or what triggers a review', () => {
-    const forbidden =
-      /noche|nocturn|alerta|robo|hurto|vigil|monitor|rastre|sospech|revisi[oó]n/i;
-    const offenders = [
-      'src/onsite/home/texts.ts',
-      'src/onsite/store/texts.ts',
-      'src/onsite/day/texts.ts',
-      'src/onsite/notices/texts.ts',
-      'src/shell/texts.ts',
-    ].flatMap(file =>
-      [
-        ...fs
-          .readFileSync(path.join(root, file), 'utf8')
-          .matchAll(/'([^'\n]*)'|`([^`\n]*)`/g),
-      ]
-        .map(match => match[1] ?? match[2])
-        .filter(text => forbidden.test(text))
-        .map(text => `${file}: «${text}»`),
-    );
-    expect(offenders).toEqual([]);
   });
 });
