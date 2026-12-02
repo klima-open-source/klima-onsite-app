@@ -718,8 +718,10 @@ describe('levelOf', () => {
 });
 
 describe('from the microphone to the outbox', () => {
-  it('a recording kept after a sign-out mid-recording belongs to whoever started it, at the file the recorder wrote', async () => {
-    let signedIn: string | null = OWNER;
+  it('a recording goes into the report of the person fixed at the tap, from the file the recorder wrote', async () => {
+    // The keeper reads no session at all: the owner is only what the context
+    // carries, fixed when AUDIO was tapped (T2.10 builds it then). This checks
+    // the whole road from the microphone to that person's report.
     const rec = recorder();
     const keeper = createCaptureKeeper({
       open: () => ({ store: phone.unbound, files: phone.files }),
@@ -729,14 +731,13 @@ describe('from the microphone to the outbox', () => {
 
     // The tap: who and when are fixed now.
     const context = {
-      ownerId: signedIn,
+      ownerId: OWNER,
       projectId: 'p1',
       location: null,
       startedAt: new Date(Date.now()),
     };
     await rec.start();
     await jest.advanceTimersByTimeAsync(3_000);
-    signedIn = null; // signed out while recording
     const audio = await rec.stop();
     if (!audio) throw new Error('nothing recorded');
 
@@ -745,7 +746,6 @@ describe('from the microphone to the outbox', () => {
       context,
     );
 
-    expect(signedIn).toBeNull();
     expect(kept.status).toBe(KeepStatus.KEPT);
     const [report] = await phone.as(OWNER).list();
     expect(report.ownerId).toBe(OWNER);
