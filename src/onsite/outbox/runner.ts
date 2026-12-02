@@ -51,9 +51,19 @@ const LOG_SCOPE = 'outbox';
 export const LEASE_RENEW_EVERY_MS = 40_000;
 /** How soon a run notices that the person signed out or changed. */
 export const SESSION_CHECK_EVERY_MS = 1_000;
+/**
+ * The longest a run may take, whatever holds it (a local call that never
+ * answers): past it the run is stopped, its writes fenced off and the lease
+ * given back; the entry resumes on the next run. Twice the longest single
+ * call (an upload's 900 s), so a slow upload that is still going is never
+ * cut short and started over forever.
+ */
+export const RUN_CEILING_MS = 30 * 60_000;
 
 const MESSAGE_RUN_STOPPED =
   'El envío se detuvo: cambió la sesión u otro envío tomó el turno. Se intenta de nuevo.';
+const MESSAGE_RUN_TOO_LONG =
+  'El envío tardó demasiado y se detuvo. Se intenta de nuevo.';
 
 /** Why a run attempted nothing. */
 export enum RunSkip {
@@ -128,7 +138,7 @@ export interface RunnerEvents {
 export interface OnsiteRunner {
   /** One pass over the queue: concurrent calls share it; one asked during it runs once more after. Never rejects. */
   run(): Promise<RunOutcome>;
-  /** This person's counts, read from the store; null without a person or when it cannot be read. */
+  /** This person's counts, read from the store; null without a person, while the files may be locked, or when it cannot be read. */
   counts(): Promise<OutboxCounts | null>;
 }
 
@@ -255,6 +265,16 @@ export function createOnsiteRunner(deps: OnsiteRunnerDeps): OnsiteRunner {
       // NETWORK: the shared logic stops the run at any step, and keeps the report.
       throw new AppError('NETWORK', MESSAGE_RUN_STOPPED);
     };
+    let ceiling: ReturnType<typeof setTimeout> | undefined;
+    // Past the ceiling the run is over whatever it waits for: aborted, its
+    // writes fenced off (the fence checks the abort), and whatever it was
+    // waiting for, when it answers, writes nothing.
+    const tooLong = new Promise<never>((_, reject) => {
+      ceiling = setTimeout(() => {
+        run.abort();
+        reject(new AppError('NETWORK', MESSAGE_RUN_TOO_LONG));
+      }, RUN_CEILING_MS);
+    });
     tell(events => events.sending(true));
     try {
       const gateway = checkedBeforeEachCall(
@@ -266,13 +286,10 @@ export function createOnsiteRunner(deps: OnsiteRunnerDeps): OnsiteRunner {
         }),
         beforeEachCall,
       );
-      const result = await pruneAndSend(
-        view,
-        gateway,
-        ownerId,
-        deps.today(),
-        now(),
-      );
+      const result = await Promise.race([
+        pruneAndSend(view, gateway, ownerId, deps.today(), now()),
+        tooLong,
+      ]);
       return {
         ownerId,
         skipped: null,
@@ -286,6 +303,7 @@ export function createOnsiteRunner(deps: OnsiteRunnerDeps): OnsiteRunner {
       logger.error(LOG_SCOPE, error);
       return { ownerId, skipped: null, result: null, error };
     } finally {
+      clearTimeout(ceiling);
       clearInterval(heartbeat);
       clearInterval(watch);
       lease.release(holder);
@@ -325,6 +343,8 @@ export function createOnsiteRunner(deps: OnsiteRunnerDeps): OnsiteRunner {
     async counts() {
       const ownerId = deps.ownerId();
       if (!ownerId) return null;
+      // As a run: onsite.db is not opened while the files may be locked.
+      if (!deps.filesReadable()) return null;
       try {
         const { store } = deps.open();
         // Read-only: the person's own view, unfenced (the runs write; this only counts).

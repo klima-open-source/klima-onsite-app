@@ -3,7 +3,11 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { createOnsiteFiles } from '../../../src/onsite/outbox/files';
+import {
+  createOnsiteFiles,
+  FILE_PROBE_DEADLINE_MS,
+} from '../../../src/onsite/outbox/files';
+import type { FileSystem } from '../../../src/onsite/outbox/files';
 import { nodeFileSystem, writeTemp } from '../../../test-support/node-files';
 import { tempDir } from '../../../test-support/node-sqlite';
 
@@ -50,5 +54,61 @@ describe('createOnsiteFiles', () => {
     expect(
       await files.sizeOfUri(files.uriOf('onsite/media/m1.m4a')),
     ).toBeNull();
+  });
+
+  it('a file probe that never answers fails at its deadline, and nothing is deleted on the way', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    try {
+      const docs = path.join(tempDir(), 'Documents');
+      const unlinked: string[] = [];
+      const stuck: FileSystem = {
+        ...nodeFileSystem,
+        // iOS before the first unlock, or a phone under heavy I/O: no answer at all.
+        exists: () => new Promise(() => undefined),
+        stat: () => new Promise(() => undefined),
+        unlink: async file => {
+          unlinked.push(file);
+        },
+      };
+      const files = createOnsiteFiles(stuck, () => docs);
+      const tmp = files.tmpPathFor('m1');
+      const probes = [
+        files.sizeOf('onsite/media/m1.m4a'),
+        files.sizeOfUri(files.uriOf('onsite/media/m1.m4a')),
+        files.hasTemp(tmp),
+        files.discardTemp(tmp),
+        files.remove('onsite/media/m1.m4a'),
+      ].map(probe =>
+        probe.then(
+          () => 'answered',
+          (err: { code?: string }) => err.code,
+        ),
+      );
+
+      await jest.advanceTimersByTimeAsync(FILE_PROBE_DEADLINE_MS);
+
+      expect(await Promise.all(probes)).toEqual([
+        'UNKNOWN',
+        'UNKNOWN',
+        'UNKNOWN',
+        'UNKNOWN',
+        'UNKNOWN',
+      ]);
+      expect(unlinked).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a probe that answers in time leaves no timer behind', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    try {
+      const docs = path.join(tempDir(), 'Documents');
+      const files = createOnsiteFiles(nodeFileSystem, () => docs);
+      expect(await files.sizeOf('onsite/media/none.m4a')).toBeNull();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

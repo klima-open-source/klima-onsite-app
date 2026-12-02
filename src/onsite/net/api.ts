@@ -14,6 +14,8 @@ const HTTP_UNAUTHORIZED = 401;
 const MESSAGE_CANCELLED = 'Se canceló el envío. Se intentará de nuevo.';
 const MESSAGE_NOT_THEIR_SESSION =
   'La sesión de este teléfono no es de quien grabó el reporte: no se envía.';
+const MESSAGE_TOKEN_UNREADABLE =
+  'Este teléfono no pudo leer de quién es la sesión: no se envía. Se intenta de nuevo.';
 
 export interface TokenSource {
   accessToken(): Promise<string | null>;
@@ -142,9 +144,16 @@ export function createOnsiteApi(deps: {
     const sameEpoch = () => {
       if (tokens.epoch() !== epoch) throw new AppError('UNAUTHORIZED');
     };
-    // Read from the token itself, right before it is put on the wire.
+    // Read from the token itself, right before it is put on the wire. A token
+    // whose person cannot be read is not someone else's: it is its own failure
+    // (UNAUTHORIZED all the same, so the run stops and retries later).
     const sentAsAsked = (token: string) => {
-      if (init.sentAs !== undefined && jwtClaims(token)?.sub !== init.sentAs) {
+      if (init.sentAs === undefined) return;
+      const sub = jwtClaims(token)?.sub;
+      if (typeof sub !== 'string') {
+        throw new AppError('UNAUTHORIZED', MESSAGE_TOKEN_UNREADABLE);
+      }
+      if (sub !== init.sentAs) {
         throw new AppError('UNAUTHORIZED', MESSAGE_NOT_THEIR_SESSION);
       }
     };

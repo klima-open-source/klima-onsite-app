@@ -26,6 +26,7 @@ import type {
   RunOutcome,
 } from './runner';
 import { RunSkip } from './runner';
+import { OUTBOX_TEXTS } from './texts';
 
 /** The first wait after a pass that has to be tried again. */
 export const RETRY_FIRST_MS = 30_000;
@@ -95,7 +96,16 @@ export interface OutboxController {
   setActive(active: boolean): void;
   /** The signed-in person changed, or the app started with one: the snapshot starts over and, with a person, a pass runs. */
   sessionChanged(): void;
-  dispose(): void;
+  /** A provider is listening to the platform for it: the retry timer may run. */
+  attach(): void;
+  /**
+   * The provider let go: unmounted, rehearsing an unmount (StrictMode) or
+   * reloaded (Fast Refresh). The retry timer stops and none is set until a
+   * provider attaches again. Never terminal: the controller outlives any one
+   * mount, triggers keep working, and the screens' subscriptions are theirs
+   * to drop.
+   */
+  detach(): void;
 }
 
 const EMPTY: OutboxSnapshot = {
@@ -128,7 +138,8 @@ export function createOutboxController(
   let countsAsked = 0;
   let tries = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let disposed = false;
+  /** A provider is listening for this controller: only then may a retry timer be set. */
+  let attached = true;
   /** Pass endings are handled one after another, in order. */
   let settling: Promise<void> = Promise.resolve();
 
@@ -208,12 +219,14 @@ export function createOutboxController(
   }
 
   async function settle(outcome: RunOutcome, asked: number): Promise<void> {
-    if (disposed || asked !== generation) return;
+    if (asked !== generation) return;
     if (outcome.ownerId !== deps.ownerId()) return;
     await refreshCounts();
-    if (disposed || asked !== generation) return;
+    if (asked !== generation) return;
+    // Fixed words: an error's own message may be a library's (a path, a
+    // SQLite text). The runner already logged it.
     lastStop = outcome.error
-      ? { kind: OutboxProblemKind.RETRY_LATER, message: outcome.error.message }
+      ? { kind: OutboxProblemKind.RETRY_LATER, message: OUTBOX_TEXTS.retryLater }
       : null;
     publish();
     stopTimer();
@@ -223,7 +236,7 @@ export function createOutboxController(
     }
     // Unknown counts (the store did not answer) are not "nothing waiting".
     const waiting = !countsKnown || (counts?.pendingMine ?? 0) > 0;
-    if (deps.isActive() && waiting && tries < RETRY_MAX_TRIES) {
+    if (attached && deps.isActive() && waiting && tries < RETRY_MAX_TRIES) {
       scheduleRetry();
     }
   }
@@ -236,12 +249,12 @@ export function createOutboxController(
 
   /** A pass for the signed-in person; with `alsoAttendance`, the attendance publish after it. */
   async function pass(alsoAttendance: boolean): Promise<void> {
-    if (disposed || !deps.ownerId()) return;
+    if (!deps.ownerId()) return;
     // The screen shows a new capture at once, not when the pass ends.
     refreshCounts().catch(() => undefined);
     await runner.run();
     await settling;
-    if (alsoAttendance && !disposed && deps.ownerId()) askAttendance();
+    if (alsoAttendance && deps.ownerId()) askAttendance();
   }
 
   const trigger = () => pass(true);
@@ -285,10 +298,14 @@ export function createOutboxController(
       trigger().catch(() => undefined);
     },
 
-    dispose() {
-      disposed = true;
+    attach() {
+      attached = true;
+    },
+
+    detach() {
+      attached = false;
       stopTimer();
-      listeners.clear();
+      tries = 0;
     },
   };
 }

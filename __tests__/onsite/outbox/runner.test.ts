@@ -18,13 +18,16 @@ import type { RunStatement } from '../../../src/onsite/outbox/sql';
 import {
   createOnsiteRunner,
   LEASE_RENEW_EVERY_MS,
+  RUN_CEILING_MS,
   RunSkip,
   SESSION_CHECK_EVERY_MS,
 } from '../../../src/onsite/outbox/runner';
+import { FILE_PROBE_DEADLINE_MS } from '../../../src/onsite/outbox/files';
 import type {
   OutboxDb,
   RunOutcome,
 } from '../../../src/onsite/outbox/runner';
+import type { SqliteOutboxStore } from '../../../src/onsite/outbox/sqlite-store';
 import {
   fakeKlimaServer,
   fakeSession,
@@ -768,6 +771,76 @@ describe('what a failure means: retry later, unless the server refused the repor
       undefined,
     ]);
   });
+
+  it('a file probe that never answers ends the run at its deadline as retry later, never MISSING; the next run sends', async () => {
+    const base = newPhone();
+    await seedFullReport(base);
+    let hangs = true;
+    const slow = base.restart({
+      fs: {
+        ...nodeFileSystem,
+        stat: file =>
+          hangs ? new Promise(() => undefined) : nodeFileSystem.stat(file),
+      },
+    });
+    startFakeClock();
+    const app = runtime(slow);
+
+    const running = app.runner.run();
+    await jest.advanceTimersByTimeAsync(FILE_PROBE_DEADLINE_MS);
+    const outcome = await running;
+
+    expect(outcome.result?.stoppedBy).toBe('UNKNOWN');
+    expect(app.lease.holds('app:one')).toBe(false);
+    const report = await stored(slow, 'r1');
+    expect(report?.media.map(item => item.skipped)).toEqual([
+      undefined,
+      undefined,
+    ]);
+
+    hangs = false;
+    expect((await app.runner.run()).result?.sent).toBe(1);
+  });
+
+  it('a run that goes past its ceiling is stopped: the lease given back, the entry left to resume', async () => {
+    const phone = newPhone();
+    await seedPlainReport(phone, 'r1', '2026-12-01T12:00:00.000Z');
+    const lease = createSqliteLease(phone.db);
+    let stuck = true;
+    // Something local that never answers (no deadline of its own reaches it).
+    const store: SqliteOutboxStore = {
+      ...phone.unbound,
+      forOwner: owner => {
+        const view = phone.unbound.forOwner(owner);
+        return {
+          ...view,
+          fencedBy: fence => {
+            const fenced = view.fencedBy(fence);
+            return stuck
+              ? { ...fenced, list: () => new Promise(() => undefined) }
+              : fenced;
+          },
+        };
+      },
+    };
+    startFakeClock();
+    const app = runtime(phone, {
+      open: () => ({ store, lease, files: phone.files }),
+    });
+
+    const running = app.runner.run();
+    await jest.advanceTimersByTimeAsync(RUN_CEILING_MS);
+    const outcome = await running;
+
+    expect(outcome.skipped).toBeNull();
+    expect(outcome.error?.code).toBe('NETWORK');
+    expect(lease.holds('app:one')).toBe(false);
+    expect(app.sending).toEqual([true, false]);
+    expect((await stored(phone, 'r1'))?.stage).toBe(SyncStage.PENDING);
+
+    stuck = false;
+    expect((await app.runner.run()).result?.sent).toBe(1);
+  });
 });
 
 describe('when a run does nothing at all', () => {
@@ -815,6 +888,8 @@ describe('when a run does nothing at all', () => {
     const outcome = await app.runner.run();
 
     expect(outcome).toMatchObject({ skipped: RunSkip.FILES_LOCKED });
+    // Reading the counts would open onsite.db too: it waits for the same unlock.
+    expect(await app.runner.counts()).toBeNull();
     expect(app.open).not.toHaveBeenCalled();
     expect(rows(phone)).toEqual(before);
   });

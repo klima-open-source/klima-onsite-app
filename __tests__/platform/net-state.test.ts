@@ -6,6 +6,7 @@ import type { NetInfoConfiguration } from '@react-native-community/netinfo';
 interface NetInfoFake {
   __setConnected(value: boolean | null): void;
   __failFetch(value: boolean): void;
+  __hangFetch(value: boolean): void;
   __configuration(): Partial<NetInfoConfiguration> | null;
   __listeners(): number;
   __reset(): void;
@@ -34,6 +35,28 @@ describe('net-state', () => {
     expect(await netState.isConnected()).toBeNull();
     netInfo.__failFetch(true);
     expect(await netState.isConnected()).toBeNull();
+  });
+
+  it('a phone that never answers is "cannot tell" after its deadline: the run tries, it never waits forever', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    try {
+      netInfo.__hangFetch(true);
+      let answer: boolean | null | undefined;
+      netState.isConnected().then(value => {
+        answer = value;
+      });
+      await jest.advanceTimersByTimeAsync(netState.NET_STATE_DEADLINE_MS - 1);
+      expect(answer).toBeUndefined();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(answer).toBeNull();
+
+      // An answer in time clears its deadline: no timer is left behind.
+      netInfo.__hangFetch(false);
+      expect(await netState.isConnected()).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('tells when the network comes back, and only then', async () => {

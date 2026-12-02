@@ -265,12 +265,50 @@ describe('createNativeGateway: the four calls of one report', () => {
     });
   });
 
+  it('a review from a newer server (a status or a point this app does not know) is "review unavailable", never a failure', async () => {
+    for (const newer of [
+      {
+        status: 'revisado_parcial',
+        covered: [ChecklistItem.WORK],
+        missing: [],
+        inaudible: false,
+      },
+      {
+        status: ReviewStatus.REVIEWED,
+        covered: [ChecklistItem.WORK, 'clima'],
+        missing: [],
+        inaudible: false,
+      },
+      {
+        status: ReviewStatus.REVIEWED,
+        covered: [],
+        missing: ['seguridad'],
+        inaudible: true,
+      },
+    ]) {
+      const { api } = fakeApi(async () => newer);
+      const { gateway } = gatewayOver(api);
+      await expect(gateway.review('r1', null)).resolves.toEqual({
+        status: ReviewStatus.UNAVAILABLE,
+        covered: [],
+        missing: [],
+        inaudible: newer.inaudible,
+        prompt: null,
+        summary: [],
+        plan: [],
+        tomorrowPlan: [],
+        unusablePhotoIds: [],
+      });
+    }
+  });
+
   it('a malformed review is SERVER_ERROR, which the shared logic notes and goes on', async () => {
     for (const bad of [
       null,
       'ok',
-      { status: 'otro', covered: [], missing: [], inaudible: false },
-      { status: ReviewStatus.REVIEWED, covered: ['x'], missing: [] },
+      { status: 3, covered: [], missing: [], inaudible: false },
+      { status: ReviewStatus.REVIEWED, covered: 'x', missing: [] },
+      { status: ReviewStatus.REVIEWED, covered: [], missing: [] },
     ]) {
       const { api } = fakeApi(async () => bad);
       const { gateway } = gatewayOver(api);

@@ -13,6 +13,7 @@ const INITIAL = {
 let state = INITIAL;
 let configuration = null;
 let failFetch = false;
+let hangFetch = false;
 const listeners = new Set();
 
 module.exports = {
@@ -21,6 +22,8 @@ module.exports = {
   },
   async fetch() {
     if (failFetch) throw new Error('NetInfo is not available.');
+    // A native call that never answers (a busy bridge on a slow phone).
+    if (hangFetch) return new Promise(() => undefined);
     return state;
   },
   addEventListener(listener) {
@@ -45,12 +48,16 @@ module.exports = {
   __failFetch(value) {
     failFetch = value;
   },
+  __hangFetch(value) {
+    hangFetch = value;
+  },
   __configuration: () => configuration,
   __listeners: () => listeners.size,
   __reset() {
     state = INITIAL;
     configuration = null;
     failFetch = false;
+    hangFetch = false;
     listeners.clear();
   },
 };

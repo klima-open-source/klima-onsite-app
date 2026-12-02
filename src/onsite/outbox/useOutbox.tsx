@@ -96,6 +96,7 @@ export function OutboxProvider(props: {
   }, [controller, ownerId]);
 
   useEffect(() => {
+    controller.attach();
     const appState = AppState.addEventListener('change', next => {
       // `inactive` (a system sheet over the app) is neither.
       if (next === 'active') controller.setActive(true);
@@ -107,7 +108,9 @@ export function OutboxProvider(props: {
     return () => {
       appState.remove();
       stopWatchingNetwork();
-      controller.dispose();
+      // Never terminal: StrictMode rehearses this cleanup and Fast Refresh
+      // runs it, then this same controller is attached again.
+      controller.detach();
     };
   }, [controller]);
 

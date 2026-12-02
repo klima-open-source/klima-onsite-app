@@ -58,13 +58,15 @@ const MESSAGE_REVIEW_MALFORMED = 'La respuesta de la revisión no es válida.';
 
 /**
  * The review as the server answers it (`buildReviewOutcome`). There is no
- * shared schema for it: what the screens read is checked; the keys kept only
- * for the web's old cached app are taken when well formed, else left empty.
+ * shared schema for it: its shape is checked (a malformed answer is a server
+ * error); its values are read leniently, because a newer server may add a
+ * status or a point this app does not know (see `reviewOf`). The keys kept
+ * only for the web's old cached app are taken when well formed, else empty.
  */
-const ReviewOutcomeSchema = z.object({
-  status: z.enum(ReviewStatus),
-  covered: z.array(z.enum(ChecklistItem)),
-  missing: z.array(z.enum(ChecklistItem)),
+const ReviewAnswerSchema = z.object({
+  status: z.string(),
+  covered: z.array(z.string()),
+  missing: z.array(z.string()),
   inaudible: z.boolean(),
   prompt: z.string().nullable().catch(null),
   summary: z.array(z.string()).catch([]),
@@ -72,6 +74,34 @@ const ReviewOutcomeSchema = z.object({
   tomorrowPlan: z.array(z.string()).catch([]),
   unusablePhotoIds: z.array(z.string()).catch([]),
 });
+const ReviewStatusSchema = z.enum(ReviewStatus);
+const ChecklistItemsSchema = z.array(z.enum(ChecklistItem));
+
+/**
+ * What the screen may show of an answer: as it came when every value is one
+ * this app knows; otherwise "review unavailable", with no marks — a newer
+ * server never breaks an older app, and a point it cannot name is never shown
+ * as said or missing.
+ */
+function reviewOf(answer: z.infer<typeof ReviewAnswerSchema>): ReviewOutcome {
+  const status = ReviewStatusSchema.safeParse(answer.status);
+  const covered = ChecklistItemsSchema.safeParse(answer.covered);
+  const missing = ChecklistItemsSchema.safeParse(answer.missing);
+  if (status.success && covered.success && missing.success) {
+    return {
+      ...answer,
+      status: status.data,
+      covered: covered.data,
+      missing: missing.data,
+    };
+  }
+  return {
+    ...answer,
+    status: ReviewStatus.UNAVAILABLE,
+    covered: [],
+    missing: [],
+  };
+}
 
 export interface NativeGatewayDeps {
   api: OnsiteApi;
@@ -162,11 +192,11 @@ export function createNativeGateway(
         timeoutMessage: OUTBOX_COPIED_TEXTS.reviewTimedOut,
         ...run,
       });
-      const parsed = ReviewOutcomeSchema.safeParse(raw);
+      const parsed = ReviewAnswerSchema.safeParse(raw);
       if (!parsed.success) {
         throw new AppError('SERVER_ERROR', MESSAGE_REVIEW_MALFORMED);
       }
-      return parsed.data;
+      return reviewOf(parsed.data);
     },
 
     async publish(reportId) {

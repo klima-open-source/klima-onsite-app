@@ -83,6 +83,26 @@ describe('polyfills', () => {
     }
   });
 
+  it('randomUuid never throws: a random source that fails gives way to the fallback', () => {
+    const failing = () => {
+      throw new Error('native module missing');
+    };
+    for (const stub of [
+      { getRandomValues: failing },
+      { getRandomValues: failing, randomUUID: failing },
+      {
+        getRandomValues: (array: Uint8Array) => array,
+        randomUUID: failing,
+      },
+    ] as CryptoStub[]) {
+      withCrypto(stub, () => {
+        const { randomUuid } = loadPolyfills();
+        const ids = [randomUuid(), randomUuid()];
+        for (const id of ids) expect(z.guid().safeParse(id).success).toBe(true);
+      });
+    }
+  });
+
   it('an existing randomUUID is left alone', () => {
     const existing = () => 'native-id';
     const stub: CryptoStub = {

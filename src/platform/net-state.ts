@@ -17,12 +17,28 @@ function netInfo(): typeof NetInfo {
   return NetInfo;
 }
 
-/** False only when the phone says it has no network; null when it cannot tell. */
+/** How long the phone has to say whether it has a network; past it, the app cannot tell (and tries). */
+export const NET_STATE_DEADLINE_MS = 2_000;
+
+/** False only when the phone says it has no network; null when it cannot tell, or does not say in time. */
 export async function isConnected(): Promise<boolean | null> {
+  let asked: Promise<boolean | null>;
   try {
-    return (await netInfo().fetch()).isConnected;
+    asked = netInfo()
+      .fetch()
+      .then(state => state.isConnected)
+      .catch(() => null);
   } catch {
     return null;
+  }
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>(resolve => {
+    deadline = setTimeout(() => resolve(null), NET_STATE_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([asked, late]);
+  } finally {
+    clearTimeout(deadline);
   }
 }
 

@@ -42,14 +42,27 @@ function installRandomUuid(): void {
 installRandomUuid();
 
 /**
- * A fresh v4 UUID for the app's own ids (the outbox's runtime holder). Never
- * throws: with no random source at all, `Math.random` stands in — an id that
- * only has to differ from another runtime's, not to be secret.
+ * A fresh v4 UUID for the app's own ids (the outbox's runtime holder, a
+ * capture's media id). Never throws: the engine's id first, then its random
+ * bytes; if both are missing or fail (a native module that did not load),
+ * `Math.random` stands in — an id that only has to differ from another, not
+ * to be secret.
  */
 export function randomUuid(): string {
   const source = (globalThis as { crypto?: RandomSource }).crypto;
-  if (typeof source?.randomUUID === 'function') return source.randomUUID();
-  const bytes = new Uint8Array(UUID_BYTES);
-  if (source) return uuidFromBytes(source.getRandomValues(bytes));
-  return uuidFromBytes(bytes.map(() => Math.floor(Math.random() * 256)));
+  try {
+    if (typeof source?.randomUUID === 'function') return source.randomUUID();
+  } catch {
+    // Falls through to the random bytes.
+  }
+  try {
+    if (source) {
+      return uuidFromBytes(source.getRandomValues(new Uint8Array(UUID_BYTES)));
+    }
+  } catch {
+    // Falls through to Math.random.
+  }
+  return uuidFromBytes(
+    new Uint8Array(UUID_BYTES).map(() => Math.floor(Math.random() * 256)),
+  );
 }

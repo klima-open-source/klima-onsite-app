@@ -5,10 +5,14 @@
  * controller, runner, gateway, client and `onsite.db` (node:sqlite). Only the
  * session, the attendance bridge and the platform's events are stand-ins.
  */
-import React from 'react';
+import React, { StrictMode } from 'react';
 import { AppState, Text } from 'react-native';
 import type { AppStateStatus } from 'react-native';
-import { act } from 'react-test-renderer';
+import TestRenderer, { act } from 'react-test-renderer';
+import type {
+  ReactTestRenderer,
+  TestRendererOptions,
+} from 'react-test-renderer';
 import type { AuthState } from '../../../src/onsite/auth/auth-service';
 import { SessionStatus } from '../../../src/onsite/auth/auth-service';
 import type { CachedProfile } from '../../../src/onsite/auth/profile-cache';
@@ -154,7 +158,12 @@ beforeEach(() => {
   });
   jest.mocked(AppState.addEventListener).mockImplementation((_, handler) => {
     appStateHandlers.push(handler);
-    return { remove: jest.fn() };
+    return {
+      remove: jest.fn(() => {
+        const at = appStateHandlers.indexOf(handler);
+        if (at >= 0) appStateHandlers.splice(at, 1);
+      }),
+    };
   });
 });
 
@@ -293,5 +302,51 @@ describe('OutboxProvider', () => {
     expect(submits(server)).toBe(5);
 
     act(() => appStateHandlers.forEach(handler => handler('background')));
+  });
+
+  it('under StrictMode on a concurrent root (a rehearsed unmount, as Fast Refresh does) the outbox keeps working', async () => {
+    const { server, phone } = await world(() => signedIn(profile(OWNER)));
+    server.always(Step.SUBMIT, async () => new Response(null, { status: 503 }));
+    const options: Partial<TestRendererOptions> & {
+      unstable_isConcurrent: boolean;
+    } = { unstable_isConcurrent: true };
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = TestRenderer.create(
+        <StrictMode>
+          <OutboxProvider>
+            <Probe />
+          </OutboxProvider>
+        </StrictMode>,
+        options,
+      );
+    });
+    await settle();
+    // The start pass ran (the rehearsal may start it twice: they coalesce or follow).
+    const started = submits(server);
+    expect(started).toBeGreaterThanOrEqual(1);
+    expect(seen?.snapshot.pendingMine).toBe(1);
+
+    act(() => appStateHandlers.forEach(handler => handler('active')));
+    await settle();
+    expect(submits(server)).toBe(started + 1);
+
+    await act(async () => {
+      await seen?.sendNow();
+    });
+    expect(submits(server)).toBe(started + 2);
+
+    // The counts stay live: a capture shows on screen.
+    await phone.store.save(entry('r2', '2026-12-01T13:00:00.000Z'));
+    await act(async () => {
+      await seen?.afterCapture();
+    });
+    await settle();
+    expect(seen?.snapshot.pendingMine).toBe(2);
+    expect(submits(server)).toBe(started + 3);
+
+    await act(async () => {
+      tree.unmount();
+    });
   });
 });

@@ -12,7 +12,12 @@ import {
 } from '../../../src/onsite/outbox/outbox-controller';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
 import { createOnsiteRunner } from '../../../src/onsite/outbox/runner';
-import type { RunOutcome } from '../../../src/onsite/outbox/runner';
+import type {
+  OutboxDb,
+  RunOutcome,
+} from '../../../src/onsite/outbox/runner';
+import { OUTBOX_TEXTS } from '../../../src/onsite/outbox/texts';
+import { logger } from '~/core/logger';
 import {
   fakeKlimaServer,
   fakeSession,
@@ -49,7 +54,10 @@ async function seed(phone: Phone, id: string, owner = OWNER): Promise<void> {
 }
 
 /** The app's outbox on `phone`: the real runner under the controller, and what the screen saw. */
-function app(phone: Phone, options: { random?: () => number } = {}) {
+function app(
+  phone: Phone,
+  options: { random?: () => number; open?: () => OutboxDb } = {},
+) {
   const session = fakeSession(OWNER);
   const server = fakeKlimaServer();
   const lease = createSqliteLease(phone.db);
@@ -60,7 +68,9 @@ function app(phone: Phone, options: { random?: () => number } = {}) {
   const controller = createOutboxController({
     runner: events =>
       createOnsiteRunner({
-        open: () => ({ store: phone.unbound, lease, files: phone.files }),
+        open:
+          options.open ??
+          (() => ({ store: phone.unbound, lease, files: phone.files })),
         api: createOnsiteApi({
           baseUrl: KLIMA_URL,
           tokens: session.tokens,
@@ -132,7 +142,7 @@ describe('the retry timer', () => {
     }
     expect(outbox.controller.snapshot().lastError).toEqual({
       kind: OutboxProblemKind.RETRY_LATER,
-      message: 'El servidor falló. Intenta más tarde.',
+      message: OUTBOX_TEXTS.retryLater,
     });
   });
 
@@ -154,7 +164,7 @@ describe('the retry timer', () => {
       await jest.advanceTimersByTimeAsync(2);
       await settle();
       expect(outbox.submits()).toBe(2);
-      outbox.controller.dispose();
+      outbox.controller.detach();
       jest.useRealTimers();
     }
   });
@@ -238,7 +248,38 @@ describe('the retry timer', () => {
 
     await outbox.controller.sendNow();
     expect(outbox.attendance).toHaveBeenCalledTimes(2);
-    outbox.controller.dispose();
+    outbox.controller.detach();
+  });
+
+  it('a detached controller sets no timer but still sends; attached again, it retries again', async () => {
+    startFakeClock();
+    const phone = newPhone();
+    await seed(phone, 'r1');
+    const outbox = app(phone);
+    outbox.server.always(Step.SUBMIT, failing);
+
+    await outbox.controller.trigger();
+    outbox.controller.detach();
+    await jest.advanceTimersByTimeAsync(RETRY_MAX_MS);
+    await settle();
+    expect(outbox.submits()).toBe(1);
+
+    // Not terminal: a trigger still runs, and the screen still hears it.
+    const told = outbox.seen.length;
+    await outbox.controller.sendNow();
+    expect(outbox.submits()).toBe(2);
+    expect(outbox.seen.length).toBeGreaterThan(told);
+    await jest.advanceTimersByTimeAsync(RETRY_MAX_MS);
+    await settle();
+    expect(outbox.submits()).toBe(2);
+
+    outbox.controller.attach();
+    await outbox.controller.sendNow();
+    expect(outbox.submits()).toBe(3);
+    await jest.advanceTimersByTimeAsync(RETRY_FIRST_MS);
+    await settle();
+    expect(outbox.submits()).toBe(4);
+    outbox.controller.detach();
   });
 
   it('a pass that ends while the app is in the background sets no timer', async () => {
@@ -272,7 +313,7 @@ describe('the retry timer', () => {
       await settle();
 
       expect([mine, outbox.ended.length]).toEqual([mine, passes]);
-      outbox.controller.dispose();
+      outbox.controller.detach();
       jest.useRealTimers();
     }
   });
@@ -377,7 +418,7 @@ describe('what the screens see', () => {
       pendingMine: 0,
       lastError: null,
     });
-    outbox.controller.dispose();
+    outbox.controller.detach();
   });
 
   it('this person’s pending reports, sending now, and why it stopped', async () => {
@@ -409,10 +450,35 @@ describe('what the screens see', () => {
       othersWaiting: 0,
       lastError: {
         kind: OutboxProblemKind.RETRY_LATER,
-        message: 'El servidor falló. Intenta más tarde.',
+        message: OUTBOX_TEXTS.retryLater,
       },
     });
-    outbox.controller.dispose();
+    outbox.controller.detach();
+  });
+
+  it('a passing failure shows fixed words: the library’s own text (a path, a SQLite message) goes to the log only', async () => {
+    const phone = newPhone();
+    await seed(phone, 'r1');
+    const raw = new Error(
+      'unable to open database file: /data/user/0/co.klima/databases/onsite.db',
+    );
+    const outbox = app(phone, {
+      open: () => {
+        throw raw;
+      },
+    });
+
+    await outbox.controller.trigger();
+
+    expect(outbox.controller.snapshot().lastError).toEqual({
+      kind: OutboxProblemKind.RETRY_LATER,
+      message: OUTBOX_TEXTS.retryLater,
+    });
+    expect(JSON.stringify(outbox.seen)).not.toContain('/data/user');
+    expect(jest.mocked(logger.error).mock.calls.flat()).toContainEqual(
+      expect.objectContaining({ message: raw.message }),
+    );
+    outbox.controller.detach();
   });
 
   it('a report a person has to look at comes first, and stays until it is dealt with', async () => {
@@ -427,7 +493,7 @@ describe('what the screens see', () => {
       kind: OutboxProblemKind.NEEDS_ATTENTION,
       message: 'refused: FORBIDDEN',
     });
-    outbox.controller.dispose();
+    outbox.controller.detach();
   });
 
   it('another person signing in sees only how many reports others left, never the first person’s problem', async () => {

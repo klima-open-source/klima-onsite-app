@@ -350,6 +350,11 @@ describe('another person, a cancelled call', () => {
   });
 });
 
+const NOT_THEIR_SESSION =
+  'La sesión de este teléfono no es de quien grabó el reporte: no se envía.';
+const TOKEN_UNREADABLE =
+  'Este teléfono no pudo leer de quién es la sesión: no se envía. Se intenta de nuevo.';
+
 describe('a call sent as one person', () => {
   /** A token whose payload names `sub`; `n` only makes two tokens of the same person differ. */
   function tokenOf(sub: string, n = 1): string {
@@ -384,7 +389,10 @@ describe('a call sent as one person', () => {
 
     await expect(
       api.request('/api/reports', { timeoutMs: 1000, sentAs: 'ana' }),
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: NOT_THEIR_SESSION,
+    });
 
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(source.refresh).not.toHaveBeenCalled();
@@ -406,16 +414,52 @@ describe('a call sent as one person', () => {
     expect(seen).toHaveLength(1);
   });
 
-  it('a token the phone cannot read is not sent: whose it is cannot be told', async () => {
-    const { api, fetchImpl } = setup([json(200, {})], {
-      accessToken: jest.fn(async () => 'not-a-jwt'),
-    });
+  it.each([
+    ['not a token at all', () => 'not-a-jwt'],
+    [
+      'a token that names nobody',
+      () =>
+        `e30.${Buffer.from(JSON.stringify({ n: 1 })).toString('base64url')}.sig`,
+    ],
+  ])(
+    'a token the phone cannot read (%s) is not sent, and says so — never "someone else\'s"',
+    async (_, token) => {
+      const { api, fetchImpl } = setup([json(200, {})], {
+        accessToken: jest.fn(async () => token()),
+      });
 
-    await expect(
-      api.request('/api/reports', { timeoutMs: 1000, sentAs: 'ana' }),
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+      const failure = api.request('/api/reports', {
+        timeoutMs: 1000,
+        sentAs: 'ana',
+      });
 
-    expect(fetchImpl).not.toHaveBeenCalled();
+      // UNAUTHORIZED: retry later, and the run stops at any step.
+      await expect(failure).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: TOKEN_UNREADABLE,
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a phone that cannot decode a token at all (no atob) sends nothing, with the same words', async () => {
+    const atob = globalThis.atob;
+    // @ts-expect-error -- a Hermes build without atob.
+    delete globalThis.atob;
+    try {
+      const { api, fetchImpl } = setup([json(200, {})], {
+        accessToken: jest.fn(async () => tokenOf('ana')),
+      });
+      await expect(
+        api.request('/api/reports', { timeoutMs: 1000, sentAs: 'ana' }),
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: TOKEN_UNREADABLE,
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      globalThis.atob = atob;
+    }
   });
 });
 

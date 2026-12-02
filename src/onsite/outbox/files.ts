@@ -25,6 +25,17 @@ const FILE_SCHEME = 'file://';
 
 const MESSAGE_BAD_NAME = 'El archivo no tiene un nombre válido.';
 const MESSAGE_NOTHING_TO_SAVE = 'La grabación ya no está en el teléfono.';
+const MESSAGE_PROBE_LATE =
+  'El teléfono no respondió a tiempo al buscar un archivo. Se intenta de nuevo.';
+
+/**
+ * How long the phone has to say whether a file is there, and how big. Past
+ * it the call fails as "retry later" (`UNKNOWN`): a run or a save never waits
+ * forever on a phone that does not answer (iOS before the first unlock, heavy
+ * I/O), and nothing is ever deleted on the strength of a probe that did not
+ * answer.
+ */
+export const FILE_PROBE_DEADLINE_MS = 10_000;
 
 /** What a folder is created with: no cloud backup of a report not yet sent. */
 const DIR_OPTIONS = { NSURLIsExcludedFromBackupKey: true } as const;
@@ -63,13 +74,32 @@ export function createOnsiteFiles(
   const base = () => normalized(documents()).replace(/\/$/, '');
   const absolute = (relPath: string) => `${base()}/${relPath}`;
 
+  /** A probe of the phone's files, raced with its deadline. */
+  async function probe<T>(asked: Promise<T>): Promise<T> {
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      deadline = setTimeout(
+        () => reject(new AppError('UNKNOWN', MESSAGE_PROBE_LATE)),
+        FILE_PROBE_DEADLINE_MS,
+      );
+    });
+    try {
+      return await Promise.race([asked, late]);
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
+  const exists = (file: string) => probe(fs.exists(file));
+  const stat = (file: string) => probe(fs.stat(file));
+
   async function removeIfThere(target: string): Promise<void> {
-    if (await fs.exists(target)) await fs.unlink(target);
+    if (await exists(target)) await fs.unlink(target);
   }
 
   /** A regular file, not a folder: `unlink` removes folders recursively. */
   async function isFileThere(file: string): Promise<boolean> {
-    return (await fs.exists(file)) && (await fs.stat(file)).isFile();
+    return (await exists(file)) && (await stat(file)).isFile();
   }
 
   return {
@@ -100,35 +130,35 @@ export function createOnsiteFiles(
       await fs.mkdir(absolute(MEDIA_DIR), DIR_OPTIONS);
       if (!(await isFileThere(tmpPath))) {
         // A folder where a capture should be is never moved or removed.
-        if (await fs.exists(tmpPath)) {
+        if (await exists(tmpPath)) {
           throw new AppError('UNKNOWN', MESSAGE_NOTHING_TO_SAVE);
         }
         // A save that was cut short after the move: the stored file is the
         // only copy there is. It is kept, never deleted to be "saved again".
-        if (!(await fs.exists(target))) {
+        if (!(await exists(target))) {
           throw new AppError('UNKNOWN', MESSAGE_NOTHING_TO_SAVE);
         }
-        const { size } = await fs.stat(target);
+        const { size } = await stat(target);
         return { relPath, size: Number(size) };
       }
       // The capture is still in its temporary file, so what is at the target
       // is an earlier or partial copy of it: replaced, then moved atomically.
       await removeIfThere(target);
       await fs.moveFile(tmpPath, target);
-      const { size } = await fs.stat(target);
+      const { size } = await stat(target);
       return { relPath, size: Number(size) };
     },
     async sizeOf(relPath) {
       const target = absolute(relPath);
-      if (!(await fs.exists(target))) return null;
-      return Number((await fs.stat(target)).size);
+      if (!(await exists(target))) return null;
+      return Number((await stat(target)).size);
     },
     async sizeOfUri(uri) {
       const target = uri.startsWith(FILE_SCHEME)
         ? uri.slice(FILE_SCHEME.length)
         : uri;
       if (!(await isFileThere(target))) return null;
-      return Number((await fs.stat(target)).size);
+      return Number((await stat(target)).size);
     },
     async moveBack(relPath, tmpPath) {
       await fs.moveFile(absolute(relPath), tmpPath);
