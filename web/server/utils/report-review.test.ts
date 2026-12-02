@@ -12,6 +12,7 @@ import { ChecklistItem, SafetyPoint, SITE_REASONS, StorePoint } from '~/features
 import { SITE_READER } from '~/features/reports/extraction'
 import { ReviewStatus } from '~/features/reports/review'
 import { ActivityStatus, MediaKind, ReportMoment, ReportType, VarianceReason } from '~/features/reports/types'
+import { apiError } from '~~/server/utils/api-error'
 import { ensureExtracted, reviewReport } from '~~/server/utils/report-review'
 
 // How a review is carried out: what is saved, in what order, and when Claude
@@ -716,5 +717,31 @@ describe('the SST\'s and the storekeeper\'s reports', () => {
 
     const outcome = await reviewReport(event, AFTERNOON_ID, USER_ID)
     expect(outcome).toMatchObject({ status: ReviewStatus.UNAVAILABLE, covered: [], missing: [] })
+  })
+})
+
+describe('a review the database refuses for its blockers', () => {
+  it('is recorded as a failed review: the saved report is never held back, and nothing throws', async () => {
+    holds(report(AFTERNOON_ID, ReportMoment.AFTERNOON, { reportType: ReportType.SAFETY, media: [voiceNote('note-1')] }))
+    transcribe.mockResolvedValue('Se corrigió lo de la zanja.')
+    claudeAnswers({ pendientes_resueltos: [], cubiertos: ['pendientes'] })
+    // The blockers' rule refuses what the review would write (PostgREST answers it as a bad request).
+    repository.saveExtraction.mockRejectedValue(apiError('BAD_REQUEST', 'El servidor no aceptó los datos del reporte.'))
+
+    const outcome = await reviewReport(event, AFTERNOON_ID, USER_ID)
+
+    expect(outcome).toMatchObject({ status: ReviewStatus.UNAVAILABLE, covered: [], missing: [] })
+    expect(repository.recordReviewFailure).toHaveBeenCalledWith(event, AFTERNOON_ID, expect.any(Number))
+    expect(logger.error).toHaveBeenCalledWith('report-review', expect.anything())
+  })
+
+  it('a database that is down is still an error to try again, not a failed review', async () => {
+    holds(report(AFTERNOON_ID, ReportMoment.AFTERNOON, { media: [voiceNote('note-1')] }))
+    transcribe.mockResolvedValue('Terminamos el hincado.')
+    claudeAnswers({ cubiertos: ['trabajo'] })
+    repository.saveExtraction.mockRejectedValue(apiError('SERVER_ERROR', 'No pudimos guardar en este momento.'))
+
+    await expect(reviewReport(event, AFTERNOON_ID, USER_ID)).rejects.toMatchObject({ data: { status: 'SERVER_ERROR' } })
+    expect(repository.recordReviewFailure).not.toHaveBeenCalled()
   })
 })

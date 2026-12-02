@@ -10,6 +10,7 @@ import {
   NoteMarker,
   pointOfBlocker,
   notesSay,
+  ownBlockers,
   pointOfObservation,
   reasonsClosedBy,
   reasonsOpenedBy,
@@ -271,5 +272,45 @@ describe('reportTypeOf: whose report it is, by the role (as the database stamps 
     for (const role of [UserRole.RESIDENT, UserRole.REGIONAL_LEADER, UserRole.ADMIN, 'inventado', '', null, undefined]) {
       expect(reportTypeOf(role)).toBe(ReportType.SITE)
     }
+  })
+})
+
+describe('ownBlockers: what a report keeps of the blockers it lists', () => {
+  const blocker = (id: string, category: VarianceReason) => ({
+    id,
+    description: 'algo',
+    category,
+    owner: null,
+    dueDate: null,
+  })
+  const open = [
+    { id: 'obra', category: VarianceReason.MATERIALS },
+    { id: 'sst', category: VarianceReason.SAFETY_WORK },
+  ]
+
+  it("a site report keeps the site's and leaves out the SST's, counted", () => {
+    const listed = {
+      newBlockers: [blocker('n1', VarianceReason.SAFETY_WORK), blocker('n2', VarianceReason.WEATHER)],
+      closedBlockerIds: ['obra', 'sst', 'otra'],
+    }
+    expect(ownBlockers(ReportType.SITE, listed, open)).toEqual({
+      newBlockers: [blocker('n2', VarianceReason.WEATHER)],
+      closedBlockerIds: ['obra', 'otra'],
+      leftOutNew: 1,
+      leftOutClosed: ['sst'],
+    })
+  })
+
+  it("a store report closes nothing and opens only public order; an SST's only her own", () => {
+    const store = { newBlockers: [blocker('n1', VarianceReason.SECURITY)], closedBlockerIds: ['obra'] }
+    expect(ownBlockers(ReportType.STORE, store, open)).toMatchObject({
+      newBlockers: [blocker('n1', VarianceReason.SECURITY)],
+      closedBlockerIds: [],
+      leftOutClosed: ['obra'],
+    })
+    expect(ownBlockers(ReportType.SAFETY, { newBlockers: [], closedBlockerIds: ['obra', 'sst'] }, open)).toMatchObject({
+      closedBlockerIds: ['sst'],
+      leftOutClosed: ['obra'],
+    })
   })
 })

@@ -14,7 +14,7 @@ import {
 import { compareSchedule } from '~/features/schedule/compare'
 import { ScheduleAlertKind } from '~/features/schedule/types'
 import {
-  findBlockerCategories,
+  findOpenBlockerReasons,
   findOpenBlockers,
   findPublishableReport,
   lenientList,
@@ -524,8 +524,10 @@ describe('the blockers a report may touch', () => {
   })
 
   it('reads the reasons of the open blockers a report says it closes, in its project', async () => {
-    supabaseRequest.mockResolvedValue([{ category: VarianceReason.MATERIALS }])
-    expect(await findBlockerCategories(event, 'p54', ['b1', 'b2'])).toEqual([VarianceReason.MATERIALS])
+    supabaseRequest.mockResolvedValue([{ id: 'b1', category: VarianceReason.MATERIALS }])
+    expect(await findOpenBlockerReasons(event, 'p54', ['b1', 'b2'])).toEqual([
+      { id: 'b1', category: VarianceReason.MATERIALS },
+    ])
     expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({
       project_id: 'eq.p54',
       status: 'eq.abierto',

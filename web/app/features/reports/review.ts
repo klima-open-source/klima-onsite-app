@@ -135,7 +135,9 @@ function safetyProofs(extraction: Extraction): Record<SafetyPoint, boolean> {
     [SafetyPoint.TALK]: extraction.safetyTopic !== null || (extraction.talkAttendees ?? null) !== null,
     [SafetyPoint.PROTECTION]: observed(SafetyPoint.PROTECTION),
     [SafetyPoint.HAZARDS]: observed(SafetyPoint.HAZARDS),
-    [SafetyPoint.INCIDENTS]: notesSay(extraction.notes, NoteMarker.SAFETY),
+    [SafetyPoint.INCIDENTS]:
+      notesSay(extraction.notes, NoteMarker.SAFETY) ||
+      notesSay(extraction.notes, NoteMarker.NO_INCIDENTS),
     [SafetyPoint.PENDING]:
       extraction.newBlockers.some((blocker) => blocker.category === VarianceReason.SAFETY_WORK) ||
       extraction.closedBlockerIds.length > 0,

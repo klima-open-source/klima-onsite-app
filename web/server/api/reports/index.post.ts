@@ -1,8 +1,8 @@
-import { reasonsClosedBy, reasonsOpenedBy, reportTypeOf } from '~/features/reports/checklist'
+import { ownBlockers, reportTypeOf } from '~/features/reports/checklist'
+import { logger } from '~/core/logger'
 import { correctedCapturedAt } from '~/features/reports/moments'
 import { ReportSubmissionRequestSchema } from '~/features/reports/schemas'
-import { apiError } from '~~/server/utils/api-error'
-import { findBlockerCategories, saveReport } from '~~/server/utils/reports-repository'
+import { findOpenBlockerReasons, saveReport } from '~~/server/utils/reports-repository'
 import { parseOrRefuse, requireUser } from '~~/server/utils/request'
 
 /**
@@ -14,9 +14,11 @@ import { parseOrRefuse, requireUser } from '~~/server/utils/request'
  * report is never refused for it.
  *
  * Each type of report (the sender's role decides it, as the database does)
- * opens and closes only its own blockers: one that would open or close another
- * is refused here with a typed answer, before anything is saved. The database
- * refuses it too (`blockers_report_type_rule`).
+ * opens and closes only its own blockers. What it lists of another's is left
+ * out, and said in the log, and the rest of the report is saved: a field
+ * report is worth more than a stale reference to a blocker, and one refused
+ * here could never be sent. The database refuses it too
+ * (`blockers_report_type_rule`), for a call that does not come through here.
  */
 export default defineEventHandler(async (event) => {
   event.context.requirePermission('reports:create')
@@ -27,24 +29,34 @@ export default defineEventHandler(async (event) => {
     await readBody(event),
   )
 
-  if (submission.newBlockers.some((blocker) => !reasonsOpenedBy(type).includes(blocker.category))) {
-    throw apiError('BAD_REQUEST', 'Tu reporte no abre bloqueos de ese tipo.')
-  }
-  if (submission.closedBlockerIds.length > 0) {
-    const closing = await findBlockerCategories(
-      event,
-      submission.projectId,
-      submission.closedBlockerIds,
+  const open =
+    submission.closedBlockerIds.length > 0
+      ? await findOpenBlockerReasons(event, submission.projectId, submission.closedBlockerIds)
+      : []
+  const { newBlockers, closedBlockerIds, leftOutNew, leftOutClosed } = ownBlockers(
+    type,
+    submission,
+    open,
+  )
+  if (leftOutNew > 0 || leftOutClosed.length > 0) {
+    // Ids and counts only: what a blocker says is the person's.
+    logger.error(
+      'reports',
+      new Error(
+        `Report ${submission.id} (${type}): left out ${leftOutNew} blocker(s) to open and ` +
+          `${leftOutClosed.length} to close that a report of its type may not touch (${leftOutClosed.join(', ')}).`,
+      ),
     )
-    if (closing.some((category) => !reasonsClosedBy(type).includes(category))) {
-      throw apiError('FORBIDDEN', 'Tu reporte no cierra ese bloqueo.')
-    }
   }
 
   const capturedAt = correctedCapturedAt(submission.capturedAt, clientNow ?? null, new Date())
   const clientCapturedAt = capturedAt === submission.capturedAt ? null : submission.capturedAt
 
-  await saveReport(event, { ...submission, capturedAt }, clientCapturedAt)
+  await saveReport(
+    event,
+    { ...submission, newBlockers, closedBlockerIds, capturedAt },
+    clientCapturedAt,
+  )
 
   setResponseStatus(event, 204)
   return null

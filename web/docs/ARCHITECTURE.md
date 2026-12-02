@@ -166,7 +166,7 @@ que cambia es el lector (`extraction-safety.ts`, `extraction-store.ts`) y su lis
   `incidentes` y `pendientes`. La charla va a `safety_topic` y `talk_attendees`; protección y
   riesgos, a `report_safety_observations` (`epp_faltante`, `permiso_faltante`,
   `condicion_insegura`, `acto_inseguro`, con descripción y área); cada incidente o casi accidente, a
-  las notas con «Seguridad:» (que no hubo ninguno no se escribe: basta marcar el punto; hasta los
+  las notas con «Seguridad:», y un día tranquilo como «Sin incidentes.», sin esa marca (hasta los
   eventos de seguridad de TR.3); los pendientes, a `blockers` de motivo `seguridad_trabajo`, con
   responsable y fecha si se dijeron.
 - **Almacén**, cuatro puntos: `movimientos`, `por_agotarse`, `esperado` y `novedades`. Los tres
@@ -177,9 +177,12 @@ Cada tipo abre y cierra solo los bloqueos que le tocan, por cualquier camino: la
 los de la obra; el SST, sus pendientes; el almacén abre solo los de orden público y no cierra
 ninguno. La base lo exige con un disparador en `blockers` (`blockers_report_type_rule`, con
 `report_may_open` y `report_may_close`): un reporte o una revisión que abra o cierre otro se
-rechaza entero, nunca se recategoriza. `POST /api/reports` lo revisa antes de guardar, para
-responder con un error tipado; la revisión y `GET /api/projects` solo muestran los que el tipo de
-la persona puede cerrar (`reasonsClosedBy`). La pantalla de campo de la web elige la lista por el
+rechaza entero (22023, nunca un permiso negado), nunca se recategoriza. Por la app no se llega
+ahí: `POST /api/reports` deja fuera lo que el tipo no puede tocar (`ownBlockers`), lo registra y
+guarda el resto del reporte, porque un reporte de campo vale más que una referencia vieja a un
+bloqueo; la revisión y `GET /api/projects` solo muestran los que el tipo de la persona puede
+cerrar (`reasonsClosedBy`), y una revisión que la base rechace queda como revisión fallida: el
+reporte sale igual. La pantalla de campo de la web elige la lista por el
 rol (`reportTypeOf`).
 
 **Reglas para no inventar.**

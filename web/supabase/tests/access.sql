@@ -12176,7 +12176,7 @@ select public.apply_report_extraction('20000000-0000-0000-0000-000000001452',
 reset role;
 -- The resident's missing material is not hers to close: the review is refused whole, nothing of it saved.
 select test.refuses('sara', $q$select public.apply_report_extraction('20000000-0000-0000-0000-000000001452',
-  '{"talkAttendees":3,"activities":[],"crew":[],"newBlockers":[],"closedBlockerIds":["30000000-0000-0000-0000-000000001451"]}', 1)$q$);
+  '{"talkAttendees":3,"activities":[],"crew":[],"newBlockers":[],"closedBlockerIds":["30000000-0000-0000-0000-000000001451"]}', 1)$q$, '22023');
 do $$
 declare
   r record;
@@ -12207,7 +12207,7 @@ reset role;
 select test.refuses('rosa', $q$select public.apply_report_extraction('20000000-0000-0000-0000-000000001451',
   '{"activities":[],"crew":[],"closedBlockerIds":["30000000-0000-0000-0000-000000001452"],
     "newBlockers":[{"id":"30000000-0000-0000-0000-000000001451","description":"falta cable","category":"materiales",
-      "owner":null,"dueDate":null}]}', 1)$q$);
+      "owner":null,"dueDate":null}]}', 1)$q$, '22023');
 do $$
 begin
   assert (select talk_attendees from public.reports where id = '20000000-0000-0000-0000-000000001451') is null
@@ -12443,24 +12443,24 @@ reset role;
 -- Through the report itself (POST /api/reports → submit_report): each refusal leaves nothing behind.
 select test.refuses('luis', $q$select public.submit_report(test.report('20000000-0000-0000-0000-000000001484',
   '10000000-0000-0000-0000-000000001401', 'cierre', '{"capturedAt":"2026-11-27T22:10:00Z",
-  "closedBlockerIds":["30000000-0000-0000-0000-000000001481"]}'))$q$);
+  "closedBlockerIds":["30000000-0000-0000-0000-000000001481"]}'))$q$, '22023');
 select test.refuses('luis', $q$select public.submit_report(test.report('20000000-0000-0000-0000-000000001484',
   '10000000-0000-0000-0000-000000001401', 'cierre', '{"capturedAt":"2026-11-27T22:10:00Z",
-  "closedBlockerIds":["30000000-0000-0000-0000-000000001483"]}'))$q$);
+  "closedBlockerIds":["30000000-0000-0000-0000-000000001483"]}'))$q$, '22023');
 select test.refuses('luis', $q$select public.submit_report(test.report('20000000-0000-0000-0000-000000001484',
   '10000000-0000-0000-0000-000000001401', 'cierre', '{"capturedAt":"2026-11-27T22:10:00Z","newBlockers":[{
   "id":"30000000-0000-0000-0000-000000001484","description":"falta cable","category":"materiales","owner":null,"dueDate":null}]}'))$q$,
   '22023');
 select test.refuses('rosa', $q$select public.submit_report(test.report('20000000-0000-0000-0000-000000001485',
   '10000000-0000-0000-0000-000000001401', 'mediodia', '{"capturedAt":"2026-11-27T17:00:00Z",
-  "closedBlockerIds":["30000000-0000-0000-0000-000000001482"]}'))$q$);
+  "closedBlockerIds":["30000000-0000-0000-0000-000000001482"]}'))$q$, '22023');
 select test.refuses('rosa', $q$select public.submit_report(test.report('20000000-0000-0000-0000-000000001485',
   '10000000-0000-0000-0000-000000001401', 'mediodia', '{"capturedAt":"2026-11-27T17:00:00Z","newBlockers":[{
   "id":"30000000-0000-0000-0000-000000001485","description":"arnés roto","category":"seguridad_trabajo","owner":null,"dueDate":null}]}'))$q$,
   '22023');
 select test.refuses('sara', $q$select public.submit_report(test.report('20000000-0000-0000-0000-000000001486',
   '10000000-0000-0000-0000-000000001401', 'cierre', '{"capturedAt":"2026-11-27T22:20:00Z",
-  "closedBlockerIds":["30000000-0000-0000-0000-000000001481"]}'))$q$);
+  "closedBlockerIds":["30000000-0000-0000-0000-000000001481"]}'))$q$, '22023');
 select test.refuses('sara', $q$select public.submit_report(test.report('20000000-0000-0000-0000-000000001486',
   '10000000-0000-0000-0000-000000001401', 'cierre', '{"capturedAt":"2026-11-27T22:20:00Z","newBlockers":[{
   "id":"30000000-0000-0000-0000-000000001486","description":"falta cable","category":"materiales","owner":null,"dueDate":null}]}'))$q$,
@@ -12471,7 +12471,7 @@ select test.refuses('sara', $q$select public.apply_report_extraction('20000000-0
     "category":"materiales","owner":null,"dueDate":null}],"closedBlockerIds":[]}', 1)$q$, '22023');
 select test.refuses('luis', $q$select public.apply_report_extraction('20000000-0000-0000-0000-000000001483',
   '{"activities":[],"crew":[],"newBlockers":[{"id":"30000000-0000-0000-0000-000000001483","description":"pulidora prestada sin devolver",
-    "category":"seguridad","owner":null,"dueDate":null}],"closedBlockerIds":["30000000-0000-0000-0000-000000001481"]}', 1)$q$);
+    "category":"seguridad","owner":null,"dueDate":null}],"closedBlockerIds":["30000000-0000-0000-0000-000000001481"]}', 1)$q$, '22023');
 do $$
 begin
   assert (select string_agg(right(id::text, 2) || ':' || category || ':' || status, ' ' order by id) from public.blockers

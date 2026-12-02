@@ -2,7 +2,8 @@ import type { ExtractionInput } from '~/features/reports/extraction'
 import { describe, expect, it } from 'vitest'
 import { SafetyPoint } from '~/features/reports/checklist'
 import { SAFETY_READER } from '~/features/reports/extraction-safety'
-import { ReportMoment, SafetyObservationKind, VarianceReason } from '~/features/reports/types'
+import { coverageOf } from '~/features/reports/review'
+import { ReportMoment, ReportType, SafetyObservationKind, VarianceReason } from '~/features/reports/types'
 
 const OPEN_PENDING_ID = '6f1c2a7e-0d7b-4d8e-9a51-3c2f1b0e4a11'
 const NEW_ID = '0b9f3c1d-7e2a-4c5b-8d6e-1f2a3b4c5d6e'
@@ -188,10 +189,19 @@ describe('what Claude is told of a safety report', () => {
     expect(SAFETY_READER.systemPrompt).not.toMatch(/problemas_logros|"actividades"|novedades/)
   })
 
-  it('puts incidents in the notes with the marker the review looks for, and never «no incidents»', () => {
+  it('puts incidents in the notes with the marker the review looks for, and a quiet day as a plain line', () => {
     expect(SAFETY_READER.systemPrompt).toContain('empieza por "Seguridad:"')
-    // The marker means an accident or a near miss: the day's message keeps such a report longest.
-    expect(SAFETY_READER.systemPrompt).toContain('Que no hubo ninguno no se escribe en "notas"')
+    // The marker means an accident or a near miss (the day's message keeps such a report longest); a quiet day
+    // is said too, without it.
+    expect(SAFETY_READER.systemPrompt).toContain('va en "notas" como "Sin incidentes."')
+  })
+
+  it('a quiet day is kept in the notes as said, and counts as the incidents point', () => {
+    const parsed = parse({ notas: 'Sin incidentes.', cubiertos: [] })
+    expect(parsed?.extraction.notes).toBe('Sin incidentes.')
+    expect(
+      parsed && coverageOf(parsed.covered, parsed.extraction, ReportMoment.AFTERNOON, ReportType.SAFETY).covered,
+    ).toEqual([SafetyPoint.INCIDENTS])
   })
 
   it("the prompt lists the points with the moment's words and the open pending items to close", () => {

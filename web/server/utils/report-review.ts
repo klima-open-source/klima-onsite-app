@@ -17,6 +17,8 @@ import type { ExtractionInput, ExtractionReply, ReportReader } from '~/features/
 import type { ReviewOutcome } from '~/features/reports/review'
 import type { ModelAccess } from '~~/server/utils/claude'
 import type { PublishableReport } from '~~/server/utils/reports-repository'
+import type { ErrorCode } from '~/core/errors'
+import { normalizeError } from '~/core/errors'
 import { logger } from '~/core/logger'
 import { reasonsClosedBy } from '~/features/reports/checklist'
 import { replyFault, SITE_READER } from '~/features/reports/extraction'
@@ -60,6 +62,9 @@ const REVIEW_MAX_RETRIES = 0
  */
 const MAX_READ_ATTEMPTS = 2
 const MIN_RETRY_MS = 8_000
+
+/** What the database answers when it will not take what a review would save. */
+const REFUSED: readonly ErrorCode[] = ['BAD_REQUEST', 'FORBIDDEN']
 
 /** How each type of report is read: its points, its prompt and its parser. */
 const READERS: Record<ReportType, ReportReader> = {
@@ -242,7 +247,16 @@ export async function reviewReport(
   // Noise, or what Whisper invented over it: answered as nothing heard, and nothing is recorded.
   if (reply.noReport) return outcome(reply)
 
-  await saveExtraction(event, reportId, reply.extraction, elapsedMs())
+  try {
+    await saveExtraction(event, reportId, reply.extraction, elapsedMs())
+  } catch (err) {
+    // The database refused what the review would write (the blockers' rule is the one way it can): a review
+    // never holds a report back, so it is a failed review, and the report goes out as said. Anything else
+    // (the database out of reach) is still an error the phone tries again.
+    if (!REFUSED.includes(normalizeError(err).code)) throw err
+    logger.error('report-review', err)
+    return failed()
+  }
   return outcome(reply)
 }
 

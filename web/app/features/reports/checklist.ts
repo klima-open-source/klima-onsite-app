@@ -21,6 +21,7 @@ import {
   SafetyObservationKind,
   VarianceReason,
 } from '~/features/reports/types'
+import type { NewBlocker } from '~/features/reports/schemas'
 import { UserRole } from '~/types/user'
 
 export enum ChecklistItem {
@@ -61,6 +62,11 @@ export enum NoteMarker {
   RUNNING_LOW = 'Por agotarse:',
   /** The store: what is expected to arrive, and when. */
   EXPECTED = 'Llega:',
+  /**
+   * The SST: a quiet day, said in so many words. Never the safety marker, which
+   * means an accident or a near miss (the day's message keeps such a report longest).
+   */
+  NO_INCIDENTS = 'Sin incidentes',
 }
 
 /**
@@ -112,6 +118,35 @@ export function reasonsOpenedBy(type: ReportType): readonly VarianceReason[] {
 
 export function reasonsClosedBy(type: ReportType): readonly VarianceReason[] {
   return CLOSABLE_REASONS[type]
+}
+
+/**
+ * What a report of this type keeps of the blockers it lists: the new ones of a
+ * reason it may open, and the closings of an open blocker (`open`, with its
+ * reason) it may close — an id that is no open blocker of the project stays, as
+ * the database ignores it. The rest is left out, and counted.
+ */
+export function ownBlockers(
+  type: ReportType,
+  listed: { newBlockers: readonly NewBlocker[]; closedBlockerIds: readonly string[] },
+  open: ReadonlyArray<{ id: string; category: VarianceReason }>,
+): {
+  newBlockers: NewBlocker[]
+  closedBlockerIds: string[]
+  leftOutNew: number
+  leftOutClosed: string[]
+} {
+  const theirs = (id: string) =>
+    !open.some((blocker) => blocker.id === id && !reasonsClosedBy(type).includes(blocker.category))
+  const newBlockers = listed.newBlockers.filter((blocker) =>
+    reasonsOpenedBy(type).includes(blocker.category),
+  )
+  return {
+    newBlockers,
+    closedBlockerIds: listed.closedBlockerIds.filter(theirs),
+    leftOutNew: listed.newBlockers.length - newBlockers.length,
+    leftOutClosed: listed.closedBlockerIds.filter((id) => !theirs(id)),
+  }
 }
 
 /** The point of the safety report each kind of observation answers. */

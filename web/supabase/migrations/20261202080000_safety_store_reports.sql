@@ -144,7 +144,10 @@ revoke execute on function public.report_may_close(public.report_type, public.va
 
 -- Every blocker a report opens, and every closing by a report, whatever function writes it: the opening
 -- (or closing) report's type must answer for the blocker's reason. A mismatch refuses the whole statement
--- (and so the report or the review that carried it); nothing is ever recategorised to fit. Definer rights
+-- (and so the report or the review that carried it); nothing is ever recategorised to fit. Both refusals are
+-- an invalid value (22023, a bad request through the API), never a missing permission: the phone sets a bad
+-- request aside, while a refused permission would keep it waiting for access. The app never gets here: the
+-- endpoint leaves out what a type may not touch, and a review is shown only what it may close. Definer rights
 -- so the report's type is read whoever writes; a blocker with no report to it (none of the app's paths) is
 -- not this rule's.
 create function public.check_blocker_report_type() returns trigger
@@ -165,7 +168,7 @@ begin
   elsif new.status = 'cerrado' and old.status = 'abierto' and new.closed_report_id is not null then
     select r.report_type into v_type from public.reports r where r.id = new.closed_report_id;
     if not public.report_may_close(v_type, new.category) then
-      raise exception 'Este reporte no cierra ese bloqueo.' using errcode = '42501';
+      raise exception 'Este reporte no cierra ese bloqueo.' using errcode = '22023';
     end if;
   end if;
   return new;

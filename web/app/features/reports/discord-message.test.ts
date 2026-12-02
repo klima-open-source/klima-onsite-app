@@ -572,3 +572,33 @@ describe('a long day with the SST\'s and the storekeeper\'s blocks: who gives wa
     expect(withResident[1]).toEqual(['Alvaro Pérez 12:10 p. m.', 'Laura Gómez 6:30 a. m.'])
   })
 })
+
+describe('a quiet SST day in the message', () => {
+  const QUIET = report(ReportMoment.MORNING, '2026-11-30T11:30:00.000Z', {
+    type: ReportType.SAFETY,
+    authorName: 'Laura Gómez',
+    safetyTopic: 'Trabajo en alturas',
+    notes: 'Sin incidentes.',
+  })
+
+  it('says so in its block, under the talk', () => {
+    expect(formatDayMessage(day([QUIET]))).toContain(
+      '🦺 **Seguridad** · Laura Gómez · 6:30 a. m. · 📍 En obra\n**Charla**\n• Trabajo en alturas\n📝 Sin incidentes.',
+    )
+  })
+
+  it('is no incident: on a long day it gives way in its turn, the oldest first', () => {
+    const long = report(ReportMoment.MORNING, '2026-11-30T11:52:00.000Z', {
+      activities: Array.from({ length: 6 }, (_, item) => ({
+        description: `Actividad ${item} con una descripción larga de la obra en curso`,
+        status: ActivityStatus.DONE,
+        progressPct: null,
+        varianceReason: null,
+      })),
+    })
+    const full = formatDayMessage(day([long, QUIET]), Number.POSITIVE_INFINITY)
+    const message = formatDayMessage(day([long, QUIET]), full.length - 1)
+    expect(message).toContain('Laura Gómez · 6:30 a. m. · 📍 En obra … (completo en el tablero)')
+    expect(message).not.toContain('Alvaro Pérez · 6:52 a. m. · 📍 En obra … (completo en el tablero)')
+  })
+})

@@ -387,6 +387,10 @@ describe('the safety and store reports: their own points, proven by their own da
     const covered = (data: Partial<Extraction>) =>
       coverageOf([], extraction(data), AFTERNOON, ReportType.SAFETY).covered
     expect(covered({ notes: 'Seguridad: casi accidente con la retro.' })).toEqual([SafetyPoint.INCIDENTS])
+    // A quiet day said in so many words proves the point too, without being an incident.
+    expect(covered({ notes: 'Sin incidentes.' })).toEqual([SafetyPoint.INCIDENTS])
+    expect(covered({ notes: 'Charla dada. Sin incidentes; todo en orden.' })).toEqual([SafetyPoint.INCIDENTS])
+    expect(covered({ notes: 'Hubo dos días sin incidentes en la semana' })).toEqual([])
     expect(covered({ newBlockers: [blocker(VarianceReason.SAFETY_WORK)] })).toEqual([SafetyPoint.PENDING])
     expect(covered({ closedBlockerIds: ['x'] })).toEqual([SafetyPoint.PENDING])
     expect(covered({ newBlockers: [blocker(VarianceReason.MATERIALS)] })).toEqual([])

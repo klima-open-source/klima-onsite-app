@@ -691,32 +691,29 @@ export async function recordMediaPosts(
   })
 }
 
-const BlockerCategoryRowSchema = z.object({ category: z.enum(VarianceReason) })
+const BlockerReasonRowSchema = z.object({ id: z.string(), category: z.enum(VarianceReason) })
 
 /**
- * The reasons of these open blockers of the project, for a report that says it
- * closes them: what its type may close is checked before it is saved. Ids of
- * another project, or already closed, are not there (the report would not
- * close them either).
+ * Which of these blockers are open in the project, with their reason, for a
+ * report that says it closes them: what its type may not close is left out
+ * before it is saved. Ids of another project, or already closed, are not there
+ * (the report would not close them either).
  */
-export async function findBlockerCategories(
+export async function findOpenBlockerReasons(
   event: H3Event,
   projectId: string,
   blockerIds: readonly string[],
-): Promise<VarianceReason[]> {
+): Promise<Array<{ id: string; category: VarianceReason }>> {
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.BLOCKERS, {
     query: {
-      select: 'category',
+      select: 'id,category',
       project_id: `eq.${projectId}`,
       status: `eq.${BlockerStatus.OPEN}`,
       id: `in.(${blockerIds.join(',')})`,
       limit: MAX_BLOCKERS_PER_REPORT,
     },
   })
-  return z
-    .array(BlockerCategoryRowSchema)
-    .parse(rows)
-    .map((row) => row.category)
+  return z.array(BlockerReasonRowSchema).parse(rows)
 }
 
 const OpenBlockerRowSchema = z.object({ id: z.string(), description: z.string() })
