@@ -2,7 +2,7 @@ import type { OutboxEntry } from '~/features/reports/outbox'
 import type { ReviewOutcome } from '~/features/reports/review'
 import { describe, expect, it } from 'vitest'
 import { AppError, normalizeError } from '~/core/errors'
-import { ChecklistItem } from '~/features/reports/checklist'
+import { CHECKLIST, ChecklistItem } from '~/features/reports/checklist'
 import { MAX_PHOTOS_PER_REPORT, MicrophoneProblem } from '~/features/reports/media'
 import { ABANDONED_AFTER_MINUTES, FileStorage, SyncStage } from '~/features/reports/outbox'
 import {
@@ -13,6 +13,7 @@ import {
   captureFailureOf,
   leaveBlockReason,
   listTitle,
+  missingStatus,
   marksOnScreen,
   NO_FILES_LINE,
   MicrophoneHelp,
@@ -60,7 +61,7 @@ describe('primaryAction', () => {
   })
 
   it('the filled button is AUDIO until something is said, then what is missing, then ENVIAR', () => {
-    const missing = review({ missing: [ChecklistItem.WORK, ChecklistItem.OVERTIME] })
+    const missing = review({ missing: [ChecklistItem.DONE, ChecklistItem.SUPPLIES] })
     expect(primaryAction({ said: false, review: null })).toBe(PrimaryAction.RECORD)
     expect(primaryAction({ said: true, review: missing })).toBe(PrimaryAction.RECORD_MISSING)
     expect(primaryAction({ said: true, review: review() })).toBe(PrimaryAction.SEND)
@@ -71,7 +72,7 @@ describe('primaryAction', () => {
   })
 
   it('is recording again when nothing could be heard', () => {
-    const inaudible = review({ inaudible: true, missing: [ChecklistItem.ATTENDANCE] })
+    const inaudible = review({ inaudible: true, missing: [ChecklistItem.PEOPLE] })
     expect(primaryAction({ said: true, review: inaudible })).toBe(PrimaryAction.RECORD_MISSING)
   })
 
@@ -90,7 +91,7 @@ describe('primaryAction', () => {
   it('is ENVIAR while the review is on its way, when it could not be done, or without signal', () => {
     const unavailable = review({
       status: ReviewStatus.UNAVAILABLE,
-      missing: [ChecklistItem.OVERTIME],
+      missing: [ChecklistItem.SUPPLIES],
     })
     expect(primaryAction({ said: true, review: unavailable })).toBe(PrimaryAction.SEND)
     expect(primaryAction({ said: true, review: null })).toBe(PrimaryAction.SEND)
@@ -132,11 +133,11 @@ describe('listTitle', () => {
 
   it('says how many points are missing: none, one or several', () => {
     expect(listTitle(review({ covered: [...Object.values(ChecklistItem)] }))).toBe('Completo:')
-    expect(listTitle(review({ missing: [ChecklistItem.ATTENDANCE] }))).toBe('Te faltó una cosa:')
+    expect(listTitle(review({ missing: [ChecklistItem.PEOPLE] }))).toBe('Te faltó una cosa:')
     expect(
       listTitle(
         review({
-          missing: [ChecklistItem.WORK, ChecklistItem.ISSUES, ChecklistItem.OVERTIME],
+          missing: [ChecklistItem.DONE, ChecklistItem.BLOCKERS, ChecklistItem.SUPPLIES],
         }),
       ),
     ).toBe('Te faltaron 3 cosas:')
@@ -150,23 +151,23 @@ describe('listTitle', () => {
 
 describe('marksOnScreen', () => {
   const last = review({
-    covered: [ChecklistItem.WORK, ChecklistItem.ATTENDANCE],
-    missing: [ChecklistItem.ISSUES, ChecklistItem.OVERTIME],
+    covered: [ChecklistItem.DONE, ChecklistItem.PEOPLE],
+    missing: [ChecklistItem.BLOCKERS, ChecklistItem.SUPPLIES],
   })
 
   it('keeps what the last review found said while the next one is due, and flags nothing', () => {
     // A second audio is on its way to the review, or waits for signal: it may say what was missing.
     const marks = marksOnScreen(last, true)
-    expect(pointState(ChecklistItem.WORK, marks)).toBe(PointState.COVERED)
-    expect(pointState(ChecklistItem.ATTENDANCE, marks)).toBe(PointState.COVERED)
-    expect(pointState(ChecklistItem.ISSUES, marks)).toBe(PointState.PENDING)
+    expect(pointState(ChecklistItem.DONE, marks)).toBe(PointState.COVERED)
+    expect(pointState(ChecklistItem.PEOPLE, marks)).toBe(PointState.COVERED)
+    expect(pointState(ChecklistItem.BLOCKERS, marks)).toBe(PointState.PENDING)
     expect(listTitle(marks)).toBe('Cuenta en el audio:')
     expect(primaryAction({ said: true, review: marks })).toBe(PrimaryAction.SEND)
   })
 
   it('never ticks a point the last review did not cover', () => {
     const marks = marksOnScreen(last, true)
-    expect(marks?.covered).toEqual([ChecklistItem.WORK, ChecklistItem.ATTENDANCE])
+    expect(marks?.covered).toEqual([ChecklistItem.DONE, ChecklistItem.PEOPLE])
     expect(marks?.inaudible).toBe(false)
   })
 
@@ -284,6 +285,7 @@ describe('screenStatus', () => {
     nothingRecorded: false,
     reviewing: false,
     inaudible: false,
+    missing: null,
     photosFull: false,
   }
 
@@ -360,34 +362,34 @@ describe('microphoneLine', () => {
 
 describe('pointState', () => {
   const heardSome = review({
-    covered: [ChecklistItem.ATTENDANCE, ChecklistItem.WORK],
-    missing: [ChecklistItem.OVERTIME, ChecklistItem.ISSUES],
+    covered: [ChecklistItem.PEOPLE, ChecklistItem.DONE],
+    missing: [ChecklistItem.SUPPLIES, ChecklistItem.BLOCKERS],
   })
 
   it('ticks what was covered and flags what is missing', () => {
-    expect(pointState(ChecklistItem.ATTENDANCE, heardSome)).toBe(PointState.COVERED)
-    expect(pointState(ChecklistItem.OVERTIME, heardSome)).toBe(PointState.MISSING)
+    expect(pointState(ChecklistItem.PEOPLE, heardSome)).toBe(PointState.COVERED)
+    expect(pointState(ChecklistItem.SUPPLIES, heardSome)).toBe(PointState.MISSING)
   })
 
   it('flags nothing when nothing at all was heard: «No te escuché bien» asks to repeat', () => {
     const nothingHeard = review({
       inaudible: true,
-      missing: [ChecklistItem.ATTENDANCE, ChecklistItem.OVERTIME],
+      missing: [ChecklistItem.PEOPLE, ChecklistItem.SUPPLIES],
     })
-    expect(pointState(ChecklistItem.ATTENDANCE, nothingHeard)).toBe(PointState.PENDING)
-    expect(pointState(ChecklistItem.OVERTIME, nothingHeard)).toBe(PointState.PENDING)
+    expect(pointState(ChecklistItem.PEOPLE, nothingHeard)).toBe(PointState.PENDING)
+    expect(pointState(ChecklistItem.SUPPLIES, nothingHeard)).toBe(PointState.PENDING)
   })
 
   it('keeps the real marks when only the last note was silent', () => {
     const lastSilent = { ...heardSome, inaudible: true }
-    expect(pointState(ChecklistItem.ATTENDANCE, lastSilent)).toBe(PointState.COVERED)
-    expect(pointState(ChecklistItem.OVERTIME, lastSilent)).toBe(PointState.MISSING)
+    expect(pointState(ChecklistItem.PEOPLE, lastSilent)).toBe(PointState.COVERED)
+    expect(pointState(ChecklistItem.SUPPLIES, lastSilent)).toBe(PointState.MISSING)
   })
 
   it('marks nothing before a review, or when it could not be done', () => {
-    expect(pointState(ChecklistItem.ATTENDANCE, null)).toBe(PointState.PENDING)
+    expect(pointState(ChecklistItem.PEOPLE, null)).toBe(PointState.PENDING)
     expect(
-      pointState(ChecklistItem.OVERTIME, { ...heardSome, status: ReviewStatus.UNAVAILABLE }),
+      pointState(ChecklistItem.SUPPLIES, { ...heardSome, status: ReviewStatus.UNAVAILABLE }),
     ).toBe(PointState.PENDING)
   })
 })
@@ -626,5 +628,79 @@ describe('microphoneHelpOf', () => {
     expect(microphoneHelpOf({ ...iphone, userAgent: UA.iphoneSafari })).toBe(
       MicrophoneHelp.IPHONE_SETTINGS,
     )
+  })
+})
+
+/** A review as the outbox kept it: JSON, so its points are whatever the phone that saved it knew. */
+function savedPoints(json: string): ChecklistItem[] {
+  return JSON.parse(json)
+}
+
+describe('the status line after a review', () => {
+  const quietStatus = {
+    leaveNotice: null,
+    problem: null,
+    microphone: null,
+    filesUnkept: false,
+    nothingRecorded: false,
+    reviewing: false,
+    inaudible: false,
+    missing: null,
+    photosFull: false,
+  }
+  const MIDDAY = ReportMoment.MIDDAY
+
+  it('says what is missing after a review, in one sentence', () => {
+    const marks = review({ covered: [ChecklistItem.DONE], missing: [ChecklistItem.PLAN] })
+
+    expect(missingStatus(marks, MIDDAY)).toBe('Te faltó contar qué harán en la tarde.')
+    expect(screenStatus({ ...quietStatus, missing: missingStatus(marks, MIDDAY) }).text).toBe(
+      'Te faltó contar qué harán en la tarde.',
+    )
+    expect(
+      missingStatus(review({ missing: [ChecklistItem.PLAN, ChecklistItem.PEOPLE] }), MIDDAY),
+    ).toBe('Te faltó contar 2 cosas. Graba otro audio o envía así.')
+  })
+
+  it('says nothing when nothing is missing, nothing was heard or there is no review', () => {
+    expect(missingStatus(review({ covered: [...CHECKLIST] }), MIDDAY)).toBeNull()
+    expect(missingStatus(review({ inaudible: true, missing: [...CHECKLIST] }), MIDDAY)).toBeNull()
+    expect(missingStatus(null, MIDDAY)).toBeNull()
+    expect(missingStatus(review({ status: ReviewStatus.UNAVAILABLE }), MIDDAY)).toBeNull()
+  })
+
+  it('what the review found stays below what is going on', () => {
+    const missing = 'Te faltó contar qué harán mañana.'
+    expect(screenStatus({ ...quietStatus, missing, reviewing: true }).text).toBe(
+      'Revisando el audio…',
+    )
+    expect(screenStatus({ ...quietStatus, missing, inaudible: true }).text).toBe(
+      'No te escuché bien. Acércate el teléfono y repítelo.',
+    )
+  })
+
+  it('ENVIAR is never disabled by a missing point', () => {
+    const missingAll = review({ missing: [...CHECKLIST] })
+    expect(canSend({ said: true, typed: '' })).toBe(true)
+    expect(primaryAction({ said: true, review: missingAll })).toBe(PrimaryAction.RECORD_MISSING)
+  })
+
+  it('a review stored before the five points still reads: old values are ignored, old ones kept', () => {
+    // From the outbox of a phone that reviewed under the four old points.
+    const stored = review({
+      covered: savedPoints('["trabajo", "asistencia"]'),
+      missing: savedPoints('["problemas_logros", "horas_extra"]'),
+    })
+
+    expect(pointState(ChecklistItem.DONE, stored)).toBe(PointState.COVERED)
+    expect(pointState(ChecklistItem.PEOPLE, stored)).toBe(PointState.COVERED)
+    expect(pointState(ChecklistItem.BLOCKERS, stored)).toBe(PointState.MISSING)
+    expect(pointState(ChecklistItem.PLAN, stored)).toBe(PointState.PENDING)
+    expect(listTitle(stored)).toBe('Te faltó una cosa:')
+    expect(missingStatus(stored, MIDDAY)).toBe('Te faltó contar si algo los frena o hubo accidentes.')
+
+    const onlyOvertime = review({ covered: savedPoints('["trabajo"]'), missing: savedPoints('["horas_extra"]') })
+    expect(missingStatus(onlyOvertime, MIDDAY)).toBeNull()
+    expect(primaryAction({ said: true, review: onlyOvertime })).toBe(PrimaryAction.SEND)
   })
 })

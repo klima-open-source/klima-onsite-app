@@ -11,6 +11,7 @@ import type { ErrorCode } from '~/core/errors'
 import type { OutboxEntry } from '~/features/reports/outbox'
 import { z } from 'zod'
 import { InstallMode } from '~/features/install/types'
+import { CHECKLIST, ChecklistItem } from '~/features/reports/checklist'
 import { momentOf } from '~/features/reports/moments'
 import { ReviewStatus } from '~/features/reports/review'
 import { MediaKind, ReportMoment } from '~/features/reports/types'
@@ -76,6 +77,12 @@ const MAX_ELAPSED_MS = 7 * DAY_MS
 
 // ─── What each event may carry ───────────────────────────────────────────────
 
+/**
+ * Which points of the list the review found missing: the points' own values,
+ * never what was said. Optional: events from before the five points have none.
+ */
+const MissingPoints = z.array(z.enum(ChecklistItem)).max(CHECKLIST.length).optional()
+
 /** The part of the day the report belongs to, as the server names it. */
 const Moment = z.enum(ReportMoment)
 const Count = z.number().int().min(0).max(10_000)
@@ -129,6 +136,7 @@ const PROPS = {
     moment: Moment,
     status: z.enum(ReviewStatus),
     missing: Count,
+    missingPoints: MissingPoints,
     inaudible: z.boolean(),
     /** From the last capture until the answer was on screen. */
     waitMs: Elapsed(1),
@@ -142,6 +150,7 @@ const PROPS = {
     /** The review had read it; otherwise `missing` says nothing. */
     reviewed: z.boolean(),
     missing: Count,
+    missingPoints: MissingPoints,
     secondsFromFirstCapture: Elapsed(SECOND_MS),
     online: z.boolean(),
   }),
@@ -276,10 +285,16 @@ export function reportSentProps(
     typed: Boolean(entry.residentText?.trim()),
     reviewed,
     missing: reviewed ? (entry.review?.missing.length ?? 0) : 0,
+    ...(reviewed && entry.review ? { missingPoints: knownPoints(entry.review.missing) } : {}),
     // The report carries when its first capture began: the tap on AUDIO, the camera opening.
     secondsFromFirstCapture: elapsed(Date.parse(entry.submission.capturedAt), now, SECOND_MS),
     online,
   }
+}
+
+/** The points of the list among `points`: a review saved before it held others the server would refuse. */
+function knownPoints(points: readonly ChecklistItem[]): ChecklistItem[] {
+  return CHECKLIST.filter((item) => points.includes(item))
 }
 
 /** REVIEW_SHOWN for the review now on screen; null while there is none. */
@@ -293,6 +308,7 @@ export function reviewShownProps(
     moment: momentOf(entry.submission.capturedAt),
     status: review.status,
     missing: review.missing.length,
+    missingPoints: knownPoints(review.missing),
     inaudible: review.inaudible,
     waitMs: elapsed(Date.parse(entry.lastCaptureAt ?? entry.submission.capturedAt), now, 1),
   }

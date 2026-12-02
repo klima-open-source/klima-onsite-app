@@ -1,7 +1,7 @@
 /**
  * The review of a voice report: what the resident has said and typed so far,
  * read by Claude, saved as the report's data, and answered with which of the
- * four points it covers. The photos are not part of it: nothing is read from them.
+ * five points it covers. The photos are not part of it: nothing is read from them.
  *
  * The decisions are pure and live in `~/features/reports/` — the prompt and
  * the parser in `extraction.ts`, the answer in `review.ts`. This file fetches,
@@ -22,6 +22,7 @@ import {
   replyFault,
 } from '~/features/reports/extraction'
 import { buildReviewOutcome, isInaudible } from '~/features/reports/review'
+import type { ReportMoment } from '~/features/reports/types'
 import { MediaKind } from '~/features/reports/types'
 import { apiError } from '~~/server/utils/api-error'
 import { modelAccess, replyText } from '~~/server/utils/claude'
@@ -136,8 +137,8 @@ function isReadable(report: PublishableReport): boolean {
 }
 
 /** The answer when nothing is read: nothing heard, nothing marked, nothing written. */
-function notReviewed(): ReviewOutcome {
-  return buildReviewOutcome({ reply: null, transcripts: [], residentText: null })
+function notReviewed(moment: ReportMoment): ReviewOutcome {
+  return buildReviewOutcome({ reply: null, transcripts: [], residentText: null, moment })
 }
 
 /**
@@ -165,7 +166,7 @@ export async function reviewReport(
   }
 
   // Not a failure: there is nothing to try again.
-  if (!isReadable(report)) return notReviewed()
+  if (!isReadable(report)) return notReviewed(report.moment)
 
   const download = createDownloader(event)
   const notes = report.media.filter((media) => media.kind === MediaKind.AUDIO)
@@ -176,19 +177,24 @@ export async function reviewReport(
   ])
 
   const outcome = (reply: ExtractionReply | null) =>
-    buildReviewOutcome({ reply, transcripts, residentText: report.residentText })
+    buildReviewOutcome({
+      reply,
+      transcripts,
+      residentText: report.residentText,
+      moment: report.moment,
+    })
   // Nothing was reviewed, so nothing is marked — not even a note that came out
   // silent: the failure is what is reported.
   const failed = async () => {
     await recordReviewFailure(event, reportId, elapsedMs())
-    return notReviewed()
+    return notReviewed(report.moment)
   }
 
   // A note Groq could not read this time may hold just what is missing: better
   // no review than one that marks what was already said as missing. (One whose
   // file Groq refuses comes back empty, as a note with nothing heard.)
   if (transcripts.length < notes.length) return failed()
-  // Nothing worth reading: the answer marks all four points missing, and nothing is recorded.
+  // Nothing worth reading: the answer marks all five points missing, and nothing is recorded.
   if (isInaudible(transcripts, report.residentText)) return outcome(null)
 
   const config = useRuntimeConfig(event)
