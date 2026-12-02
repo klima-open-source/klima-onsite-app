@@ -4,6 +4,8 @@
  * module already keeps, read through its bridge (read-only, bounded, local):
  * nothing about hours leaves the phone, and nothing is written anywhere.
  *
+ * National holidays have no estimated extra, as a Sunday (`isColombianHoliday`).
+ *
  * Whose: the attendance module's current profile (`ownerPersonaId`); with
  * none, nothing is read and nothing is shown. Read when the stack mounts
  * (marking returns to a new one), when the owner or the day changes, when the
@@ -21,6 +23,7 @@ import React, {
 } from 'react';
 import { AppState } from 'react-native';
 import { logger } from '~/core/logger';
+import { isColombianHoliday } from '~/utils/holidays';
 import { jornadaOf, marksRange } from '../../day/month-overtime';
 import type { Jornada } from '../../day/month-overtime';
 import type { DayMark } from '../../day/types';
@@ -92,7 +95,12 @@ export function JornadaProvider(props: {
   const jornada = useMemo(
     () =>
       read !== null && read.owner === ownerPersonaId && read.today === today
-        ? jornadaOf({ marks: read.marks, today, now })
+        ? jornadaOf({
+            marks: read.marks,
+            today,
+            now,
+            isHoliday: isColombianHoliday,
+          })
         : null,
     [read, ownerPersonaId, today, now],
   );

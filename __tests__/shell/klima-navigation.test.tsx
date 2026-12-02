@@ -63,6 +63,9 @@ jest.mock('../../src/onsite/notices/requests-db', () => ({
     return createRequestsStore(mockPhone.db);
   },
 }));
+// The hours here are today's, the real one: no national holiday, so the estimate does not hang on the date
+// the suite runs (a holiday has no estimate, as a Sunday: `use-jornada.test.tsx`).
+jest.mock('~/utils/holidays', () => ({ isColombianHoliday: () => false }));
 // «Reportes a tiempo»: its copy on this test's own phone too.
 jest.mock('../../src/onsite/on-time/on-time-db', () => ({
   openOnTimeStore: () => {

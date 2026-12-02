@@ -11,7 +11,10 @@
  * included, as the reference counts it. An exit before the first entry is
  * ignored; a day whose last mark is an entry is still running today, and on
  * any other day is not complete. Sunday has no estimate: the whole day is
- * dominical, and the company settles it.
+ * dominical, and the company settles it. A national holiday is dominical
+ * too, so it has none either (identidad TN.2, «Festivos nacionales»): which
+ * days are holidays is the caller's to say (`isHoliday`), as this module
+ * imports nothing.
  *
  * Dates are Bogotá days (`YYYY-MM-DD`); a mark's `at` is Bogotá wall time.
  */
@@ -101,6 +104,7 @@ function workDay(
   date: string,
   today: string,
   now: Date,
+  isHoliday: (date: string) => boolean,
 ): WorkDay {
   const ofDay = marks
     .filter(item => item.at.slice(0, DATE_LENGTH) === date)
@@ -129,7 +133,7 @@ function workDay(
     : null;
   const minutes = span !== null && plausible(span) ? span : null;
   const extraMinutes =
-    minutes !== null && weekdayOf(date) !== SUNDAY
+    minutes !== null && weekdayOf(date) !== SUNDAY && !isHoliday(date)
       ? Math.max(0, minutes - REFERENCE_SHIFT_MINUTES)
       : 0;
   return {
@@ -150,14 +154,22 @@ export function marksRange(today: string): { from: string; to: string } {
   return { from: week < month ? week : month, to: today };
 }
 
-/** Today, the week and the month, from the marks of `marksRange(today)`. */
+/** No day is a holiday: what a caller that names none gets. */
+const NO_HOLIDAYS = () => false;
+
+/**
+ * Today, the week and the month, from the marks of `marksRange(today)`.
+ * `isHoliday` names the national holidays (`YYYY-MM-DD`), which have no
+ * estimate, as a Sunday.
+ */
 export function jornadaOf(input: {
   marks: readonly DayMark[];
   today: string;
   now: Date;
+  isHoliday?: (date: string) => boolean;
 }): Jornada {
-  const { marks, today, now } = input;
-  const dayOf = (date: string) => workDay(marks, date, today, now);
+  const { marks, today, now, isHoliday = NO_HOLIDAYS } = input;
+  const dayOf = (date: string) => workDay(marks, date, today, now, isHoliday);
   const monday = weekStart(today);
   const week = Array.from({ length: DAYS_IN_WEEK }, (_, index) =>
     dayOf(shiftDate(monday, index)),

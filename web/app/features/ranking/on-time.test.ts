@@ -90,6 +90,25 @@ describe('monthOnTime: the month’s count of reports on time, for one person', 
       { now: at('07', '08:00'), reports: [report('06', MORNING)], onTime: 0, expected: 15 },
     ],
     [
+      'a national holiday owes nothing: Tuesday 8 December is never missed',
+      { now: at('09', '08:00'), onTime: 0, expected: 18 },
+    ],
+    [
+      'a report on a holiday counts on time, and its moment counts as hers',
+      { now: at('09', '08:00'), reports: [report('08', MORNING)], onTime: 1, expected: 19 },
+    ],
+    [
+      'the storekeeper owes nothing on Christmas, and a report then still counts',
+      {
+        type: STORE,
+        now: at('26', '08:00'),
+        // Twenty-two working days to the 25th; the 8th owes nothing, the 25th counts for its report.
+        reports: [report('25', AFTERNOON, { type: STORE })],
+        onTime: 1,
+        expected: 21,
+      },
+    ],
+    [
       'whoever started on Thursday at noon owes from that moment on',
       {
         now: at('04', '08:00'),
@@ -220,7 +239,7 @@ describe('monthOnTime: the month’s count of reports on time, for one person', 
     ).toEqual({ month: '2026-12', onTime: given.onTime, expected: given.expected })
   })
 
-  it('a month that is over counts all of its working days; one still to come, none', () => {
+  it('a month that is over counts all of its working days, holidays out; one still to come, none', () => {
     const count = (month: string) =>
       monthOnTime({
         month,
@@ -230,8 +249,8 @@ describe('monthOnTime: the month’s count of reports on time, for one person', 
         reports: [],
       })
 
-    // November 2026: thirty days, five of them Sundays.
-    expect(count('2026-11')).toEqual({ month: '2026-11', onTime: 0, expected: 25 * 3 })
+    // November 2026: thirty days, five of them Sundays and two holidays (Monday 2 and Monday 16).
+    expect(count('2026-11')).toEqual({ month: '2026-11', onTime: 0, expected: 23 * 3 })
     expect(count('2027-01')).toEqual({ month: '2027-01', onTime: 0, expected: 0 })
   })
 })

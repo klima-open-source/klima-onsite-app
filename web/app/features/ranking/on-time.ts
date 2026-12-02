@@ -5,7 +5,8 @@
  * nothing before it (identidad §R.5, with the owner's ruling against streaks).
  *
  * - **A window** is what a report type owes each working day, Monday to
- *   Saturday (Sundays neither count nor add): the site's report, one in each
+ *   Saturday (Sundays neither count nor add), but national holidays
+ *   (`isColombianHoliday`): the site's report, one in each
  *   moment; the SST's, the morning and the afternoon; the store's, one a day
  *   from 11:00 (midday or afternoon). The reminders' windows
  *   (`pending_moment_reminders`).
@@ -17,10 +18,13 @@
  * - **Expected**, as the weekly table's `possible`: the windows she had a real
  *   project during (from the moment it began to the moment it ended), and any
  *   she reported in. Only windows that are over: the one in progress is not
- *   missing yet, and counts once it has its report.
+ *   missing yet, and counts once it has its report. A national holiday owes
+ *   nothing; a report on one counts on time and adds its window, so working
+ *   a holiday never lowers the count and is never ignored.
  *
- * Holidays and stoppages count as working days, as on the weekly table: the
- * app has no list of them yet.
+ * This is the personal number's own rule: the weekly table and the reminders
+ * do not know holidays. Site stoppages still count as working days: the app
+ * has no list of them yet.
  */
 import type { AssignedSpan, MonthOnTime, MonthReport } from '~/features/ranking/types'
 import { APP_TIME_ZONE } from '~/config/app'
@@ -28,6 +32,7 @@ import { momentOf } from '~/features/reports/moments'
 import { isInaudible } from '~/features/reports/review'
 import { ReportMoment, ReportType } from '~/features/reports/types'
 import { addDays, todayIn } from '~/utils/date'
+import { isColombianHoliday } from '~/utils/holidays'
 
 const { MORNING, MIDDAY, AFTERNOON } = ReportMoment
 
@@ -131,12 +136,14 @@ export function monthOnTime(input: {
   for (const date of daysOf(input.month)) {
     if (date > now.date) break
     if (isSunday(date)) continue
+    const owed = !isColombianHoliday(date)
     for (const window of DAY_WINDOWS[input.type]) {
       const slots = window.map((moment) => ({ date, moment }))
       if (slots.some((slot) => sent.has(slotKey(slot)))) {
         onTime += 1
         expected += 1
       } else if (
+        owed &&
         slots.every((slot) => compareSlots(slot, now) < 0) &&
         slots.some((slot) => isAssignedDuring(assigned, slot))
       ) {
