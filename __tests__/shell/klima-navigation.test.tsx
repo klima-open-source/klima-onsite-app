@@ -21,12 +21,13 @@ const PROJECT = { id: 'p1', code: '0054', name: 'Magangué Occidente' };
 // --- the session: a resident with the native report on ------------------------
 let mockAuth: AuthState;
 const mockRequest = jest.fn();
+const mockSignOut = jest.fn();
 jest.mock('../../src/onsite/auth/SessionProvider', () => ({
   useSession: () => ({
     state: mockAuth,
     api: { request: (...args: unknown[]) => mockRequest(...args) },
     signIn: jest.fn(),
-    signOut: jest.fn().mockResolvedValue(undefined),
+    signOut: () => mockSignOut(),
     retryRestore: jest.fn().mockResolvedValue(undefined),
   }),
 }));
@@ -72,6 +73,7 @@ jest.mock('../../src/facial/navigation/FacialNavigator', () => {
     '@react-navigation/native-stack',
   );
   const Stack = create();
+  const Login = () => ReactMock.createElement(Text, null, 'attendance:Login');
   return {
     __esModule: true,
     default: () =>
@@ -80,8 +82,7 @@ jest.mock('../../src/facial/navigation/FacialNavigator', () => {
         { initialRouteName: 'Login', screenOptions: { headerShown: false } },
         ReactMock.createElement(Stack.Screen, {
           name: 'Login',
-          component: () =>
-            ReactMock.createElement(Text, null, 'attendance:Login'),
+          component: Login,
         }),
       ),
   };
@@ -235,6 +236,7 @@ beforeEach(async () => {
   mockPhone = newPhone();
   mockAuth = resident();
   mockRequest.mockResolvedValue([PROJECT]);
+  mockSignOut.mockResolvedValue(undefined);
   backHandlers.length = 0;
   jest
     .spyOn(BackHandler, 'addEventListener')
@@ -367,6 +369,26 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     press(renderer, 'Volver a Hoy');
     await flush();
     expect(atHome(renderer)).toBe(true);
+  });
+
+  it('signing out from Mi cuenta: no way back while it runs, and the home under it is held too', async () => {
+    mockSignOut.mockReturnValue(new Promise(() => undefined));
+    const renderer = await openHome();
+    tap(renderer, 'Mi registro');
+    await flush();
+    tap(renderer, 'Mi cuenta');
+    await flush();
+    tap(renderer, 'Cerrar sesión');
+    await flush();
+    expect(frontTexts(renderer)).toContain('Cerrando sesión…');
+    expect(frontLabels(renderer)).not.toContain('Volver');
+    // The phone's back is taken and goes nowhere.
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(frontTexts(renderer)).toContain('Cerrando sesión…');
+    expect(
+      textsOf(renderer).filter(text => text === 'Cerrando sesión…').length,
+    ).toBeGreaterThanOrEqual(2);
   });
 
   it('in a development build, Mi cuenta opens the diagnostics, and back returns to it', async () => {

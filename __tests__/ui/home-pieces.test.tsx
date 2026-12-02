@@ -223,6 +223,26 @@ describe('RecordButton', () => {
     expect(textsOf(renderer)).toEqual(['1:12', 'Toca para parar']);
   });
 
+  it('quiet, when another action is the one to take: white with a navy ring, still legible', () => {
+    const renderer = render(
+      <RecordButton
+        recording={false}
+        quiet
+        label="AUDIO"
+        sublabel="Grabar segundo audio"
+        onPress={jest.fn()}
+      />,
+    );
+    const style = flat(findButton(renderer, 'AUDIO'));
+    expect(style.backgroundColor).toBe(C.fondo);
+    expect(style.borderColor).toBe(C.marca);
+    const colors = renderer.root
+      .findAll(node => typeof node.type === 'string' && node.type === 'Text')
+      .map(node => String(flat(node).color))
+      .filter(color => color !== C.marca);
+    expect(colors.every(color => contrast(color, C.fondo) >= 7)).toBe(true);
+  });
+
   it('disabled refuses the press', () => {
     const onPress = jest.fn();
     const renderer = render(

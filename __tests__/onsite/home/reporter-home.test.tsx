@@ -8,15 +8,23 @@ import { act } from 'react-test-renderer';
 import type TestRenderer from 'react-test-renderer';
 import { SyncStage } from '~/features/reports/outbox';
 import type { OutboxEntry } from '~/features/reports/outbox';
+import { ChecklistItem } from '~/features/reports/checklist';
+import { ReviewStatus } from '~/features/reports/review';
 import { MediaKind, ReportMoment } from '~/features/reports/types';
+import { JORNADA_COLORS } from '../../../src/ui/tokens';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
+import { ReporterHome } from '../../../src/onsite/home/ReporterHome';
 import {
   CARDS_GAP_DP,
-  ReporterHome,
-} from '../../../src/onsite/home/ReporterHome';
+  CASA_CARDS_TEST_ID,
+} from '../../../src/onsite/home/ReporterHomeView';
 import type { ReporterHomeProps } from '../../../src/onsite/home/ReporterHome';
 import { PendingCapturesProvider } from '../../../src/onsite/home/pending-captures';
+import {
+  SignOutProvider,
+  useSignOutState,
+} from '../../../src/onsite/home/sign-out';
 import type { ReportDeps } from '../../../src/onsite/home/use-report';
 import { CaptureExtension } from '../../../src/onsite/outbox/files';
 import { createCaptureKeeper } from '../../../src/onsite/report/capture-keeper';
@@ -148,6 +156,7 @@ function home(props: Partial<ReporterHomeProps> = {}) {
           user={user}
           project={PROJECT}
           attendance={null}
+          signingOut={false}
           {...callbacks}
           deps={given}
           {...props}
@@ -250,7 +259,7 @@ describe('ReporterHome: what it shows before anything is said', () => {
       'Qué contar. Logrado · Sigue · Personal · Materiales · Frenos',
       'Jornada. Marca tu entrada y tu salida',
       'Avisos. Todo enviado',
-      'Mi registro. Tus reportes y lo que registra la app',
+      'Mi registro. Lo que registra la app y tu cuenta',
     ]);
     // Nothing said yet: ENVIAR waits for something to send, never for a review or the signal.
     expect(isDisabled(renderer, 'ENVIAR')).toBe(true);
@@ -262,7 +271,8 @@ describe('ReporterHome: what it shows before anything is said', () => {
     await settle();
     const cards = renderer.root.find(
       node =>
-        typeof node.type === 'string' && node.props.testID === 'casa-cards',
+        typeof node.type === 'string' &&
+        node.props.testID === CASA_CARDS_TEST_ID,
     );
     expect(flat(cards).marginTop).toBe(CARDS_GAP_DP);
     expect(CARDS_GAP_DP).toBeGreaterThanOrEqual(16);
@@ -354,7 +364,7 @@ describe('ReporterHome: recording', () => {
     await settle();
 
     expect(sound.__isRecording()).toBe(false);
-    expect(textsOf(renderer)).toContain('Guardado: 1 audio');
+    expect(textsOf(renderer)).toContain('Guardado: 1 audio (0:05)');
     const [stored] = await storedEntries();
     expect(stored.capturing).toBe(true);
     expect(stored.submission.projectId).toBe('p1');
@@ -460,7 +470,7 @@ describe('ReporterHome: a capture the phone could not keep', () => {
     failOpen = false;
     press(renderer, 'Reintentar');
     await settle();
-    expect(textsOf(renderer)).toContain('Guardado: 1 audio');
+    expect(textsOf(renderer)).toContain('Guardado: 1 audio (0:05)');
     expect((await storedEntries())[0].media).toHaveLength(1);
   });
 
@@ -509,7 +519,7 @@ describe('ReporterHome: FOTO', () => {
       );
     });
     await settle();
-    expect(textsOf(renderer)).toContain('Guardado: 1 foto');
+    expect(hasButton(renderer, 'FOTO. 1 foto guardada')).toBe(true);
     // A photo alone is not something said: ENVIAR still waits.
     expect(isDisabled(renderer, 'ENVIAR')).toBe(true);
   });
@@ -649,7 +659,7 @@ describe('ReporterHome: with the recorder and keeper of fix rounds 1 and 2', () 
     await wait(5_000);
     press(renderer, '0:05');
     await settle();
-    expect(textsOf(renderer)).toContain('Guardado: 1 audio');
+    expect(textsOf(renderer)).toContain('Guardado: 1 audio (0:05)');
     expect(isDisabled(renderer, 'ENVIAR')).toBe(false);
     expect(isDisabled(renderer, 'FOTO')).toBe(false);
     expect(isDisabled(renderer, 'AUDIO')).toBe(false);
@@ -811,7 +821,7 @@ describe('ReporterHome: with the recorder and keeper of fix rounds 1 and 2', () 
     expect(textsOf(renderer)).not.toContain(
       'Termina la grabación antes de salir.',
     );
-    expect(textsOf(renderer)).toContain('Guardado: 1 audio');
+    expect(textsOf(renderer)).toContain('Guardado: 1 audio (0:05)');
   });
 });
 
@@ -836,7 +846,7 @@ describe('ReporterHome: a capture the phone could not keep outlives the home', (
     failOpen = false;
     press(view.renderer, 'Reintentar');
     await settle();
-    expect(textsOf(view.renderer)).toContain('Guardado: 1 audio');
+    expect(textsOf(view.renderer)).toContain('Guardado: 1 audio (0:05)');
   });
 
   it('a recording kept after the home went away, and not kept, is waiting when it comes back', async () => {
@@ -877,5 +887,131 @@ describe('ReporterHome: a capture the phone could not keep outlives the home', (
     view.show(true);
     await settle();
     expect(hasButton(view.renderer, 'Reintentar')).toBe(true);
+  });
+});
+
+describe('ReporterHome: one filled action at a time', () => {
+  function background(renderer: TestRenderer.ReactTestRenderer, label: string) {
+    return flat(findButton(renderer, label)).backgroundColor;
+  }
+
+  it('AUDIO is the filled one until something is said; then ENVIAR is, and AUDIO steps back', async () => {
+    const { renderer } = home();
+    await settle();
+    expect(background(renderer, 'AUDIO')).toBe(JORNADA_COLORS.marca);
+    expect(background(renderer, 'ENVIAR')).toBe(JORNADA_COLORS.fondo);
+
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    press(renderer, '0:05');
+    await settle();
+    expect(background(renderer, 'AUDIO')).toBe(JORNADA_COLORS.fondo);
+    expect(background(renderer, 'ENVIAR')).toBe(JORNADA_COLORS.marca);
+  });
+});
+
+describe('ReporterHome: what the review heard, after sending', () => {
+  it('says «Entendí» and what was missing only once the outbox holds a review of everything sent', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    press(renderer, '0:05');
+    await settle();
+    await wait(1_500);
+    press(renderer, 'ENVIAR');
+    await settle();
+    expect(textsOf(renderer)).not.toContain('Entendí');
+
+    const [stored] = await storedEntries();
+    await phone.store.update(stored.submission.id, entry => {
+      entry.needsReview = false;
+      entry.review = {
+        status: ReviewStatus.REVIEWED,
+        covered: [ChecklistItem.DONE, ChecklistItem.PEOPLE],
+        missing: [ChecklistItem.SUPPLIES],
+        inaudible: false,
+        prompt: null,
+        summary: [],
+        plan: [],
+        tomorrowPlan: [],
+        unusablePhotoIds: [],
+      };
+    });
+    setSnapshot({ ...QUIET, pendingMine: 1 });
+    await settle();
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Entendí',
+        '✓ Qué se logró',
+        '✓ Personal',
+        'Te faltó contar si falta material o equipo.',
+      ]),
+    );
+  });
+});
+
+describe('ReporterHome: signing out', () => {
+  it('while it runs: «Cerrando sesión…» and nothing on the home takes a tap', async () => {
+    const { renderer } = home({ signingOut: true });
+    await settle();
+    expect(textsOf(renderer)).toContain('Cerrando sesión…');
+    for (const label of [
+      'AUDIO',
+      'FOTO',
+      'ENVIAR',
+      'Qué contar',
+      'Jornada',
+      'Avisos',
+      'Mi registro',
+    ]) {
+      expect([label, isDisabled(renderer, label)]).toEqual([label, true]);
+    }
+  });
+
+  it('a recording under way is stopped and kept before the sign-out goes ahead', async () => {
+    const order: string[] = [];
+    const signOut = jest.fn(async () => {
+      order.push(`signOut:${(await storedEntries()).length}`);
+    });
+    const runner: { run: () => Promise<void> } = { run: async () => undefined };
+    function Trigger(): null {
+      runner.run = useSignOutState(signOut).run;
+      return null;
+    }
+    const renderer = render(
+      <PendingCapturesProvider>
+        <SignOutProvider signOut={signOut}>
+          <Trigger />
+          <ReporterHome
+            user={USER}
+            project={PROJECT}
+            attendance={null}
+            signingOut={false}
+            onOpenAttendance={jest.fn()}
+            onOpenGuide={jest.fn()}
+            onOpenAvisos={jest.fn()}
+            onOpenRecord={jest.fn()}
+            deps={deps()}
+          />
+        </SignOutProvider>
+      </PendingCapturesProvider>,
+    );
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(4_000);
+    expect(sound.__isRecording()).toBe(true);
+
+    await act(async () => {
+      const done = runner.run();
+      await jest.advanceTimersByTimeAsync(100);
+      await done;
+    });
+    await settle();
+    expect(sound.__isRecording()).toBe(false);
+    expect(order).toEqual(['signOut:1']);
   });
 });

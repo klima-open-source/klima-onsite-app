@@ -49,32 +49,13 @@ export const SESSION_TEXTS = {
   menu: 'Menú',
 } as const;
 
-/** One of the five things a report tells, as the guide shows it: «1 · Qué se logró — Desde el último reporte…». */
-export interface GuidePoint {
-  title: string;
-  detail: string;
-}
-
-/**
- * The five points of a report (identidad §3.2), in the order the office reads
- * them. Exact copy approved by the owner; later they come from shared code.
- */
-export const GUIDE_POINTS: readonly GuidePoint[] = [
-  { title: 'Qué se logró', detail: 'Desde el último reporte, con cantidades.' },
-  { title: 'Qué sigue', detail: 'Las próximas 4 o 5 horas.' },
-  { title: 'Personal', detail: 'Si está completo, y quién falta.' },
-  { title: 'Materiales y equipos', detail: 'Qué falta y qué llegó.' },
-  {
-    title: 'Qué los frena',
-    detail: 'Bloqueos y cualquier tema de seguridad.',
-  },
-];
-
-/** In the closing report of the day, «Qué sigue» is tomorrow's plan. */
-export const GUIDE_NEXT_AT_CLOSING = 'El plan de mañana.';
-
 /** Copied exact from Klima (`texts-parity` compares them with their source under `web/`). */
 export const CASA_COPIED_TEXTS = {
+  /** `RecordButton.vue`, `PhotoButton.vue` and `ReportScreen.vue`: the three actions and the recording. */
+  audio: 'AUDIO',
+  photo: 'FOTO',
+  send: 'ENVIAR',
+  recording: 'Grabando',
   /** `report-screen.ts` (`leaveBlockReason`). */
   finishRecording: 'Termina la grabación antes de salir.',
   /** `TodayList.vue`: the report just sent. */
@@ -98,11 +79,7 @@ export const CASA_COPIED_TEXTS = {
 
 /** The reporter's home and the screens it opens. PROPUESTOS. */
 export const CASA_TEXTS = {
-  audio: 'AUDIO',
-  photo: 'FOTO',
-  send: 'ENVIAR',
   back: 'Volver',
-  recording: 'Grabando',
   stopHint: 'Toca para parar',
   tell: 'Cuenta',
   keptWhileTalking: 'Se guarda en el teléfono mientras hablas.',
@@ -125,8 +102,12 @@ export const CASA_TEXTS = {
       ? '1 reporte de otra persona espera en este teléfono. Sale cuando ella entre.'
       : `${count} reportes de otras personas esperan en este teléfono. Salen cuando ellas entren.`,
   recordTitle: 'Mi registro',
-  recordLine: 'Tus reportes y lo que registra la app',
+  recordLine: 'Lo que registra la app y tu cuenta',
   sentTo: (project: string) => `a ${project}`,
+  audios: (count: number) => (count === 1 ? '1 audio' : `${count} audios`),
+  photos: (count: number) => (count === 1 ? '1 foto' : `${count} fotos`),
+  /** After sending, what the review heard: the points told. */
+  told: 'Entendí',
   stillHereAudio: (clock: string) => `Tu audio de ${clock} sigue aquí.`,
   stillHerePhoto: 'Tu foto sigue aquí.',
   discardPhoto: 'Descartar foto',

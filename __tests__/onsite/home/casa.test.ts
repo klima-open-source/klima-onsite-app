@@ -4,20 +4,21 @@
 import { SyncStage } from '~/features/reports/outbox';
 import { MediaKind, ReportMoment } from '~/features/reports/types';
 import { PendingReason } from '../../../src/onsite/report/capture-keeper';
+import { ChecklistItem } from '~/features/reports/checklist';
+import { ReviewStatus } from '~/features/reports/review';
 import {
   avisosLine,
   capturedLine,
   pendingChoices,
-  guidePointsFor,
+  guideFor,
+  heardOf,
   jornadaLine,
   momentOnScreen,
   projectLabel,
   reportWindowLine,
-  savedLine,
   SentState,
   sentStateOf,
 } from '../../../src/onsite/home/casa';
-import { GUIDE_POINTS } from '../../../src/onsite/home/texts';
 import { OutboxProblemKind } from '../../../src/onsite/outbox/outbox-controller';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
 import { entry } from '../../../test-support/outbox-rules';
@@ -50,34 +51,90 @@ describe('the header of the reporter home', () => {
 });
 
 describe('the five points', () => {
-  it('are the approved copy, in order', () => {
-    expect(GUIDE_POINTS).toEqual([
+  it('have the shared titles, in order, with the words of the moment', () => {
+    expect(guideFor(ReportMoment.MIDDAY)).toEqual([
       {
         title: 'Qué se logró',
-        detail: 'Desde el último reporte, con cantidades.',
+        label: 'Qué lograron en la mañana',
+        help: 'Con cantidades: hincas, mesas, módulos, metros.',
       },
-      { title: 'Qué sigue', detail: 'Las próximas 4 o 5 horas.' },
-      { title: 'Personal', detail: 'Si está completo, y quién falta.' },
-      { title: 'Materiales y equipos', detail: 'Qué falta y qué llegó.' },
+      {
+        title: 'Qué sigue',
+        label: 'Qué harán en la tarde',
+        help: 'Frentes, cuadrillas y cuánto esperan avanzar.',
+      },
+      {
+        title: 'Personal',
+        label: 'Si sigue toda la gente',
+        help: 'Quién llegó tarde o se fue.',
+      },
+      {
+        title: 'Materiales y equipos',
+        label: 'Qué material llegó y qué falta',
+        help: 'Si llegó algo, la remisión en una foto.',
+      },
       {
         title: 'Qué los frena',
-        detail: 'Bloqueos y cualquier tema de seguridad.',
+        label: 'Qué los frena y si hubo accidentes',
+        help: 'Lluvia, permisos, comunidad, daños; también casi accidentes.',
       },
     ]);
   });
 
-  it('in the closing report of the day, «Qué sigue» is the plan of tomorrow', () => {
-    expect(guidePointsFor(ReportMoment.AFTERNOON)[1]).toEqual({
+  it('in the closing report of the day, «Qué sigue» is tomorrow', () => {
+    expect(guideFor(ReportMoment.AFTERNOON)[1]).toMatchObject({
       title: 'Qué sigue',
-      detail: 'El plan de mañana.',
+      label: 'Qué harán mañana',
     });
-    expect(guidePointsFor(ReportMoment.MORNING)).toBe(GUIDE_POINTS);
-    expect(guidePointsFor(ReportMoment.MIDDAY)).toBe(GUIDE_POINTS);
+    expect(guideFor(ReportMoment.MORNING)[0].label).toBe(
+      'Cómo encontraron la obra',
+    );
+  });
+});
+
+describe('what the review heard, after sending', () => {
+  const at = '2026-12-01T17:00:00.000Z'; // 12:00 in Bogotá: midday
+  const review = {
+    status: ReviewStatus.REVIEWED,
+    covered: [ChecklistItem.PEOPLE, ChecklistItem.DONE],
+    missing: [ChecklistItem.SUPPLIES],
+    inaudible: false,
+    prompt: null,
+    summary: [],
+    plan: [],
+    tomorrowPlan: [],
+    unusablePhotoIds: [],
+  };
+
+  it('the points told, in the list’s order, and the sentence about what was missing', () => {
+    expect(heardOf(entry('r', at, { review, needsReview: false }))).toEqual({
+      told: ['Qué se logró', 'Personal'],
+      missing: 'Te faltó contar si falta material o equipo.',
+    });
+  });
+
+  it('nothing while no review covers what was captured, or none could be done', () => {
+    expect(heardOf(entry('r', at, { review: null }))).toBeNull();
+    expect(heardOf(entry('r', at, { review, needsReview: true }))).toBeNull();
     expect(
-      guidePointsFor(ReportMoment.AFTERNOON).filter(
-        (point, index) => point !== GUIDE_POINTS[index],
+      heardOf(
+        entry('r', at, {
+          review: { ...review, status: ReviewStatus.UNAVAILABLE },
+          needsReview: false,
+        }),
       ),
-    ).toHaveLength(1);
+    ).toBeNull();
+  });
+
+  it('with nothing missing, no sentence', () => {
+    expect(
+      heardOf(
+        entry('r', at, {
+          review: { ...review, missing: [] },
+          needsReview: false,
+        }),
+      )?.missing,
+    ).toBeNull();
   });
 });
 
@@ -91,11 +148,6 @@ describe('what the report holds', () => {
     expect(capturedLine([audio, audio])).toBe('2 audios');
     expect(capturedLine([photo])).toBe('1 foto');
     expect(capturedLine([audio, photo, photo])).toBe('1 audio y 2 fotos');
-  });
-
-  it('says it is saved on the phone, and nothing when there is nothing', () => {
-    expect(savedLine([audio, photo])).toBe('Guardado: 1 audio y 1 foto');
-    expect(savedLine([])).toBe('');
   });
 });
 

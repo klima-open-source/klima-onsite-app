@@ -11,7 +11,7 @@ import {
   SCREEN_GUTTER,
   TextRole,
 } from '../../ui/tokens';
-import { guidePointsFor, reportWindowLine } from './casa';
+import { guideFor, reportWindowLine } from './casa';
 import { CASA_TEXTS } from './texts';
 
 const styles = StyleSheet.create({
@@ -20,7 +20,11 @@ const styles = StyleSheet.create({
   gap: { height: JORNADA_SPACE.md },
 });
 
-/** «Qué contar»: the five points of the report of `moment`, one card each, in the order the office reads them. */
+/**
+ * «Qué contar»: the five points of the report of `moment`, one card each, in
+ * the order the office reads them — the fixed title, then what to tell now and
+ * what counts, in the shared checklist's words for that moment (TR.1).
+ */
 export function GuideScreen(props: {
   moment: ReportMoment;
   onBack: () => void;
@@ -39,18 +43,19 @@ export function GuideScreen(props: {
           { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
         ]}
       >
-        {guidePointsFor(props.moment).map((point, index) => (
+        {guideFor(props.moment).map((point, index) => (
           <View key={point.title}>
             {index > 0 ? <View style={styles.gap} /> : null}
             <Card
               variant={CardVariant.PLAIN}
               title={`${index + 1} · ${point.title}`}
             >
+              <JText role={TextRole.BODY}>{point.label}</JText>
               <JText
                 role={TextRole.BODY}
                 tone={CARD_TEXT[CardVariant.PLAIN].body}
               >
-                {point.detail}
+                {point.help}
               </JText>
             </Card>
           </View>

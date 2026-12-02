@@ -78,7 +78,7 @@ beforeEach(() => {
 });
 
 describe('«Qué contar»', () => {
-  it('shows the five points of the report, numbered, with the approved copy, and goes back', () => {
+  it('shows the five points, numbered, with the shared titles and the words of the moment, and goes back', () => {
     const onBack = jest.fn();
     const renderer = render(
       <GuideScreen moment={ReportMoment.MIDDAY} onBack={onBack} />,
@@ -87,28 +87,33 @@ describe('«Qué contar»', () => {
       'Qué contar',
       'Reporte del mediodía',
       '1 · Qué se logró',
-      'Desde el último reporte, con cantidades.',
+      'Qué lograron en la mañana',
+      'Con cantidades: hincas, mesas, módulos, metros.',
       '2 · Qué sigue',
-      'Las próximas 4 o 5 horas.',
+      'Qué harán en la tarde',
+      'Frentes, cuadrillas y cuánto esperan avanzar.',
       '3 · Personal',
-      'Si está completo, y quién falta.',
+      'Si sigue toda la gente',
+      'Quién llegó tarde o se fue.',
       '4 · Materiales y equipos',
-      'Qué falta y qué llegó.',
+      'Qué material llegó y qué falta',
+      'Si llegó algo, la remisión en una foto.',
       '5 · Qué los frena',
-      'Bloqueos y cualquier tema de seguridad.',
+      'Qué los frena y si hubo accidentes',
+      'Lluvia, permisos, comunidad, daños; también casi accidentes.',
     ]);
     press(renderer, 'Volver');
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it('in the closing report, «Qué sigue» is the plan of tomorrow', () => {
+  it('in the closing report, «Qué sigue» is tomorrow', () => {
     const renderer = render(
       <GuideScreen moment={ReportMoment.AFTERNOON} onBack={jest.fn()} />,
     );
     expect(textsOf(renderer)).toEqual(
-      expect.arrayContaining(['2 · Qué sigue', 'El plan de mañana.']),
+      expect.arrayContaining(['2 · Qué sigue', 'Qué harán mañana']),
     );
-    expect(textsOf(renderer)).not.toContain('Las próximas 4 o 5 horas.');
+    expect(textsOf(renderer)).not.toContain('Qué harán en la tarde');
   });
 });
 
@@ -249,6 +254,19 @@ describe('«Mi cuenta»', () => {
     });
     press(renderer, 'Cerrar sesión');
     expect(textsOf(renderer)).toContain('Cerrando sesión…');
+    // No way back while the session goes, and no row takes a tap.
+    expect(hasButton(renderer, 'Volver')).toBe(false);
+    for (const label of buttonLabels(renderer)) {
+      expect([
+        label,
+        renderer.root.find(
+          node =>
+            node.props.accessibilityRole === 'button' &&
+            node.props.accessibilityLabel === label &&
+            typeof node.props.onPress === 'function',
+        ).props.accessibilityState?.disabled,
+      ]).toEqual([label, true]);
+    }
     await act(async () => {
       finish();
       await Promise.resolve();

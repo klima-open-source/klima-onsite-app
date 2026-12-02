@@ -5,6 +5,7 @@ import { GuideScreen } from '../home/GuideScreen';
 import { KlimaCasa } from '../home/KlimaCasa';
 import type { KlimaCasaProps } from '../home/KlimaCasa';
 import { MyAccountScreen } from '../home/MyAccountScreen';
+import { SignOutProvider, useSignOutState } from '../home/sign-out';
 import { MyRecordScreen } from '../home/MyRecordScreen';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
 import { OnsiteRoute } from './types';
@@ -25,9 +26,19 @@ export default function OnsiteNavigator(
   props: OnsiteNavigatorProps,
 ): React.JSX.Element {
   return (
+    <SignOutProvider signOut={props.actions.signOut}>
+      <Screens {...props} />
+    </SignOutProvider>
+  );
+}
+
+/** The screens; while signing out, no swipe takes anyone back (the phone's back is held by the provider). */
+function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
+  const { signingOut } = useSignOutState(props.actions.signOut);
+  return (
     <Stack.Navigator
       initialRouteName={OnsiteRoute.CASA}
-      screenOptions={{ headerShown: false }}
+      screenOptions={{ headerShown: false, gestureEnabled: !signingOut }}
     >
       <Stack.Screen name={OnsiteRoute.CASA}>
         {({ navigation }) => (

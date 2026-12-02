@@ -32,6 +32,10 @@ const styles = StyleSheet.create({
     backgroundColor: JORNADA_COLORS.marca,
     borderColor: JORNADA_COLORS.acento,
   },
+  quiet: {
+    backgroundColor: JORNADA_COLORS.fondo,
+    borderColor: JORNADA_COLORS.marca,
+  },
   recording: {
     backgroundColor: JORNADA_COLORS.grabando,
     borderColor: JORNADA_COLORS.sobreMarca,
@@ -42,9 +46,11 @@ const styles = StyleSheet.create({
 });
 
 /**
- * The big round button: navy with a lime ring and a microphone while idle;
- * red with a white ring and a halo while recording. It only draws: what a tap
- * means (and when one is too soon) is the screen's to decide.
+ * The big round button: navy with a lime ring and a microphone while idle —
+ * white with a navy ring when another action is the one to take (`quiet`), so
+ * only one thing on screen is filled — and red with a white ring and a halo
+ * while recording. It only draws: what a tap means (and when one is too soon)
+ * is the screen's to decide.
  */
 export function RecordButton(props: {
   recording: boolean;
@@ -54,8 +60,12 @@ export function RecordButton(props: {
   sublabel: string;
   onPress: () => void;
   disabled?: boolean;
+  /** Not the action to take now: outlined instead of filled. */
+  quiet?: boolean;
 }): React.JSX.Element {
   const { recording, label, sublabel, disabled } = props;
+  const quiet = !recording && props.quiet === true;
+  const tone = quiet ? TextTone.DEFAULT : TextTone.ON_BRAND;
   return (
     <View style={[styles.halo, recording && styles.haloOn]}>
       <Pressable
@@ -66,7 +76,7 @@ export function RecordButton(props: {
         onPress={props.onPress}
         style={({ pressed }) => [
           styles.button,
-          recording ? styles.recording : styles.idle,
+          recording ? styles.recording : quiet ? styles.quiet : styles.idle,
           disabled && styles.disabled,
           pressed && styles.pressed,
         ]}
@@ -75,17 +85,17 @@ export function RecordButton(props: {
           <Feather
             name="mic"
             size={ICON_SIZE}
-            color={JORNADA_COLORS.sobreMarca}
+            color={quiet ? JORNADA_COLORS.marca : JORNADA_COLORS.sobreMarca}
           />
         )}
         <View style={styles.texts}>
           <JText
             role={recording ? TextRole.TITLE_XL : TextRole.TITLE}
-            tone={TextTone.ON_BRAND}
+            tone={tone}
           >
             {label}
           </JText>
-          <JText role={TextRole.BODY} tone={TextTone.ON_BRAND}>
+          <JText role={TextRole.BODY} tone={tone}>
             {sublabel}
           </JText>
         </View>

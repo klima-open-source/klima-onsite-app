@@ -45,7 +45,7 @@ import { ReporterHome } from './ReporterHome';
 import type { HomeNavigation } from './ReporterHome';
 import { UpdateSheet } from './UpdateSheet';
 import { UseWebScreen } from './UseWebScreen';
-import { useSignOut } from './use-sign-out';
+import { useSignOutState } from './sign-out';
 import { useUpdateSheet } from './use-update-sheet';
 
 /** «Entrar con otra cuenta» appears by itself after this long on the restoring skeleton (or when asked). */
@@ -185,7 +185,7 @@ function ExpiredRoom(props: {
 
 function NoAccessRoom(props: {
   actions: KlimaActions;
-  signOut: ReturnType<typeof useSignOut>;
+  signOut: ReturnType<typeof useSignOutState>;
 }): React.JSX.Element {
   return (
     <View style={styles.centered}>
@@ -221,7 +221,7 @@ function NoAccessRoom(props: {
 export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
   const { start, user, outdated, attendance, project, actions } = props;
   const insets = useSafeAreaInsets();
-  const signOut = useSignOut(actions.signOut);
+  const signOut = useSignOutState(actions.signOut);
   const [menuOpen, setMenuOpen] = useState(false);
   const sheet = useUpdateSheet(outdated && start.kind === LandingKind.SCREEN);
 
@@ -316,6 +316,7 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
           user={user}
           project={project}
           attendance={attendance}
+          signingOut={signOut.signingOut}
           onOpenAttendance={() =>
             actions.openAttendance(MenuEntry.MY_ATTENDANCE)
           }

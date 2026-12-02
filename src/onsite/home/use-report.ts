@@ -92,7 +92,7 @@ export interface ReportDeps {
 
 const APP_DEPS: ReportDeps = { open: openOutboxDb, freeBytes: phoneFreeBytes };
 
-interface ReportView {
+export interface ReportView {
   /** The report being recorded on this phone for the project, if any. */
   inProgress: OutboxEntry | undefined;
   /** The report ENVIAR just finished, and how it stands; null once a new one starts. */
@@ -115,6 +115,8 @@ interface ReportView {
   discardPending(pending: PendingCapture): void;
   /** Says why something cannot happen now (leaving while recording). */
   tell(line: string): void;
+  /** Stops a recording under way and keeps it, and waits for the captures being kept (before a sign-out). */
+  finishCaptures(): Promise<void>;
 }
 
 export function useReport(input: {
@@ -431,6 +433,12 @@ export function useReport(input: {
       });
   };
 
+  const finishCaptures = async () => {
+    if (phaseNow.current === RecorderPhase.RECORDING) await stopAndKeep();
+    else if (stopping.current) await stopping.current;
+    await turn.current;
+  };
+
   const sentEntry = sentId
     ? entries.find(entry => entry.submission.id === sentId)
     : undefined;
@@ -458,5 +466,6 @@ export function useReport(input: {
     retryPending,
     discardPending,
     tell: setProblem,
+    finishCaptures,
   };
 }

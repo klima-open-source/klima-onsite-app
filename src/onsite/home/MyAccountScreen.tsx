@@ -27,7 +27,7 @@ import {
   SESSION_TEXTS,
   USE_WEB_TEXTS,
 } from './texts';
-import { useSignOut } from './use-sign-out';
+import { useSignOutState } from './sign-out';
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
@@ -49,7 +49,7 @@ export function MyAccountScreen(props: {
 }): React.JSX.Element {
   const { user, attendance, actions } = props;
   const insets = useSafeAreaInsets();
-  const signOut = useSignOut(actions.signOut);
+  const signOut = useSignOutState(actions.signOut);
   const { select, webFailed } = useMenuSelect({
     signingOut: signOut.signingOut,
     openAttendance: actions.openAttendance,
@@ -66,7 +66,11 @@ export function MyAccountScreen(props: {
     <View style={styles.screen}>
       <ScreenHeader
         title={MY_RECORD_TEXTS.accountTitle}
-        back={{ label: CASA_TEXTS.back, onPress: props.onBack }}
+        back={
+          signOut.signingOut
+            ? undefined
+            : { label: CASA_TEXTS.back, onPress: props.onBack }
+        }
       />
       {signOut.signingOut ? (
         <StatusBand
