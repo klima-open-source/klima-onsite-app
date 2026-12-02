@@ -1,6 +1,7 @@
 /**
  * @jest-environment node
  */
+import { AccountPhase } from '../../src/onsite/account/account-phase';
 import { SessionStatus } from '../../src/onsite/auth/auth-service';
 import { OnsiteScreen } from '../../src/onsite/navigation/screens';
 import type { RootStackParams } from '../../src/facial/navigation/types';
@@ -23,14 +24,14 @@ const ROUTES: Array<keyof RootStackParams> = [
 const SESSIONS = Object.values(SessionStatus);
 
 describe('shellStripFor', () => {
-  it('without a session the attendance Login offers to sign in', () => {
+  it('without a session the attendance Login offers to activate an account', () => {
     expect(
       shellStripFor({
         facialRoute: 'Login',
         session: SessionStatus.SIGNED_OUT,
         home: null,
       }),
-    ).toEqual({ kind: ShellStripKind.SIGN_IN, label: STRIP_TEXTS.signIn });
+    ).toEqual({ kind: ShellStripKind.ACTIVATE, label: STRIP_TEXTS.activate });
   });
 
   it('without a session the Dashboard has no strip', () => {
@@ -73,6 +74,41 @@ describe('shellStripFor', () => {
       expect(
         shellStripFor({ facialRoute: 'Login', session, home: null })?.kind,
       ).toBe(ShellStripKind.BACK_TO_KLIMA);
+    }
+  });
+
+  it('a phone’s own account that has claimed no one is as a phone with no session: the Login offers to activate', () => {
+    expect(
+      shellStripFor({
+        facialRoute: 'Login',
+        session: SessionStatus.SIGNED_IN,
+        home: null,
+        account: AccountPhase.IDLE,
+      }),
+    ).toEqual({ kind: ShellStripKind.ACTIVATE, label: STRIP_TEXTS.activate });
+    expect(
+      shellStripFor({
+        facialRoute: 'Dashboard',
+        session: SessionStatus.SIGNED_IN,
+        home: null,
+        account: AccountPhase.IDLE,
+      }),
+    ).toBeNull();
+  });
+
+  it('while the account waits, Login and Dashboard offer the way back to its own screen', () => {
+    for (const facialRoute of ['Login', 'Dashboard'] as const) {
+      expect(
+        shellStripFor({
+          facialRoute,
+          session: SessionStatus.SIGNED_IN,
+          home: null,
+          account: AccountPhase.WAITING,
+        }),
+      ).toEqual({
+        kind: ShellStripKind.BACK_TO_KLIMA,
+        label: STRIP_TEXTS.backToAccount,
+      });
     }
   });
 

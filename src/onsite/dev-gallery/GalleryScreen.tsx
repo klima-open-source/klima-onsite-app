@@ -37,6 +37,17 @@ import {
 import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
+import { WaitingKind } from '../account/account-phase';
+import { ClaimView } from '../account/ClaimView';
+import {
+  ClaimStage,
+  EMPTY_CLAIM_FORM,
+  refusalLine,
+} from '../account/claim-form';
+import type { ClaimForm } from '../account/claim-form';
+import { ClaimRefusal } from '../account/claim-gateway';
+import { WaitingMessage } from '../account/use-waiting';
+import { WaitingView } from '../account/WaitingView';
 import { recordLine } from '../day/jornada-lines';
 import { JornadaView } from '../day/JornadaScreen';
 import { AvisosView } from '../home/AvisosScreen';
@@ -59,6 +70,7 @@ import {
 } from '../presence/presence-controller';
 import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
 import { PendingReason } from '../report/capture-keeper';
+import { EntryScreen } from '../../shell/EntryScreen';
 import { RenameNoticeSheet } from '../../shell/RenameNotice';
 import { StoreHomeView } from '../store/StoreHomeView';
 import { StoreReportScreen } from '../store/StoreReportScreen';
@@ -67,6 +79,7 @@ import {
   REFUSED_OUTBOX,
   reportWithPending,
   SAMPLE_ATTENDANCE,
+  SAMPLE_CLAIM,
   SAMPLE_DAY,
   SAMPLE_JORNADAS,
   SAMPLE_ON_TIME,
@@ -83,6 +96,55 @@ import { GALLERY_TEXTS } from './texts';
 
 const noop = () => undefined;
 const noopAsync = async () => undefined;
+
+function claim(
+  stage: ClaimStage,
+  options: { form?: ClaimForm; notice?: string | null } = {},
+): React.JSX.Element {
+  return (
+    <ClaimView
+      controller={{
+        stage,
+        profile: SAMPLE_CLAIM.profile,
+        consent: SAMPLE_CLAIM.consent,
+        form: options.form ?? EMPTY_CLAIM_FORM,
+        problems: {},
+        notice: options.notice ?? null,
+        busy: false,
+        setCompany: noop,
+        setRole: noop,
+        setCode: noop,
+        setConsent: noop,
+        submit: noopAsync,
+      }}
+      onBack={noop}
+      onOpenAttendance={noop}
+      onOffice={noop}
+    />
+  );
+}
+
+function waiting(
+  kind: WaitingKind,
+  message: WaitingMessage | null = null,
+): React.JSX.Element {
+  return (
+    <WaitingView
+      kind={kind}
+      controller={{
+        message,
+        asking: false,
+        cancelling: false,
+        leaving: false,
+        askAgain: noopAsync,
+        cancelRequest: noopAsync,
+        leave: noopAsync,
+      }}
+      onMarkAttendance={noop}
+      onSendAgain={noop}
+    />
+  );
+}
 
 function presenceIntro(
   step: PresenceIntroStep.INTRO | PresenceIntroStep.BACKGROUND,
@@ -608,6 +670,102 @@ const STATES: ReadonlyArray<{
   {
     title: 'Aviso del nombre nuevo (sobre el Login de la asistencia)',
     render: back => <RenameNoticeSheet open onClose={back} />,
+  },
+  {
+    title:
+      'Inicio · invitación a activar la cuenta (ya hay perfil de asistencia)',
+    render: () => (
+      <EntryScreen
+        onAttendance={noop}
+        onAccount={noop}
+        onOffice={noop}
+        invite={{ onActivate: noop, onDismiss: noop }}
+      />
+    ),
+  },
+  {
+    title: 'Activar mi cuenta',
+    render: () => claim(ClaimStage.FORM),
+  },
+  {
+    title: 'Activar mi cuenta · lleno, listo para ENVIAR',
+    render: () => claim(ClaimStage.FORM, { form: SAMPLE_CLAIM.filled }),
+  },
+  {
+    title: 'Activar mi cuenta · el código no es de ninguna obra',
+    render: () =>
+      claim(ClaimStage.FORM, {
+        form: SAMPLE_CLAIM.filled,
+        notice: refusalLine(ClaimRefusal.UNKNOWN_CODE),
+      }),
+  },
+  {
+    title: 'Activar mi cuenta · ya enviaste varias solicitudes hoy',
+    render: () =>
+      claim(ClaimStage.FORM, {
+        form: SAMPLE_CLAIM.filled,
+        notice: refusalLine(ClaimRefusal.TOO_MANY_TODAY),
+      }),
+  },
+  {
+    title: 'Activar mi cuenta · solicitudes cerradas',
+    render: () =>
+      claim(ClaimStage.FORM, {
+        form: SAMPLE_CLAIM.filled,
+        notice: refusalLine(ClaimRefusal.CLOSED),
+      }),
+  },
+  {
+    title: 'Activar mi cuenta · autorización sin publicar',
+    render: () =>
+      claim(ClaimStage.FORM, {
+        form: SAMPLE_CLAIM.filled,
+        notice: refusalLine(ClaimRefusal.CONSENT_MISSING),
+      }),
+  },
+  {
+    title: 'Activar mi cuenta · sin marca de hoy',
+    render: () => claim(ClaimStage.NEEDS_MARK),
+  },
+  {
+    title: 'Activar mi cuenta · sin señal',
+    render: () => claim(ClaimStage.OFFLINE),
+  },
+  {
+    title: 'Activar mi cuenta · sin perfil de asistencia',
+    render: () => claim(ClaimStage.NO_PROFILE),
+  },
+  {
+    title: 'Activar mi cuenta · la cédula del perfil no sirve',
+    render: () => claim(ClaimStage.BAD_CEDULA),
+  },
+  {
+    title: 'Activar mi cuenta · todavía no disponible',
+    render: () => claim(ClaimStage.UNAVAILABLE),
+  },
+  {
+    title: 'Esperando aprobación',
+    render: () => waiting(WaitingKind.PENDING),
+  },
+  {
+    title: 'Esperando aprobación · todavía no la aprueban',
+    render: () => waiting(WaitingKind.PENDING, WaitingMessage.NOT_YET),
+  },
+  {
+    title: 'Esperando aprobación · sin señal',
+    render: () => waiting(WaitingKind.PENDING, WaitingMessage.OFFLINE),
+  },
+  {
+    title: 'Tu cuenta fue aprobada',
+    render: () => waiting(WaitingKind.APPROVED),
+  },
+  {
+    title: 'No aprobaron tu cuenta',
+    render: () => waiting(WaitingKind.REJECTED),
+  },
+  {
+    title: 'Tu cuenta está desactivada',
+    render: () => waiting(WaitingKind.DEACTIVATED),
   },
   {
     title: 'Mi cuenta',
