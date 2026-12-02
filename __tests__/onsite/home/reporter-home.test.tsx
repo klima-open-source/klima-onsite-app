@@ -165,7 +165,7 @@ function deps(overrides: Partial<ReportDeps> = {}): ReportDeps {
 
 function home(props: Partial<ReporterHomeProps> = {}) {
   const callbacks = {
-    onOpenAttendance: jest.fn(),
+    onOpenJornada: jest.fn(),
     onOpenGuide: jest.fn(),
     onOpenAvisos: jest.fn(),
     onOpenRecord: jest.fn(),
@@ -313,13 +313,13 @@ describe('ReporterHome: what it shows before anything is said', () => {
   });
 
   it('the Jornada card says what the attendance snapshot holds, and opens attendance', async () => {
-    const { renderer, onOpenAttendance } = home({
-      attendance: { profiles: 1, ownerName: 'Ana', waiting: 2 },
+    const { renderer, onOpenJornada } = home({
+      attendance: { profiles: 1, ownerPersonaId: 1, ownerName: 'Ana', waiting: 2 },
     });
     await settle();
     expect(hasButton(renderer, 'Jornada. 2 marcas por enviar')).toBe(true);
     press(renderer, 'Jornada');
-    expect(onOpenAttendance).toHaveBeenCalledTimes(1);
+    expect(onOpenJornada).toHaveBeenCalledTimes(1);
   });
 
   it('the Avisos card follows the outbox', async () => {
@@ -1158,7 +1158,7 @@ describe('ReporterHome: signing out', () => {
             project={PROJECT}
             attendance={null}
             signingOut={false}
-            onOpenAttendance={jest.fn()}
+            onOpenJornada={jest.fn()}
             onOpenGuide={jest.fn()}
             onOpenAvisos={jest.fn()}
             onOpenRecord={jest.fn()}
@@ -1200,7 +1200,7 @@ describe('ReporterHome: fix round 2', () => {
           project={PROJECT}
           attendance={null}
           signingOut={false}
-          onOpenAttendance={jest.fn()}
+          onOpenJornada={jest.fn()}
           onOpenGuide={jest.fn()}
           onOpenAvisos={jest.fn()}
           onOpenRecord={jest.fn()}
@@ -1279,7 +1279,7 @@ describe('ReporterHome: fix round 2', () => {
               project={PROJECT}
               attendance={null}
               signingOut={false}
-              onOpenAttendance={jest.fn()}
+              onOpenJornada={jest.fn()}
               onOpenGuide={jest.fn()}
               onOpenAvisos={jest.fn()}
               onOpenRecord={jest.fn()}

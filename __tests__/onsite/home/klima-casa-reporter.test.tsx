@@ -8,7 +8,6 @@ import type { User } from '~/types/user';
 import { LandingKind } from '../../../src/onsite/auth/access';
 import { KlimaCasa } from '../../../src/onsite/home/KlimaCasa';
 import type { KlimaCasaProps } from '../../../src/onsite/home/KlimaCasa';
-import { MenuEntry } from '../../../src/onsite/menu/menu';
 import { OnsiteScreen } from '../../../src/onsite/navigation/screens';
 import { SessionStatus } from '../../../src/onsite/auth/auth-service';
 import type { AuthState } from '../../../src/onsite/auth/auth-service';
@@ -80,7 +79,7 @@ function props(overrides: Partial<KlimaCasaProps> = {}): KlimaCasaProps {
     start: { kind: LandingKind.SCREEN, screen: OnsiteScreen.HOY },
     user: USER,
     outdated: false,
-    attendance: { profiles: 1, ownerName: 'Ana', waiting: 0 },
+    attendance: { profiles: 1, ownerPersonaId: 1, ownerName: 'Ana', waiting: 0 },
     project: PROJECT,
     actions: {
       openAttendance: jest.fn(),
@@ -88,6 +87,7 @@ function props(overrides: Partial<KlimaCasaProps> = {}): KlimaCasaProps {
       signOut: jest.fn().mockResolvedValue(undefined),
     },
     homeNavigation: {
+      onOpenJornada: jest.fn(),
       onOpenGuide: jest.fn(),
       onOpenAvisos: jest.fn(),
       onOpenRecord: jest.fn(),
@@ -115,16 +115,17 @@ describe('KlimaCasa: the reporter home', () => {
       onOpenGuide: given.homeNavigation.onOpenGuide,
       onOpenAvisos: given.homeNavigation.onOpenAvisos,
       onOpenRecord: given.homeNavigation.onOpenRecord,
+      onOpenJornada: given.homeNavigation.onOpenJornada,
     });
   });
 
-  it('its Jornada card opens attendance as «Mi asistencia» does', () => {
+  it('its Jornada card opens «Jornada» (MARCAR is there), never attendance straight away', () => {
     const given = props();
     render(<KlimaCasa {...given} />);
-    (mockReporter.props?.onOpenAttendance as () => void)();
-    expect(given.actions.openAttendance).toHaveBeenCalledWith(
-      MenuEntry.MY_ATTENDANCE,
+    expect(mockReporter.props?.onOpenJornada).toBe(
+      given.homeNavigation.onOpenJornada,
     );
+    expect(given.actions.openAttendance).not.toHaveBeenCalled();
   });
 
   it('an outdated app still says so, as a band under the home’s header', () => {
@@ -160,11 +161,8 @@ describe('KlimaCasa: the home of each role', () => {
       onOpenGuide: given.homeNavigation.onOpenGuide,
       onOpenAvisos: given.homeNavigation.onOpenAvisos,
       onOpenRecord: given.homeNavigation.onOpenRecord,
+      onOpenJornada: given.homeNavigation.onOpenJornada,
     });
-    (mockStore.props?.onOpenAttendance as () => void)();
-    expect(given.actions.openAttendance).toHaveBeenCalledWith(
-      MenuEntry.MY_ATTENDANCE,
-    );
   });
 
   it('a regional leader and an admin with a project keep the resident’s home', () => {

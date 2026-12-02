@@ -168,6 +168,54 @@ describe('the development gallery', () => {
     expect(mockTouched).not.toHaveBeenCalled();
   });
 
+  it('shows the hours: the home with and without marks, and «Jornada» running, closed, empty and with no face', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    const shown = (state: string) => {
+      press(renderer, state);
+      const texts = textsOf(renderer);
+      const buttons = buttonLabels(renderer);
+      press(renderer, 'Volver a la galería');
+      return { texts, buttons };
+    };
+    expect(shown('Casa · Jornada sin marcas hoy').buttons).toEqual(
+      expect.arrayContaining([
+        'Jornada. Perfil: Residente de prueba',
+        'Mi registro. Lo que registra la app y tu cuenta',
+      ]),
+    );
+    expect(
+      shown('Casa · Jornada corriendo, con el tiempo extra del mes').buttons,
+    ).toEqual(
+      expect.arrayContaining([
+        'Jornada. Entrada 7:02 a. m. · llevas 9 h 12 min',
+        'Mi registro. Tiempo extra estimado en diciembre: 5 h 42 min',
+      ]),
+    );
+    expect(shown('Casa del almacenista · Jornada cerrada').buttons).toContain(
+      'Jornada. Entrada 6:58 a. m. · salida 5:26 p. m.',
+    );
+    expect(shown('Jornada · corriendo').texts).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Jueves 10 de diciembre',
+        'Llevas 9 h 12 min desde tu entrada.',
+        'Tiempo extra estimado: 1 h 12 min.',
+        'Lo aprueba tu líder.',
+        'Tiempo extra estimado este mes',
+        '5 h 42 min',
+        'Con las marcas de este teléfono.',
+      ]),
+    );
+    expect(shown('Jornada · día cerrado').texts).toContain(
+      'Tu jornada de hoy: 10 h 28 min.',
+    );
+    expect(shown('Jornada · sin marcas').buttons).toContain('MARCAR ENTRADA');
+    expect(shown('Jornada · sin cara inscrita').texts).toContain(
+      'Inscribe tu cara para marcar',
+    );
+    expect(mockTouched).not.toHaveBeenCalled();
+  });
+
   it('shows «Antes de empezar» and the farm-entry row of «Qué registra la app» in each of their states', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     const shown = (state: string) => {

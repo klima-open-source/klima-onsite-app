@@ -300,6 +300,7 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
         snapshot
           ? {
               profiles: snapshot.profiles.length,
+              ownerPersonaId: owner?.personaId ?? null,
               ownerName: owner?.name ?? null,
               waiting: snapshot.waiting,
             }

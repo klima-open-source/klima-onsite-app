@@ -277,7 +277,7 @@ describe('«Mi cuenta»', () => {
     const renderer = render(
       <MyAccountScreen
         user={USER}
-        attendance={{ profiles: 1, ownerName: 'Ana', waiting: 0 }}
+        attendance={{ profiles: 1, ownerPersonaId: 1, ownerName: 'Ana', waiting: 0 }}
         project={{ id: 'p1', code: '0054', name: 'Magangué Occidente' }}
         actions={given}
         onBack={jest.fn()}
@@ -360,6 +360,7 @@ describe('the words of the new screens', () => {
     const offenders = [
       'src/onsite/home/texts.ts',
       'src/onsite/store/texts.ts',
+      'src/onsite/day/texts.ts',
       'src/shell/texts.ts',
     ].flatMap(file =>
       [

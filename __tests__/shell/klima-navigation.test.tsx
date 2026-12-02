@@ -11,6 +11,8 @@ import { UserRole } from '~/types/user';
 import { SessionStatus } from '../../src/onsite/auth/auth-service';
 import type { AuthState } from '../../src/onsite/auth/auth-service';
 import type { OutboxSnapshot } from '../../src/onsite/outbox/outbox-controller';
+import { marksRange } from '../../src/day/month-overtime';
+import { bogotaDay } from '../../src/onsite/version';
 import { flush, press, render, textsOf } from '../../test-support/screen';
 import { newPhone } from '../../test-support/sqlite-phone';
 import type { Phone } from '../../test-support/sqlite-phone';
@@ -89,6 +91,7 @@ jest.mock('../../src/facial/navigation/FacialNavigator', () => {
       ),
   };
 });
+const mockMarks = jest.fn();
 jest.mock('../../src/facial/bridge', () => ({
   ATTENDANCE_BRIDGE_TIMEOUT_MS: 1_500,
   createAttendanceBridge: () => ({
@@ -98,6 +101,7 @@ jest.mock('../../src/facial/bridge', () => ({
         currentPersonaId: 1,
         waiting: 0,
       }),
+    marks: (...args: unknown[]) => mockMarks(...args),
   }),
 }));
 // --- the farm-entry record: no «Antes de empezar» due; the row of «Qué registra la app» ---
@@ -263,6 +267,7 @@ beforeEach(async () => {
   mockPhone = newPhone();
   mockAuth = resident();
   mockRequest.mockResolvedValue([PROJECT]);
+  mockMarks.mockResolvedValue([]);
   mockSignOut.mockResolvedValue(undefined);
   backHandlers.length = 0;
   jest
@@ -295,6 +300,7 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
   });
 
   it.each([
+    ['Jornada', 'Con las marcas de este teléfono.'],
     ['Qué contar', '1 · Qué se logró'],
     ['Avisos', 'Todo enviado'],
     ['Mi registro', 'Qué registra la app'],
@@ -312,7 +318,7 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     },
   );
 
-  it.each(['Qué contar', 'Avisos', 'Mi registro'])(
+  it.each(['Jornada', 'Qué contar', 'Avisos', 'Mi registro'])(
     "«%s»: Android's back comes back home too",
     async card => {
       const renderer = await openHome();
@@ -449,14 +455,41 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     }
   });
 
-  it('the Jornada card opens attendance, and its strip brings the person back home', async () => {
+  it('MARCAR opens attendance with origin MINE and comes back home', async () => {
     const renderer = await openHome();
     tap(renderer, 'Jornada');
     await flush();
+    expect(frontTexts(renderer)).toContain('Con las marcas de este teléfono.');
+    tap(renderer, 'MARCAR');
+    await flush();
     expect(textsOf(renderer)).toContain('attendance:Login');
+    const attendance = renderer.root.find(
+      node => node.props.route?.name === 'Asistencia',
+    );
+    expect(attendance.props.route.params).toEqual({ origin: 'mine' });
     press(renderer, 'Volver al inicio');
     await flush();
     expect(atHome(renderer)).toBe(true);
+  });
+
+  it('the hours of this phone reach the home: the Jornada card and «Mi registro»', async () => {
+    const today = bogotaDay();
+    mockMarks.mockResolvedValue([
+      { kind: 'entrada', at: `${today}T07:00:00-05:00`, sent: true },
+      { kind: 'salida', at: `${today}T17:30:00-05:00`, sent: true },
+    ]);
+    const renderer = await openHome();
+    await settle();
+    const { from, to } = marksRange(today);
+    expect(mockMarks).toHaveBeenCalledWith(1, from, to);
+    expect(frontLabels(renderer)).toEqual(
+      expect.arrayContaining([
+        'Jornada. Entrada 7:00 a. m. · salida 5:30 p. m.',
+        expect.stringMatching(
+          /^Mi registro\. Tiempo extra estimado en [a-z]+: 2 h 30 min$/,
+        ),
+      ]),
+    );
   });
 
   it('signing out from Mi cuenta: no way back while it runs, and the home under it is held too', async () => {

@@ -359,19 +359,19 @@ describe('the Jornada card', () => {
   });
 
   it('says what the attendance snapshot really holds', () => {
-    expect(jornadaLine({ profiles: 0, ownerName: null, waiting: 0 })).toBe(
+    expect(jornadaLine({ profiles: 0, ownerPersonaId: null, ownerName: null, waiting: 0 })).toBe(
       'Inscribe tu cara para marcar',
     );
-    expect(jornadaLine({ profiles: 1, ownerName: 'Ana', waiting: 0 })).toBe(
+    expect(jornadaLine({ profiles: 1, ownerPersonaId: 1, ownerName: 'Ana', waiting: 0 })).toBe(
       'Perfil: Ana',
     );
-    expect(jornadaLine({ profiles: 2, ownerName: null, waiting: 0 })).toBe(
+    expect(jornadaLine({ profiles: 2, ownerPersonaId: null, ownerName: null, waiting: 0 })).toBe(
       'Marca tu entrada y tu salida',
     );
-    expect(jornadaLine({ profiles: 1, ownerName: 'Ana', waiting: 1 })).toBe(
+    expect(jornadaLine({ profiles: 1, ownerPersonaId: 1, ownerName: 'Ana', waiting: 1 })).toBe(
       '1 marca por enviar',
     );
-    expect(jornadaLine({ profiles: 1, ownerName: 'Ana', waiting: 3 })).toBe(
+    expect(jornadaLine({ profiles: 1, ownerPersonaId: 1, ownerName: 'Ana', waiting: 3 })).toBe(
       '3 marcas por enviar',
     );
   });

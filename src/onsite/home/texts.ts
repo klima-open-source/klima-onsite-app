@@ -87,7 +87,6 @@ export const CASA_TEXTS = {
   keptWhileTalking: 'Se guarda en el teléfono mientras hablas.',
   guideTitle: 'Qué contar',
   guideLine: 'Logrado · Sigue · Personal · Materiales · Frenos',
-  jornadaTitle: 'Jornada',
   jornadaNeutral: 'Marca tu entrada y tu salida',
   marksWaiting: (count: number) =>
     count === 1 ? '1 marca por enviar' : `${count} marcas por enviar`,

@@ -22,6 +22,10 @@ import { MediaKind } from '~/features/reports/types';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
 import { todayIn } from '~/utils/date';
+import { jornadaOf } from '../../day/month-overtime';
+import type { Jornada } from '../../day/month-overtime';
+import { MarkKind } from '../../day/types';
+import type { DayMark } from '../../day/types';
 import { sentStateOf } from '../home/casa';
 import type { AttendanceSummary } from '../home/casa';
 import type { HomeProject } from '../home/my-project';
@@ -54,9 +58,57 @@ export const SAMPLE_PROJECT: HomeProject = {
 
 export const SAMPLE_ATTENDANCE: AttendanceSummary = {
   profiles: 1,
+  ownerPersonaId: 1,
   ownerName: SAMPLE_USER.name ?? null,
   waiting: 0,
 };
+
+/** The gallery's fixed day for the hours: a Thursday, with a week and a month behind it. */
+export const SAMPLE_DAY = '2026-12-10';
+
+function sampleMark(kind: MarkKind, date: string, time: string): DayMark {
+  return { kind, at: `${date}T${time}:00-05:00`, sent: true };
+}
+
+/** Earlier days of the sample month: two with entry and exit (2 h 30 min and 3 h 12 min over), one without exit. */
+const SAMPLE_EARLIER_MARKS: DayMark[] = [
+  sampleMark(MarkKind.ENTRADA, '2026-12-07', '07:00'),
+  sampleMark(MarkKind.SALIDA, '2026-12-07', '17:30'),
+  sampleMark(MarkKind.ENTRADA, '2026-12-08', '06:30'),
+  sampleMark(MarkKind.SALIDA, '2026-12-08', '17:42'),
+  sampleMark(MarkKind.ENTRADA, '2026-12-09', '07:05'),
+];
+
+function sampleJornada(marks: DayMark[], now: string): Jornada {
+  return jornadaOf({
+    marks,
+    today: SAMPLE_DAY,
+    now: new Date(`${SAMPLE_DAY}T${now}:00-05:00`),
+  });
+}
+
+/** The hours in each state the card and «Jornada» show. */
+export const SAMPLE_JORNADAS = {
+  /** No mark today, nor this month. */
+  none: sampleJornada([], '09:00'),
+  /** Entered at 7:02, 9 h 12 min ago: past the reference. */
+  running: sampleJornada(
+    [
+      ...SAMPLE_EARLIER_MARKS,
+      sampleMark(MarkKind.ENTRADA, SAMPLE_DAY, '07:02'),
+    ],
+    '16:14',
+  ),
+  /** Entered and left today. */
+  closed: sampleJornada(
+    [
+      ...SAMPLE_EARLIER_MARKS,
+      sampleMark(MarkKind.ENTRADA, SAMPLE_DAY, '06:58'),
+      sampleMark(MarkKind.SALIDA, SAMPLE_DAY, '17:26'),
+    ],
+    '18:00',
+  ),
+} satisfies Record<string, Jornada>;
 
 export const QUIET_OUTBOX: OutboxSnapshot = {
   pendingMine: 0,

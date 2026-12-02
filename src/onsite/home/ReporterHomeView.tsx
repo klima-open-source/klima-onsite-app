@@ -27,6 +27,7 @@ import {
   SCREEN_GUTTER,
   TextRole,
 } from '../../ui/tokens';
+import type { Jornada } from '../../day/month-overtime';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import {
   guideLine,
@@ -55,6 +56,8 @@ export interface ReporterHomeViewProps {
   type: ReporterType;
   project: HomeProject;
   attendance: AttendanceSummary | null;
+  /** The hours of this phone's marks, for the Jornada and «Mi registro» cards. */
+  jornada: Jornada | null;
   snapshot: OutboxSnapshot;
   report: ReportView;
   /** Signing out: «Cerrando sesión…», and nothing on the home takes a tap. */
@@ -63,7 +66,7 @@ export interface ReporterHomeViewProps {
   notice?: React.ReactNode;
   onOpenCamera: () => void;
   onSendNow: () => void;
-  onOpenAttendance: () => void;
+  onOpenJornada: () => void;
   onOpenGuide: (moment: ReportMoment, type: ReportType) => void;
   onOpenAvisos: () => void;
   onOpenRecord: () => void;
@@ -132,13 +135,14 @@ export function ReporterHomeView(
         {recording ? null : (
           <HomeCards
             attendance={props.attendance}
+            jornada={props.jornada}
             snapshot={props.snapshot}
             disabled={signingOut}
             guide={{
               line: guideLine(type),
               onPress: () => props.onOpenGuide(moment, type),
             }}
-            onOpenAttendance={props.onOpenAttendance}
+            onOpenJornada={props.onOpenJornada}
             onOpenAvisos={props.onOpenAvisos}
             onOpenRecord={props.onOpenRecord}
           />

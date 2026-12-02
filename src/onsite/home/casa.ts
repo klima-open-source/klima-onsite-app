@@ -40,6 +40,8 @@ import { CASA_COPIED_TEXTS, CASA_TEXTS } from './texts';
 /** What the shell knows of attendance on this phone (`AttendanceSnapshot`, counted). */
 export interface AttendanceSummary {
   profiles: number;
+  /** The attendance module's current profile (a local id of this phone's attendance): whose hours «Jornada» shows. */
+  ownerPersonaId: number | null;
   ownerName: string | null;
   /** Marks of any profile on this phone not sent yet. */
   waiting: number;

@@ -60,10 +60,11 @@ function casa(overrides: Partial<KlimaCasaProps> & { actions?: KlimaActions }) {
     start: { kind: LandingKind.SCREEN, screen: OnsiteScreen.USA_LA_WEB },
     user: userWith(UserRole.RESIDENT),
     outdated: false,
-    attendance: { profiles: 0, ownerName: null, waiting: 0 },
+    attendance: { profiles: 0, ownerPersonaId: null, ownerName: null, waiting: 0 },
     project: null,
     actions: given,
     homeNavigation: {
+      onOpenJornada: jest.fn(),
       onOpenGuide: jest.fn(),
       onOpenAvisos: jest.fn(),
       onOpenRecord: jest.fn(),
@@ -249,7 +250,7 @@ describe('KlimaCasa: menu', () => {
 
   it('☰ opens a sheet with what a resident can do, and Cerrar closes it', () => {
     const { props } = casa({
-      attendance: { profiles: 1, ownerName: 'Juan Pérez', waiting: 0 },
+      attendance: { profiles: 1, ownerPersonaId: 1, ownerName: 'Juan Pérez', waiting: 0 },
     });
     const renderer = render(<KlimaCasa {...props} />);
     expect(textsOf(renderer)).not.toContain('Ranking de la semana');
@@ -291,7 +292,7 @@ describe('KlimaCasa: menu', () => {
 
   it('Mi asistencia and Asistencia de otra persona open attendance with their origin', () => {
     const { props, actions: given } = casa({
-      attendance: { profiles: 1, ownerName: 'Juan Pérez', waiting: 0 },
+      attendance: { profiles: 1, ownerPersonaId: 1, ownerName: 'Juan Pérez', waiting: 0 },
     });
     const renderer = render(<KlimaCasa {...props} />);
     openMenu(renderer);
@@ -392,7 +393,7 @@ describe('KlimaCasa: signing out', () => {
   it('while it runs MARCAR ASISTENCIA and every row of the menu refuse the press', async () => {
     const run = pending();
     const { props, actions: given } = casa({
-      attendance: { profiles: 1, ownerName: 'Juan Pérez', waiting: 0 },
+      attendance: { profiles: 1, ownerPersonaId: 1, ownerName: 'Juan Pérez', waiting: 0 },
     });
     given.signOut.mockReturnValue(run.promise);
     const renderer = render(<KlimaCasa {...props} />);
@@ -423,7 +424,7 @@ describe('KlimaCasa: signing out', () => {
   it('the progress band stays on screen after the sheet is closed, and everything stays refused', async () => {
     const run = pending();
     const { props, actions: given } = casa({
-      attendance: { profiles: 1, ownerName: 'Juan Pérez', waiting: 0 },
+      attendance: { profiles: 1, ownerPersonaId: 1, ownerName: 'Juan Pérez', waiting: 0 },
     });
     given.signOut.mockReturnValue(run.promise);
     const renderer = render(<KlimaCasa {...props} />);

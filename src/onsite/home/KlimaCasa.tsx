@@ -317,7 +317,6 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
       project,
       attendance,
       signingOut: signOut.signingOut,
-      onOpenAttendance: () => actions.openAttendance(MenuEntry.MY_ATTENDANCE),
       ...props.homeNavigation,
       notice: band,
     };

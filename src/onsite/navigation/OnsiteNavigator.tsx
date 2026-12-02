@@ -1,6 +1,8 @@
 import React, { useEffect, useRef } from 'react';
 import { BackHandler } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { JornadaScreen } from '../day/JornadaScreen';
+import { JornadaProvider } from '../day/use-jornada';
 import { AvisosScreen } from '../home/AvisosScreen';
 import { GuideScreen } from '../home/GuideScreen';
 import { KlimaCasa } from '../home/KlimaCasa';
@@ -8,6 +10,7 @@ import type { KlimaCasaProps } from '../home/KlimaCasa';
 import { MyAccountScreen } from '../home/MyAccountScreen';
 import { SignOutProvider, useSignOutState } from '../home/sign-out';
 import { MyRecordScreen } from '../home/MyRecordScreen';
+import { MenuEntry } from '../menu/menu';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
 import { PresenceIntroStep } from '../presence/presence-controller';
 import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
@@ -25,14 +28,19 @@ type OnsiteNavigatorProps = Omit<KlimaCasaProps, 'homeNavigation'>;
  * room reads the live session through its props, so a restore that finishes
  * after the first render changes what it shows without remounting anything.
  * Every pushed screen has the header's back arrow; the phone's back does the
- * same (the stack handles it). Nothing is more than two levels deep.
+ * same (the stack handles it). Nothing is more than two levels deep. The
+ * hours of this phone's marks are read once for the whole stack.
  */
 export default function OnsiteNavigator(
   props: OnsiteNavigatorProps,
 ): React.JSX.Element {
   return (
     <SignOutProvider signOut={props.actions.signOut}>
-      <Screens {...props} />
+      <JornadaProvider
+        ownerPersonaId={props.attendance?.ownerPersonaId ?? null}
+      >
+        <Screens {...props} />
+      </JornadaProvider>
     </SignOutProvider>
   );
 }
@@ -50,11 +58,21 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
           <KlimaCasa
             {...props}
             homeNavigation={{
+              onOpenJornada: () => navigation.navigate(OnsiteRoute.JORNADA),
               onOpenGuide: (moment, type) =>
                 navigation.navigate(OnsiteRoute.GUIA, { moment, type }),
               onOpenAvisos: () => navigation.navigate(OnsiteRoute.AVISOS),
               onOpenRecord: () => navigation.navigate(OnsiteRoute.REGISTRO),
             }}
+          />
+        )}
+      </Stack.Screen>
+      <Stack.Screen name={OnsiteRoute.JORNADA}>
+        {({ navigation }) => (
+          <JornadaScreen
+            attendance={props.attendance}
+            onMark={() => props.actions.openAttendance(MenuEntry.MY_ATTENDANCE)}
+            onBack={() => navigation.goBack()}
           />
         )}
       </Stack.Screen>

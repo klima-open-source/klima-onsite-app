@@ -9,6 +9,7 @@
 import React from 'react';
 import type { ReportMoment, ReportType } from '~/features/reports/types';
 import type { User } from '~/types/user';
+import { useJornada } from '../day/use-jornada';
 import type { AttendanceSummary } from './casa';
 import type { ReporterType } from './homes';
 import type { HomeProject } from './my-project';
@@ -24,7 +25,7 @@ export interface ReporterHomeProps {
   attendance: AttendanceSummary | null;
   /** Signing out: «Cerrando sesión…», and nothing on the home takes a tap. */
   signingOut: boolean;
-  onOpenAttendance: () => void;
+  onOpenJornada: () => void;
   onOpenGuide: (moment: ReportMoment, type: ReportType) => void;
   onOpenAvisos: () => void;
   onOpenRecord: () => void;
@@ -37,7 +38,7 @@ export interface ReporterHomeProps {
 /** Where a home's cards lead: given by the navigator. */
 export type HomeNavigation = Pick<
   ReporterHomeProps,
-  'onOpenGuide' | 'onOpenAvisos' | 'onOpenRecord'
+  'onOpenJornada' | 'onOpenGuide' | 'onOpenAvisos' | 'onOpenRecord'
 >;
 
 export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
@@ -46,6 +47,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
     project: props.project,
     deps: props.deps,
   });
+  const { jornada } = useJornada();
 
   if (home.cameraOpen) {
     return <ReportCamera report={home.report} onDone={home.closeCamera} />;
@@ -56,13 +58,14 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
       type={props.type}
       project={props.project}
       attendance={props.attendance}
+      jornada={jornada}
       snapshot={home.snapshot}
       report={home.report}
       signingOut={props.signingOut}
       notice={props.notice}
       onOpenCamera={home.openCamera}
       onSendNow={home.sendNow}
-      onOpenAttendance={props.onOpenAttendance}
+      onOpenJornada={props.onOpenJornada}
       onOpenGuide={props.onOpenGuide}
       onOpenAvisos={props.onOpenAvisos}
       onOpenRecord={props.onOpenRecord}

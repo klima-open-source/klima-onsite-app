@@ -5,12 +5,14 @@ import type { Landing, LandingKind } from '../auth/access';
  * Klima's own stack. `CASA` shows whatever the session decides (the role's
  * home, the restoring skeleton, «No tienes acceso.» or the expired-session
  * door). The reporter's home (and the store's) opens the others over it,
- * never more than two levels deep: Casa → Qué contar · Avisos · Mi registro →
- * Qué registra la app · Mi cuenta. Back (the header's arrow or the phone's)
- * returns one level.
+ * never more than two levels deep: Casa → Jornada · Qué contar · Avisos · Mi
+ * registro → Qué registra la app · Mi cuenta. Back (the header's arrow or the
+ * phone's) returns one level; MARCAR, on «Jornada», leaves for attendance,
+ * whose way back lands on the Casa.
  */
 export enum OnsiteRoute {
   CASA = 'Casa',
+  JORNADA = 'Jornada',
   GUIA = 'Guia',
   AVISOS = 'Avisos',
   REGISTRO = 'Registro',
@@ -20,6 +22,7 @@ export enum OnsiteRoute {
 
 export type OnsiteStackParams = {
   [OnsiteRoute.CASA]: undefined;
+  [OnsiteRoute.JORNADA]: undefined;
   /** The report on the home and its moment: its own points, in that moment's words (the closing one plans tomorrow). */
   [OnsiteRoute.GUIA]: { moment: ReportMoment; type: ReportType };
   [OnsiteRoute.AVISOS]: undefined;

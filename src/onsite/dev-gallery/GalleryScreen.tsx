@@ -32,6 +32,8 @@ import {
   TextRole,
   TextTone,
 } from '../../ui/tokens';
+import type { Jornada } from '../../day/month-overtime';
+import { JornadaView } from '../day/JornadaScreen';
 import { AvisosView } from '../home/AvisosScreen';
 import { GuideScreen } from '../home/GuideScreen';
 import { MyAccountView } from '../home/MyAccountScreen';
@@ -58,6 +60,8 @@ import {
   REFUSED_OUTBOX,
   reportWithPending,
   SAMPLE_ATTENDANCE,
+  SAMPLE_DAY,
+  SAMPLE_JORNADAS,
   SAMPLE_PROJECT,
   SAMPLE_REPORTS,
   SAMPLE_USER,
@@ -133,18 +137,20 @@ function home(
   snapshot: OutboxSnapshot = QUIET_OUTBOX,
   signingOut = false,
   type: ReporterType = ReportType.SITE,
+  jornada: Jornada | null = null,
 ): React.JSX.Element {
   return (
     <ReporterHomeView
       type={type}
       project={SAMPLE_PROJECT}
       attendance={SAMPLE_ATTENDANCE}
+      jornada={jornada}
       snapshot={snapshot}
       report={report}
       signingOut={signingOut}
       onOpenCamera={noop}
       onSendNow={noop}
-      onOpenAttendance={noop}
+      onOpenJornada={noop}
       onOpenGuide={noop}
       onOpenAvisos={noop}
       onOpenRecord={noop}
@@ -152,19 +158,38 @@ function home(
   );
 }
 
-function storeHome(report: ReportView): React.JSX.Element {
+function storeHome(
+  report: ReportView,
+  jornada: Jornada | null = null,
+): React.JSX.Element {
   return (
     <StoreHomeView
       project={SAMPLE_PROJECT}
       attendance={SAMPLE_ATTENDANCE}
+      jornada={jornada}
       snapshot={QUIET_OUTBOX}
       report={report}
       signingOut={false}
       onOpenReport={noop}
       onSendNow={noop}
-      onOpenAttendance={noop}
+      onOpenJornada={noop}
       onOpenAvisos={noop}
       onOpenRecord={noop}
+    />
+  );
+}
+
+function jornadaScreen(
+  jornada: Jornada | null,
+  attendance = SAMPLE_ATTENDANCE,
+): React.JSX.Element {
+  return (
+    <JornadaView
+      jornada={jornada}
+      today={SAMPLE_DAY}
+      attendance={attendance}
+      onMark={noop}
+      onBack={noop}
     />
   );
 }
@@ -301,6 +326,54 @@ const STATES: ReadonlyArray<{
         onBack={noop}
       />
     ),
+  },
+  {
+    title: 'Casa · Jornada sin marcas hoy',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        SAMPLE_JORNADAS.none,
+      ),
+  },
+  {
+    title: 'Casa · Jornada corriendo, con el tiempo extra del mes',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        SAMPLE_JORNADAS.running,
+      ),
+  },
+  {
+    title: 'Casa del almacenista · Jornada cerrada',
+    render: () => storeHome(SAMPLE_REPORTS.idle, SAMPLE_JORNADAS.closed),
+  },
+  {
+    title: 'Jornada · corriendo',
+    render: () => jornadaScreen(SAMPLE_JORNADAS.running),
+  },
+  {
+    title: 'Jornada · día cerrado',
+    render: () => jornadaScreen(SAMPLE_JORNADAS.closed),
+  },
+  {
+    title: 'Jornada · sin marcas',
+    render: () => jornadaScreen(SAMPLE_JORNADAS.none),
+  },
+  {
+    title: 'Jornada · sin cara inscrita',
+    render: () =>
+      jornadaScreen(null, {
+        ...SAMPLE_ATTENDANCE,
+        profiles: 0,
+        ownerPersonaId: null,
+        ownerName: null,
+      }),
   },
   {
     title: 'Avisos · por enviar',

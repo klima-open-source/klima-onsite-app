@@ -136,7 +136,7 @@ function deps(): ReportDeps {
 
 function storeHome(overrides: Partial<StoreHomeProps> = {}) {
   const callbacks = {
-    onOpenAttendance: jest.fn(),
+    onOpenJornada: jest.fn(),
     onOpenGuide: jest.fn(),
     onOpenAvisos: jest.fn(),
     onOpenRecord: jest.fn(),
@@ -264,13 +264,13 @@ describe('the storekeeper’s home', () => {
   });
 
   it('its cards open their screens', async () => {
-    const { renderer, onOpenAttendance, onOpenAvisos, onOpenRecord } =
+    const { renderer, onOpenJornada, onOpenAvisos, onOpenRecord } =
       storeHome();
     await settle();
     press(renderer, 'Jornada');
     press(renderer, 'Avisos');
     press(renderer, 'Mi registro');
-    expect(onOpenAttendance).toHaveBeenCalledTimes(1);
+    expect(onOpenJornada).toHaveBeenCalledTimes(1);
     expect(onOpenAvisos).toHaveBeenCalledTimes(1);
     expect(onOpenRecord).toHaveBeenCalledTimes(1);
   });
@@ -460,7 +460,7 @@ describe('the store’s report', () => {
             project={PROJECT}
             attendance={null}
             signingOut={false}
-            onOpenAttendance={jest.fn()}
+            onOpenJornada={jest.fn()}
             onOpenGuide={jest.fn()}
             onOpenAvisos={jest.fn()}
             onOpenRecord={jest.fn()}
