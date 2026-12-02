@@ -806,7 +806,7 @@ lo aprueba jurídica):
 
 ## B.3 Modelo de datos
 
-Migración propia: `web/supabase/migrations/20261202025000_oym_visitors.sql` (TOyM.V1). Va **después** de las visitas
+Migraciones propias (TOyM.V1): `web/supabase/migrations/20261202034000_oym_visitor_storage.sql` (bucket, sus dos políticas y las dos funciones que ellas llaman) y `web/supabase/migrations/20261202035000_oym_visitors.sql` (tablas y funciones). *Nombres y orden como se construyeron: ver «Como se construyó» al final de esta sección.* Va **después** de las visitas
 (`020000`: usa `om_visits`, `om_forbid_change()`, `om_ledger_append()`, `om_try_timestamptz`, `client_platform`) y
 **antes** de las alertas (`040000`: `om_alerts.visitor_report_id` le apunta). No toca ninguna tabla ni función
 existente; bloquea `projects`, `auth.users` y `om_visits` en `SHARE ROW EXCLUSIVE` solo mientras crea las llaves
@@ -981,6 +981,20 @@ authenticated`, empiezan por comprobar quién llama; las de escritura leen solo 
 | `record_visitor_post(p_report_id uuid, p_kind public.om_visitor_post_kind, p_message_id text) returns text` | autor | Inserta una vez por `kind`; devuelve el id guardado (el primero gana) |
 | `visitor_reports_between(p_from date, p_to date, p_plate text, p_limit integer, p_offset integer) returns table (id uuid, project_id uuid, code text, name text, reporter_name text, reported_at timestamptz, left_at timestamptz, flagged_unknown boolean, unknown_people boolean, not_expected boolean, materials_out boolean, people_count integer, entities text[], plates text[], visit_id uuid, published boolean)` | de quien llama (RLS: oficina todo, quien reporta lo suyo) | Por `reported_at` en Bogotá, más nuevos primero; rango ≤ 31 días, o ≤ 366 con `p_plate` (normalizada; usa el índice GIN); límite 1–100 |
 | `visitor_report_detail(p_report_id uuid) returns jsonb` | de quien llama | Todo el reporte con sus revisiones; lo que dijo el teléfono solo para el autor y `is_auditor()` |
+
+**Como se construyó (TOyM.V1; lo que difiere del texto de arriba).** (1) Migraciones `034000` (bucket `visitor-media` con
+el mismo límite y tipos que `visit-media`, sus dos políticas, y `can_read_visitor_report` / `can_write_visitor_report`,
+en plpgsql porque las tablas que leen se crean en la siguiente) y `035000` (el resto); `om_try_uuid` se reutiliza, no se
+vuelve a crear. (2) `om_visitor_media` lleva `content_sha256` y `byte_size` (los mide el servidor) y el CHECK
+`om_media_consistent`, como `om_visit_media`; repetir un archivo con otro hash es `22023`. (3) `om_visitor_texts` lleva
+`client_written_at` (como `om_visit_texts`) y `save_visitor_text` un quinto parámetro `p_client_written_at default null`.
+(4) `device_id` admite nulo y `app_version` cae a `'desconocida'`: lo opcional nunca rechaza. (5) Transcripción, revisión,
+fallo de revisión y publicación (`save_visitor_transcript`, `apply_visitor_review`, `record_visitor_review_failure`,
+`record_visitor_post`) las escribe **solo el robot** (`is_reminder_bot()`), no el autor: el servidor prueba antes la autoría
+con el token del autor (`visitor_report_for_publish`). (6) No se exige haber aceptado términos a nadie para reportar.
+(7) `left_at` nunca queda antes de `reported_at` aunque la llegada se haya creído hasta 10 min adelantada. (8) La búsqueda por
+placa encuentra cualquier revisión que no falló; la fila muestra la última buena. (9) Los permisos son `visitors:report` y
+`visitors:read` (B.4), ya en `permissions.ts`.
 
 ## B.4 Servidor, Discord y alertas
 
@@ -1378,7 +1392,7 @@ TOyM.4.
 
 **Archivos**
 
-- Crear: `web/supabase/migrations/20261202025000_oym_visitors.sql`
+- Crear: `web/supabase/migrations/20261202034000_oym_visitor_storage.sql` y `20261202035000_oym_visitors.sql`
 - Modificar: `web/supabase/tests/access.sql` (preparación: granja `Q801` en obra con Ana asignada, `Q802` en operación
   del mismo `site_group`, `Q803` de otro terreno, `Q804` de prueba; Fabio, líder, asignado a `Q803`; helpers
   `test.visitor_report(p_id uuid, p_project uuid, p_reported_at text, p_flagged boolean, p_visit uuid) returns jsonb`

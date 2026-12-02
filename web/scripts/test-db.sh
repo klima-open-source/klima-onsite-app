@@ -52,6 +52,8 @@ for migration in "$ROOT"/supabase/migrations/*.sql; do
   case "$migration" in *_office_reports.sql) run -f "$ROOT/supabase/tests/legacy-notice-bucket.sql" ;; esac
   # The visit storage migration creates the visit files' bucket: meet one made by hand, public.
   case "$migration" in *_oym_visit_storage.sql) run -f "$ROOT/supabase/tests/legacy-visit-bucket.sql" ;; esac
+  # The visitor storage migration creates the visitors' bucket: meet one made by hand, public.
+  case "$migration" in *_oym_visitor_storage.sql) run -f "$ROOT/supabase/tests/legacy-visitor-bucket.sql" ;; esac
   # The site groups migration groups projects on shared land: give it some to group.
   case "$migration" in *_site_groups.sql) run -f "$ROOT/supabase/tests/legacy-sites.sql" ;; esac
   # The visits migration chains the O&M rows that already exist: keep a copy of the database

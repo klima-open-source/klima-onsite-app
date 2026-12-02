@@ -54,3 +54,33 @@ describe('the visit bucket and the code agree on what a visit file is', () => {
     }
   })
 })
+
+// The visitors' bucket takes exactly what the visits' bucket takes (the same server writes both),
+// and only the folder's rule differs: a report, not a visit.
+const VISITOR_SQL = readFileSync(
+  new URL('../../supabase/migrations/20261202034000_oym_visitor_storage.sql', import.meta.url),
+  'utf8',
+)
+const visitorExtensions = /\\\.\(([a-z0-9|]+)\)\$'/.exec(VISITOR_SQL)?.[1]?.split('|') ?? []
+const visitorMimes =
+  /allowed_mime_types\)\s*values[^]*?array\[([^\]]+)\]/.exec(VISITOR_SQL)?.[1]?.match(/'([^']+)'/g)?.map((m) => m.slice(1, -1)) ?? []
+
+describe('the visitors bucket and the code agree on what a file is', () => {
+  it('allows the same extensions and types as the visits bucket, which are the ones the server writes', () => {
+    expect(visitorExtensions.length).toBeGreaterThan(0)
+    expect([...visitorExtensions].sort()).toEqual([...extensions].sort())
+    expect([...visitorMimes].sort()).toEqual([...mimes].sort())
+    expect([...visitorMimes].sort()).toEqual([...VISIT_MEDIA_MIMES].sort())
+  })
+
+  it('is private, limited to the server\'s 4 MB, and never overwritten (no update policy)', () => {
+    expect(VISITOR_SQL).toMatch(/values \('visitor-media', 'visitor-media', false, 4194304,/)
+    expect(VISITOR_SQL).toMatch(/update storage\.buckets set public = false where id = 'visitor-media'/)
+    expect(VISITOR_SQL).not.toMatch(/create policy \w+ on storage\.objects for (update|delete)/)
+  })
+
+  it('does not create om_try_uuid again, and creates no table', () => {
+    expect(VISITOR_SQL).not.toMatch(/create function public\.om_try_uuid/)
+    expect(VISITOR_SQL).not.toMatch(/create table/)
+  })
+})

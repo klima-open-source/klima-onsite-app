@@ -7519,6 +7519,12 @@ begin
   assert test.columns_of('om_media_transcripts') = 'media_id uuid, transcript text, saved_at timestamp with time zone';
   assert test.columns_of('om_visit_texts') = 'id uuid, visit_id uuid, body text, written_at timestamp with time zone, client_written_at timestamp with time zone, received_at timestamp with time zone';
   assert test.columns_of('om_visit_reviews') = 'id uuid, visit_id uuid, extraction jsonb, covered om_visit_point[], removed_items integer, reported_theft boolean, failed boolean, review_ms integer, created_at timestamp with time zone';
+  assert test.columns_of('om_visitor_reports') = 'id uuid, project_id uuid, visit_id uuid, reporter_id uuid, reporter_name text, reporter_role text, reported_at timestamp with time zone, client_reported_at timestamp with time zone, received_at timestamp with time zone, flagged_unknown boolean, platform client_platform, app_version text, device_id uuid';
+  assert test.columns_of('om_visitor_departures') = 'report_id uuid, left_at timestamp with time zone, client_left_at timestamp with time zone, received_at timestamp with time zone';
+  assert test.columns_of('om_visitor_media') = 'id uuid, report_id uuid, kind media_kind, storage_path text, mime text, content_sha256 text, byte_size integer, duration_s integer, captured_at timestamp with time zone, client_captured_at timestamp with time zone, received_at timestamp with time zone';
+  assert test.columns_of('om_visitor_transcripts') = 'media_id uuid, transcript text, saved_at timestamp with time zone';
+  assert test.columns_of('om_visitor_texts') = 'id uuid, report_id uuid, body text, written_at timestamp with time zone, client_written_at timestamp with time zone, received_at timestamp with time zone';
+  assert test.columns_of('om_visitor_reviews') = 'id uuid, report_id uuid, extraction jsonb, covered om_visitor_point[], people_count integer, unknown_people boolean, not_expected boolean, materials_out boolean, told_by_others boolean, plates text[], failed boolean, review_ms integer, created_at timestamp with time zone';
   assert test.columns_of('om_ledger') = 'seq bigint, table_name text, row_id text, row_hash text, prev_hash text, hash text, at timestamp with time zone',
     'the columns of the record are pinned: see the migration''s header before changing any';
 end $$;
@@ -8357,6 +8363,1030 @@ begin
         'record_visit_media_posts')
       and (not p.prosecdef or p.proconfig is null or not ('search_path=""' = any (p.proconfig)))
   ), 'each is security definer with an empty search_path';
+end $$;
+rollback;
+
+-- ─── TOyM.V1: visitors at the farms ──────────────────────────────────────────
+
+-- fabio: regional leader, assigned to a farm of another terrain.
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000001031', 'fabio@x.test', '{"role":"lider_regional","name":"Fabio Líder"}');
+insert into test.people (name, id, role, meta) values
+  ('fabio', '00000000-0000-0000-0000-000000001031', 'lider_regional', '{}');
+
+-- A report of visitors as the phone sends it: the keys that are read, and nothing of where the person is.
+create function test.visitor_report(p_id uuid, p_project uuid, p_reported_at text, p_flagged boolean, p_visit uuid)
+returns jsonb language sql as $$
+  select jsonb_build_object(
+    'id', p_id, 'projectId', p_project, 'visitId', p_visit, 'reportedAt', p_reported_at,
+    'flaggedUnknown', p_flagged, 'platform', 'android', 'appVersion', '1.0.0',
+    'deviceId', '70000000-0000-0000-0000-000000000002')
+$$;
+
+-- What Claude's answer looks like once stored (`VisitorExtraction`, Spanish keys): the keys the facts are read from.
+create function test.visitor_extraction(p_groups jsonb, p_source text) returns jsonb language sql as $$
+  select jsonb_build_object('grupos', p_groups, 'fuente', p_source, 'notas', null)
+$$;
+
+-- A file as the server records it: in the report's folder, named by its own id.
+create function test.visitor_media(p_id uuid, p_report uuid, p_kind text, p_ext text, p_extra jsonb default '{}')
+returns jsonb language sql as $$
+  select jsonb_build_object(
+    'id', p_id, 'reportId', p_report, 'kind', p_kind, 'storagePath', p_report::text || '/' || p_id::text || '.' || p_ext,
+    'mime', case when p_kind = 'foto' then 'image/jpeg' when p_ext = 'm4a' then 'audio/mp4' else 'audio/webm' end,
+    'capturedAt', '2031-06-10T14:05:00Z', 'contentSha256', repeat('b', 64), 'byteSize', 4321) || p_extra
+$$;
+
+-- The list of reports as that person reads it.
+create function test.visitors_as(p_who text, p_from date, p_to date, p_plate text)
+returns table (
+  id uuid, project_id uuid, code text, name text, reporter_name text, reported_at timestamptz, left_at timestamptz,
+  flagged_unknown boolean, unknown_people boolean, not_expected boolean, materials_out boolean, people_count integer,
+  entities text[], plates text[], visit_id uuid, published boolean)
+language plpgsql as $$
+begin
+  perform test.sign_in_as(p_who);
+  return query select * from public.visitor_reports_between(p_from, p_to, p_plate, 100, 0);
+  reset role;
+end;
+$$;
+
+-- Q801 under construction with Ana; Q802 in operation on the same terrain; Q803 on another terrain with
+-- Fabio; Q804 a test farm. All active. Called as the owner, inside a block.
+create function test.visitors_setup() returns void language plpgsql as $$
+begin
+  insert into public.projects (id, code, name, active, is_test, in_operation, discord_thread_id) values
+    ('10000000-0000-0000-0000-000000013001', 'Q801', 'Obra de visitantes', true, false, false, '1384510618622760001'),
+    ('10000000-0000-0000-0000-000000013002', 'Q802', 'Granja de visitantes', true, false, true, '1384510618622760002'),
+    ('10000000-0000-0000-0000-000000013003', 'Q803', 'Otro terreno', true, false, true, '1384510618622760003'),
+    ('10000000-0000-0000-0000-000000013004', 'Q804', 'Granja de prueba', true, true, true, null);
+  update public.projects set site_group = (select p.site_group from public.projects p where p.code = 'Q801') where code = 'Q802';
+  update public.project_assignments set ended_at = now() where user_id = '00000000-0000-0000-0000-00000000000a' and ended_at is null;
+  insert into public.project_assignments (user_id, user_name, project_id) values
+    ('00000000-0000-0000-0000-00000000000a', 'Ana Residente', '10000000-0000-0000-0000-000000013001'),
+    ('00000000-0000-0000-0000-000000001031', 'Fabio Líder', '10000000-0000-0000-0000-000000013003');
+end;
+$$;
+
+grant execute on function test.visitor_report(uuid, uuid, text, boolean, uuid) to authenticated, anon;
+grant execute on function test.visitor_extraction(jsonb, text) to authenticated, anon;
+grant execute on function test.visitor_media(uuid, uuid, text, text, jsonb) to authenticated, anon;
+
+\echo '130. who may report visitors, where, once, and the clock never refuses it'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+select test.visitors_setup();
+
+-- Olivo (technician, who accepted no terms: none are asked for) reports at any active farm that is not a test one.
+select test.sign_in_as('olivo');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013001', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null));
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013002', '10000000-0000-0000-0000-000000013002', '2031-06-10T14:00:00Z', true, null));
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013003', '10000000-0000-0000-0000-000000013003', '2031-06-10T14:00:00Z', false, null));
+reset role;
+do $$
+begin
+  assert (select count(*) from public.om_visitor_reports where reporter_id = '00000000-0000-0000-0000-000000001001') = 3,
+    'a technician reports at any active farm, with no terms accepted and no visit open';
+  assert (select (reporter_name, reporter_role) from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013001')
+    = ('Olivo Técnico'::text, 'tecnico_oym'::text), 'the name and the role are the session''s';
+  assert (select flagged_unknown from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013002'), 'the unknown-people tap is kept';
+  assert (select count(*) from public.om_ledger where table_name = 'om_visitor_reports') = 3, 'each report is in the chain';
+  assert test.message_of('olivo', $q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), '10000000-0000-0000-0000-000000013004', '2031-06-10T14:00:00Z', false, null))$q$)
+    = 'No puedes reportar visitantes ahí.', 'a test farm is not for a normal account';
+end $$;
+select test.refuses('olivo', $q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), '10000000-0000-0000-0000-000000013004', '2031-06-10T14:00:00Z', false, null))$q$);
+select test.refuses('olivo', $q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), gen_random_uuid(), '2031-06-10T14:00:00Z', false, null))$q$);
+select test.refuses('olivo', $q$select public.record_visitor_report('{}'::jsonb)$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_report('[]'::jsonb)$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_report(null)$q$, '22023');
+
+-- A demo account reports at test farms only.
+select test.sign_in_with('00000000-0000-0000-0000-000000001001', 'tecnico_oym', '{"demo":true}');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013004', '10000000-0000-0000-0000-000000013004', '2031-06-10T14:00:00Z', false, null));
+select test.expect_error($q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null))$q$, '42501');
+reset role;
+
+-- Ana (resident, no terms either): her farm and the one of her terrain, not another terrain's.
+select test.sign_in_as('ana');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013011', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null));
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013012', '10000000-0000-0000-0000-000000013002', '2031-06-10T14:00:00Z', false, null));
+select test.expect_error($q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), '10000000-0000-0000-0000-000000013003', '2031-06-10T14:00:00Z', false, null))$q$, '42501');
+select test.expect_error($q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), '10000000-0000-0000-0000-000000013004', '2031-06-10T14:00:00Z', false, null))$q$, '42501');
+reset role;
+-- Fabio (leader) at his farm only; Darío (admin) at his, once an admin gave him one.
+select test.sign_in_as('fabio');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013021', '10000000-0000-0000-0000-000000013003', '2031-06-10T14:00:00Z', false, null));
+select test.expect_error($q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null))$q$, '42501');
+reset role;
+select test.refuses('dario', $q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), '10000000-0000-0000-0000-000000013003', '2031-06-10T14:00:00Z', false, null))$q$);
+insert into public.project_assignments (user_id, user_name, project_id) values
+  ('00000000-0000-0000-0000-00000000000d', 'Darío Admin', '10000000-0000-0000-0000-000000013003');
+select test.sign_in_as('dario');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013031', '10000000-0000-0000-0000-000000013003', '2031-06-10T14:00:00Z', false, null));
+reset role;
+
+-- Nobody else: the office, the auditor, a role nobody granted anything to, the robot, and no session.
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['gina', 'carla', 'ines', 'eva', 'robot', 'anon'] loop
+    perform test.refuses(v_who, $q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null))$q$);
+  end loop;
+  assert (select count(*) from public.om_visitor_reports) = 8, 'the refused left nothing behind';
+end $$;
+
+-- The same id twice is one row, and no second link; a stranger's id answers like a farm one may not report at.
+select test.sign_in_as('olivo');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013001', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:10:00Z', true, null));
+reset role;
+do $$
+declare
+  v_other text;
+  v_farm text;
+begin
+  assert (select count(*) from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013001') = 1, 'the same id twice is one report';
+  assert (select count(*) from public.om_ledger where row_id = 'd0000000-0000-0000-0000-000000013001') = 1, 'and one link';
+  assert (select (reported_at, flagged_unknown) from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013001')
+    = ('2031-06-10 14:00:00+00'::timestamptz, false), 'a retry changes nothing of the first';
+  v_other := test.message_of('otto', $q$select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013001', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null))$q$);
+  v_farm := test.message_of('otto', $q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), '10000000-0000-0000-0000-000000013004', '2031-06-10T14:00:00Z', false, null))$q$);
+  assert v_other = v_farm and v_other = 'No puedes reportar visitantes ahí.', 'a stranger''s id answers like a farm one may not report at';
+  assert (select reporter_id from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013001') = '00000000-0000-0000-0000-000000001001',
+    'and the report stays Olivo''s';
+end $$;
+select test.refuses('otto', $q$select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013001', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null))$q$);
+-- The same id for another farm is not the same report.
+select test.refuses('olivo', $q$select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013001', '10000000-0000-0000-0000-000000013002', '2031-06-10T14:00:00Z', false, null))$q$, '22023');
+do $$
+begin
+  assert test.message_of('olivo', $q$select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013001', '10000000-0000-0000-0000-000000013002', '2031-06-10T14:00:00Z', false, null))$q$)
+    = 'Ese reporte ya existe con otros datos.';
+end $$;
+
+-- The clock never refuses: 3 hours ahead is the server's now, with the claim kept; 16 days old is too old.
+select test.sign_in_as('olivo');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013041', '10000000-0000-0000-0000-000000013001', '2031-06-10T18:00:00Z', false, null));
+select test.expect_error($q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), '10000000-0000-0000-0000-000000013001', '2031-05-25T14:00:00Z', false, null))$q$, '22023');
+-- 14 days is still in time.
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013042', '10000000-0000-0000-0000-000000013001', '2031-05-27T15:00:00Z', false, null));
+reset role;
+do $$
+begin
+  assert (select (reported_at, client_reported_at) from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013041')
+    = ('2031-06-10 15:00:00+00'::timestamptz, '2031-06-10 18:00:00+00'::timestamptz), 'a time ahead is the server''s now, with the original in client_reported_at';
+  assert (select client_reported_at is null from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013001'), 'a time that was believed has no claim beside it';
+  assert exists (select 1 from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013042'), 'a 14-day-old report still arrives';
+  assert test.message_of('olivo', $q$select public.record_visitor_report(test.visitor_report(gen_random_uuid(), '10000000-0000-0000-0000-000000013001', '2031-05-25T14:00:00Z', false, null))$q$)
+    = 'Ese reporte es demasiado antiguo.';
+end $$;
+
+-- A wrong visit link is dropped, never a refusal; a right one is kept.
+select test.decide('olivo', true);
+select test.decide('otto', true);
+select test.sign_in_as('olivo');
+select public.open_visit(test.visit('60000000-0000-0000-0000-000000013001', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z'));
+reset role;
+select test.sign_in_as('otto');
+select public.open_visit(test.visit('60000000-0000-0000-0000-000000013002', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z'));
+reset role;
+select test.sign_in_as('olivo');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013051', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:20:00Z', false, '60000000-0000-0000-0000-000000013001'));
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013052', '10000000-0000-0000-0000-000000013002', '2031-06-10T14:20:00Z', false, '60000000-0000-0000-0000-000000013001'));
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013053', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:20:00Z', false, '60000000-0000-0000-0000-000000013002'));
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013054', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:20:00Z', false, gen_random_uuid()));
+reset role;
+do $$
+begin
+  assert (select visit_id from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013051') = '60000000-0000-0000-0000-000000013001', 'his own visit at that farm is linked';
+  assert (select visit_id is null from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013052'), 'a visit of another farm is dropped';
+  assert (select visit_id is null from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013053'), 'so is another technician''s visit (a wrong visit link is dropped, never a refusal)';
+  assert (select visit_id is null from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013054'), 'and a visit that does not exist';
+end $$;
+
+-- What is optional never refuses: a version, a phone id, a flag that is not a flag; a position leaves no trace.
+select test.sign_in_as('ana');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013061', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:30:00Z', false, null)
+  || '{"appVersion":"9.9.9 lat 9.51234","deviceId":"no-es-un-uuid","flaggedUnknown":"si","latitude":9.51234,"longitude":-74.49876,"accuracyM":12.5,"location":{"latitude":9.5}}'::jsonb);
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013062', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:30:00Z', false, null)
+  - 'appVersion' - 'deviceId' - 'flaggedUnknown');
+reset role;
+do $$
+begin
+  assert (select (app_version, device_id is null, flagged_unknown) from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013061')
+    = ('desconocida'::text, true, false), 'optional keys that cannot be read are stored empty';
+  assert (select (app_version, device_id is null, flagged_unknown) from public.om_visitor_reports where id = 'd0000000-0000-0000-0000-000000013062')
+    = ('desconocida'::text, true, false), 'and so are the ones that were not sent';
+  assert not exists (select 1 from public.om_visitor_reports r where to_jsonb(r)::text ~* '9\.51234|74\.49876'), 'a position that was sent is nowhere in the row';
+  assert not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name like 'om_visitor%'
+    and column_name ~* '(^|_)(lat|latitude|lon|lng|longitude|accuracy|dist|distance|address|addr|position|cedula|document|phone|telefono|celular|birth|nacimiento|face|ip)(_|$)'),
+    'no table of visitors has a place for a position, an ID number, a phone, an address, a birth date or a face';
+end $$;
+rollback;
+
+\echo '131. a departure, files, text and reviews go only into one''s own report, for 15 days, and the review''s facts come from its JSON'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+select test.visitors_setup();
+select test.sign_in_as('olivo');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013101', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null));
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013102', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null));
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013103', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null));
+reset role;
+select test.sign_in_as('otto');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013104', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null));
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013106', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:40:00Z', false, null));
+reset role;
+-- A report that is already 16 days old (put there by its owner: the function would not take it).
+insert into public.om_visitor_reports (id, project_id, reporter_id, reporter_name, reporter_role, reported_at, flagged_unknown, platform, app_version)
+values ('d0000000-0000-0000-0000-000000013105', '10000000-0000-0000-0000-000000013001', '00000000-0000-0000-0000-000000001001',
+  'Olivo Técnico', 'tecnico_oym', '2031-05-25T14:00:00Z', false, 'android', '1.0.0');
+
+-- The departure: once; never before the arrival, never ahead of the server.
+select test.sign_in_as('olivo');
+select public.record_visitor_departure('d0000000-0000-0000-0000-000000013101', '2031-06-10T14:30:00Z', null);
+select public.record_visitor_departure('d0000000-0000-0000-0000-000000013101', '2031-06-10T14:45:00Z', null);
+select public.record_visitor_departure('d0000000-0000-0000-0000-000000013102', '2031-06-10T13:00:00Z', null);
+select public.record_visitor_departure('d0000000-0000-0000-0000-000000013103', '2031-06-10T19:00:00Z', null);
+reset role;
+do $$
+begin
+  assert (select left_at from public.om_visitor_departures where report_id = 'd0000000-0000-0000-0000-000000013101') = '2031-06-10 14:30:00+00', 'the second departure does not change the first';
+  assert (select left_at from public.om_visitor_departures where report_id = 'd0000000-0000-0000-0000-000000013102') = '2031-06-10 14:00:00+00', 'a departure before the arrival is the arrival';
+  assert (select (left_at, client_left_at) from public.om_visitor_departures where report_id = 'd0000000-0000-0000-0000-000000013103')
+    = ('2031-06-10 15:00:00+00'::timestamptz, '2031-06-10 19:00:00+00'::timestamptz), 'a departure ahead of the server is its now, with the claim kept';
+  assert (select count(*) from public.om_ledger where table_name = 'om_visitor_departures') = 3, 'each departure is chained (by report_id)';
+end $$;
+select test.refuses('otto', $q$select public.record_visitor_departure('d0000000-0000-0000-0000-000000013102', now(), null)$q$);
+select test.refuses('gina', $q$select public.record_visitor_departure('d0000000-0000-0000-0000-000000013104', now(), null)$q$);
+select test.refuses('ana', $q$select public.record_visitor_departure('d0000000-0000-0000-0000-000000013104', now(), null)$q$);
+select test.refuses('robot', $q$select public.record_visitor_departure('d0000000-0000-0000-0000-000000013104', now(), null)$q$);
+select test.refuses('anon', $q$select public.record_visitor_departure('d0000000-0000-0000-0000-000000013104', now(), null)$q$);
+select test.refuses('olivo', $q$select public.record_visitor_departure('d0000000-0000-0000-0000-000000013105', now(), null)$q$);
+select test.refuses('olivo', $q$select public.record_visitor_departure(gen_random_uuid(), now(), null)$q$);
+
+-- Files: his own report's folder, a file that is what it says, once.
+select test.sign_in_as('olivo');
+select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013101', 'd0000000-0000-0000-0000-000000013101', 'audio', 'webm',
+  '{"durationS":42,"clientCapturedAt":"2031-06-10T14:04:00Z","latitude":9.51234,"longitude":-74.49876,"location":{"latitude":9.5}}'));
+select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013102', 'd0000000-0000-0000-0000-000000013101', 'foto', 'jpg'));
+select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013101', 'd0000000-0000-0000-0000-000000013101', 'audio', 'webm'));
+select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013103', 'd0000000-0000-0000-0000-000000013101', 'audio', 'm4a'));
+reset role;
+do $$
+begin
+  assert (select count(*) from public.om_visitor_media where report_id = 'd0000000-0000-0000-0000-000000013101') = 3, 'the same file again saves nothing';
+  assert (select (duration_s, client_captured_at, content_sha256, byte_size) from public.om_visitor_media where id = 'd1000000-0000-0000-0000-000000013101')
+    = (42, '2031-06-10 14:04:00+00'::timestamptz, repeat('b', 64), 4321), 'what is kept: duration, the phone''s claim, what the server measured';
+  assert (select duration_s is null from public.om_visitor_media where id = 'd1000000-0000-0000-0000-000000013102'), 'a photo has no duration';
+  assert not exists (select 1 from public.om_visitor_media m where to_jsonb(m)::text ~* '9\.51234|74\.49876|latitude'), 'a position sent with a file leaves no trace';
+  assert (select count(*) from public.om_ledger where table_name = 'om_visitor_media') = 3, 'each file is chained';
+end $$;
+-- What cannot be stored is 22023: a file that is not what it says never goes in, and a file is never overwritten in the record.
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013119', 'd0000000-0000-0000-0000-000000013101', 'audio', 'webm',
+  '{"storagePath":"d0000000-0000-0000-0000-000000013102/d1000000-0000-0000-0000-000000013119.webm"}'))$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013111', 'd0000000-0000-0000-0000-000000013101', 'audio', 'webm', '{"storagePath":"d0000000-0000-0000-0000-000000013101/otro.webm"}'))$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013112', 'd0000000-0000-0000-0000-000000013101', 'audio', 'webm', '{"mime":"image/jpeg"}'))$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013113', 'd0000000-0000-0000-0000-000000013101', 'foto', 'm4a'))$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013114', 'd0000000-0000-0000-0000-000000013101', 'audio', 'ogg', '{"mime":"audio/ogg"}'))$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013115', 'd0000000-0000-0000-0000-000000013101', 'video', 'webm'))$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013116', 'd0000000-0000-0000-0000-000000013101', 'foto', 'jpg', '{"contentSha256":"abc"}'))$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013117', 'd0000000-0000-0000-0000-000000013101', 'foto', 'jpg', '{"byteSize":0}'))$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013118', 'd0000000-0000-0000-0000-000000013101', 'foto', 'jpg', '{"byteSize":1.5}'))$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013101', 'd0000000-0000-0000-0000-000000013101', 'audio', 'webm', jsonb_build_object('contentSha256', repeat('c', 64))))$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013127', 'd0000000-0000-0000-0000-000000013101', 'foto', 'jpg', '{"byteSize":"abc"}'))$q$, '22023');
+select test.refuses('olivo', $q$select public.record_visitor_media('[]'::jsonb)$q$, '22023');
+-- Only his own report, for 15 days.
+select test.refuses('otto', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013121', 'd0000000-0000-0000-0000-000000013101', 'foto', 'jpg'))$q$);
+select test.refuses('gina', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013122', 'd0000000-0000-0000-0000-000000013101', 'foto', 'jpg'))$q$);
+select test.refuses('ana', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013123', 'd0000000-0000-0000-0000-000000013101', 'foto', 'jpg'))$q$);
+select test.refuses('robot', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013124', 'd0000000-0000-0000-0000-000000013101', 'foto', 'jpg'))$q$);
+select test.refuses('anon', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013125', 'd0000000-0000-0000-0000-000000013101', 'foto', 'jpg'))$q$);
+select test.refuses('olivo', $q$select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013126', 'd0000000-0000-0000-0000-000000013105', 'foto', 'jpg'))$q$);
+-- Otto sends Olivo's file id for a file of his own report: it saves nothing and says nothing about whose it is.
+select test.sign_in_as('otto');
+select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013101', 'd0000000-0000-0000-0000-000000013104', 'audio', 'webm'));
+reset role;
+do $$
+begin
+  assert (select report_id from public.om_visitor_media where id = 'd1000000-0000-0000-0000-000000013101') = 'd0000000-0000-0000-0000-000000013101',
+    'Olivo''s file is still Olivo''s';
+  assert (select count(*) from public.om_visitor_media where report_id = 'd0000000-0000-0000-0000-000000013104') = 0, 'and Otto''s report got nothing';
+end $$;
+
+-- The bucket: only into his own report's folder, a name the server writes, 15 days.
+select test.sign_in_as('olivo');
+insert into storage.objects (bucket_id, name) values
+  ('visitor-media', 'd0000000-0000-0000-0000-000000013101/d1000000-0000-0000-0000-000000013101.webm'),
+  ('visitor-media', 'd0000000-0000-0000-0000-000000013101/d1000000-0000-0000-0000-000000013102.jpg');
+reset role;
+select test.refuses('otto', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd0000000-0000-0000-0000-000000013101/d1000000-0000-0000-0000-000000013131.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd0000000-0000-0000-0000-000000013104/d1000000-0000-0000-0000-000000013131.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd0000000-0000-0000-0000-000000013101/sub/d1000000-0000-0000-0000-000000013131.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd1000000-0000-0000-0000-000000013131.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'no-es-un-reporte/d1000000-0000-0000-0000-000000013131.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd0000000-0000-0000-0000-000000013101/d1000000-0000-0000-0000-000000013131.ogg')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd0000000-0000-0000-0000-000000013101/d1000000-0000-0000-0000-000000013131.png')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd0000000-0000-0000-0000-000000013101/nombre.webm')$$);
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd0000000-0000-0000-0000-000000013105/d1000000-0000-0000-0000-000000013131.webm')$$);
+select test.refuses('gina', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd0000000-0000-0000-0000-000000013101/d1000000-0000-0000-0000-000000013131.webm')$$);
+select test.refuses('ana', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd0000000-0000-0000-0000-000000013101/d1000000-0000-0000-0000-000000013131.webm')$$);
+select test.refuses('robot', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd0000000-0000-0000-0000-000000013101/d1000000-0000-0000-0000-000000013131.webm')$$);
+select test.refuses('anon', $$insert into storage.objects (bucket_id, name) values ('visitor-media', 'd0000000-0000-0000-0000-000000013101/d1000000-0000-0000-0000-000000013131.webm')$$);
+-- A report's folder is not a visit's: the rules of one bucket never run on the other's objects.
+select test.refuses('olivo', $$insert into storage.objects (bucket_id, name) values ('visit-media', 'd0000000-0000-0000-0000-000000013101/d1000000-0000-0000-0000-000000013131.webm')$$);
+do $$
+begin
+  assert (select (public, file_size_limit, allowed_mime_types) from storage.buckets where id = 'visitor-media')
+    = (false, 4194304::bigint, array['image/jpeg', 'audio/webm', 'audio/mp4']), 'the bucket is private, 4 MB, and takes what the server writes';
+end $$;
+
+-- A transcript is the SERVER's (the robot's), once, of a voice note that exists.
+select test.sign_in_as('robot');
+select public.save_visitor_transcript('d1000000-0000-0000-0000-000000013101', 'llegaron tres de Air-e');
+select public.save_visitor_transcript('d1000000-0000-0000-0000-000000013101', 'otra cosa');
+reset role;
+do $$
+begin
+  assert (select transcript from public.om_visitor_transcripts where media_id = 'd1000000-0000-0000-0000-000000013101') = 'llegaron tres de Air-e', 'the transcript is saved once';
+  assert (select count(*) from public.om_ledger where table_name = 'om_visitor_transcripts') = 1, 'and chained (by media_id)';
+end $$;
+select test.refuses('olivo', $q$select public.save_visitor_transcript('d1000000-0000-0000-0000-000000013103', 'lo planto yo')$q$);
+select test.refuses('otto', $q$select public.save_visitor_transcript('d1000000-0000-0000-0000-000000013103', 'x')$q$);
+select test.refuses('gina', $q$select public.save_visitor_transcript('d1000000-0000-0000-0000-000000013103', 'x')$q$);
+select test.refuses('dario', $q$select public.save_visitor_transcript('d1000000-0000-0000-0000-000000013103', 'x')$q$);
+select test.refuses('anon', $q$select public.save_visitor_transcript('d1000000-0000-0000-0000-000000013103', 'x')$q$);
+select test.refuses('robot', $q$select public.save_visitor_transcript('d1000000-0000-0000-0000-000000013102', 'una foto no habla')$q$, '22023');
+select test.refuses('robot', $q$select public.save_visitor_transcript(gen_random_uuid(), 'de nada')$q$, '22023');
+select test.refuses('robot', $q$select public.save_visitor_transcript('d1000000-0000-0000-0000-000000013103', null)$q$, '22023');
+
+-- Typed text: his own report, the last by `written_at` is the text, an id once.
+select test.sign_in_as('olivo');
+select public.save_visitor_text('d0000000-0000-0000-0000-000000013101', 'd2000000-0000-0000-0000-000000013101', 'llegó una camioneta', '2031-06-10T14:10:00Z');
+select public.save_visitor_text('d0000000-0000-0000-0000-000000013101', 'd2000000-0000-0000-0000-000000013101', 'otro cuerpo', '2031-06-10T14:20:00Z');
+select public.save_visitor_text('d0000000-0000-0000-0000-000000013101', 'd2000000-0000-0000-0000-000000013102', '', '2031-06-10T14:30:00Z');
+select public.save_visitor_text('d0000000-0000-0000-0000-000000013101', 'd2000000-0000-0000-0000-000000013103', 'del futuro', '2031-06-10T20:00:00Z', null);
+reset role;
+do $$
+begin
+  assert (select count(*) from public.om_visitor_texts where report_id = 'd0000000-0000-0000-0000-000000013101') = 3, 'an id twice is one text';
+  assert (select body from public.om_visitor_texts where id = 'd2000000-0000-0000-0000-000000013101') = 'llegó una camioneta', 'and the first stays';
+  assert (select (written_at, client_written_at) from public.om_visitor_texts where id = 'd2000000-0000-0000-0000-000000013103')
+    = ('2031-06-10 15:00:00+00'::timestamptz, '2031-06-10 20:00:00+00'::timestamptz), 'a time ahead is the server''s now, with the claim kept';
+end $$;
+select test.refuses('olivo', $q$select public.save_visitor_text('d0000000-0000-0000-0000-000000013101', gen_random_uuid(), repeat('x', 4001), now())$q$, '22023');
+select test.refuses('olivo', $q$select public.save_visitor_text('d0000000-0000-0000-0000-000000013101', null, 'x', now())$q$, '22023');
+select test.refuses('olivo', $q$select public.save_visitor_text('d0000000-0000-0000-0000-000000013101', gen_random_uuid(), null, now())$q$, '22023');
+select test.refuses('otto', $q$select public.save_visitor_text('d0000000-0000-0000-0000-000000013101', gen_random_uuid(), 'x', now())$q$);
+select test.refuses('gina', $q$select public.save_visitor_text('d0000000-0000-0000-0000-000000013101', gen_random_uuid(), 'x', now())$q$);
+select test.refuses('robot', $q$select public.save_visitor_text('d0000000-0000-0000-0000-000000013101', gen_random_uuid(), 'x', now())$q$);
+select test.refuses('anon', $q$select public.save_visitor_text('d0000000-0000-0000-0000-000000013101', gen_random_uuid(), 'x', now())$q$);
+select test.refuses('olivo', $q$select public.save_visitor_text('d0000000-0000-0000-0000-000000013105', gen_random_uuid(), 'tarde', now())$q$);
+
+-- The review is the SERVER's: the facts come from the JSON, never from the caller.
+select test.sign_in_as('robot');
+select public.apply_visitor_review('d0000000-0000-0000-0000-000000013101', test.visitor_extraction(jsonb_build_array(
+  jsonb_build_object('tipo', 'operador_red', 'entidad', 'Air-e', 'cantidad', 3, 'esperados', 'esperados',
+    'vehiculos', jsonb_build_array(jsonb_build_object('tipo', 'camioneta', 'placa', 'gxk-123')), 'sacaron', '[]'::jsonb),
+  jsonb_build_object('tipo', 'desconocido', 'cantidad', 2, 'esperados', 'no_dicho',
+    'vehiculos', jsonb_build_array(jsonb_build_object('placa', 'abc 12d'), jsonb_build_object('placa', 'GXK 123'), jsonb_build_object('placa', 'x')),
+    'sacaron', jsonb_build_array(jsonb_build_object('descripcion', 'cable', 'cantidad', 20)))), 'lo_vi'),
+  array['motivo', 'entidad', 'entidad', 'cuantos']::public.om_visitor_point[], 1234);
+select public.apply_visitor_review('d0000000-0000-0000-0000-000000013102', test.visitor_extraction(jsonb_build_array(
+  jsonb_build_object('tipo', 'contratista', 'cantidad', 4, 'esperados', 'no_esperados', 'sacaron', '[]'::jsonb)), 'me_contaron'), '{}', 10);
+select public.apply_visitor_review('d0000000-0000-0000-0000-000000013103', test.visitor_extraction(jsonb_build_array(
+  jsonb_build_object('tipo', 'autoridad', 'esperados', 'esperados')), 'lo_vi'), '{}', null);
+-- A shape nobody expects: the defaults, and the row goes in.
+select public.apply_visitor_review('d0000000-0000-0000-0000-000000013104', '{"grupos":"x","fuente":5}', '{}', -5);
+select public.apply_visitor_review('d0000000-0000-0000-0000-000000013106', '{"grupos":[1,null,"x",{"cantidad":"tres","vehiculos":"x","sacaron":{},"tipo":7,"esperados":[]}],"fuente":{}}', '{}', 5);
+select public.apply_visitor_review('d0000000-0000-0000-0000-000000013106', '{"grupos":[{"cantidad":9999},{"cantidad":10},{"cantidad":-3},{"cantidad":2.9}]}', null, 5);
+reset role;
+do $$
+declare
+  v_review public.om_visitor_reviews;
+begin
+  select * into v_review from public.om_visitor_reviews where report_id = 'd0000000-0000-0000-0000-000000013101';
+  assert (v_review.people_count, v_review.unknown_people, v_review.not_expected, v_review.materials_out, v_review.told_by_others)
+    = (5, true, true, true, false), 'two groups of 3 and 2, one unknown, one with things taken out: ' || v_review::text;
+  assert v_review.plates = '{GXK123,ABC12D}', 'plates are normalised, distinct, in order, and a plate that is not one is left out: ' || v_review.plates::text;
+  assert v_review.covered = '{entidad,motivo,cuantos}', 'each point once, in the order of the type: ' || v_review.covered::text;
+  assert (v_review.failed, v_review.review_ms) = (false, 1234), 'and it did not fail';
+  assert (select (people_count, unknown_people, not_expected, materials_out, told_by_others, plates) from public.om_visitor_reviews where report_id = 'd0000000-0000-0000-0000-000000013102')
+    = (4, false, true, false, true, '{}'::text[]), 'not expected without unknown people, nothing taken out, and "me contaron"';
+  assert (select (people_count, unknown_people, not_expected, materials_out, told_by_others) from public.om_visitor_reviews where report_id = 'd0000000-0000-0000-0000-000000013103')
+    = (null::integer, false, false, false, false), 'nobody said how many: null, and expected people are not unexpected';
+  assert (select (people_count, unknown_people, not_expected, materials_out, told_by_others, plates, covered, review_ms)
+          from public.om_visitor_reviews where report_id = 'd0000000-0000-0000-0000-000000013104')
+    = (null::integer, false, false, false, false, '{}'::text[], '{}'::public.om_visitor_point[], 0), 'a review is never refused for its shape (a negative time is zero)';
+  assert (select count(*) from public.om_visitor_reviews where report_id = 'd0000000-0000-0000-0000-000000013106') = 2, 'odd shapes enter';
+  assert (select array_agg(people_count order by created_at) from public.om_visitor_reviews where report_id = 'd0000000-0000-0000-0000-000000013106') = array[null, 500]::integer[],
+    'a group count that is not a number is nothing, and the total is capped at 500';
+  assert (select count(*) from public.om_ledger where table_name = 'om_visitor_reviews') = 6, 'each review is chained';
+end $$;
+-- Not an object, or too large to keep: 22023. A review is for the server alone, whoever the author is.
+select test.refuses('robot', $q$select public.apply_visitor_review('d0000000-0000-0000-0000-000000013101', '[]'::jsonb, '{}', 1)$q$, '22023');
+select test.refuses('robot', $q$select public.apply_visitor_review('d0000000-0000-0000-0000-000000013101', null, '{}', 1)$q$, '22023');
+select test.refuses('robot', $q$select public.apply_visitor_review('d0000000-0000-0000-0000-000000013101',
+  jsonb_build_object('notas', (select string_agg(md5(i::text), '') from generate_series(1, 700) i)), '{}', 1)$q$, '22023');
+select test.refuses('robot', $q$select public.apply_visitor_review('d0000000-0000-0000-0000-000000013105', '{}', '{}', 1)$q$);
+select test.refuses('robot', $q$select public.apply_visitor_review(gen_random_uuid(), '{}', '{}', 1)$q$);
+select test.refuses('olivo', $q$select public.apply_visitor_review('d0000000-0000-0000-0000-000000013101', '{"grupos":[]}', '{}', 1)$q$);
+select test.refuses('otto', $q$select public.apply_visitor_review('d0000000-0000-0000-0000-000000013104', '{"grupos":[]}', '{}', 1)$q$);
+select test.refuses('gina', $q$select public.apply_visitor_review('d0000000-0000-0000-0000-000000013101', '{"grupos":[]}', '{}', 1)$q$);
+select test.refuses('dario', $q$select public.apply_visitor_review('d0000000-0000-0000-0000-000000013101', '{"grupos":[]}', '{}', 1)$q$);
+select test.refuses('ines', $q$select public.apply_visitor_review('d0000000-0000-0000-0000-000000013101', '{"grupos":[]}', '{}', 1)$q$);
+select test.refuses('anon', $q$select public.apply_visitor_review('d0000000-0000-0000-0000-000000013101', '{"grupos":[]}', '{}', 1)$q$);
+
+-- A failed review: the server's, counted, and a loop of retries does not grow the chain.
+select test.sign_in_as('robot');
+select public.record_visitor_review_failure('d0000000-0000-0000-0000-000000013103', 900);
+select public.record_visitor_review_failure('d0000000-0000-0000-0000-000000013103', 900);
+reset role;
+do $$
+begin
+  assert (select count(*) from public.om_visitor_reviews where report_id = 'd0000000-0000-0000-0000-000000013103' and failed and extraction is null) = 1,
+    'a failure is one row, and the second inside ten minutes adds nothing';
+end $$;
+select test.refuses('olivo', $q$select public.record_visitor_review_failure('d0000000-0000-0000-0000-000000013101', 1)$q$);
+select test.refuses('gina', $q$select public.record_visitor_review_failure('d0000000-0000-0000-0000-000000013101', 1)$q$);
+select test.refuses('anon', $q$select public.record_visitor_review_failure('d0000000-0000-0000-0000-000000013101', 1)$q$);
+select test.refuses('robot', $q$select public.record_visitor_review_failure(gen_random_uuid(), 1)$q$);
+rollback;
+
+\echo '132. the office reads visitor reports, the reporter only his own, nobody else anything, and the phone''s claims are not the office''s'
+begin;
+select set_config('klima.test_now', '2031-06-11 12:00:00+00', true);
+select test.visitors_setup();
+select test.sign_in_as('olivo');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013201', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', true, null)
+  || '{"clientReportedAt":"2031-06-10T13:58:00Z"}'::jsonb);
+-- 03:00 UTC of the 11th is 22:00 of the 10th in Bogotá.
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013203', '10000000-0000-0000-0000-000000013003', '2031-06-11T03:00:00Z', false, null));
+select public.record_visitor_departure('d0000000-0000-0000-0000-000000013201', '2031-06-10T14:30:00Z', '2031-06-10T14:29:00Z');
+select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013201', 'd0000000-0000-0000-0000-000000013201', 'audio', 'webm', '{"clientCapturedAt":"2031-06-10T14:04:00Z"}'));
+select public.save_visitor_text('d0000000-0000-0000-0000-000000013201', 'd2000000-0000-0000-0000-000000013201', 'llegaron', '2031-06-10T14:10:00Z', '2031-06-10T14:09:00Z');
+reset role;
+select test.sign_in_as('ana');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013202', '10000000-0000-0000-0000-000000013002', '2031-06-10T16:00:00Z', false, null));
+reset role;
+insert into storage.objects (bucket_id, name) values
+  ('visitor-media', 'd0000000-0000-0000-0000-000000013201/d1000000-0000-0000-0000-000000013201.webm'),
+  ('visitor-media', 'd0000000-0000-0000-0000-000000013202/d1000000-0000-0000-0000-000000013299.jpg');
+select test.sign_in_as('robot');
+select public.save_visitor_transcript('d1000000-0000-0000-0000-000000013201', 'llegaron los de Air-e');
+select public.apply_visitor_review('d0000000-0000-0000-0000-000000013201', test.visitor_extraction(jsonb_build_array(
+  jsonb_build_object('tipo', 'operador_red', 'entidad', 'Air-e', 'cantidad', 3, 'vehiculos', jsonb_build_array(jsonb_build_object('placa', 'GXK123')))), 'lo_vi'), '{entidad}', 1);
+select public.apply_visitor_review('d0000000-0000-0000-0000-000000013202', test.visitor_extraction(jsonb_build_array(
+  jsonb_build_object('tipo', 'contratista', 'entidad', 'Constructora X', 'cantidad', 1, 'vehiculos', jsonb_build_array(jsonb_build_object('placa', 'gxk 123')))), 'lo_vi'), '{}', 1);
+select public.apply_visitor_review('d0000000-0000-0000-0000-000000013203', test.visitor_extraction(jsonb_build_array(
+  jsonb_build_object('tipo', 'proveedor', 'vehiculos', jsonb_build_array(jsonb_build_object('placa', 'ZZZ999')))), 'lo_vi'), '{}', 1);
+-- The report 13201 gets a second review, a failed one, after the good one: the latest GOOD one is what is shown.
+select public.record_visitor_review_failure('d0000000-0000-0000-0000-000000013201', 5);
+select public.record_visitor_post('d0000000-0000-0000-0000-000000013201', 'reporte', '1384510618622760999');
+reset role;
+
+-- The list: the office reads every report, the reporter his own, nobody else any.
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['gina', 'carla', 'dario', 'ines'] loop
+    assert (select count(*) from test.visitors_as(v_who, '2031-06-10', '2031-06-11', null)) = 3, v_who || ' reads every report';
+  end loop;
+  assert (select count(*) from test.visitors_as('olivo', '2031-06-10', '2031-06-11', null)) = 2, 'Olivo reads his two';
+  assert (select count(*) from test.visitors_as('ana', '2031-06-10', '2031-06-11', null)) = 1, 'Ana, her one';
+  foreach v_who in array array['fabio', 'otto', 'lina', 'eva', 'robot'] loop
+    assert (select count(*) from test.visitors_as(v_who, '2031-06-10', '2031-06-11', null)) = 0, v_who || ' reads none: not the reporter, and not one who reads every report';
+  end loop;
+  assert (select count(*) from test.visitors_as('gina', '2031-06-10', '2031-06-10', null)) = 3,
+    'the days are Bogotá''s: 22:00 of the 10th there is 03:00 UTC of the 11th';
+  assert (select count(*) from test.visitors_as('gina', '2031-06-11', '2031-06-11', null)) = 0, 'and not the 11th';
+  assert (select (entities, people_count, plates, left_at is not null, flagged_unknown, published)
+          from test.visitors_as('gina', '2031-06-10', '2031-06-10', null) where id = 'd0000000-0000-0000-0000-000000013201')
+    = (array['Air-e'], 3, array['GXK123'], true, true, true), 'the row has what the last good review said, the departure, the tap and whether it was posted';
+  assert (select (unknown_people, not_expected, materials_out) from test.visitors_as('gina', '2031-06-10', '2031-06-10', null) where id = 'd0000000-0000-0000-0000-000000013201')
+    = (false, false, false), 'the facts are the review''s';
+  assert (select (published, left_at is null) from test.visitors_as('gina', '2031-06-10', '2031-06-10', null) where id = 'd0000000-0000-0000-0000-000000013202')
+    = (false, true), 'a report nobody posted and nobody left is neither';
+  assert (select array_agg(id order by reported_at desc) from test.visitors_as('gina', '2031-06-10', '2031-06-10', null))
+    = array['d0000000-0000-0000-0000-000000013203', 'd0000000-0000-0000-0000-000000013202', 'd0000000-0000-0000-0000-000000013201']::uuid[], 'newest first';
+  assert (select count(*) from test.visitors_as('gina', '2031-06-10', '2031-06-11', 'gxk 123')) = 2, 'a plate, written any way, finds GXK123 at two farms';
+  assert (select array_agg(code order by code) from test.visitors_as('gina', '2031-06-10', '2031-06-11', 'GXK-123')) = array['Q801', 'Q802'], 'at Q801 and Q802';
+  assert (select count(*) from test.visitors_as('olivo', '2031-06-10', '2031-06-11', 'gxk123')) = 1, 'a reporter finds only his own by plate';
+  assert (select count(*) from test.visitors_as('fabio', '2031-06-10', '2031-06-11', 'gxk123')) = 0, 'and a leader none';
+  assert (select count(*) from test.visitors_as('gina', '2031-06-10', '2031-06-11', 'x')) = 0, 'a plate that is not one finds nothing';
+  assert (select count(*) from test.visitors_as('gina', '2031-06-10', '2031-06-11', '  ')) = 3, 'and a blank one is no filter';
+  -- 31 days without a plate, a year (366 days) with one.
+  assert (select count(*) from test.visitors_as('gina', '2031-05-11', '2031-06-10', null)) = 3, '31 days are allowed';
+  assert (select count(*) from test.visitors_as('gina', '2030-06-10', '2031-06-10', 'gxk123')) = 2, 'a year with a plate is allowed (366 days)';
+end $$;
+select test.refuses('anon', $q$select * from public.visitor_reports_between('2031-06-10', '2031-06-11', null, 50, 0)$q$);
+select test.refuses('gina', $q$select * from public.visitor_reports_between('2031-05-10', '2031-06-10', null, 50, 0)$q$, '22023');
+select test.refuses('gina', $q$select * from public.visitor_reports_between('2030-06-09', '2031-06-10', 'gxk123', 50, 0)$q$, '22023');
+select test.refuses('gina', $q$select * from public.visitor_reports_between('2031-06-11', '2031-06-10', null, 50, 0)$q$, '22023');
+select test.refuses('gina', $q$select * from public.visitor_reports_between('2031-06-10', '2031-06-10', null, 0, 0)$q$, '22023');
+select test.refuses('gina', $q$select * from public.visitor_reports_between('2031-06-10', '2031-06-10', null, 101, 0)$q$, '22023');
+select test.refuses('gina', $q$select * from public.visitor_reports_between('2031-06-10', '2031-06-10', null, 50, -1)$q$, '22023');
+select test.refuses('gina', $q$select * from public.visitor_reports_between(null, '2031-06-10', null, 50, 0)$q$, '22023');
+select test.refuses('gina', $q$select * from public.visitor_reports_between('2031-06-10', '2031-06-10', null, null, 0)$q$, '22023');
+
+-- The tables, straight through the API: the same rows, and never what the phone only claims.
+do $$
+declare
+  v_table record;
+  v_who text;
+  v_total bigint;
+  v_mine bigint;
+begin
+  for v_table in select * from (values
+    ('om_visitor_reports', 'select count(*) from public.om_visitor_reports x where x.reporter_id = %L'),
+    ('om_visitor_departures', 'select count(*) from public.om_visitor_departures x join public.om_visitor_reports r on r.id = x.report_id where r.reporter_id = %L'),
+    ('om_visitor_media', 'select count(*) from public.om_visitor_media x join public.om_visitor_reports r on r.id = x.report_id where r.reporter_id = %L'),
+    ('om_visitor_transcripts', 'select count(*) from public.om_visitor_transcripts x join public.om_visitor_media m on m.id = x.media_id join public.om_visitor_reports r on r.id = m.report_id where r.reporter_id = %L'),
+    ('om_visitor_texts', 'select count(*) from public.om_visitor_texts x join public.om_visitor_reports r on r.id = x.report_id where r.reporter_id = %L'),
+    ('om_visitor_reviews', 'select count(*) from public.om_visitor_reviews x join public.om_visitor_reports r on r.id = x.report_id where r.reporter_id = %L'),
+    ('om_visitor_posts', 'select count(*) from public.om_visitor_posts x join public.om_visitor_reports r on r.id = x.report_id where r.reporter_id = %L')
+  ) as t(name, mine_sql) loop
+    execute format('select count(*) from public.%I', v_table.name) into v_total;
+    execute format(v_table.mine_sql, '00000000-0000-0000-0000-000000001001') into v_mine;
+    assert v_total > 0 and v_mine > 0, v_table.name || ' has rows in this test, and Olivo has some';
+    foreach v_who in array array['gina', 'carla', 'dario', 'ines'] loop
+      assert test.count_as(v_who, format('select count(*) from public.%I', v_table.name)) = v_total, v_who || ' reads all of ' || v_table.name;
+    end loop;
+    assert test.count_as('olivo', format('select count(*) from public.%I', v_table.name)) = v_mine, 'Olivo reads his own rows of ' || v_table.name;
+    foreach v_who in array array['otto', 'fabio', 'lina', 'eva', 'robot'] loop
+      assert test.count_as(v_who, format('select count(*) from public.%I', v_table.name)) = 0, v_who || ' reads none of ' || v_table.name;
+    end loop;
+    perform test.refuses('anon', format('select count(*) from public.%I', v_table.name));
+  end loop;
+  assert test.count_as('ana', 'select count(*) from public.om_visitor_reports') = 1, 'Ana reads her report';
+  assert test.count_as('ana', 'select count(*) from public.om_visitor_reviews') = 1, 'and its review, not Olivo''s';
+end $$;
+-- What the phone only claims is nobody's to read from the table: not the office, not the auditor, not the author.
+do $$
+declare
+  v_who text;
+  v_sql text;
+begin
+  foreach v_who in array array['gina', 'ines', 'dario', 'olivo', 'ana'] loop
+    foreach v_sql in array array[
+      'select client_reported_at from public.om_visitor_reports',
+      'select device_id from public.om_visitor_reports',
+      'select client_left_at from public.om_visitor_departures',
+      'select client_captured_at from public.om_visitor_media',
+      'select client_written_at from public.om_visitor_texts',
+      'select * from public.om_visitor_reports',
+      'select * from public.om_visitor_departures',
+      'select * from public.om_visitor_media',
+      'select * from public.om_visitor_texts'
+    ] loop
+      perform test.refuses(v_who, v_sql);
+    end loop;
+  end loop;
+  assert test.count_as('gina', 'select count(*) from (select id, reporter_name, reported_at, received_at, platform, app_version from public.om_visitor_reports) x') = 3,
+    'the rest of the row is the office''s';
+end $$;
+
+-- The detail: everything for whoever may read it; the phone's claims only for the author and the auditors.
+do $$
+declare
+  v_gina jsonb := test.json_as('gina', $q$select public.visitor_report_detail('d0000000-0000-0000-0000-000000013201')$q$);
+  v_olivo jsonb := test.json_as('olivo', $q$select public.visitor_report_detail('d0000000-0000-0000-0000-000000013201')$q$);
+  v_ines jsonb := test.json_as('ines', $q$select public.visitor_report_detail('d0000000-0000-0000-0000-000000013201')$q$);
+  v_dario jsonb := test.json_as('dario', $q$select public.visitor_report_detail('d0000000-0000-0000-0000-000000013201')$q$);
+begin
+  assert v_gina -> 'report' ->> 'reporterName' = 'Olivo Técnico' and (v_gina -> 'report' ->> 'flaggedUnknown')::boolean, 'the office reads who reported and the tap';
+  assert v_gina -> 'farm' ->> 'code' = 'Q801', 'and the farm';
+  assert jsonb_array_length(v_gina -> 'reviews') = 2 and (v_gina -> 'reviews' -> 0 ->> 'failed')::boolean, 'every review, the newest first';
+  assert v_gina -> 'reviews' -> 1 -> 'extraction' -> 'grupos' -> 0 ->> 'entidad' = 'Air-e' and v_gina -> 'reviews' -> 1 -> 'plates' = '["GXK123"]'::jsonb, 'with what Claude understood and the plates';
+  assert v_gina -> 'media' -> 0 ->> 'transcript' = 'llegaron los de Air-e', 'the files come with their transcript';
+  assert v_gina -> 'texts' -> 0 ->> 'body' = 'llegaron', 'and the typed text';
+  assert v_gina -> 'departure' is not null and v_gina -> 'posts' -> 0 ->> 'kind' = 'reporte', 'the departure and what was posted';
+  assert v_gina -> 'claims' = 'null'::jsonb, 'the office gets no claims of the phone';
+  assert v_gina::text !~ '70000000-0000-0000-0000-000000000002|13:58|1384510618622760999|clientReportedAt|deviceId',
+    'and nothing of them, nor of the Discord ids, anywhere in what it reads';
+  assert v_dario -> 'claims' = 'null'::jsonb, 'an admin without the audit flag neither';
+  assert (v_olivo -> 'claims' ->> 'clientReportedAt')::timestamptz = '2031-06-10 13:58:00+00'
+    and v_olivo -> 'claims' ->> 'deviceId' = '70000000-0000-0000-0000-000000000002'
+    and (v_olivo -> 'claims' ->> 'clientLeftAt')::timestamptz = '2031-06-10 14:29:00+00'
+    and (v_olivo -> 'claims' -> 'media' -> 0 ->> 'clientCapturedAt')::timestamptz = '2031-06-10 14:04:00+00'
+    and (v_olivo -> 'claims' -> 'texts' -> 0 ->> 'clientWrittenAt')::timestamptz = '2031-06-10 14:09:00+00', 'the author gets the claims of his own phone';
+  assert v_ines -> 'claims' = v_olivo -> 'claims', 'and so does an auditor';
+end $$;
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['otto', 'fabio', 'lina', 'eva', 'robot', 'anon'] loop
+    perform test.refuses(v_who, $q$select public.visitor_report_detail('d0000000-0000-0000-0000-000000013201')$q$);
+  end loop;
+  perform test.refuses('olivo', $q$select public.visitor_report_detail('d0000000-0000-0000-0000-000000013202')$q$);
+  perform test.refuses('ana', $q$select public.visitor_report_detail('d0000000-0000-0000-0000-000000013201')$q$);
+  perform test.refuses('gina', $q$select public.visitor_report_detail(gen_random_uuid())$q$);
+  assert test.json_as('ana', $q$select public.visitor_report_detail('d0000000-0000-0000-0000-000000013202')$q$) -> 'report' ->> 'id' = 'd0000000-0000-0000-0000-000000013202', 'Ana reads her own';
+end $$;
+
+-- What the server needs to publish is the author's alone, with the farm's thread.
+do $$
+declare
+  v_pub jsonb := test.json_as('olivo', $q$select public.visitor_report_for_publish('d0000000-0000-0000-0000-000000013201')$q$);
+  v_who text;
+begin
+  assert v_pub -> 'farm' ->> 'discordThreadId' = '1384510618622760001' and (v_pub -> 'farm' ->> 'inOperation')::boolean = false, 'the thread and whether the farm operates';
+  assert v_pub -> 'goodReview' -> 'extraction' is not null and (v_pub -> 'review' ->> 'failed')::boolean, 'the last review and the last one that did not fail';
+  assert v_pub -> 'posts' -> 0 ->> 'messageId' = '1384510618622760999', 'what already went out';
+  assert v_pub -> 'media' -> 0 ->> 'transcript' = 'llegaron los de Air-e' and v_pub -> 'text' ->> 'body' = 'llegaron', 'the files with their transcripts, and the last text';
+  assert v_pub::text !~ 'clientReportedAt|deviceId', 'and not the phone''s claims';
+  foreach v_who in array array['gina', 'ines', 'dario', 'carla', 'otto', 'ana', 'fabio', 'lina', 'eva', 'robot', 'anon'] loop
+    perform test.refuses(v_who, $q$select public.visitor_report_for_publish('d0000000-0000-0000-0000-000000013201')$q$);
+  end loop;
+  perform test.refuses('olivo', $q$select public.visitor_report_for_publish('d0000000-0000-0000-0000-000000013202')$q$);
+end $$;
+
+-- A post is the server's: once for each kind, the first stays.
+select test.sign_in_as('robot');
+select public.record_visitor_post('d0000000-0000-0000-0000-000000013202', 'aviso', '1384510618622761111');
+do $$
+begin
+  assert public.record_visitor_post('d0000000-0000-0000-0000-000000013202', 'aviso', '1384510618622762222') = '1384510618622761111', 'the first message of a kind stays and is the one returned';
+  assert public.record_visitor_post('d0000000-0000-0000-0000-000000013202', 'salida', '1384510618622763333') = '1384510618622763333', 'another kind is another post';
+end $$;
+reset role;
+do $$
+begin
+  assert (select count(*) from public.om_visitor_posts where report_id = 'd0000000-0000-0000-0000-000000013202') = 2, 'two kinds, two rows';
+  assert (select array_agg(distinct project_id) from public.om_visitor_posts where report_id = 'd0000000-0000-0000-0000-000000013202') = array['10000000-0000-0000-0000-000000013002']::uuid[], 'with the report''s farm';
+  assert not exists (select 1 from public.om_ledger where table_name = 'om_visitor_posts'), 'posts are the server''s bookkeeping: not in the chain';
+end $$;
+select test.refuses('robot', $q$select public.record_visitor_post('d0000000-0000-0000-0000-000000013202', 'aviso', 'no es un id')$q$, '22023');
+select test.refuses('robot', $q$select public.record_visitor_post(gen_random_uuid(), 'aviso', '1384510618622764444')$q$);
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['olivo', 'ana', 'otto', 'gina', 'ines', 'dario', 'fabio', 'lina', 'eva', 'anon'] loop
+    perform test.refuses(v_who, $q$select public.record_visitor_post('d0000000-0000-0000-0000-000000013201', 'salida', '1384510618622765555')$q$);
+  end loop;
+end $$;
+
+-- The files: the author reads his folder and the office all; nobody else.
+do $$
+begin
+  assert test.count_as('olivo', $q$select count(*) from storage.objects where bucket_id = 'visitor-media'$q$) = 1, 'Olivo reads his file, not Ana''s';
+  assert test.count_as('ana', $q$select count(*) from storage.objects where bucket_id = 'visitor-media'$q$) = 1, 'Ana reads hers';
+  assert test.count_as('gina', $q$select count(*) from storage.objects where bucket_id = 'visitor-media'$q$) = 2, 'the office reads every report''s files';
+  assert test.count_as('ines', $q$select count(*) from storage.objects where bucket_id = 'visitor-media'$q$) = 2, 'an auditor too';
+  assert test.count_as('dario', $q$select count(*) from storage.objects where bucket_id = 'visitor-media'$q$) = 2, 'and an admin';
+  assert test.count_as('fabio', $q$select count(*) from storage.objects where bucket_id = 'visitor-media'$q$) = 0, 'a regional leader reads none';
+  assert test.count_as('otto', $q$select count(*) from storage.objects where bucket_id = 'visitor-media'$q$) = 0, 'another technician none';
+  assert test.count_as('lina', $q$select count(*) from storage.objects where bucket_id = 'visitor-media'$q$) = 0, 'another leader none';
+  assert test.count_as('eva', $q$select count(*) from storage.objects where bucket_id = 'visitor-media'$q$) = 0, 'a guest none';
+  assert test.count_as('robot', $q$select count(*) from storage.objects where bucket_id = 'visitor-media'$q$) = 0, 'the robot none';
+  assert test.count_as('gina', $q$select count(*) from storage.objects where bucket_id = 'visit-media'$q$) = 0, 'and a visitors folder is no visit file';
+end $$;
+select test.refuses('anon', $$select count(*) from storage.objects where bucket_id = 'visitor-media'$$);
+rollback;
+
+\echo '133. nothing about visitors is changed or deleted, and every row is in the chain'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+select test.visitors_setup();
+select test.sign_in_as('olivo');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013301', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', true, null));
+select public.record_visitor_departure('d0000000-0000-0000-0000-000000013301', '2031-06-10T14:30:00Z', null);
+select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013301', 'd0000000-0000-0000-0000-000000013301', 'audio', 'webm'));
+select public.record_visitor_media(test.visitor_media('d1000000-0000-0000-0000-000000013302', 'd0000000-0000-0000-0000-000000013301', 'foto', 'jpg'));
+reset role;
+select test.sign_in_as('robot');
+select public.save_visitor_transcript('d1000000-0000-0000-0000-000000013301', 'llegaron');
+reset role;
+select test.sign_in_as('olivo');
+select public.save_visitor_text('d0000000-0000-0000-0000-000000013301', 'd2000000-0000-0000-0000-000000013301', 'una camioneta', '2031-06-10T14:10:00Z');
+reset role;
+select test.sign_in_as('robot');
+select public.apply_visitor_review('d0000000-0000-0000-0000-000000013301', test.visitor_extraction(jsonb_build_array(
+  jsonb_build_object('tipo', 'desconocido', 'cantidad', 2)), 'lo_vi'), '{}', 1);
+select public.record_visitor_post('d0000000-0000-0000-0000-000000013301', 'aviso', '1384510618622760001');
+reset role;
+
+-- Every row of the record has its link, in order; the posts are not part of it.
+do $$
+begin
+  assert (select array_agg(table_name order by seq) from public.om_ledger)
+    = array['om_visitor_reports', 'om_visitor_departures', 'om_visitor_media', 'om_visitor_media',
+            'om_visitor_transcripts', 'om_visitor_texts', 'om_visitor_reviews'],
+    'in the order they were written: report, departure, two files, transcript, text, review';
+  assert (select ok from test.verify_as('ines')), 'the chain verifies with rows of the six tables in it';
+  assert (select checked from test.verify_as('ines')) = 7, 'seven links';
+  assert (select ok from test.verify_as('robot')), 'the robot verifies it too';
+end $$;
+
+-- The owner of the tables is stopped too, row by row and by sentence.
+do $$
+declare
+  v_pair text;
+  v_table text;
+  v_key text;
+  v_sql text;
+  v_message text;
+  v_state text;
+  v_stopped boolean;
+begin
+  foreach v_pair in array array['om_visitor_reports:id', 'om_visitor_departures:report_id', 'om_visitor_media:id',
+                                'om_visitor_transcripts:media_id', 'om_visitor_texts:id', 'om_visitor_reviews:id',
+                                'om_visitor_posts:report_id'] loop
+    v_table := split_part(v_pair, ':', 1);
+    v_key := split_part(v_pair, ':', 2);
+    foreach v_sql in array array[
+      format('update public.%I set %I = %I', v_table, v_key, v_key),
+      format('delete from public.%I', v_table),
+      format('truncate public.%I', v_table),
+      format('truncate public.%I cascade', v_table)
+    ] loop
+      v_stopped := false;
+      begin
+        execute v_sql;
+      exception when others then
+        v_stopped := true;
+        v_message := sqlerrm;
+        v_state := sqlstate;
+      end;
+      assert v_stopped, 'nothing stopped the owner: ' || v_sql;
+      -- A plain truncate of a table other tables point at is stopped earlier still, by the foreign key.
+      assert v_message = 'Este registro no se cambia ni se borra.' and v_state = '42501'
+        or (v_sql = 'truncate public.' || v_table and v_message like 'cannot truncate a table referenced%'),
+        'the owner is told so: ' || v_sql || ' → ' || v_message;
+    end loop;
+  end loop;
+end $$;
+
+-- As Olivo, Darío, Gina and Inés, any write is refused before it reaches a row, on every table.
+do $$
+declare
+  v_who text;
+  v_table text;
+  v_key text;
+begin
+  foreach v_who in array array['olivo', 'dario', 'gina', 'ines', 'ana', 'robot'] loop
+    foreach v_table in array array['om_visitor_reports', 'om_visitor_departures', 'om_visitor_media', 'om_visitor_transcripts',
+                                   'om_visitor_texts', 'om_visitor_reviews', 'om_visitor_posts'] loop
+      v_key := case v_table when 'om_visitor_departures' then 'report_id' when 'om_visitor_transcripts' then 'media_id'
+                            when 'om_visitor_posts' then 'report_id' else 'id' end;
+      perform test.refuses(v_who, format('update public.%I set %I = %I', v_table, v_key, v_key));
+      perform test.refuses(v_who, format('delete from public.%I', v_table));
+      perform test.refuses(v_who, format('truncate public.%I', v_table));
+    end loop;
+  end loop;
+  -- Nobody inserts straight into the tables either: only the functions do.
+  perform test.refuses('olivo', $q$insert into public.om_visitor_reports (id, project_id, reporter_id, reporter_name, reporter_role, reported_at, flagged_unknown, platform, app_version)
+    values (gen_random_uuid(), '10000000-0000-0000-0000-000000013001', '00000000-0000-0000-0000-000000001001', 'Olivo', 'tecnico_oym', now(), false, 'android', '1.0.0')$q$);
+  perform test.refuses('olivo', $q$insert into public.om_visitor_reviews (report_id, extraction, failed) values ('d0000000-0000-0000-0000-000000013301', '{}', false)$q$);
+  perform test.refuses('olivo', $q$insert into public.om_visitor_transcripts (media_id, transcript) values ('d1000000-0000-0000-0000-000000013301', 'x')$q$);
+  perform test.refuses('olivo', $q$insert into public.om_visitor_posts (report_id, kind, project_id, discord_message_id) values ('d0000000-0000-0000-0000-000000013301', 'reporte', '10000000-0000-0000-0000-000000013001', '1')$q$);
+  perform test.refuses('anon', $q$insert into public.om_visitor_texts (id, report_id, body, written_at) values (gen_random_uuid(), 'd0000000-0000-0000-0000-000000013301', 'x', now())$q$);
+end $$;
+
+-- Only auditors and the robot verify the chain.
+do $$
+declare
+  v_who text;
+begin
+  foreach v_who in array array['olivo', 'otto', 'ana', 'carla', 'dario', 'gina', 'lina', 'fabio', 'eva', 'anon'] loop
+    perform test.refuses(v_who, 'select * from public.verify_om_ledger()');
+  end loop;
+end $$;
+
+-- Tampering as the owner, with the trigger out of the way: the chain finds the row.
+savepoint tamper_review;
+alter table public.om_visitor_reviews disable trigger om_visitor_reviews_immutable;
+update public.om_visitor_reviews set unknown_people = false, people_count = 0;
+alter table public.om_visitor_reviews enable trigger om_visitor_reviews_immutable;
+do $$
+begin
+  assert (select (ok, broken_at) from test.verify_as('ines'))
+    = (false, (select seq from public.om_ledger where table_name = 'om_visitor_reviews')),
+    'a review changed behind the trigger breaks the chain at its own link';
+end $$;
+rollback to savepoint tamper_review;
+
+savepoint tamper_report;
+alter table public.om_visitor_reports disable trigger om_visitor_reports_immutable;
+update public.om_visitor_reports set flagged_unknown = false;
+alter table public.om_visitor_reports enable trigger om_visitor_reports_immutable;
+do $$
+begin
+  assert (select (ok, broken_at) from test.verify_as('robot'))
+    = (false, (select seq from public.om_ledger where table_name = 'om_visitor_reports')),
+    'the tap on «hay desconocidos» turned off is found';
+end $$;
+rollback to savepoint tamper_report;
+
+savepoint tamper_departure;
+alter table public.om_visitor_departures disable trigger om_visitor_departures_immutable;
+update public.om_visitor_departures set left_at = left_at + interval '1 hour';
+alter table public.om_visitor_departures enable trigger om_visitor_departures_immutable;
+do $$
+begin
+  assert (select (ok, broken_at) from test.verify_as('ines'))
+    = (false, (select seq from public.om_ledger where table_name = 'om_visitor_departures')),
+    'a departure moved an hour (its key is report_id) is found';
+end $$;
+rollback to savepoint tamper_departure;
+
+savepoint tamper_transcript;
+alter table public.om_visitor_transcripts disable trigger om_visitor_transcripts_immutable;
+update public.om_visitor_transcripts set transcript = 'nadie vino';
+alter table public.om_visitor_transcripts enable trigger om_visitor_transcripts_immutable;
+do $$
+begin
+  assert (select (ok, broken_at) from test.verify_as('ines'))
+    = (false, (select seq from public.om_ledger where table_name = 'om_visitor_transcripts')),
+    'a transcript rewritten (its key is media_id) is found';
+end $$;
+rollback to savepoint tamper_transcript;
+
+savepoint tamper_missing;
+alter table public.om_visitor_media disable trigger om_visitor_media_immutable;
+delete from public.om_visitor_media where id = 'd1000000-0000-0000-0000-000000013302';
+alter table public.om_visitor_media enable trigger om_visitor_media_immutable;
+do $$
+begin
+  assert (select (ok, broken_at) from test.verify_as('ines'))
+    = (false, (select seq from public.om_ledger where row_id = 'd1000000-0000-0000-0000-000000013302')),
+    'a photo that was deleted is a missing row, found at its link';
+end $$;
+rollback to savepoint tamper_missing;
+
+savepoint tamper_unlinked;
+alter table public.om_visitor_texts disable trigger om_visitor_texts_chain;
+insert into public.om_visitor_texts (id, report_id, body, written_at) values
+  ('d2000000-0000-0000-0000-000000013399', 'd0000000-0000-0000-0000-000000013301', 'sin eslabon', '2031-06-10T14:50:00Z');
+alter table public.om_visitor_texts enable trigger om_visitor_texts_chain;
+do $$
+begin
+  assert (select (ok, broken_at, unlinked) from test.verify_as('ines')) = (false, null::bigint, 'om_visitor_texts:d2000000-0000-0000-0000-000000013399'::text),
+    'a row inserted without a link is reported by name';
+end $$;
+rollback to savepoint tamper_unlinked;
+do $$
+begin
+  assert (select ok from test.verify_as('ines')), 'and, put back, the chain is whole again';
+end $$;
+rollback;
+
+\echo '134. what the visitors migration leaves exposed: functions, privileges, indexes, and the columns that never change'
+begin;
+select set_config('klima.test_now', '2031-06-10 15:00:00+00', true);
+select test.visitors_setup();
+
+-- Every function of the feature is the API's to call and nobody's by default: not `public`, not `anon`.
+do $$
+begin
+  assert not exists (
+    select 1 from pg_proc p
+    where p.pronamespace = 'public'::regnamespace
+      and p.proname in ('can_report_visitors_at', 'can_write_visitor_report', 'can_read_visitor_report', 'record_visitor_report',
+        'record_visitor_departure', 'record_visitor_media', 'save_visitor_transcript', 'save_visitor_text', 'apply_visitor_review',
+        'record_visitor_review_failure', 'visitor_report_for_publish', 'record_visitor_post', 'visitor_reports_between',
+        'visitor_report_detail', 'om_normalize_plate', 'om_visitor_review_json', 'om_visitor_text_json', 'om_visitor_media_json')
+      and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('public', p.oid, 'execute'))
+  ), 'no function of the visitors runs for anon or for everyone';
+  assert not exists (
+    select 1 from pg_proc p
+    where p.pronamespace = 'public'::regnamespace
+      and p.proname in ('can_report_visitors_at', 'can_write_visitor_report', 'can_read_visitor_report', 'record_visitor_report',
+        'record_visitor_departure', 'record_visitor_media', 'save_visitor_transcript', 'save_visitor_text', 'apply_visitor_review',
+        'record_visitor_review_failure', 'visitor_report_for_publish', 'record_visitor_post', 'visitor_reports_between',
+        'visitor_report_detail', 'om_visitor_review_json', 'om_visitor_text_json', 'om_visitor_media_json')
+      and (not p.prosecdef or p.proconfig is null or not ('search_path=""' = any (p.proconfig)))
+  ), 'each is security definer with an empty search_path';
+  assert (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
+          and p.proname in ('record_visitor_report', 'record_visitor_departure', 'record_visitor_media', 'save_visitor_transcript',
+            'save_visitor_text', 'apply_visitor_review', 'record_visitor_review_failure', 'visitor_report_for_publish',
+            'record_visitor_post', 'visitor_reports_between', 'visitor_report_detail', 'can_report_visitors_at',
+            'can_write_visitor_report', 'can_read_visitor_report')
+          and has_function_privilege('authenticated', p.oid, 'execute')) = 14, 'the 14 that are the API''s run for authenticated';
+  assert not exists (
+    select 1 from pg_proc p
+    where p.pronamespace = 'public'::regnamespace
+      and p.proname in ('om_normalize_plate', 'om_visitor_review_json', 'om_visitor_text_json', 'om_visitor_media_json')
+      and has_function_privilege('authenticated', p.oid, 'execute')
+  ), 'the internals are nobody''s to call, the API included';
+  -- Row-level security is on in every table, and nobody but the functions writes.
+  assert (select count(*) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname like 'om_visitor%'
+          and c.relkind = 'r' and c.relrowsecurity) = 7, 'seven tables, all with row-level security';
+  assert not exists (
+    select 1 from pg_class c, unnest(array['anon', 'authenticated']) r
+    where c.relnamespace = 'public'::regnamespace and c.relname like 'om_visitor%' and c.relkind = 'r'
+      and (has_table_privilege(r, c.oid, 'insert') or has_table_privilege(r, c.oid, 'update')
+           or has_table_privilege(r, c.oid, 'delete') or has_table_privilege(r, c.oid, 'truncate')
+           or (r = 'anon' and has_table_privilege(r, c.oid, 'select')))
+  ), 'nobody writes straight into the tables and anon reads none';
+  assert not has_column_privilege('authenticated', 'public.om_visitor_reports', 'client_reported_at', 'select')
+    and not has_column_privilege('authenticated', 'public.om_visitor_reports', 'device_id', 'select')
+    and not has_column_privilege('authenticated', 'public.om_visitor_departures', 'client_left_at', 'select')
+    and not has_column_privilege('authenticated', 'public.om_visitor_media', 'client_captured_at', 'select')
+    and not has_column_privilege('authenticated', 'public.om_visitor_texts', 'client_written_at', 'select'),
+    'the phone''s claims are not in the grant';
+  -- Each table has a select policy and no other: nobody writes by policy either.
+  assert (select count(*) from pg_policies where schemaname = 'public' and tablename like 'om_visitor%' and cmd = 'SELECT') = 7
+    and not exists (select 1 from pg_policies where schemaname = 'public' and tablename like 'om_visitor%' and cmd <> 'SELECT'),
+    'one select policy for each table and none to write';
+  -- Every foreign key is the first column of an index, and the plates have theirs.
+  assert not exists (
+    select 1 from pg_constraint k
+    where k.contype = 'f' and k.conrelid in (select c.oid from pg_class c where c.relnamespace = 'public'::regnamespace and c.relname like 'om_visitor%')
+      and not exists (select 1 from pg_index i where i.indrelid = k.conrelid and i.indkey[0] = k.conkey[1])
+  ), 'every foreign key of the visitors is indexed';
+  assert exists (select 1 from pg_indexes where tablename = 'om_visitor_reviews' and indexdef ilike '%using gin (plates)%'), 'and the plates have a GIN index';
+end $$;
+
+-- Who may report where, asked directly.
+update public.projects set active = false where code = 'Q801';
+do $$
+declare
+  v_row record;
+begin
+  -- Q801 is now inactive: nobody reports there.
+  for v_row in select * from (values
+    ('olivo', '10000000-0000-0000-0000-000000013001', false), ('ana', '10000000-0000-0000-0000-000000013001', false),
+    ('olivo', '10000000-0000-0000-0000-000000013002', true), ('olivo', '10000000-0000-0000-0000-000000013003', true),
+    ('olivo', '10000000-0000-0000-0000-000000013004', false), ('otto', '10000000-0000-0000-0000-000000013002', true),
+    -- Ana's own farm is the inactive one: the other farm of her terrain is hers only while hers runs (`is_project_member`).
+    ('ana', '10000000-0000-0000-0000-000000013002', false), ('ana', '10000000-0000-0000-0000-000000013003', false),
+    ('fabio', '10000000-0000-0000-0000-000000013003', true), ('fabio', '10000000-0000-0000-0000-000000013002', false),
+    ('lina', '10000000-0000-0000-0000-000000013003', false), ('lina', '10000000-0000-0000-0000-000000013002', false),
+    ('gina', '10000000-0000-0000-0000-000000013002', false), ('carla', '10000000-0000-0000-0000-000000013002', false),
+    ('ines', '10000000-0000-0000-0000-000000013002', false), ('dario', '10000000-0000-0000-0000-000000013002', false),
+    ('eva', '10000000-0000-0000-0000-000000013002', false), ('robot', '10000000-0000-0000-0000-000000013002', false)
+  ) as t(who, project, expected) loop
+    assert test.count_as(v_row.who, format('select case when public.can_report_visitors_at(%L) then 1 else 0 end', v_row.project))
+      = case when v_row.expected then 1 else 0 end, v_row.who || ' at ' || v_row.project || ' should be ' || v_row.expected;
+  end loop;
+  assert test.count_as('olivo', 'select case when public.can_report_visitors_at(null) then 1 else 0 end') = 0, 'no farm, no report';
+end $$;
+select test.refuses('anon', $q$select public.can_report_visitors_at('10000000-0000-0000-0000-000000013002')$q$);
+update public.projects set active = true where code = 'Q801';
+
+-- Who may read and write a report, asked directly; and at which age the writing stops.
+select test.sign_in_as('olivo');
+select public.record_visitor_report(test.visitor_report('d0000000-0000-0000-0000-000000013401', '10000000-0000-0000-0000-000000013001', '2031-06-10T14:00:00Z', false, null));
+reset role;
+insert into public.om_visitor_reports (id, project_id, reporter_id, reporter_name, reporter_role, reported_at, flagged_unknown, platform, app_version)
+values ('d0000000-0000-0000-0000-000000013402', '10000000-0000-0000-0000-000000013001', '00000000-0000-0000-0000-000000001001',
+  'Olivo Técnico', 'tecnico_oym', '2031-05-25T14:00:00Z', false, 'android', '1.0.0');
+do $$
+declare
+  v_row record;
+begin
+  for v_row in select * from (values
+    ('olivo', 'd0000000-0000-0000-0000-000000013401', true, true), ('olivo', 'd0000000-0000-0000-0000-000000013402', true, false),
+    ('gina', 'd0000000-0000-0000-0000-000000013401', true, false), ('ines', 'd0000000-0000-0000-0000-000000013401', true, false),
+    ('dario', 'd0000000-0000-0000-0000-000000013401', true, false), ('carla', 'd0000000-0000-0000-0000-000000013401', true, false),
+    ('otto', 'd0000000-0000-0000-0000-000000013401', false, false), ('ana', 'd0000000-0000-0000-0000-000000013401', false, false),
+    ('fabio', 'd0000000-0000-0000-0000-000000013401', false, false), ('lina', 'd0000000-0000-0000-0000-000000013401', false, false),
+    ('eva', 'd0000000-0000-0000-0000-000000013401', false, false), ('robot', 'd0000000-0000-0000-0000-000000013401', false, false)
+  ) as t(who, report, can_read, can_write) loop
+    assert test.count_as(v_row.who, format('select case when public.can_read_visitor_report(%L) then 1 else 0 end', v_row.report))
+      = case when v_row.can_read then 1 else 0 end, v_row.who || ' reads ' || v_row.report || ': ' || v_row.can_read;
+    assert test.count_as(v_row.who, format('select case when public.can_write_visitor_report(%L) then 1 else 0 end', v_row.report))
+      = case when v_row.can_write then 1 else 0 end, v_row.who || ' writes ' || v_row.report || ': ' || v_row.can_write;
+  end loop;
+end $$;
+select test.refuses('anon', $q$select public.can_read_visitor_report('d0000000-0000-0000-0000-000000013401')$q$);
+select test.refuses('anon', $q$select public.can_write_visitor_report('d0000000-0000-0000-0000-000000013401')$q$);
+
+-- Plates, normalised: what the repeated-plate rule and the search compare.
+do $$
+begin
+  assert public.om_normalize_plate('gxk-123') = 'GXK123' and public.om_normalize_plate(' a b c d ') = 'ABCD'
+    and public.om_normalize_plate('ABC12D') = 'ABC12D' and public.om_normalize_plate('ABCDEFGH') = 'ABCDEFGH', 'letters and digits, in capitals';
+  assert public.om_normalize_plate('ab') is null and public.om_normalize_plate('ABCDEFGHI') is null
+    and public.om_normalize_plate('---') is null and public.om_normalize_plate('') is null and public.om_normalize_plate(null) is null,
+    'nothing of 4 to 8 characters is no plate';
+end $$;
+
+-- The labels of the new enums, in order: a label renamed or removed changes what an old row says. (Apart from the
+-- others: the order of the names is the database's collation, and these two must not depend on it.)
+do $$
+declare
+  v_labels text;
+begin
+  select string_agg(t.typname || ':' || e.enumlabel, ',' order by e.enumtypid::text, e.enumsortorder) into v_labels
+  from pg_enum e join pg_type t on t.oid = e.enumtypid
+  where t.typname in ('om_visitor_point', 'om_visitor_post_kind');
+  assert v_labels is not null and v_labels like '%om_visitor_point:entidad,om_visitor_point:motivo,om_visitor_point:cuantos,om_visitor_point:permiso,om_visitor_point:materiales%'
+    and v_labels like '%om_visitor_post_kind:aviso,om_visitor_post_kind:reporte,om_visitor_post_kind:salida%'
+    and (select count(*) from pg_enum e join pg_type t on t.oid = e.enumtypid where t.typname in ('om_visitor_point', 'om_visitor_post_kind')) = 8,
+    'the labels of the enums of visitors are pinned: ' || v_labels;
+end $$;
+
+-- The columns of the chained tables, exactly: a new column would change every old row's hash and break the chain from
+-- the first one that exists. A table that needs more gets another table.
+do $$
+begin
+  assert test.columns_of('om_visitor_posts') = 'report_id uuid, kind om_visitor_post_kind, project_id uuid, discord_message_id text, posted_at timestamp with time zone',
+    'the columns of the visitors'' tables are pinned: see the migration''s header before changing any';
 end $$;
 rollback;
 
