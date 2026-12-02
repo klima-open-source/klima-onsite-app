@@ -34,6 +34,7 @@ import { useSignOut } from '../onsite/home/use-sign-out';
 import {
   MyProjectProvider,
   ProjectStatus,
+  useCaptureUnderWay,
   useMyProject,
 } from '../onsite/home/use-my-project';
 import { MenuEntry } from '../onsite/menu/menu';
@@ -41,7 +42,10 @@ import OnsiteNavigator from '../onsite/navigation/OnsiteNavigator';
 import { OnsiteScreen } from '../onsite/navigation/screens';
 import { PresenceIntroStep } from '../onsite/presence/presence-controller';
 import { PresenceIntroScreen } from '../onsite/presence/PresenceIntroScreen';
-import { usePresenceIntro } from '../onsite/presence/usePresence';
+import {
+  usePresenceHold,
+  usePresenceIntro,
+} from '../onsite/presence/usePresence';
 import { NATIVE_APP_VERSION } from '../onsite/version';
 import { JORNADA_COLORS } from '../ui/tokens';
 import { DiagnosticsScreen } from './DiagnosticsScreen';
@@ -230,6 +234,10 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
   const { state, signOut } = useSession();
   const attendance = useAttendance();
   const presence = usePresenceIntro();
+  // The home's hold, passed on to the farm-entry record: while a capture is under way
+  // (a recording, the camera) the record shows no system dialog — on iOS one makes
+  // the app inactive, and the recorder then ends the recording.
+  usePresenceHold(useCaptureUnderWay());
   const projectView = useMyProject();
   // «Buscando tu obra…» is outside Klima's own stack: its sign-out is its own, with progress.
   const loadingSignOut = useSignOut(signOut);

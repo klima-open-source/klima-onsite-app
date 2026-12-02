@@ -140,6 +140,7 @@ const mockPresenceAccept = jest.fn(async () => undefined);
 const mockPresenceDecline = jest.fn();
 const mockPresenceBackground = jest.fn();
 jest.mock('../../src/onsite/presence/usePresence', () => ({
+  usePresenceHold: () => undefined,
   usePresenceIntro: () => ({
     step: mockPresenceStep,
     offered: mockPresenceOffered,

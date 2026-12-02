@@ -17,6 +17,9 @@
  * - **A role changed at a session refresh** (the home it opens: the
  *   resident's, the SST's, the storekeeper's) waits for the same safe moment
  *   (`useHeldWhileReporting`).
+ * - **A capture under way** is the strongest hold (`HomeHold.CAPTURE`): the
+ *   same signal tells the farm-entry record to show no system dialog until it
+ *   is over (`useCaptureUnderWay`).
  *
  * Nothing is read or asked for anyone else.
  */
@@ -54,6 +57,19 @@ export enum ProjectProblem {
   SERVER = 'server',
 }
 
+/** How much a home holds on to what is on its screen (`useProjectHold`). */
+export enum HomeHold {
+  /** Nothing: a change the server made applies at once. */
+  NONE = 'none',
+  /** A report on screen (captures not sent, its own screen open, «Enviado» just shown): a changed project or role waits. */
+  REPORT = 'report',
+  /**
+   * A capture under way (the microphone opening, open or saving; the camera
+   * open; a photo being kept): that too, and nothing may show a system dialog.
+   */
+  CAPTURE = 'capture',
+}
+
 export enum ProjectStatus {
   /** Nobody here needs a project: the home does not depend on one. */
   NOT_NEEDED = 'not_needed',
@@ -73,9 +89,11 @@ interface MyProjectView {
 }
 
 interface MyProjectShared extends MyProjectView {
-  hold(held: boolean): void;
+  hold(level: HomeHold): void;
   /** The home holds a report on screen: what the home is built from waits. */
   held: boolean;
+  /** A capture is under way on the home (`HomeHold.CAPTURE`). */
+  capturing: boolean;
 }
 
 const NOT_NEEDED: MyProjectShared = {
@@ -84,6 +102,7 @@ const NOT_NEEDED: MyProjectShared = {
   problem: null,
   hold: () => undefined,
   held: false,
+  capturing: false,
 };
 
 const MyProjectContext = createContext<MyProjectShared>(NOT_NEEDED);
@@ -118,12 +137,13 @@ export function MyProjectProvider(props: {
     problem: null,
     next: null,
   });
-  const [held, setHeld] = useState(false);
+  const [level, setLevel] = useState(HomeHold.NONE);
+  const held = level !== HomeHold.NONE;
   /** Read by a late answer: set at once by `hold`, not a render later. */
   const heldNow = useRef(false);
-  const hold = useCallback((value: boolean) => {
-    heldNow.current = value;
-    setHeld(value);
+  const hold = useCallback((value: HomeHold) => {
+    heldNow.current = value !== HomeHold.NONE;
+    setLevel(value);
   }, []);
 
   // The copy is its owner's: it goes with a real sign-out — a person the service
@@ -279,6 +299,7 @@ export function MyProjectProvider(props: {
           problem: view.problem,
           hold,
           held,
+          capturing: level === HomeHold.CAPTURE,
         }
       : {
           ...NOT_NEEDED,
@@ -286,6 +307,7 @@ export function MyProjectProvider(props: {
             userId === null ? ProjectStatus.NOT_NEEDED : ProjectStatus.READING,
           hold,
           held,
+          capturing: level === HomeHold.CAPTURE,
         };
   return (
     <MyProjectContext.Provider value={value}>
@@ -301,18 +323,24 @@ export function useMyProject(): MyProjectView {
 }
 
 /**
- * While `held`, a project the server changed is not applied: the home has a
- * report on screen. The returned `holdNow` holds at once, from the tap that
- * starts a capture, before the render that would say so.
+ * While the home holds (`level` is not `NONE`), a project the server changed
+ * is not applied: the home has a report on screen. The returned `holdNow`
+ * holds at once as a capture under way, from the tap that starts one, before
+ * the render that would say so.
  */
-export function useProjectHold(held: boolean): () => void {
+export function useProjectHold(level: HomeHold): () => void {
   const { hold } = useContext(MyProjectContext);
   // Every render says what is true now: a tap that held at once and started nothing lets go here.
   useEffect(() => {
-    hold(held);
+    hold(level);
   });
-  useEffect(() => () => hold(false), [hold]);
-  return useCallback(() => hold(true), [hold]);
+  useEffect(() => () => hold(HomeHold.NONE), [hold]);
+  return useCallback(() => hold(HomeHold.CAPTURE), [hold]);
+}
+
+/** Whether a capture is under way on the home: the one signal the farm-entry record waits on. */
+export function useCaptureUnderWay(): boolean {
+  return useContext(MyProjectContext).capturing;
 }
 
 /**

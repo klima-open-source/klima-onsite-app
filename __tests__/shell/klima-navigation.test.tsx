@@ -124,7 +124,12 @@ const mockTurnOff = jest.fn();
 const mockOpenSettings = jest.fn();
 const mockIntroDecline = jest.fn();
 const mockIntroBackground = jest.fn();
+/** What the shell told the record, render after render: a capture under way on a home, or not. */
+const mockPresenceHeld: boolean[] = [];
 jest.mock('../../src/onsite/presence/usePresence', () => ({
+  usePresenceHold: (held: boolean) => {
+    mockPresenceHeld.push(held);
+  },
   usePresenceIntro: () => ({
     step: mockIntro.step,
     offered: mockIntro.offered,
@@ -279,6 +284,7 @@ let mockMine: unknown = { items: [], hasMore: false };
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  mockPresenceHeld.length = 0;
   mockPhone = newPhone();
   mockAuth = resident();
   mockMine = { items: [], hasMore: false };
@@ -473,6 +479,18 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     } finally {
       mockIntro = { step: 'none', offered: false };
     }
+  });
+
+  it('the camera open on the home holds the farm-entry record; closing it lets go (M6 / L1)', async () => {
+    const renderer = await openHome();
+    expect(mockPresenceHeld.at(-1)).toBe(false);
+    tap(renderer, 'FOTO');
+    await settle();
+    expect(mockPresenceHeld.at(-1)).toBe(true);
+    press(renderer, 'Cancelar');
+    await settle();
+    expect(mockPresenceHeld.at(-1)).toBe(false);
+    expect(atHome(renderer)).toBe(true);
   });
 
   it('MARCAR opens attendance with origin MINE and comes back home', async () => {

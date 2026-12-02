@@ -25,13 +25,13 @@ const mockReporter: {
 jest.mock('../../../src/onsite/home/ReporterHome', () => {
   const { Text } = jest.requireActual('react-native');
   const ReactMock = jest.requireActual('react');
-  const { useProjectHold } = jest.requireActual(
+  const { HomeHold, useProjectHold } = jest.requireActual(
     '../../../src/onsite/home/use-my-project',
   );
   return {
     ReporterHome: (given: Record<string, unknown>) => {
       mockReporter.props = given;
-      useProjectHold(mockReporter.holding);
+      useProjectHold(mockReporter.holding ? HomeHold.REPORT : HomeHold.NONE);
       return ReactMock.createElement(Text, null, 'REPORTER_HOME');
     },
   };

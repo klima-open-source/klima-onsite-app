@@ -16,9 +16,11 @@ import {
   theProjectIn,
 } from '../../../src/onsite/home/my-project';
 import {
+  HomeHold,
   MyProjectProvider,
   PROJECT_READ_DEADLINE_MS,
   PROJECT_RETRY_FIRST_MS,
+  useCaptureUnderWay,
   useHeldWhileReporting,
   useMyProject,
   useProjectHold,
@@ -79,7 +81,9 @@ const tapped: { holdNow: () => void } = { holdNow: () => undefined };
 
 function Probe(props: { held?: boolean }): React.JSX.Element {
   const { project, status, problem } = useMyProject();
-  tapped.holdNow = useProjectHold(props.held === true);
+  tapped.holdNow = useProjectHold(
+    props.held === true ? HomeHold.REPORT : HomeHold.NONE,
+  );
   return (
     <Text>{`${status}:${project?.code ?? 'none'}${
       problem ? `:${problem}` : ''
@@ -115,8 +119,26 @@ function RoleProbe(props: {
 }
 
 function HoldingHome(props: { held: boolean }): null {
-  tapped.holdNow = useProjectHold(props.held);
+  tapped.holdNow = useProjectHold(
+    props.held ? HomeHold.REPORT : HomeHold.NONE,
+  );
   return null;
+}
+
+/** Whether the provider says a capture is under way, over a home that holds at `level`. */
+function CaptureProbe(props: { level: HomeHold }): React.JSX.Element {
+  const capturing = useCaptureUnderWay();
+  tapped.holdNow = useProjectHold(props.level);
+  return <Text>{capturing ? 'capturing' : 'not capturing'}</Text>;
+}
+
+function captureTree(level: HomeHold) {
+  mockState = signedIn(UserRole.RESIDENT, true);
+  return (
+    <MyProjectProvider>
+      <CaptureProbe level={level} />
+    </MyProjectProvider>
+  );
 }
 
 function roleTree(role: UserRole, held: boolean) {
@@ -345,6 +367,50 @@ describe('MyProjectProvider', () => {
     });
     await flush();
     expect(textsOf(renderer)).toEqual([UserRole.RESIDENT]);
+  });
+
+  it('a capture under way is told apart from a report on screen', async () => {
+    mockRequest.mockReturnValue(new Promise(() => undefined));
+    const renderer = render(captureTree(HomeHold.NONE));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['not capturing']);
+
+    rerender(renderer, captureTree(HomeHold.REPORT));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['not capturing']);
+
+    rerender(renderer, captureTree(HomeHold.CAPTURE));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['capturing']);
+
+    // The audio is kept: the report is still on screen, the capture is over.
+    rerender(renderer, captureTree(HomeHold.REPORT));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['not capturing']);
+  });
+
+  it('a home that goes away lets go of a capture, too', async () => {
+    mockRequest.mockReturnValue(new Promise(() => undefined));
+    function Reader(): React.JSX.Element {
+      return <Text>{useCaptureUnderWay() ? 'capturing' : 'not capturing'}</Text>;
+    }
+    function Holder(): null {
+      useProjectHold(HomeHold.CAPTURE);
+      return null;
+    }
+    const tree2 = (shown: boolean) => (
+      <MyProjectProvider>
+        <Reader />
+        {shown ? <Holder /> : null}
+      </MyProjectProvider>
+    );
+    mockState = signedIn(UserRole.RESIDENT, true);
+    const renderer = render(tree2(true));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['capturing']);
+    rerender(renderer, tree2(false));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['not capturing']);
   });
 
   it('no copy: it keeps looking — never «no project» — until the server answers', async () => {

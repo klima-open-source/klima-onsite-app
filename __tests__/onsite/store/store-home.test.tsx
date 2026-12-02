@@ -21,6 +21,7 @@ import {
   useSignOutState,
 } from '../../../src/onsite/home/sign-out';
 import type { ReportDeps } from '../../../src/onsite/home/use-report';
+import { HomeHold } from '../../../src/onsite/home/use-my-project';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
 import { StoreHome } from '../../../src/onsite/store/StoreHome';
 import type { StoreHomeProps } from '../../../src/onsite/store/StoreHome';
@@ -77,10 +78,11 @@ jest.mock('../../../src/onsite/outbox/useOutbox', () => {
 });
 
 // --- the hold: what the home asks of the project provider --------------------
-const mockHold = { held: [] as boolean[], now: jest.fn() };
+const mockHold = { held: [] as HomeHold[], now: jest.fn() };
 jest.mock('../../../src/onsite/home/use-my-project', () => ({
-  useProjectHold: (held: boolean) => {
-    mockHold.held.push(held);
+  HomeHold: jest.requireActual('../../../src/onsite/home/use-my-project').HomeHold,
+  useProjectHold: (level: HomeHold) => {
+    mockHold.held.push(level);
     return mockHold.now;
   },
 }));
@@ -415,7 +417,7 @@ describe('the store’s report', () => {
     const { renderer } = storeHome();
     await settle();
     await recorded(renderer);
-    expect(mockHold.held[mockHold.held.length - 1]).toBe(true);
+    expect(mockHold.held[mockHold.held.length - 1]).toBe(HomeHold.REPORT);
   });
 
   it('FOTO opens the camera over the report, and the photo goes in it', async () => {

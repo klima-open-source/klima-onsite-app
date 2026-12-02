@@ -8,7 +8,8 @@
  */
 import path from 'path';
 import React from 'react';
-import { Text } from 'react-native';
+import { AppState, Text } from 'react-native';
+import Geolocation from 'react-native-geolocation-service';
 import { act } from 'react-test-renderer';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
@@ -23,6 +24,7 @@ import { createPresenceStore } from '../../../src/onsite/presence/presence-store
 import {
   PresenceProvider,
   presenceOwner,
+  usePresenceHold,
   usePresenceIntro,
 } from '../../../src/onsite/presence/usePresence';
 import type { PresenceIntro } from '../../../src/onsite/presence/usePresence';
@@ -182,5 +184,56 @@ describe('the provider', () => {
     const store = createPresenceStore(mockDb as SqlDb).forOwner('tec');
     expect(store.consent()).toBe(PresenceConsent.ACCEPTED);
     expect(store.tracker().lastFixAt).toBeNull();
+  });
+});
+
+describe('a capture under way on a home (M6 / L1)', () => {
+  function Holding(props: { held: boolean }): null {
+    usePresenceHold(props.held);
+    return null;
+  }
+
+  function heldApp(held: boolean) {
+    mockSession = {
+      state: signedIn(UserRole.OM_TECHNICIAN, 'tec'),
+      api: API,
+      epoch: () => 0,
+    };
+    return (
+      <PresenceProvider>
+        <Probe />
+        <Holding held={held} />
+      </PresenceProvider>
+    );
+  }
+
+  // The app on screen (the Jest AppState has no state of its own).
+  const appStateWas = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+  beforeEach(() => {
+    Object.defineProperty(AppState, 'currentState', {
+      value: 'active',
+      configurable: true,
+    });
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+    if (appStateWas) {
+      Object.defineProperty(AppState, 'currentState', appStateWas);
+    }
+  });
+
+  it('holds the record: nothing asks the system (on iOS checking is asking) until the capture is over', async () => {
+    const asked = jest.spyOn(Geolocation, 'requestAuthorization');
+    createPresenceStore(mockDb as SqlDb)
+      .forOwner('tec')
+      .saveConsent(PresenceConsent.ACCEPTED);
+
+    const renderer = render(heldApp(true));
+    await flush();
+    expect(asked).not.toHaveBeenCalled();
+
+    rerender(renderer, heldApp(false));
+    await flush();
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 });

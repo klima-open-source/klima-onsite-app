@@ -1289,3 +1289,102 @@ describe('ledger: removals that fail, and the end of the 403 wait', () => {
     expect(h.controller.snapshot().step).toBe(PresenceIntroStep.INTRO);
   });
 });
+
+describe('a capture under way on a home holds the record (M6 / L1: no dialog over a recording)', () => {
+  async function accepted(h: Harness): Promise<void> {
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    h.location.granted.mockClear();
+    h.location.fix.mockClear();
+  }
+
+  it('with a recording in progress, a check tick and a resume ask nothing of the system; they run once it is kept', async () => {
+    const h = harness();
+    Object.assign(h.location, { checkAsks: true });
+    await accepted(h);
+
+    h.controller.hold(true);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS);
+    h.controller.setActive(false);
+    await jest.advanceTimersByTimeAsync(PRESENCE_RESUME_GAP_MS);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.location.granted).not.toHaveBeenCalled();
+    expect(h.location.fix).not.toHaveBeenCalled();
+    expect(h.location.ask).not.toHaveBeenCalled();
+
+    // The recording is kept: what came due runs once, not once per tick.
+    h.controller.hold(false);
+    await h.settle();
+    expect(h.location.granted).toHaveBeenCalledTimes(1);
+    expect(h.location.fix).toHaveBeenCalledTimes(1);
+  });
+
+  it('a quick resume while held does not refresh the row either; it does once let go', async () => {
+    const h = harness();
+    Object.assign(h.location, { checkAsks: false });
+    await accepted(h);
+
+    h.controller.hold(true);
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.location.granted).not.toHaveBeenCalled();
+
+    h.controller.hold(false);
+    await h.settle();
+    expect(h.location.granted).toHaveBeenCalledTimes(1);
+    expect(h.location.fix).not.toHaveBeenCalled();
+  });
+
+  it('a hold that ends with nothing due runs nothing', async () => {
+    const h = harness();
+    await accepted(h);
+    h.controller.hold(true);
+    h.controller.hold(false);
+    await h.settle();
+    expect(h.location.granted).not.toHaveBeenCalled();
+    expect(h.location.fix).not.toHaveBeenCalled();
+  });
+
+  it('a check whose permission answer lands after a capture started takes no reading until it ends', async () => {
+    const h = harness();
+    await accepted(h);
+    let answer: (granted: boolean) => void = () => undefined;
+    h.location.granted.mockImplementationOnce(
+      () =>
+        new Promise<boolean>(resolve => {
+          answer = resolve;
+        }),
+    );
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS);
+    expect(h.location.granted).toHaveBeenCalledTimes(1);
+
+    h.controller.hold(true);
+    answer(true);
+    await h.settle();
+    expect(h.location.fix).not.toHaveBeenCalled();
+
+    h.controller.hold(false);
+    await h.settle();
+    expect(h.location.fix).toHaveBeenCalledTimes(1);
+  });
+
+  it('let go while the app is away: nothing runs then, the next resume checks as usual', async () => {
+    const h = harness();
+    await accepted(h);
+    h.controller.hold(true);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS);
+    h.setActive(false);
+    h.controller.setActive(false);
+    h.controller.hold(false);
+    await h.settle();
+    expect(h.location.granted).not.toHaveBeenCalled();
+
+    h.setActive(true);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.location.fix).toHaveBeenCalledTimes(1);
+  });
+});

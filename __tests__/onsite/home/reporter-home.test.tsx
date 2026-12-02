@@ -30,6 +30,7 @@ import {
   useSignOutState,
 } from '../../../src/onsite/home/sign-out';
 import type { ReportDeps } from '../../../src/onsite/home/use-report';
+import { HomeHold } from '../../../src/onsite/home/use-my-project';
 import { CaptureExtension } from '../../../src/onsite/outbox/files';
 import {
   createCaptureKeeper,
@@ -97,10 +98,11 @@ jest.mock('../../../src/onsite/outbox/useOutbox', () => {
 });
 
 // --- the project hold: what the home asks of the project provider -----------
-const mockHold = { held: [] as boolean[], now: jest.fn() };
+const mockHold = { held: [] as HomeHold[], now: jest.fn() };
 jest.mock('../../../src/onsite/home/use-my-project', () => ({
-  useProjectHold: (held: boolean) => {
-    mockHold.held.push(held);
+  HomeHold: jest.requireActual('../../../src/onsite/home/use-my-project').HomeHold,
+  useProjectHold: (level: HomeHold) => {
+    mockHold.held.push(level);
     return mockHold.now;
   },
 }));
@@ -1242,14 +1244,14 @@ describe('ReporterHome: fix round 2', () => {
   it('the camera open holds the project, and the tap that opens it holds at once', async () => {
     const { renderer } = home();
     await settle();
-    expect(mockHold.held.at(-1)).toBe(false);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.NONE);
     press(renderer, 'FOTO');
     expect(mockHold.now).toHaveBeenCalledTimes(1);
-    expect(mockHold.held.at(-1)).toBe(true);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.CAPTURE);
     act(() => {
       (mockCamera.props?.onClose as () => void)();
     });
-    expect(mockHold.held.at(-1)).toBe(false);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.NONE);
   });
 
   it('the tap on AUDIO holds the project at once, before the recording says so', async () => {
@@ -1258,7 +1260,25 @@ describe('ReporterHome: fix round 2', () => {
     press(renderer, 'AUDIO');
     expect(mockHold.now).toHaveBeenCalledTimes(1);
     await settle();
-    expect(mockHold.held.at(-1)).toBe(true);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.CAPTURE);
+  });
+
+  it('a recording is a capture under way from the tap until its audio is kept; then only the report holds (M6 / L1)', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    expect(sound.__isRecording()).toBe(true);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.CAPTURE);
+
+    press(renderer, '0:05');
+    await settle();
+    expect((await storedEntries())[0].media).toHaveLength(1);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.REPORT);
+    // Never let go between the stop and the keep: the audio being saved is still the capture.
+    const sinceStop = mockHold.held.slice(mockHold.held.lastIndexOf(HomeHold.CAPTURE));
+    expect(sinceStop.every(level => level !== HomeHold.NONE)).toBe(true);
   });
 
   it('a sign-out past the 10 s wait still keeps the recording under its author, and the next person never sees it', async () => {

@@ -178,6 +178,19 @@ export interface PresenceChoiceState {
   openSettings(): void;
 }
 
+/**
+ * While `held` — a capture under way on a home (`useCaptureUnderWay`) — the
+ * record runs nothing that can show a system dialog; what came due runs once
+ * it is over. Let go when the caller goes away.
+ */
+export function usePresenceHold(held: boolean): void {
+  const { controller } = usePresenceContext('usePresenceHold');
+  useEffect(() => {
+    controller.hold(held);
+  }, [controller, held]);
+  useEffect(() => () => controller.hold(false), [controller]);
+}
+
 export function usePresenceChoice(): PresenceChoiceState {
   const { controller, snapshot } = usePresenceContext('usePresenceChoice');
   return {

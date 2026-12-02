@@ -44,6 +44,12 @@
  *   person who said yes) stops the readings, closes their stays at what is
  *   known, forgets the tracker and removes the geofences. Facts already queued
  *   are still sent.
+ * - **Never over a capture** (`hold`): while a home records an audio (from
+ *   the microphone opening until the audio is kept) or has the camera open,
+ *   nothing that can show a system dialog runs — no permission check (on iOS
+ *   checking is asking), no reading. A dialog makes the app inactive, and the
+ *   recorder's iOS watch then ends the recording. What came due meanwhile (a
+ *   timer's check, a resume) runs once, when the capture is over.
  * - **An answer that cannot be kept** (a full or read-only `onsite.db`) never
  *   traps anyone on «Antes de empezar»: it holds for this session; a «sí» that
  *   was not kept counts as «Ahora no» — nothing is recorded without a kept
@@ -214,6 +220,12 @@ export interface PresenceController {
   offerAgain(): void;
   /** On the Android 11+ line: go on to the settings page («CONTINUAR») or not («Ahora no»). */
   answerBackground(goOn: boolean): void;
+  /**
+   * A capture is under way on a home (`true`), or it is over (`false`): while
+   * it is, nothing that can show a system dialog runs; what came due runs once
+   * it is over, if the app is on screen.
+   */
+  hold(held: boolean): void;
   /** A provider listens to the platform for it: timers may run. */
   attach(): void;
   /** The provider let go (unmount, StrictMode, Fast Refresh): timers stop. Never terminal. */
@@ -262,6 +274,12 @@ export function createPresenceController(
    * there anything to remove.
    */
   let fencesMayExist = false;
+  /** A capture is under way on a home: no permission check, no reading (`hold`). */
+  let held = false;
+  /** A check came due while held: it runs once the capture is over. */
+  let checkDue = false;
+  /** Only the row's refresh came due while held (a quick resume). */
+  let refreshDue = false;
 
   function forbidden(): boolean {
     if (forbiddenAt === null) return false;
@@ -357,6 +375,10 @@ export function createPresenceController(
 
   /** Asks the system again whether the app may read the position, for the row (only where that shows no dialog). */
   function refreshPermission(): void {
+    if (held) {
+      refreshDue = true;
+      return;
+    }
     const asked = generation;
     deps.location.granted().then(
       granted => {
@@ -531,6 +553,10 @@ export function createPresenceController(
 
   /** One reading, if the person said yes and the system allows it; judged at once and dropped. Then a pass. */
   async function readAndSend(): Promise<void> {
+    if (held) {
+      checkDue = true;
+      return;
+    }
     const ownerId = deps.ownerId();
     if (ownerId === null || ownerId !== owner) return;
     keepUnsaved();
@@ -559,6 +585,11 @@ export function createPresenceController(
       if (farms.length === 0) {
         // No catalog, or one too old: nothing to judge by, and nothing to watch.
         clearFences();
+        return;
+      }
+      if (held) {
+        // A capture started while the permission was being checked: the reading waits for it.
+        checkDue = true;
         return;
       }
       lastFixAt = now();
@@ -758,6 +789,19 @@ export function createPresenceController(
       backgroundAnswer = null;
       publish();
       answer?.(goOn);
+    },
+
+    hold(next) {
+      held = next;
+      if (next) return;
+      const due = checkDue;
+      const refresh = refreshDue;
+      checkDue = false;
+      refreshDue = false;
+      // Away from the screen, the next resume checks as it always does.
+      if (owner === null || !deps.isActive()) return;
+      if (due) check().catch(() => undefined);
+      else if (refresh) refreshPermission();
     },
 
     attach() {

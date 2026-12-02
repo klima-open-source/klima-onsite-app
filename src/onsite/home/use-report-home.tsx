@@ -6,7 +6,10 @@
  * back keeps the person where they are and says why; a sign-out first stops
  * and keeps a recording under way. A report on screen (or the camera open for
  * one) holds the project and the home: a change the server made waits until
- * it is sent or let go, and a tap that starts a capture holds at once.
+ * it is sent or let go, and a tap that starts a capture holds at once. A
+ * capture under way (the microphone opening, open or saving; the camera open;
+ * a photo being kept) is the strongest hold: the farm-entry record shows no
+ * system dialog until it is over.
  */
 import React, { useEffect, useState } from 'react';
 import { BackHandler, StatusBar } from 'react-native';
@@ -20,7 +23,7 @@ import { PhotoCaptureScreen } from '../report/PhotoCaptureScreen';
 import type { HomeProject } from './my-project';
 import { useBeforeSignOut } from './sign-out';
 import { CASA_COPIED_TEXTS } from './texts';
-import { useProjectHold } from './use-my-project';
+import { HomeHold, useProjectHold } from './use-my-project';
 import { RecorderPhase, useReport } from './use-report';
 import type { ReportDeps, ReportView } from './use-report';
 
@@ -63,12 +66,16 @@ export function useReportHome(input: {
   const { tell, phase } = report;
 
   useBeforeSignOut(report.finishCaptures);
+  const capturing =
+    cameraOpen || report.busy || phase !== RecorderPhase.IDLE;
+  const reportOnScreen =
+    report.pendings.length > 0 || (report.inProgress?.media.length ?? 0) > 0;
   const holdNow = useProjectHold(
-    cameraOpen ||
-      report.busy ||
-      phase !== RecorderPhase.IDLE ||
-      report.pendings.length > 0 ||
-      (report.inProgress?.media.length ?? 0) > 0,
+    capturing
+      ? HomeHold.CAPTURE
+      : reportOnScreen
+      ? HomeHold.REPORT
+      : HomeHold.NONE,
   );
 
   // Android's back while the microphone is open or the audio is being saved: the recording comes first.
