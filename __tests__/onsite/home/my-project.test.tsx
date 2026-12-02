@@ -32,8 +32,13 @@ const PROJECT = { id: 'p1', code: '0054', name: 'Magangué Occidente' };
 let mockState: AuthState = { status: SessionStatus.SIGNED_OUT, profile: null };
 const mockRequest = jest.fn();
 const mockApi: OnsiteApi = { request: (...args) => mockRequest(...args) };
+let mockProvisional = false;
 jest.mock('../../../src/onsite/auth/SessionProvider', () => ({
-  useSession: () => ({ state: mockState, api: mockApi }),
+  useSession: () => ({
+    state: mockState,
+    api: mockApi,
+    provisional: mockProvisional,
+  }),
 }));
 let mockRegained: () => void = () => undefined;
 jest.mock('../../../src/platform/net-state', () => ({
@@ -87,6 +92,7 @@ function open(state: AuthState, held = false) {
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  mockProvisional = false;
   jest.useRealTimers();
   mockAppState.length = 0;
   jest
@@ -291,6 +297,18 @@ describe('MyProjectProvider', () => {
     await expect(
       AsyncStorage.getItem(OnsiteStorageKey.MY_PROJECT),
     ).resolves.toBeNull();
+  });
+
+  it('a cold start that shows signed out while storage is slow keeps the copy for when the session is back', async () => {
+    await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
+    mockProvisional = true;
+    const renderer = open({ status: SessionStatus.SIGNED_OUT, profile: null });
+    await flush();
+    mockProvisional = false;
+    mockRequest.mockRejectedValue(new AppError('NETWORK'));
+    rerender(renderer, tree(signedIn(UserRole.RESIDENT, true)));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['known:0054:offline']);
   });
 
   it('signing out removes the copy', async () => {

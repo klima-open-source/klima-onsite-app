@@ -10,8 +10,10 @@
  *   web» — until the server has answered whether there is a single project.
  *   A failed ask is tried again by itself (5 s, doubling to 2 min), when the
  *   network comes back and when the app comes to the front.
- * - **The copy is its owner's**: removed when the session signs out, and a copy
- *   of someone else is removed when it is read.
+ * - **The copy is its owner's**: removed on a real sign-out (a person signed
+ *   in, then signed out — never the provisional signed-out of a slow cold
+ *   start, nor the restore's own «try later»), and a copy of someone else is
+ *   removed when it is read.
  *
  * Nothing is read or asked for anyone else.
  */
@@ -84,7 +86,7 @@ interface State {
 export function MyProjectProvider(props: {
   children: React.ReactNode;
 }): React.JSX.Element {
-  const { state, api } = useSession();
+  const { state, api, provisional } = useSession();
   const [cache] = useState(() => createMyProjectCache(AsyncStorage));
   // The latest client, without being a reason to ask again: only the person is.
   const client = useRef(api);
@@ -106,11 +108,21 @@ export function MyProjectProvider(props: {
   const heldNow = useRef(false);
   heldNow.current = held;
 
-  // The copy is its owner's: it goes with the session.
+  // The copy is its owner's: it goes with a real sign-out — a person the service
+  // itself had signed in, then signed out. A cold start that shows signed out
+  // while storage is slow is not one.
+  const signedInSeen = useRef(false);
   useEffect(() => {
-    if (state.status !== SessionStatus.SIGNED_OUT) return;
+    if (state.status === SessionStatus.SIGNED_IN && !provisional) {
+      signedInSeen.current = true;
+      return;
+    }
+    if (state.status !== SessionStatus.SIGNED_OUT || !signedInSeen.current) {
+      return;
+    }
+    signedInSeen.current = false;
     cache.clear().catch(err => logger.error(LOG_SCOPE, err));
-  }, [state.status, cache]);
+  }, [state.status, provisional, cache]);
 
   useEffect(() => {
     if (userId === null) {
