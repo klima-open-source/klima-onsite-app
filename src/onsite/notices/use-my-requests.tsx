@@ -7,8 +7,10 @@
  *   comes to the front and when the network comes back.
  * - **Without signal** the last copy on the phone is shown, with its date;
  *   a failed ask is never an error on screen.
- * - **What she has seen**: opening «Avisos» marks every request in sight as
- *   seen; the card counts the closings since (`changedSince`).
+ * - **What she has seen**: the first copy ever is the baseline, set silently
+ *   (nothing already resolved counts as new); opening «Avisos» marks every
+ *   request in sight as seen; the card counts the closings since
+ *   (`changedSince`).
  * - **A shared phone**: the copy is per person; when another person's copy is
  *   loaded, everyone else's goes, and signing out takes hers.
  *
@@ -93,6 +95,10 @@ export function RequestsProvider(props: {
   const loadedFor = useRef<string | null>(null);
   const askingFor = useRef<string | null>(null);
   const wanted = useRef(false);
+  /** What the person has seen, as last known here (read, set as a baseline, or marked): set at once, not a render later. */
+  const seenFor = useRef<{ userId: string; seen: SeenRequests | null } | null>(
+    null,
+  );
   const current = useRef(userId);
   current.current = userId;
   const mine = state.userId === userId ? state : emptyFor(userId);
@@ -128,7 +134,15 @@ export function RequestsProvider(props: {
       try {
         db.forgetAllBut(userId);
         const kept = db.forOwner(userId);
-        update(userId, { copy: kept.copy(), seen: kept.seen() });
+        const copy = kept.copy();
+        let seen = kept.seen();
+        // A copy from before anything was seen: what it holds is the baseline, not news.
+        if (seen === null && copy !== null) {
+          seen = seenOf(copy.items);
+          kept.saveSeen(seen);
+        }
+        seenFor.current = { userId, seen };
+        update(userId, { copy, seen });
       } catch (err) {
         logger.error(LOG_SCOPE, err);
       }
@@ -139,12 +153,22 @@ export function RequestsProvider(props: {
       .then(items => {
         if (current.current !== userId) return;
         const copy = { items, fetchedAt: new Date().toISOString() };
+        const patch: Partial<State> = { copy, fresh: true, failed: false };
+        // The first look ever sets the baseline silently: nothing already resolved counts as new.
+        const firstLook =
+          seenFor.current?.userId !== userId || seenFor.current.seen === null;
+        if (firstLook) {
+          patch.seen = seenOf(items);
+          seenFor.current = { userId, seen: patch.seen };
+        }
         try {
-          db?.forOwner(userId).saveCopy(copy);
+          const kept = db?.forOwner(userId);
+          kept?.saveCopy(copy);
+          if (patch.seen) kept?.saveSeen(patch.seen);
         } catch (err) {
           logger.error(LOG_SCOPE, err);
         }
-        update(userId, { copy, fresh: true, failed: false });
+        update(userId, patch);
       })
       .catch(err => {
         logger.error(LOG_SCOPE, err);
@@ -159,6 +183,7 @@ export function RequestsProvider(props: {
     const { userId: owner, copy } = latest.current;
     if (owner === null || copy === null) return;
     const seen = seenOf(copy.items);
+    seenFor.current = { userId: owner, seen };
     try {
       openStore()?.forOwner(owner).saveSeen(seen);
     } catch (err) {

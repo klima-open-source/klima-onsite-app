@@ -122,7 +122,7 @@ describe('«Lo que pediste» for the Klima stack', () => {
     expect(textsOf(renderer)).toEqual(['casa - 0 guardada']);
   });
 
-  it('the home asks: the server’s answer, kept for her; a closing she has not seen counts', async () => {
+  it('the home asks: the server’s answer, kept for her; the first time, nothing counts as new', async () => {
     mockRequest.mockResolvedValue({
       items: [WIRE('b1', BlockerStatus.OPEN), WIRE('b2', BlockerStatus.CLOSED)],
       hasMore: false,
@@ -133,11 +133,85 @@ describe('«Lo que pediste» for the Klima stack', () => {
       '/api/blockers/mine',
       expect.objectContaining({ sentAs: 'ana' }),
     );
-    expect(textsOf(renderer)).toEqual(['casa 2 1 fresca']);
-    expect(createRequestsStore(mockDb).forOwner('ana').copy()?.items).toHaveLength(2);
+    expect(textsOf(renderer)).toEqual(['casa 2 0 fresca']);
+    const kept = createRequestsStore(mockDb).forOwner('ana');
+    expect(kept.copy()?.items).toHaveLength(2);
+    expect(kept.seen()).toEqual({
+      b1: BlockerStatus.OPEN,
+      b2: BlockerStatus.CLOSED,
+    });
+  });
+
+  it('a closing after that first look counts, until she opens «Avisos»', async () => {
+    mockRequest.mockResolvedValue({
+      items: [WIRE('b1', BlockerStatus.OPEN)],
+      hasMore: false,
+    });
+    const renderer = render(tree('ana', <Home />));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['casa 1 0 fresca']);
+
+    mockRequest.mockResolvedValue({
+      items: [WIRE('b1', BlockerStatus.CLOSED)],
+      hasMore: false,
+    });
+    await act(async () => {
+      mockRegained.forEach(listener => listener());
+    });
+    await flush();
+    expect(textsOf(renderer)).toEqual(['casa 1 1 fresca']);
+
+    rerender(
+      renderer,
+      tree(
+        'ana',
+        <>
+          <Home />
+          <Avisos />
+        </>,
+      ),
+    );
+    await flush();
+    expect(textsOf(renderer)).toEqual(['casa 1 0 fresca', 'avisos 1']);
+    expect(createRequestsStore(mockDb).forOwner('ana').seen()).toEqual({
+      b1: BlockerStatus.CLOSED,
+    });
   });
 
   it('without signal: the copy on the phone, with no error — and asked again when the network is back', async () => {
+    const store = createRequestsStore(mockDb).forOwner('ana');
+    store.saveCopy({
+      items: [
+        {
+          id: 'b2',
+          description: 'Pedido b2',
+          category: VarianceReason.MATERIALS,
+          status: BlockerStatus.OPEN,
+          openedAt: '2026-12-01T12:10:00.000Z',
+          closedAt: null,
+          closedByName: null,
+        },
+      ],
+      fetchedAt: '2026-12-02T15:20:00.000Z',
+    });
+    store.saveSeen({ b2: BlockerStatus.OPEN });
+    mockRequest.mockRejectedValue(new AppError('NETWORK', 'Sin conexión.'));
+    const renderer = render(tree('ana', <Home />));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['casa 1 0 guardada sin-señal']);
+
+    mockRequest.mockResolvedValue({
+      items: [WIRE('b2', BlockerStatus.CLOSED)],
+      hasMore: false,
+    });
+    await act(async () => {
+      mockRegained.forEach(listener => listener());
+    });
+    await flush();
+    expect(textsOf(renderer)).toEqual(['casa 1 1 fresca']);
+  });
+
+  it('a copy kept from before anything was seen sets the baseline too: nothing new', async () => {
     createRequestsStore(mockDb)
       .forOwner('ana')
       .saveCopy({
@@ -157,40 +231,7 @@ describe('«Lo que pediste» for the Klima stack', () => {
     mockRequest.mockRejectedValue(new AppError('NETWORK', 'Sin conexión.'));
     const renderer = render(tree('ana', <Home />));
     await flush();
-    expect(textsOf(renderer)).toEqual(['casa 1 1 guardada sin-señal']);
-
-    mockRequest.mockResolvedValue({ items: [], hasMore: false });
-    await act(async () => {
-      mockRegained.forEach(listener => listener());
-    });
-    await flush();
-    expect(textsOf(renderer)).toEqual(['casa 0 0 fresca']);
-  });
-
-  it('opening «Avisos» marks what she sees as seen: the home counts nothing new after', async () => {
-    mockRequest.mockResolvedValue({
-      items: [WIRE('b2', BlockerStatus.CLOSED)],
-      hasMore: false,
-    });
-    const renderer = render(tree('ana', <Home />));
-    await flush();
-    expect(textsOf(renderer)).toEqual(['casa 1 1 fresca']);
-
-    rerender(
-      renderer,
-      tree(
-        'ana',
-        <>
-          <Home />
-          <Avisos />
-        </>,
-      ),
-    );
-    await flush();
-    expect(textsOf(renderer)).toEqual(['casa 1 0 fresca', 'avisos 1']);
-    expect(createRequestsStore(mockDb).forOwner('ana').seen()).toEqual({
-      b2: BlockerStatus.CLOSED,
-    });
+    expect(textsOf(renderer)).toEqual(['casa 1 0 guardada sin-señal']);
   });
 
   it('another person signs in on the phone: the one before’s copy goes, never shown to her', async () => {
@@ -200,7 +241,7 @@ describe('«Lo que pediste» for the Klima stack', () => {
     mockRequest.mockResolvedValue({ items: [], hasMore: false });
     render(tree('ana', <Home />));
     await flush();
-    expect(keys()).toEqual(['requests_copy:ana']);
+    expect(keys()).toEqual(['requests_copy:ana', 'requests_seen:ana']);
   });
 
   it('signing out: her copy and what she saw go', async () => {

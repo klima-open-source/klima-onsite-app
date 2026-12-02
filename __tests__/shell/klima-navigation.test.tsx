@@ -508,6 +508,26 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
   });
 
   it('«Lo que pediste»: the card counts what was resolved since she last looked, and «Avisos» shows it, after what waits', async () => {
+    // She saw it open the last time she looked.
+    const { createRequestsStore } = jest.requireActual(
+      '../../src/onsite/notices/requests-store',
+    );
+    const kept = createRequestsStore(mockPhone.db).forOwner('ana');
+    kept.saveCopy({
+      items: [
+        {
+          id: 'b1',
+          description: 'Falta cable de 35 mm',
+          category: 'materiales',
+          status: 'abierto',
+          openedAt: '2026-12-01T12:10:00.123Z',
+          closedAt: null,
+          closedByName: null,
+        },
+      ],
+      fetchedAt: '2026-12-01T13:00:00.000Z',
+    });
+    kept.saveSeen({ b1: 'abierto' });
     mockMine = {
       items: [
         {
