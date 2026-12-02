@@ -254,7 +254,7 @@ describe('reviewReport', () => {
     expect(repository.saveExtraction).not.toHaveBeenCalled()
     expect(repository.recordReviewFailure).not.toHaveBeenCalled()
     expect(outcome.inaudible).toBe(true)
-    expect(outcome.missing).toHaveLength(4)
+    expect(outcome.missing).toHaveLength(5)
   })
 
   it('saves what the earlier notes said when the last one came out silent', async () => {
@@ -273,7 +273,7 @@ describe('reviewReport', () => {
 
     expect(savedIds()).toEqual([MORNING_ID])
     expect(outcome.inaudible).toBe(true)
-    expect(outcome.covered).toEqual([ChecklistItem.ATTENDANCE])
+    expect(outcome.covered).toEqual([ChecklistItem.PEOPLE])
   })
 
   it('reads the open blockers while the notes are transcribed', async () => {
@@ -329,12 +329,39 @@ describe('reviewReport', () => {
       expect.any(Number),
     )
     expect(outcome.status).toBe(ReviewStatus.REVIEWED)
-    expect(outcome.covered).toEqual([ChecklistItem.ATTENDANCE])
+    expect(outcome.covered).toEqual([ChecklistItem.PEOPLE])
     expect(outcome.missing).toEqual([
-      ChecklistItem.WORK,
-      ChecklistItem.ISSUES,
-      ChecklistItem.OVERTIME,
+      ChecklistItem.DONE,
+      ChecklistItem.PLAN,
+      ChecklistItem.SUPPLIES,
+      ChecklistItem.BLOCKERS,
     ])
+    expect(outcome.prompt).toBe('Te faltó contar 4 cosas. Graba otro audio o envía así.')
+  })
+
+  it('the saved payload carries tomorrowPlan, weather and safetyTopic', async () => {
+    holds(report(AFTERNOON_ID, ReportMoment.AFTERNOON, { media: [voiceNote('note-1')] }))
+    transcribe.mockResolvedValue('Mañana arrancamos el hincado del bloque 3, llovió y hubo charla de alturas.')
+    claudeAnswers({
+      plan_manana: ['Hincado bloque 3'],
+      clima: 'lluvia',
+      charla: 'trabajo en alturas',
+      cubiertos: ['plan'],
+    })
+
+    const outcome = await reviewReport(event, AFTERNOON_ID, USER_ID)
+
+    expect(repository.saveExtraction).toHaveBeenCalledWith(
+      event,
+      AFTERNOON_ID,
+      expect.objectContaining({
+        tomorrowPlan: ['Hincado bloque 3'],
+        weather: 'lluvia',
+        safetyTopic: 'trabajo en alturas',
+      }),
+      expect.any(Number),
+    )
+    expect(outcome.covered).toContain(ChecklistItem.PLAN)
   })
 
   it('neither downloads the photos nor shows them to Claude: nothing is read from them', async () => {

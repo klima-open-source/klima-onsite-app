@@ -7,7 +7,7 @@ import {
   isInaudible,
   ReviewStatus,
 } from '~/features/reports/review'
-import { ActivityStatus, VarianceReason } from '~/features/reports/types'
+import { ActivityStatus, ReportMoment, VarianceReason, Weather } from '~/features/reports/types'
 
 const SPOKEN = ['Terminamos postes y zanjas, el hincado quedó al 70 porque se varó la máquina.']
 
@@ -21,6 +21,9 @@ function extraction(fields: Partial<Extraction> = {}): Extraction {
     closedBlockerIds: [],
     achievements: [],
     notes: null,
+    tomorrowPlan: [],
+    weather: null,
+    safetyTopic: null,
     ...fields,
   }
 }
@@ -29,18 +32,26 @@ function reply(covered: ChecklistItem[], fields: Partial<Extraction> = {}): Extr
   return { extraction: extraction(fields), covered, noReport: false }
 }
 
-function review(replied: ExtractionReply | null, transcripts: string[] = SPOKEN) {
-  return buildReviewOutcome({ reply: replied, transcripts, residentText: null })
+function review(
+  replied: ExtractionReply | null,
+  transcripts: string[] = SPOKEN,
+  moment = ReportMoment.MIDDAY,
+) {
+  return buildReviewOutcome({ reply: replied, transcripts, residentText: null, moment })
 }
 
 describe('buildReviewOutcome', () => {
   it('marks each point said or missing, and says nothing else', () => {
     // Besides the marks, only the keys the cached old app reads.
-    const outcome = review(reply([ChecklistItem.WORK, ChecklistItem.OVERTIME]))
+    const outcome = review(reply([ChecklistItem.DONE, ChecklistItem.SUPPLIES]))
 
     expect(outcome.status).toBe(ReviewStatus.REVIEWED)
-    expect(outcome.covered).toEqual([ChecklistItem.WORK, ChecklistItem.OVERTIME])
-    expect(outcome.missing).toEqual([ChecklistItem.ISSUES, ChecklistItem.ATTENDANCE])
+    expect(outcome.covered).toEqual([ChecklistItem.DONE, ChecklistItem.SUPPLIES])
+    expect(outcome.missing).toEqual([
+      ChecklistItem.PLAN,
+      ChecklistItem.PEOPLE,
+      ChecklistItem.BLOCKERS,
+    ])
     expect(outcome.inaudible).toBe(false)
     expect(Object.keys(outcome).sort()).toEqual(
       [
@@ -73,15 +84,16 @@ describe('buildReviewOutcome', () => {
       }),
     )
 
-    expect(outcome.covered).toEqual([ChecklistItem.WORK])
+    expect(outcome.covered).toEqual([ChecklistItem.DONE])
     expect(outcome.missing).toEqual([
-      ChecklistItem.ISSUES,
-      ChecklistItem.ATTENDANCE,
-      ChecklistItem.OVERTIME,
+      ChecklistItem.PLAN,
+      ChecklistItem.PEOPLE,
+      ChecklistItem.SUPPLIES,
+      ChecklistItem.BLOCKERS,
     ])
   })
 
-  it('an inaudible recording misses all four', () => {
+  it('an inaudible recording misses all five', () => {
     const outcome = review(null, ['eh'])
 
     expect(outcome.status).toBe(ReviewStatus.REVIEWED)
@@ -115,15 +127,20 @@ describe('buildReviewOutcome', () => {
   })
 
   it('keeps the keys the cached old app reads', () => {
-    const outcome = review(reply([ChecklistItem.WORK], { achievements: ['Terminamos antes'] }))
+    const outcome = review(reply([ChecklistItem.DONE], { achievements: ['Terminamos antes'] }))
 
     // Complete: nothing to say, which is what that app reads as «no falta nada».
-    expect(outcome.missing).toEqual([ChecklistItem.ATTENDANCE, ChecklistItem.OVERTIME])
+    expect(outcome.missing).toEqual([
+      ChecklistItem.PLAN,
+      ChecklistItem.PEOPLE,
+      ChecklistItem.SUPPLIES,
+      ChecklistItem.BLOCKERS,
+    ])
     expect(outcome.summary).toEqual([])
     expect(outcome.plan).toEqual([])
     expect(outcome.tomorrowPlan).toEqual([])
     expect(outcome.unusablePhotoIds).toEqual([])
-    expect(outcome.prompt).toBe('Te faltó decir algo. Graba lo que falta o envía así.')
+    expect(outcome.prompt).toBe('Te faltó contar 4 cosas. Graba otro audio o envía así.')
 
     expect(review(reply(CHECKLIST.slice())).prompt).toBeNull()
     expect(review(null, ['eh']).prompt).toBe('No te escuché bien. Acércate el teléfono y repítelo.')
@@ -142,44 +159,117 @@ describe('buildReviewOutcome', () => {
   })
 })
 
-describe('coverageOf', () => {
-  it('lets each kind of data prove its point, in the list order', () => {
-    const { covered, missing } = coverageOf(
-      [],
-      extraction({
-        absences: [{ company: 'Solé', who: 'oficial', count: 1, reason: null }],
-        overtime: [{ company: 'Solé', who: 'oficiales', people: 2, hours: 1, reason: null }],
-        newBlockers: [
-          {
-            id: '0b9f3c1d-7e2a-4c5b-8d6e-1f2a3b4c5d6e',
-            description: 'falta el tracker',
-            category: VarianceReason.MATERIALS,
-            owner: null,
-            dueDate: null,
-          },
-        ],
-      }),
-    )
+const MIDDAY = ReportMoment.MIDDAY
 
-    expect(covered).toEqual([
-      ChecklistItem.ISSUES,
-      ChecklistItem.ATTENDANCE,
-      ChecklistItem.OVERTIME,
-    ])
-    expect(missing).toEqual([ChecklistItem.WORK])
+function activity(status: ActivityStatus) {
+  return {
+    description: 'Hincado MG2',
+    company: 'Solé',
+    status,
+    planned: status === ActivityStatus.PLANNED,
+    progressPct: null,
+    varianceReason: null,
+  }
+}
+
+function blocker(category: VarianceReason) {
+  return {
+    id: '0b9f3c1d-7e2a-4c5b-8d6e-1f2a3b4c5d6e',
+    description: 'falta el tracker',
+    category,
+    owner: null,
+    dueDate: null,
+  }
+}
+
+describe('coverageOf', () => {
+  it('a planned activity proves the plan, a done one proves what was achieved', () => {
+    const planned = coverageOf([], extraction({ activities: [activity(ActivityStatus.PLANNED)] }), MIDDAY)
+    expect(planned.covered).toEqual([ChecklistItem.PLAN])
+    for (const status of [ActivityStatus.DONE, ActivityStatus.PARTIAL, ActivityStatus.NOT_DONE]) {
+      const done = coverageOf([], extraction({ activities: [activity(status)] }), MIDDAY)
+      expect(done.covered).toEqual([ChecklistItem.DONE])
+    }
+    expect(
+      coverageOf([], extraction({ achievements: ['Terminamos antes'] }), MIDDAY).covered,
+    ).toEqual([ChecklistItem.DONE])
   })
 
-  it('takes an achievement or a headcount as proof too, and never removes what Claude claimed', () => {
-    expect(coverageOf([], extraction({ achievements: ['Terminamos antes'] })).covered).toEqual([
-      ChecklistItem.ISSUES,
-    ])
+  it('a materials blocker proves supplies, another blocker proves blockers', () => {
+    for (const category of [VarianceReason.MATERIALS, VarianceReason.EQUIPMENT]) {
+      const covered = coverageOf([], extraction({ newBlockers: [blocker(category)] }), MIDDAY).covered
+      expect(covered).toEqual([ChecklistItem.SUPPLIES])
+    }
+    const other = coverageOf(
+      [],
+      extraction({ newBlockers: [blocker(VarianceReason.PERMITS)] }),
+      MIDDAY,
+    ).covered
+    expect(other).toEqual([ChecklistItem.BLOCKERS])
     expect(
-      coverageOf([], extraction({ crew: [{ company: 'Solé', role: 'Oficiales', count: 4 }] }))
-        .covered,
-    ).toEqual([ChecklistItem.ATTENDANCE])
-    expect(coverageOf([ChecklistItem.ATTENDANCE], extraction()).covered).toEqual([
-      ChecklistItem.ATTENDANCE,
+      coverageOf([], extraction({ closedBlockerIds: ['x'] }), MIDDAY).covered,
+    ).toEqual([ChecklistItem.BLOCKERS])
+  })
+
+  it('people are proven by a headcount or an absence, overtime only in the afternoon', () => {
+    const crew = { crew: [{ company: 'Solé', role: 'Oficiales', count: 4 }] }
+    const absences = { absences: [{ company: 'Solé', who: 'oficial', count: 1, reason: null }] }
+    const overtime = {
+      overtime: [{ company: 'Solé', who: 'oficiales', people: 2, hours: 1, reason: null }],
+    }
+    expect(coverageOf([], extraction(crew), MIDDAY).covered).toEqual([ChecklistItem.PEOPLE])
+    expect(coverageOf([], extraction(absences), MIDDAY).covered).toEqual([ChecklistItem.PEOPLE])
+    expect(coverageOf([], extraction(overtime), ReportMoment.MORNING).covered).toEqual([])
+    expect(coverageOf([], extraction(overtime), ReportMoment.AFTERNOON).covered).toEqual([
+      ChecklistItem.PEOPLE,
     ])
+  })
+
+  it('the morning counts the weather and the night\'s damage as how the site was found', () => {
+    const weather = extraction({ weather: Weather.RAIN })
+    expect(coverageOf([], weather, ReportMoment.MORNING).covered).toEqual([ChecklistItem.DONE])
+    expect(coverageOf([], weather, MIDDAY).covered).toEqual([])
+    const damage = extraction({ newBlockers: [blocker(VarianceReason.LAND)] })
+    expect(coverageOf([], damage, ReportMoment.MORNING).covered).toEqual([
+      ChecklistItem.DONE,
+      ChecklistItem.BLOCKERS,
+    ])
+  })
+
+  it('tomorrow\'s plan proves the plan in the afternoon; the safety talk and notes prove blockers', () => {
+    const tomorrow = extraction({ tomorrowPlan: ['Hincado bloque 3'] })
+    expect(coverageOf([], tomorrow, ReportMoment.AFTERNOON).covered).toEqual([ChecklistItem.PLAN])
+    expect(coverageOf([], tomorrow, MIDDAY).covered).toEqual([])
+    expect(
+      coverageOf([], extraction({ safetyTopic: 'alturas' }), ReportMoment.MORNING).covered,
+    ).toEqual([ChecklistItem.BLOCKERS])
+    expect(
+      coverageOf([], extraction({ notes: 'Seguridad: casi accidente con la retro' }), MIDDAY)
+        .covered,
+    ).toEqual([ChecklistItem.BLOCKERS])
+  })
+
+  it('saying nothing is missing covers the point, and the data never removes what Claude claimed', () => {
+    expect(
+      coverageOf([ChecklistItem.BLOCKERS, ChecklistItem.SUPPLIES], extraction(), MIDDAY).covered,
+    ).toEqual([ChecklistItem.SUPPLIES, ChecklistItem.BLOCKERS])
+  })
+})
+
+describe('the legacy prompt', () => {
+  it('names the one missing point, by the moment', () => {
+    const outcome = review(
+      reply([ChecklistItem.DONE, ChecklistItem.PEOPLE, ChecklistItem.SUPPLIES, ChecklistItem.BLOCKERS]),
+      SPOKEN,
+      ReportMoment.AFTERNOON,
+    )
+    expect(outcome.missing).toEqual([ChecklistItem.PLAN])
+    expect(outcome.prompt).toBe('Te faltó contar qué harán mañana.')
+  })
+
+  it('counts two missing points', () => {
+    const outcome = review(reply([ChecklistItem.DONE, ChecklistItem.PLAN, ChecklistItem.PEOPLE]))
+    expect(outcome.prompt).toBe('Te faltó contar 2 cosas. Graba otro audio o envía así.')
   })
 })
 

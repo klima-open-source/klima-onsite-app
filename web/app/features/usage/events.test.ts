@@ -291,8 +291,8 @@ function sentEntry(overrides: Partial<OutboxEntry> = {}): OutboxEntry {
     needsReview: false,
     review: {
       status: ReviewStatus.REVIEWED,
-      covered: [ChecklistItem.WORK, ChecklistItem.ATTENDANCE],
-      missing: [ChecklistItem.ISSUES, ChecklistItem.OVERTIME],
+      covered: [ChecklistItem.DONE, ChecklistItem.PEOPLE],
+      missing: [ChecklistItem.BLOCKERS, ChecklistItem.SUPPLIES],
       prompt: null,
       inaudible: false,
       unusablePhotoIds: [],
@@ -315,6 +315,7 @@ describe('reportSentProps', () => {
       typed: false,
       reviewed: true,
       missing: 2,
+      missingPoints: [ChecklistItem.SUPPLIES, ChecklistItem.BLOCKERS],
       secondsFromFirstCapture: 210,
       online: true,
     })
@@ -374,9 +375,35 @@ describe('reviewShownProps', () => {
       moment: ReportMoment.MORNING,
       status: ReviewStatus.REVIEWED,
       missing: 2,
+      missingPoints: [ChecklistItem.SUPPLIES, ChecklistItem.BLOCKERS],
       inaudible: false,
       waitMs: 8_000,
     })
+  })
+
+  it('missingPoints is optional and never carries what was said', () => {
+    const shown = reviewShownProps(sentEntry(), NOW)!
+    const parse = (props: unknown) =>
+      UsageEventSchema.safeParse(event(1, { name: UsageEvent.REVIEW_SHOWN, props })).success
+    const { missingPoints, ...withoutPoints } = shown
+    expect(missingPoints).toEqual([ChecklistItem.SUPPLIES, ChecklistItem.BLOCKERS])
+    expect(parse(shown)).toBe(true)
+    expect(parse(withoutPoints)).toBe(true)
+    expect(parse({ ...shown, missingPoints: ['Faltó un ayudante de Solé'] })).toBe(false)
+    expect(parse({ ...shown, said: 'texto' })).toBe(false)
+  })
+
+  it('a review stored with the old points only reports the points that still exist', () => {
+    const old = sentEntry({
+      review: {
+        ...sentEntry().review!,
+        covered: [],
+        // From the outbox of a phone that reviewed under the four old points.
+        missing: ['trabajo', 'horas_extra'] as unknown as ChecklistItem[],
+      },
+    })
+    expect(reviewShownProps(old, NOW)?.missingPoints).toEqual([ChecklistItem.DONE])
+    expect(reportSentProps(old, true, NOW).missingPoints).toEqual([ChecklistItem.DONE])
   })
 
   it('has nothing to say before there is a review', () => {

@@ -1,5 +1,5 @@
 /**
- * What the resident sees after each capture: which of the four points are
+ * What the resident sees after each capture: which of the five points are
  * covered and which are missing. Nothing else — the review marks, it does not
  * write sentences.
  *
@@ -8,7 +8,8 @@
  * same marks. Pure: the server builds it, the phone shows it.
  */
 import type { Extraction, ExtractionReply } from '~/features/reports/extraction'
-import { CHECKLIST, ChecklistItem } from '~/features/reports/checklist'
+import { CHECKLIST, ChecklistItem, missingLine } from '~/features/reports/checklist'
+import { ReportMoment, VarianceReason } from '~/features/reports/types'
 
 export enum ReviewStatus {
   REVIEWED = 'revisado',
@@ -28,8 +29,8 @@ export interface ReviewOutcome {
   inaudible: boolean
   /**
    * Kept for the app cached on phones, whose review panel says "no falta nada"
-   * whenever this is null: one fixed sentence when something is missing or
-   * nothing was heard, null otherwise. The new screen ignores it.
+   * whenever this is null: one sentence when something is missing or nothing
+   * was heard, null otherwise. The screen shows it in its status line.
    */
   prompt: string | null
   // The other keys that app reads: always empty, nothing else is said any more.
@@ -40,7 +41,6 @@ export interface ReviewOutcome {
 }
 
 const INAUDIBLE_PROMPT = 'No te escuché bien. Acércate el teléfono y repítelo.'
-const MISSING_PROMPT = 'Te faltó decir algo. Graba lo que falta o envía así.'
 
 /** Fewer letters and digits than this, across all the voice notes, is not a report. */
 const MIN_SPOKEN_CHARS = 15
@@ -72,6 +72,51 @@ function lastNoteInaudible(transcripts: readonly string[], residentText: string 
   return !residentText?.trim() && last !== undefined && spokenLength(last) === 0
 }
 
+/** Blockers that say how the site was found in the morning: damage, theft, the night's rain. */
+const OVERNIGHT_CATEGORIES: readonly VarianceReason[] = [
+  VarianceReason.WEATHER,
+  VarianceReason.SECURITY,
+  VarianceReason.LAND,
+]
+
+/** What stops the work for lack of material or machine: the supplies point, not the blockers one. */
+const SUPPLY_CATEGORIES: readonly VarianceReason[] = [
+  VarianceReason.MATERIALS,
+  VarianceReason.EQUIPMENT,
+]
+
+/** A safety event is a note that starts with this, as the prompt asks. */
+const SAFETY_NOTE = /^seguridad:/i
+
+/** What each point holds, as the data proves it at this moment of the day. */
+function proofs(extraction: Extraction, moment: ReportMoment): Record<ChecklistItem, boolean> {
+  const morning = moment === ReportMoment.MORNING
+  const afternoon = moment === ReportMoment.AFTERNOON
+  const isSupply = (category: VarianceReason) => SUPPLY_CATEGORIES.includes(category)
+
+  return {
+    [ChecklistItem.DONE]:
+      extraction.activities.some((activity) => !activity.planned) ||
+      extraction.achievements.length > 0 ||
+      (morning &&
+        (extraction.weather !== null ||
+          extraction.newBlockers.some((blocker) => OVERNIGHT_CATEGORIES.includes(blocker.category)))),
+    [ChecklistItem.PLAN]:
+      extraction.activities.some((activity) => activity.planned) ||
+      (afternoon && extraction.tomorrowPlan.length > 0),
+    [ChecklistItem.PEOPLE]:
+      extraction.crew.length > 0 ||
+      extraction.absences.length > 0 ||
+      (afternoon && extraction.overtime.length > 0),
+    [ChecklistItem.SUPPLIES]: extraction.newBlockers.some((blocker) => isSupply(blocker.category)),
+    [ChecklistItem.BLOCKERS]:
+      extraction.newBlockers.some((blocker) => !isSupply(blocker.category)) ||
+      extraction.closedBlockerIds.length > 0 ||
+      extraction.safetyTopic !== null ||
+      SAFETY_NOTE.test(extraction.notes ?? ''),
+  }
+}
+
 /**
  * The points covered: what Claude marked, plus what the data proves. The data
  * only adds, never takes away.
@@ -79,13 +124,9 @@ function lastNoteInaudible(transcripts: readonly string[], residentText: string 
 export function coverageOf(
   claimed: readonly ChecklistItem[],
   extraction: Extraction,
+  moment: ReportMoment,
 ): { covered: ChecklistItem[]; missing: ChecklistItem[] } {
-  const proven: Record<ChecklistItem, boolean> = {
-    [ChecklistItem.WORK]: extraction.activities.length > 0,
-    [ChecklistItem.ISSUES]: extraction.newBlockers.length > 0 || extraction.achievements.length > 0,
-    [ChecklistItem.ATTENDANCE]: extraction.crew.length > 0 || extraction.absences.length > 0,
-    [ChecklistItem.OVERTIME]: extraction.overtime.length > 0,
-  }
+  const proven = proofs(extraction, moment)
   const isCovered = (item: ChecklistItem) => claimed.includes(item) || proven[item]
 
   return {
@@ -110,7 +151,7 @@ function nothingReviewed(status: ReviewStatus): ReviewOutcome {
 
 /**
  * The answer to a review. A recording with nothing in it — or nothing Claude
- * heard as being about the work — misses all four points; so does one whose
+ * heard as being about the work — misses all five points; so does one whose
  * last note came out silent, though what the earlier ones said still counts.
  * A review Claude could not do blocks nothing and marks nothing.
  */
@@ -118,6 +159,7 @@ export function buildReviewOutcome(args: {
   reply: ExtractionReply | null
   transcripts: string[]
   residentText: string | null
+  moment: ReportMoment
 }): ReviewOutcome {
   const { reply } = args
 
@@ -131,12 +173,12 @@ export function buildReviewOutcome(args: {
   }
   if (!reply) return nothingReviewed(ReviewStatus.UNAVAILABLE)
 
-  const coverage = coverageOf(reply.covered, reply.extraction)
+  const coverage = coverageOf(reply.covered, reply.extraction, args.moment)
   const inaudible = lastNoteInaudible(args.transcripts, args.residentText)
   return {
     ...nothingReviewed(ReviewStatus.REVIEWED),
     ...coverage,
     inaudible,
-    prompt: inaudible ? INAUDIBLE_PROMPT : coverage.missing.length > 0 ? MISSING_PROMPT : null,
+    prompt: inaudible ? INAUDIBLE_PROMPT : missingLine(coverage.missing, args.moment),
   }
 }

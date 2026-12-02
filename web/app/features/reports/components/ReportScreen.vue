@@ -23,6 +23,7 @@ import {
   leaveBlockReason,
   microphoneHelpOf,
   microphoneLine,
+  missingStatus,
   opensElsewhere,
   PrimaryAction,
   savedLine,
@@ -44,7 +45,7 @@ import { reportSentProps, reviewShownProps, UsageEvent } from '~/features/usage/
 /**
  * The resident's one screen, the same for every report of the day. Top to
  * bottom, and nothing ever changes place: the project and ☰; when this is;
- * the four things to tell, marked by the review where they are; one status
+ * the five things to tell, marked by the review where they are; one status
  * line; AUDIO; what is saved; FOTO and ENVIAR. After ENVIAR, and when it opens
  * with reports already sent, today's reports take the list's place until AUDIO
  * starts the next one.
@@ -235,6 +236,7 @@ const status = computed(() =>
     nothingRecorded: nothingRecorded.value,
     reviewing: isReviewing.value,
     inaudible: marks.value?.inaudible === true,
+    missing: missingStatus(marks.value, moment.value),
     photosFull: photosFull.value,
   }),
 )
@@ -599,7 +601,7 @@ watch(
       <div class="relative">
         <div :class="listingToday && 'invisible'">
           <p class="text-lg leading-6 font-medium text-foreground/80">{{ when }}</p>
-          <PointsList class="mt-1.5" :review="marks" />
+          <PointsList class="mt-1.5" :review="marks" :moment="moment" />
           <!-- Two lines tall whatever it says, empty included: the buttons below never move. -->
           <p
             role="status"

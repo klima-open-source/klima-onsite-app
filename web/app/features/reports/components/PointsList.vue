@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
 import type { ReviewMarks } from '~/features/reports/report-screen'
+import type { ReportMoment } from '~/features/reports/types'
 import { CircleAlertIcon, CircleCheckBigIcon, CircleIcon } from '@lucide/vue'
-import { CHECKLIST, CHECKLIST_LABELS } from '~/features/reports/checklist'
+import { CHECKLIST, CHECKLIST_TITLES, checklistLabel } from '~/features/reports/checklist'
 import { listTitle, PointState, pointState } from '~/features/reports/report-screen'
 
 /**
- * The four things to tell, always the same and always in the same place. The
+ * The five things to tell, always the same and always in the same place, each
+ * with its short title and what to tell about it at this moment of the day. The
  * review marks each one where it is — said, or missing — by its icon and its
  * weight as well as its colour, so it reads in full sun and for someone who
  * does not tell red from green.
  */
-const props = defineProps<{ review: ReviewMarks | null }>()
+const props = defineProps<{ review: ReviewMarks | null; moment: ReportMoment }>()
 
 const STATE_ICONS: Record<PointState, Component> = {
   [PointState.PENDING]: CircleIcon,
@@ -28,7 +30,11 @@ const STATE_LABELS: Record<PointState, string> = {
 
 const titleId = useId()
 const points = computed(() =>
-  CHECKLIST.map((item) => ({ item, state: pointState(item, props.review) })),
+  CHECKLIST.map((item) => ({
+    item,
+    state: pointState(item, props.review),
+    description: checklistLabel(item, props.moment),
+  })),
 )
 </script>
 
@@ -53,9 +59,17 @@ const points = computed(() =>
           :class="['size-6 shrink-0', point.state === PointState.MISSING && 'stroke-3']"
           aria-hidden="true"
         />
-        <span>
-          {{ CHECKLIST_LABELS[point.item] }}
-          <span class="sr-only">: {{ STATE_LABELS[point.state] }}</span>
+        <span class="flex flex-col">
+          <span>
+            {{ CHECKLIST_TITLES[point.item] }}
+            <span class="sr-only">: {{ STATE_LABELS[point.state] }}</span>
+          </span>
+          <span
+            v-if="point.state !== PointState.COVERED"
+            class="text-foreground/75 text-sm leading-4 font-normal"
+          >
+            {{ point.description }}
+          </span>
         </span>
       </li>
     </ul>
