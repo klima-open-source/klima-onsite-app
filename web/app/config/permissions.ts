@@ -42,6 +42,10 @@ import { UserRole } from '~/types/user'
  * - `visitors:read` — read the visitors' reports, with names and plates, and search by plate: the
  *   office. Nobody else reads them (a regional leader sees the farm's thread, which has none of
  *   that); the database checks it too (RLS).
+ * - `presence:write` — record that one's own phone entered or left a company farm, and read the
+ *   farms the phone watches for that. Every role holds it, as `usage:write`: whoever enters a farm
+ *   leaves the record. The database stores it only for a moment the person had accepted the terms,
+ *   and never a position. Nobody reads anyone's entries through the app.
  */
 export type Permission =
   | 'projects:read'
@@ -60,6 +64,7 @@ export type Permission =
   | 'visits:audit'
   | 'visitors:report'
   | 'visitors:read'
+  | 'presence:write'
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.ADMIN]: 'Ingeniero de proyectos',
@@ -86,6 +91,7 @@ const OFFICE_READER_PERMISSIONS = [
   'visits:read',
   'visits:audit',
   'visitors:read',
+  'presence:write',
 ] as const satisfies readonly Permission[]
 
 /**
@@ -121,6 +127,7 @@ export const ROLE_PERMISSIONS = {
     'visits:audit',
     'visitors:report',
     'visitors:read',
+    'presence:write',
   ],
   [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,
   [UserRole.QUALITY]: OFFICE_READER_PERMISSIONS,
@@ -136,6 +143,7 @@ export const ROLE_PERMISSIONS = {
     'usage:write',
     'terms:accept',
     'visitors:report',
+    'presence:write',
   ],
   [UserRole.RESIDENT]: [
     'projects:read',
@@ -145,10 +153,17 @@ export const ROLE_PERMISSIONS = {
     'usage:write',
     'terms:accept',
     'visitors:report',
+    'presence:write',
   ],
   // Never sees a project, a report or the board: only the visits it makes, the visitors it
-  // reports at a farm, and the terms those visits rest on.
-  [UserRole.OM_TECHNICIAN]: ['terms:accept', 'visits:create', 'visitors:report', 'usage:write'],
+  // reports at a farm, its own farm entries, and the terms those rest on.
+  [UserRole.OM_TECHNICIAN]: [
+    'terms:accept',
+    'visits:create',
+    'visitors:report',
+    'usage:write',
+    'presence:write',
+  ],
 } as const satisfies Record<UserRole, readonly Permission[]>
 
 /**

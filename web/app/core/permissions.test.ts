@@ -90,7 +90,9 @@ describe('hasPermission', () => {
 })
 
 describe('the O&M permissions', () => {
-  const granted = (role: UserRole) => [...ROLE_PERMISSIONS[role]].toSorted()
+  // `presence:write` is every role's, and has its own block below.
+  const granted = (role: UserRole) =>
+    [...ROLE_PERMISSIONS[role]].filter((permission) => permission !== 'presence:write').toSorted()
 
   it('an O&M technician holds exactly terms:accept, visits:create, visitors:report and usage:write', () => {
     expect(granted(UserRole.OM_TECHNICIAN)).toEqual(['terms:accept', 'usage:write', 'visitors:report', 'visits:create'])
@@ -181,7 +183,9 @@ describe('the visitors permissions', () => {
 
   it('everything else every role could do before is exactly as it was', () => {
     const withoutVisitors = (role: UserRole) =>
-      [...ROLE_PERMISSIONS[role]].filter((permission) => !permission.startsWith('visitors:')).toSorted()
+      [...ROLE_PERMISSIONS[role]]
+        .filter((permission) => !permission.startsWith('visitors:') && !permission.startsWith('presence:'))
+        .toSorted()
     const office = [
       'projects:read', 'board:read', 'ranking:read', 'notices:send', 'notices:read', 'usage:write', 'usage:read',
       'terms:accept', 'visits:read', 'visits:audit',
@@ -204,6 +208,26 @@ describe('the visitors permissions', () => {
       ['projects:read', 'reports:create', 'ranking:read', 'notices:read', 'usage:write', 'terms:accept'].toSorted(),
     )
     expect(withoutVisitors(UserRole.OM_TECHNICIAN)).toEqual(['terms:accept', 'usage:write', 'visits:create'])
+  })
+})
+
+describe('the farm entry permission', () => {
+  it('presence:write is every role of the app\'s: whoever enters a farm leaves a record of it', () => {
+    for (const role of Object.values(UserRole)) {
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'presence:write')).toBe(true)
+    }
+  })
+
+  it('an unknown role, no role and a role that was never granted anything do not hold it (deny by default)', () => {
+    for (const role of ['jefe_de_algo', 'invitado', 'robot_recordatorios', '', null, undefined]) {
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'presence:write')).toBe(false)
+    }
+  })
+
+  it('it is the one presence permission: nobody reads anyone\'s entries through the app', () => {
+    for (const role of Object.values(UserRole)) {
+      expect(ROLE_PERMISSIONS[role].filter((permission) => permission.startsWith('presence:'))).toEqual(['presence:write'])
+    }
   })
 })
 
