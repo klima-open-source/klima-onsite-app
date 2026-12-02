@@ -1,0 +1,285 @@
+/**
+ * @jest-environment node
+ */
+import fs from 'fs';
+import path from 'path';
+import React from 'react';
+import { act } from 'react-test-renderer';
+import { ReportMoment } from '~/features/reports/types';
+import { UserRole } from '~/types/user';
+import type { User } from '~/types/user';
+import { AvisosScreen } from '../../../src/onsite/home/AvisosScreen';
+import { GuideScreen } from '../../../src/onsite/home/GuideScreen';
+import type { KlimaActions } from '../../../src/onsite/home/KlimaCasa';
+import { MyAccountScreen } from '../../../src/onsite/home/MyAccountScreen';
+import { MyRecordScreen } from '../../../src/onsite/home/MyRecordScreen';
+import { WhatWeRecordScreen } from '../../../src/onsite/home/WhatWeRecordScreen';
+import { MenuEntry } from '../../../src/onsite/menu/menu';
+import { OutboxProblemKind } from '../../../src/onsite/outbox/outbox-controller';
+import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
+import { NATIVE_APP_VERSION } from '../../../src/onsite/version';
+import {
+  buttonLabels,
+  hasButton,
+  press,
+  render,
+  textsOf as allTexts,
+} from '../../../test-support/screen';
+
+/** Feather draws each icon as one glyph of the private use area: not a word on screen. */
+const ICON_GLYPH = /^[\uE000-\uF8FF]+$/;
+
+/** The words on screen, without the icons. */
+function textsOf(renderer: ReturnType<typeof render>): string[] {
+  return allTexts(renderer).filter(text => !ICON_GLYPH.test(text));
+}
+
+jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
+
+const QUIET: OutboxSnapshot = {
+  pendingMine: 0,
+  sendingNow: false,
+  lastError: null,
+  othersWaiting: 0,
+};
+let mockSnapshot: OutboxSnapshot = QUIET;
+const mockSendNow = jest.fn();
+jest.mock('../../../src/onsite/outbox/useOutbox', () => ({
+  useOutbox: () => ({
+    snapshot: mockSnapshot,
+    sendNow: mockSendNow,
+    afterCapture: jest.fn(),
+  }),
+}));
+
+const root = path.resolve(__dirname, '..', '..', '..');
+
+const USER: User = {
+  id: 'u1',
+  email: 'ana@example.com',
+  name: 'Ana',
+  role: UserRole.RESIDENT,
+  created_at: '2026-01-01T00:00:00.000Z',
+  updated_at: '2026-01-01T00:00:00.000Z',
+};
+
+function actions(): jest.Mocked<KlimaActions> {
+  return {
+    openAttendance: jest.fn(),
+    signIn: jest.fn(),
+    signOut: jest.fn().mockResolvedValue(undefined),
+  };
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockSnapshot = QUIET;
+  mockSendNow.mockResolvedValue(undefined);
+});
+
+describe('«Qué contar»', () => {
+  it('shows the five points of the report, numbered, with the approved copy, and goes back', () => {
+    const onBack = jest.fn();
+    const renderer = render(
+      <GuideScreen moment={ReportMoment.MIDDAY} onBack={onBack} />,
+    );
+    expect(textsOf(renderer)).toEqual([
+      'Qué contar',
+      'Reporte del mediodía',
+      '1 · Qué se logró',
+      'Desde el último reporte, con cantidades.',
+      '2 · Qué sigue',
+      'Las próximas 4 o 5 horas.',
+      '3 · Personal',
+      'Si está completo, y quién falta.',
+      '4 · Materiales y equipos',
+      'Qué falta y qué llegó.',
+      '5 · Qué los frena',
+      'Bloqueos y cualquier tema de seguridad.',
+    ]);
+    press(renderer, 'Volver');
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('in the closing report, «Qué sigue» is the plan of tomorrow', () => {
+    const renderer = render(
+      <GuideScreen moment={ReportMoment.AFTERNOON} onBack={jest.fn()} />,
+    );
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining(['2 · Qué sigue', 'El plan de mañana.']),
+    );
+    expect(textsOf(renderer)).not.toContain('Las próximas 4 o 5 horas.');
+  });
+});
+
+describe('«Avisos»', () => {
+  it('with nothing waiting: «Todo enviado», and no office messages', () => {
+    const renderer = render(<AvisosScreen onBack={jest.fn()} />);
+    expect(textsOf(renderer)).toEqual(['Avisos', 'Todo enviado']);
+    expect(buttonLabels(renderer)).toEqual(['Volver']);
+  });
+
+  it('lists what the outbox holds, most urgent first, and offers to send now', () => {
+    mockSnapshot = {
+      pendingMine: 2,
+      sendingNow: false,
+      lastError: {
+        kind: OutboxProblemKind.NEEDS_ATTENTION,
+        message: 'No tienes acceso a esta obra.',
+      },
+      othersWaiting: 1,
+    };
+    const renderer = render(<AvisosScreen onBack={jest.fn()} />);
+    expect(textsOf(renderer)).toEqual([
+      'Avisos',
+      'Un reporte no se pudo enviar.',
+      'No tienes acceso a esta obra.',
+      'Por enviar',
+      '2 reportes guardados. Salen solos cuando haya señal.',
+      'De otra cuenta',
+      '1 reporte de otra persona espera en este teléfono. Sale cuando ella entre.',
+      'ENVIAR AHORA',
+    ]);
+    press(renderer, 'ENVIAR AHORA');
+    expect(mockSendNow).toHaveBeenCalledTimes(1);
+  });
+
+  it('while sending says so, and does not offer to send again', () => {
+    mockSnapshot = { ...QUIET, pendingMine: 1, sendingNow: true };
+    const renderer = render(<AvisosScreen onBack={jest.fn()} />);
+    expect(textsOf(renderer)).toContain('Enviando…');
+    expect(hasButton(renderer, 'ENVIAR AHORA')).toBe(false);
+  });
+});
+
+describe('«Qué registra la app»', () => {
+  it('is the approved copy, exactly, and nothing else', () => {
+    const renderer = render(<WhatWeRecordScreen onBack={jest.fn()} />);
+    expect(textsOf(renderer)).toEqual([
+      'Qué registra la app',
+      'Sin letra menuda',
+      'Sí registra',
+      'Tu entrada y tu salida',
+      'Los reportes que envías',
+      'Cuándo entras o sales de una minigranja de la empresa',
+      'No registra',
+      'Dónde estás fuera de las minigranjas',
+      'Tus recorridos',
+      'Tus fotos, contactos o mensajes',
+      'Tu rostro: no sale del teléfono',
+      'Para qué',
+      'Para recordarte marcar, contar bien tus horas y por la seguridad de las instalaciones.',
+    ]);
+  });
+});
+
+describe('«Mi registro»', () => {
+  it('lists only the rows that exist today, with no numbers', () => {
+    const onOpenWhatWeRecord = jest.fn();
+    const onOpenAccount = jest.fn();
+    const renderer = render(
+      <MyRecordScreen
+        onBack={jest.fn()}
+        onOpenWhatWeRecord={onOpenWhatWeRecord}
+        onOpenAccount={onOpenAccount}
+      />,
+    );
+    expect(buttonLabels(renderer)).toEqual([
+      'Volver',
+      'Qué registra la app',
+      'Mi cuenta',
+    ]);
+    expect(textsOf(renderer).join(' ')).not.toMatch(/\d/);
+    press(renderer, 'Qué registra la app');
+    press(renderer, 'Mi cuenta');
+    expect(onOpenWhatWeRecord).toHaveBeenCalledTimes(1);
+    expect(onOpenAccount).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('«Mi cuenta»', () => {
+  function account(overrides: Partial<KlimaActions> = {}) {
+    const given = { ...actions(), ...overrides };
+    const renderer = render(
+      <MyAccountScreen
+        user={USER}
+        attendance={{ profiles: 1, ownerName: 'Ana', waiting: 0 }}
+        actions={given}
+        onBack={jest.fn()}
+      />,
+    );
+    return { renderer, actions: given };
+  }
+
+  it('says who is signed in, the rows the menu had, and the version', () => {
+    const { renderer } = account();
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Mi cuenta',
+        'Ana',
+        'ana@example.com',
+        `Klima Onsite ${NATIVE_APP_VERSION} · Una app de Solé`,
+      ]),
+    );
+    expect(buttonLabels(renderer)).toEqual(
+      expect.arrayContaining([
+        'Mi asistencia. Perfil: Ana',
+        'Asistencia de otra persona. Con su cara, en este teléfono',
+        'Cerrar sesión. Ana',
+      ]),
+    );
+    expect(hasButton(renderer, 'Diagnóstico')).toBe(false);
+  });
+
+  it('the attendance rows open attendance, as the menu did', () => {
+    const { renderer, actions: given } = account();
+    press(renderer, 'Mi asistencia');
+    expect(given.openAttendance).toHaveBeenCalledWith(MenuEntry.MY_ATTENDANCE);
+  });
+
+  it('signing out shows its progress and every row waits for it', async () => {
+    let finish: () => void = () => undefined;
+    const { renderer } = account({
+      signOut: jest.fn(
+        () =>
+          new Promise<void>(resolve => {
+            finish = resolve;
+          }),
+      ),
+    });
+    press(renderer, 'Cerrar sesión');
+    expect(textsOf(renderer)).toContain('Cerrando sesión…');
+    await act(async () => {
+      finish();
+      await Promise.resolve();
+    });
+  });
+
+  it('in a development build, the diagnostics are a row', () => {
+    const openDiagnostics = jest.fn();
+    const { renderer } = account({ openDiagnostics });
+    press(renderer, 'Diagnóstico');
+    expect(openDiagnostics).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the words of the new screens', () => {
+  it('never mention night, alerts, thefts, monitoring or what triggers a review', () => {
+    const forbidden =
+      /noche|nocturn|alerta|robo|hurto|vigil|monitor|rastre|sospech|revisi[oó]n/i;
+    const offenders = [
+      'src/onsite/home/texts.ts',
+      'src/shell/texts.ts',
+    ].flatMap(file =>
+      [
+        ...fs
+          .readFileSync(path.join(root, file), 'utf8')
+          .matchAll(/'([^'\n]*)'|`([^`\n]*)`/g),
+      ]
+        .map(match => match[1] ?? match[2])
+        .filter(text => forbidden.test(text))
+        .map(text => `${file}: «${text}»`),
+    );
+    expect(offenders).toEqual([]);
+  });
+});

@@ -1,19 +1,28 @@
 import React from 'react';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { AvisosScreen } from '../home/AvisosScreen';
+import { GuideScreen } from '../home/GuideScreen';
 import { KlimaCasa } from '../home/KlimaCasa';
 import type { KlimaCasaProps } from '../home/KlimaCasa';
+import { MyAccountScreen } from '../home/MyAccountScreen';
+import { MyRecordScreen } from '../home/MyRecordScreen';
+import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
 import { OnsiteRoute } from './types';
 import type { OnsiteStackParams } from './types';
 
 const Stack = createNativeStackNavigator<OnsiteStackParams>();
 
+export type OnsiteNavigatorProps = Omit<KlimaCasaProps, 'homeNavigation'>;
+
 /**
  * Klima's stack, mounted inside the shell's single NavigationContainer. The
  * room reads the live session through its props, so a restore that finishes
  * after the first render changes what it shows without remounting anything.
+ * Every pushed screen has the header's back arrow; the phone's back does the
+ * same (the stack handles it). Nothing is more than two levels deep.
  */
 export default function OnsiteNavigator(
-  props: KlimaCasaProps,
+  props: OnsiteNavigatorProps,
 ): React.JSX.Element {
   return (
     <Stack.Navigator
@@ -21,7 +30,58 @@ export default function OnsiteNavigator(
       screenOptions={{ headerShown: false }}
     >
       <Stack.Screen name={OnsiteRoute.CASA}>
-        {() => <KlimaCasa {...props} />}
+        {({ navigation }) => (
+          <KlimaCasa
+            {...props}
+            homeNavigation={{
+              onOpenGuide: moment =>
+                navigation.navigate(OnsiteRoute.GUIA, { moment }),
+              onOpenAvisos: () => navigation.navigate(OnsiteRoute.AVISOS),
+              onOpenRecord: () => navigation.navigate(OnsiteRoute.REGISTRO),
+            }}
+          />
+        )}
+      </Stack.Screen>
+      <Stack.Screen name={OnsiteRoute.GUIA}>
+        {({ navigation, route }) => (
+          <GuideScreen
+            moment={route.params.moment}
+            onBack={() => navigation.goBack()}
+          />
+        )}
+      </Stack.Screen>
+      <Stack.Screen name={OnsiteRoute.AVISOS}>
+        {({ navigation }) => (
+          <AvisosScreen onBack={() => navigation.goBack()} />
+        )}
+      </Stack.Screen>
+      <Stack.Screen name={OnsiteRoute.REGISTRO}>
+        {({ navigation }) => (
+          <MyRecordScreen
+            onBack={() => navigation.goBack()}
+            onOpenWhatWeRecord={() =>
+              navigation.navigate(OnsiteRoute.QUE_REGISTRA)
+            }
+            onOpenAccount={() => navigation.navigate(OnsiteRoute.CUENTA)}
+          />
+        )}
+      </Stack.Screen>
+      <Stack.Screen name={OnsiteRoute.QUE_REGISTRA}>
+        {({ navigation }) => (
+          <WhatWeRecordScreen onBack={() => navigation.goBack()} />
+        )}
+      </Stack.Screen>
+      <Stack.Screen name={OnsiteRoute.CUENTA}>
+        {({ navigation }) =>
+          props.user ? (
+            <MyAccountScreen
+              user={props.user}
+              attendance={props.attendance}
+              actions={props.actions}
+              onBack={() => navigation.goBack()}
+            />
+          ) : null
+        }
       </Stack.Screen>
     </Stack.Navigator>
   );

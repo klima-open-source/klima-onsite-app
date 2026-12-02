@@ -3,7 +3,7 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { COPIED_TEXTS } from '../../src/onsite/home/texts';
+import { CASA_COPIED_TEXTS, COPIED_TEXTS } from '../../src/onsite/home/texts';
 import { MENU_TEXTS } from '../../src/onsite/menu/texts';
 import { OUTBOX_COPIED_TEXTS } from '../../src/onsite/outbox/texts';
 import { CAPTURE_COPIED_TEXTS } from '../../src/onsite/report/texts';
@@ -79,6 +79,30 @@ const COPIED: ReadonlyArray<{ text: string; file: string }> = [
     text: CAPTURE_COPIED_TEXTS.photosSaved,
     file: 'web/app/features/reports/components/PhotoButton.vue',
   },
+  {
+    text: CASA_COPIED_TEXTS.finishRecording,
+    file: 'web/app/features/reports/report-screen.ts',
+  },
+  ...[
+    CASA_COPIED_TEXTS.sent,
+    CASA_COPIED_TEXTS.sending,
+    CASA_COPIED_TEXTS.waiting,
+  ].map(text => ({
+    text,
+    file: 'web/app/features/reports/components/TodayList.vue',
+  })),
+  ...[
+    CASA_COPIED_TEXTS.reportFailed,
+    CASA_COPIED_TEXTS.sendNow,
+    CASA_COPIED_TEXTS.see,
+    CASA_COPIED_TEXTS.retry,
+    CASA_COPIED_TEXTS.discardAudio,
+    CASA_COPIED_TEXTS.keepIt,
+    CASA_COPIED_TEXTS.yesDiscard,
+  ].map(text => ({
+    text,
+    file: 'web/app/features/reports/components/ReportScreen.vue',
+  })),
 ];
 
 describe('texts parity', () => {

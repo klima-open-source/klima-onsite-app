@@ -1,0 +1,616 @@
+/**
+ * @jest-environment node
+ */
+import fs from 'fs';
+import React from 'react';
+import { BackHandler, StyleSheet } from 'react-native';
+import { act } from 'react-test-renderer';
+import type TestRenderer from 'react-test-renderer';
+import { SyncStage } from '~/features/reports/outbox';
+import type { OutboxEntry } from '~/features/reports/outbox';
+import { MediaKind, ReportMoment } from '~/features/reports/types';
+import { UserRole } from '~/types/user';
+import type { User } from '~/types/user';
+import {
+  CARDS_GAP_DP,
+  ReporterHome,
+} from '../../../src/onsite/home/ReporterHome';
+import type { ReporterHomeProps } from '../../../src/onsite/home/ReporterHome';
+import type { ReportDeps } from '../../../src/onsite/home/use-report';
+import { CaptureExtension } from '../../../src/onsite/outbox/files';
+import { OutboxProblemKind } from '../../../src/onsite/outbox/outbox-controller';
+import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
+import { OWNER } from '../../../test-support/outbox-rules';
+import {
+  buttonLabels,
+  findButton,
+  hasButton,
+  press,
+  render,
+  textsOf,
+} from '../../../test-support/screen';
+import { newPhone } from '../../../test-support/sqlite-phone';
+import type { Phone } from '../../../test-support/sqlite-phone';
+
+jest.mock('~/core/logger', () => ({ logger: { error: jest.fn(() => '') } }));
+
+// --- the outbox, as a store the test moves -----------------------------------
+const QUIET: OutboxSnapshot = {
+  pendingMine: 0,
+  sendingNow: false,
+  lastError: null,
+  othersWaiting: 0,
+};
+let mockSnapshot: OutboxSnapshot = QUIET;
+const mockOutboxListeners = new Set<() => void>();
+const mockSendNow = jest.fn();
+const mockAfterCapture = jest.fn();
+function setSnapshot(next: OutboxSnapshot) {
+  mockSnapshot = next;
+  act(() => {
+    mockOutboxListeners.forEach(listener => listener());
+  });
+}
+jest.mock('../../../src/onsite/outbox/useOutbox', () => {
+  const { useEffect: useEffectMock, useReducer } = jest.requireActual('react');
+  return {
+    useOutbox: () => {
+      const [, force] = useReducer((n: number) => n + 1, 0);
+      useEffectMock(() => {
+        mockOutboxListeners.add(force);
+        return () => {
+          mockOutboxListeners.delete(force);
+        };
+      }, []);
+      return {
+        snapshot: mockSnapshot,
+        sendNow: mockSendNow,
+        afterCapture: mockAfterCapture,
+      };
+    },
+  };
+});
+
+// --- the camera: the real one is the photo task's; here, its props ---------
+const mockCamera: { props: Record<string, unknown> | null } = { props: null };
+jest.mock('../../../src/onsite/report/PhotoCaptureScreen', () => {
+  const { Text } = jest.requireActual('react-native');
+  const ReactMock = jest.requireActual('react');
+  return {
+    PhotoCaptureScreen: (props: Record<string, unknown>) => {
+      mockCamera.props = props;
+      return ReactMock.createElement(Text, null, 'CAMERA');
+    },
+  };
+});
+
+interface SoundFake {
+  __isRecording(): boolean;
+  __reset(): void;
+}
+const sound: SoundFake = require('react-native-nitro-sound');
+
+const PROJECT = { id: 'p1', code: '0054', name: 'Magangué Occidente' };
+const USER: User = {
+  id: OWNER,
+  email: 'ana@example.com',
+  name: 'Ana',
+  role: UserRole.RESIDENT,
+  created_at: '2026-01-01T00:00:00.000Z',
+  updated_at: '2026-01-01T00:00:00.000Z',
+};
+/** 12:20 p. m. in Bogotá: the midday report. */
+const MIDDAY = Date.parse('2026-12-01T17:20:00.000Z');
+
+let phone: Phone;
+let failOpen: boolean;
+let ids: number;
+let backHandlers: Array<() => boolean | null | undefined>;
+
+function deps(overrides: Partial<ReportDeps> = {}): ReportDeps {
+  return {
+    open: () => {
+      if (failOpen) throw new Error('disk I/O error');
+      return { store: phone.unbound, files: phone.files };
+    },
+    freeBytes: async () => 1_000_000_000,
+    recorder: {
+      files: phone.files,
+      newId: () => {
+        ids += 1;
+        return `m${ids}`;
+      },
+    },
+    ...overrides,
+  };
+}
+
+function home(props: Partial<ReporterHomeProps> = {}) {
+  const callbacks = {
+    onOpenAttendance: jest.fn(),
+    onOpenGuide: jest.fn(),
+    onOpenAvisos: jest.fn(),
+    onOpenRecord: jest.fn(),
+  };
+  const renderer = render(
+    <ReporterHome
+      user={USER}
+      project={PROJECT}
+      attendance={null}
+      {...callbacks}
+      deps={deps()}
+      {...props}
+    />,
+  );
+  return { renderer, ...callbacks };
+}
+
+/** Lets the file system, SQLite and the promises between them finish. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  });
+}
+
+async function wait(ms: number): Promise<void> {
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(ms);
+  });
+  await settle();
+}
+
+function flat(node: TestRenderer.ReactTestInstance): Record<string, unknown> {
+  const { style } = node.props;
+  return (StyleSheet.flatten(
+    typeof style === 'function' ? style({ pressed: false }) : style,
+  ) ?? {}) as Record<string, unknown>;
+}
+
+function isDisabled(
+  renderer: TestRenderer.ReactTestRenderer,
+  label: string,
+): boolean {
+  return Boolean(
+    findButton(renderer, label).props.accessibilityState?.disabled,
+  );
+}
+
+async function storedEntries(): Promise<OutboxEntry[]> {
+  return phone.store.list();
+}
+
+beforeEach(() => {
+  jest.useFakeTimers({
+    now: MIDDAY,
+    doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'],
+  });
+  phone = newPhone();
+  failOpen = false;
+  ids = 0;
+  mockSnapshot = QUIET;
+  mockOutboxListeners.clear();
+  mockCamera.props = null;
+  mockSendNow.mockReset().mockResolvedValue(undefined);
+  mockAfterCapture.mockReset().mockResolvedValue(undefined);
+  sound.__reset();
+  backHandlers = [];
+  jest
+    .spyOn(BackHandler, 'addEventListener')
+    .mockImplementation((_event, handler) => {
+      backHandlers.push(handler);
+      return {
+        remove: () => {
+          backHandlers.splice(backHandlers.indexOf(handler), 1);
+        },
+      };
+    });
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+describe('ReporterHome: what it shows before anything is said', () => {
+  it('the project and the report of the moment on top; AUDIO, FOTO and ENVIAR; then the four cards', async () => {
+    const { renderer } = home();
+    await settle();
+
+    expect(textsOf(renderer).slice(0, 2)).toEqual([
+      '0054 · Magangué Occidente',
+      'Reporte del mediodía',
+    ]);
+    expect(buttonLabels(renderer)).toEqual([
+      'AUDIO. Toca y habla',
+      'FOTO',
+      'ENVIAR',
+      'Qué contar. Logrado · Sigue · Personal · Materiales · Frenos',
+      'Jornada. Marca tu entrada y tu salida',
+      'Avisos. Todo enviado',
+      'Mi registro. Tus reportes y lo que registra la app',
+    ]);
+    // Nothing said yet: ENVIAR waits for something to send, never for a review or the signal.
+    expect(isDisabled(renderer, 'ENVIAR')).toBe(true);
+    expect(isDisabled(renderer, 'FOTO')).toBe(false);
+  });
+
+  it('keeps at least 16 dp between ENVIAR and the first card', async () => {
+    const { renderer } = home();
+    await settle();
+    const cards = renderer.root.find(
+      node =>
+        typeof node.type === 'string' && node.props.testID === 'casa-cards',
+    );
+    expect(flat(cards).marginTop).toBe(CARDS_GAP_DP);
+    expect(CARDS_GAP_DP).toBeGreaterThanOrEqual(16);
+  });
+
+  it('shows no number without a source: «Mi registro» carries no streak and no overtime', async () => {
+    const { renderer } = home();
+    await settle();
+    const label = buttonLabels(renderer).find(text =>
+      text.startsWith('Mi registro'),
+    );
+    expect(label).not.toMatch(/\d/);
+  });
+
+  it('the Jornada card says what the attendance snapshot holds, and opens attendance', async () => {
+    const { renderer, onOpenAttendance } = home({
+      attendance: { profiles: 1, ownerName: 'Ana', waiting: 2 },
+    });
+    await settle();
+    expect(hasButton(renderer, 'Jornada. 2 marcas por enviar')).toBe(true);
+    press(renderer, 'Jornada');
+    expect(onOpenAttendance).toHaveBeenCalledTimes(1);
+  });
+
+  it('the Avisos card follows the outbox', async () => {
+    const { renderer } = home();
+    await settle();
+    setSnapshot({ ...QUIET, pendingMine: 1 });
+    await settle();
+    expect(
+      hasButton(
+        renderer,
+        'Avisos. 1 reporte guardado. Sale solo cuando haya señal.',
+      ),
+    ).toBe(true);
+  });
+
+  it('the cards open their screens; the guide with the moment of the report', async () => {
+    const { renderer, onOpenGuide, onOpenAvisos, onOpenRecord } = home();
+    await settle();
+    press(renderer, 'Qué contar');
+    press(renderer, 'Avisos');
+    press(renderer, 'Mi registro');
+    expect(onOpenGuide).toHaveBeenCalledWith(ReportMoment.MIDDAY);
+    expect(onOpenAvisos).toHaveBeenCalledTimes(1);
+    expect(onOpenRecord).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ReporterHome: recording', () => {
+  it('AUDIO records in place: the clock, the five points and «Toca para parar», and the cards step aside', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(72_000);
+
+    expect(sound.__isRecording()).toBe(true);
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Grabando',
+        '1:12',
+        'Toca para parar',
+        'Se guarda en el teléfono mientras hablas.',
+        'Cuenta',
+        'Qué se logró',
+        'Qué sigue',
+        'Personal',
+        'Materiales y equipos',
+        'Qué los frena',
+      ]),
+    );
+    expect(hasButton(renderer, 'Qué contar')).toBe(false);
+    expect(hasButton(renderer, 'ENVIAR')).toBe(false);
+  });
+
+  it('a second tap inside the guard is not a stop; after it the voice note is kept and ENVIAR turns on', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(1_000);
+    press(renderer, '0:01');
+    await settle();
+    expect(sound.__isRecording()).toBe(true);
+
+    await wait(4_000);
+    press(renderer, '0:05');
+    await settle();
+
+    expect(sound.__isRecording()).toBe(false);
+    expect(textsOf(renderer)).toContain('Guardado: 1 audio');
+    const [stored] = await storedEntries();
+    expect(stored.capturing).toBe(true);
+    expect(stored.submission.projectId).toBe('p1');
+    expect(stored.media.map(item => item.kind)).toEqual([MediaKind.AUDIO]);
+    expect(mockAfterCapture).toHaveBeenCalled();
+    expect(isDisabled(renderer, 'ENVIAR')).toBe(false);
+    expect(hasButton(renderer, 'AUDIO. Grabar segundo audio')).toBe(true);
+  });
+
+  it('AUDIO takes no tap while the microphone is opening', async () => {
+    let allow: (yes: boolean) => void = () => undefined;
+    const { renderer } = home({
+      deps: deps({
+        recorder: {
+          files: phone.files,
+          newId: () => 'm1',
+          mayRecord: () =>
+            new Promise<boolean>(resolve => {
+              allow = resolve;
+            }),
+        },
+      }),
+    });
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    expect(isDisabled(renderer, 'AUDIO')).toBe(true);
+    allow(true);
+    await settle();
+    expect(sound.__isRecording()).toBe(true);
+  });
+
+  it('a microphone that is refused says where to turn it on', async () => {
+    const { renderer } = home({
+      deps: deps({
+        recorder: {
+          files: phone.files,
+          newId: () => 'm1',
+          mayRecord: async () => false,
+        },
+      }),
+    });
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    expect(textsOf(renderer)).toContain(
+      'Sin permiso para el micrófono: abre Ajustes → Klima Onsite → Micrófono y actívalo.',
+    );
+    expect(sound.__isRecording()).toBe(false);
+  });
+
+  it("Android's back while recording keeps the person on the home and says why", async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    let handled: boolean | null | undefined = false;
+    act(() => {
+      handled = backHandlers[backHandlers.length - 1]();
+    });
+    expect(handled).toBe(true);
+    expect(textsOf(renderer)).toContain('Termina la grabación antes de salir.');
+    expect(sound.__isRecording()).toBe(true);
+  });
+
+  it('the home going away while recording keeps what was said', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(3_000);
+    act(() => renderer.unmount());
+    await settle();
+    const [stored] = await storedEntries();
+    expect(stored.media).toHaveLength(1);
+  });
+});
+
+describe('ReporterHome: a capture the phone could not keep', () => {
+  async function failedVoiceNote() {
+    const view = home();
+    await settle();
+    press(view.renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    failOpen = true;
+    press(view.renderer, '0:05');
+    await settle();
+    return view;
+  }
+
+  it('stays on the home with «Reintentar»; AUDIO and ENVIAR wait for it', async () => {
+    const { renderer } = await failedVoiceNote();
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'No se pudo guardar en el teléfono. Toca «Reintentar».',
+        'Tu audio de 0:05 sigue aquí.',
+      ]),
+    );
+    expect(isDisabled(renderer, 'AUDIO')).toBe(true);
+    expect(isDisabled(renderer, 'ENVIAR')).toBe(true);
+
+    failOpen = false;
+    press(renderer, 'Reintentar');
+    await settle();
+    expect(textsOf(renderer)).toContain('Guardado: 1 audio');
+    expect((await storedEntries())[0].media).toHaveLength(1);
+  });
+
+  it('«Descartar audio» asks first, and only «Sí, descartar» deletes it', async () => {
+    const { renderer } = await failedVoiceNote();
+    const tmp = phone.files.tmpPathFor('m1', CaptureExtension.M4A);
+    expect(fs.existsSync(tmp)).toBe(true);
+
+    press(renderer, 'Descartar audio');
+    expect(textsOf(renderer)).toContain(
+      '¿Descartar el audio de 0:05? No se puede recuperar.',
+    );
+    press(renderer, 'No, quedármelo');
+    expect(hasButton(renderer, 'Reintentar')).toBe(true);
+
+    await wait(1_500);
+    press(renderer, 'Descartar audio');
+    failOpen = false;
+    press(renderer, 'Sí, descartar');
+    await settle();
+    expect(hasButton(renderer, 'Reintentar')).toBe(false);
+    expect(fs.existsSync(tmp)).toBe(false);
+  });
+});
+
+describe('ReporterHome: FOTO', () => {
+  it('opens the camera full screen, and the photo is kept in the report', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'FOTO');
+    expect(textsOf(renderer)).toEqual(['CAMERA']);
+    expect(mockCamera.props?.photosSoFar).toBe(0);
+
+    const tmpPath = phone.captureFile('ph1', 'jpeg bytes');
+    const onPhoto = mockCamera.props?.onPhoto as (
+      photo: unknown,
+      openedAt: Date,
+    ) => void;
+    act(() => {
+      onPhoto(
+        { kind: MediaKind.PHOTO, mediaId: 'ph1', tmpPath, mime: 'image/jpeg' },
+        new Date(MIDDAY),
+      );
+    });
+    await settle();
+    expect(textsOf(renderer)).toContain('Guardado: 1 foto');
+    // A photo alone is not something said: ENVIAR still waits.
+    expect(isDisabled(renderer, 'ENVIAR')).toBe(true);
+  });
+
+  it('closing the camera comes back to the home with nothing added', async () => {
+    const { renderer } = home();
+    await settle();
+    press(renderer, 'FOTO');
+    act(() => {
+      (mockCamera.props?.onClose as () => void)();
+    });
+    expect(hasButton(renderer, 'FOTO')).toBe(true);
+    expect(await storedEntries()).toEqual([]);
+  });
+});
+
+describe('ReporterHome: ENVIAR', () => {
+  async function saidSomething() {
+    const view = home();
+    await settle();
+    press(view.renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    press(view.renderer, '0:05');
+    await settle();
+    await wait(1_500);
+    return view;
+  }
+
+  it('finishes the report on the phone and asks the outbox to send, never waiting for it', async () => {
+    mockSendNow.mockReturnValue(new Promise(() => undefined));
+    const { renderer } = await saidSomething();
+    press(renderer, 'ENVIAR');
+    await settle();
+
+    const [stored] = await storedEntries();
+    expect(stored.capturing).toBe(false);
+    expect(mockSendNow).toHaveBeenCalledTimes(1);
+    // Still on the phone, nothing sending: saved, and it goes by itself.
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Guardado. Se envía solo cuando haya señal.',
+        'a 0054 · Magangué Occidente · 1 audio',
+      ]),
+    );
+    expect(hasButton(renderer, 'AUDIO. Nuevo reporte')).toBe(true);
+    expect(isDisabled(renderer, 'ENVIAR')).toBe(true);
+  });
+
+  it('says «Enviando…» while the outbox sends it and «Enviado» once it went out', async () => {
+    const { renderer } = await saidSomething();
+    press(renderer, 'ENVIAR');
+    await settle();
+    setSnapshot({ ...QUIET, pendingMine: 1, sendingNow: true });
+    await settle();
+    expect(textsOf(renderer)).toContain('Enviando…');
+
+    const [stored] = await storedEntries();
+    await phone.store.update(stored.submission.id, entry => {
+      entry.stage = SyncStage.DONE;
+    });
+    setSnapshot(QUIET);
+    await settle();
+    expect(textsOf(renderer)).toContain('Enviado');
+  });
+
+  it('a report the server refused is never «Enviado»: the band and the card say so', async () => {
+    const { renderer } = await saidSomething();
+    press(renderer, 'ENVIAR');
+    await settle();
+    const [stored] = await storedEntries();
+    await phone.store.update(stored.submission.id, entry => {
+      entry.stage = SyncStage.REJECTED;
+    });
+    setSnapshot({
+      ...QUIET,
+      lastError: {
+        kind: OutboxProblemKind.NEEDS_ATTENTION,
+        message: 'El reporte no es válido.',
+      },
+    });
+    await settle();
+    expect(textsOf(renderer)).not.toContain('Enviado');
+    // The band, the card of the report just sent and the Avisos card.
+    expect(
+      textsOf(renderer).filter(
+        text => text === 'Un reporte no se pudo enviar.',
+      ),
+    ).toHaveLength(3);
+    expect(hasButton(renderer, 'Avisos. Un reporte no se pudo enviar.')).toBe(
+      true,
+    );
+  });
+
+  it('the next AUDIO starts a new report', async () => {
+    const { renderer } = await saidSomething();
+    press(renderer, 'ENVIAR');
+    await settle();
+    await wait(1_500);
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    press(renderer, '0:05');
+    await settle();
+    const stored = await storedEntries();
+    expect(stored).toHaveLength(2);
+    expect(stored.filter(entry => entry.capturing)).toHaveLength(1);
+  });
+});
+
+describe('ReporterHome: the band', () => {
+  it('reports stuck with signal offer «Enviar ahora»', async () => {
+    const { renderer } = home();
+    await settle();
+    setSnapshot({
+      ...QUIET,
+      pendingMine: 2,
+      lastError: {
+        kind: OutboxProblemKind.RETRY_LATER,
+        message: 'No se pudo enviar todavía. Se intenta de nuevo solo.',
+      },
+    });
+    await settle();
+    expect(textsOf(renderer)).toContain('2 reportes por enviar.');
+    press(renderer, 'Enviar ahora');
+    expect(mockSendNow).toHaveBeenCalledTimes(1);
+  });
+});

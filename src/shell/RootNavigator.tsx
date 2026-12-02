@@ -27,6 +27,7 @@ import {
 } from '../onsite/auth/auth-service';
 import { useSession } from '../onsite/auth/SessionProvider';
 import { SignInScreen } from '../onsite/auth/SignInScreen';
+import { MyProjectProvider, useMyProject } from '../onsite/home/use-my-project';
 import { MenuEntry } from '../onsite/menu/menu';
 import OnsiteNavigator from '../onsite/navigation/OnsiteNavigator';
 import { OnsiteScreen } from '../onsite/navigation/screens';
@@ -71,9 +72,6 @@ type ShellProps<R extends ShellRoute> = NativeStackScreenProps<
   ShellStackParams,
   R
 >;
-
-/** Phase 1 has no project on the profile: nothing here depends on it until «Hoy» arrives (T2). */
-const HAS_PROJECT_UNKNOWN = false;
 
 /**
  * The attendance stack's active screen, read from the shell's own state: no
@@ -130,6 +128,7 @@ function AsistenciaRoute({
   route,
 }: ShellProps<ShellRoute.ASISTENCIA>) {
   const { state } = useSession();
+  const { project } = useMyProject();
   const facialRoute = useNavigationState(shellState =>
     activeFacialRoute(shellState, route.key),
   );
@@ -137,7 +136,7 @@ function AsistenciaRoute({
     state.status === SessionStatus.SIGNED_IN
       ? homeScreen({
           user: state.profile.user,
-          hasProject: HAS_PROJECT_UNKNOWN,
+          hasProject: project !== null,
           reportScreen: state.profile.client.reportScreen,
         })
       : null;
@@ -199,10 +198,11 @@ function EntrarRoute({ navigation, route }: ShellProps<ShellRoute.ENTRAR>) {
 function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
   const { state, signOut } = useSession();
   const attendance = useAttendance();
+  const { project, settled } = useMyProject();
   const decision = decideEntry({
     auth: state,
     faceProfiles: attendance.snapshot?.profiles.length ?? null,
-    hasProject: HAS_PROJECT_UNKNOWN,
+    hasProject: project !== null,
     appVersion: NATIVE_APP_VERSION,
   });
   // Signed out: there is no Klima to show. Whenever this route is in front — also when the
@@ -216,6 +216,9 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
     }, [gone, goneTo]),
   );
   if (!decision.klima) return null;
+  // The copy of the project on the phone decides between the report and «Usa la web»: one
+  // neutral moment (bounded) rather than one home drawn and replaced by another.
+  if (!settled) return <View style={styles.neutral} />;
   const snapshot = attendance.snapshot;
   const owner = snapshot?.profiles.find(
     profile => profile.personaId === snapshot.currentPersonaId,
@@ -225,11 +228,13 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
       start={decision.klima}
       user={state.profile?.user ?? null}
       outdated={decision.outdated}
+      project={project}
       attendance={
         snapshot
           ? {
               profiles: snapshot.profiles.length,
               ownerName: owner?.name ?? null,
+              waiting: snapshot.waiting,
             }
           : null
       }
@@ -244,6 +249,9 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
         signIn: email =>
           navigation.navigate(ShellRoute.ENTRAR, email ? { email } : undefined),
         signOut,
+        openDiagnostics: __DEV__
+          ? () => navigation.navigate(ShellRoute.DIAGNOSTICO)
+          : undefined,
       }}
     />
   );
@@ -270,12 +278,17 @@ export default function RootNavigator(): React.JSX.Element {
   }, [ready]);
   // Once the app is up it never goes back to waiting (a sign-out must not unmount the stack).
   if (!ready) return <View style={styles.neutral} />;
-  return <Shell />;
+  return (
+    <MyProjectProvider>
+      <Shell />
+    </MyProjectProvider>
+  );
 }
 
 function Shell(): React.JSX.Element {
   const { state, retryRestore } = useSession();
   const attendance = useAttendance();
+  const { project } = useMyProject();
   const faceProfiles = attendance.snapshot
     ? attendance.snapshot.profiles.length
     : null;
@@ -284,7 +297,7 @@ function Shell(): React.JSX.Element {
       decideEntry({
         auth: state,
         faceProfiles,
-        hasProject: HAS_PROJECT_UNKNOWN,
+        hasProject: project !== null,
         appVersion: NATIVE_APP_VERSION,
       }).route,
   );
