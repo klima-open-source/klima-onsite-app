@@ -1,50 +1,75 @@
+import { values } from '@klima-ds/tokens';
+
 /**
  * Jornada, the design system of the field screens (UX §6.2–6.4), in the skin
- * of the attendance app (identidad §1.3): its navy, lime and sky, its pills
- * and cards — with text of at least 18 sp at 7:1 and targets of 56 dp. Five
- * colours are the attendance's own tone darkened just enough to read at 7:1
- * (`tintaSuave`, `grabando`, `exito`, `avisoTinta`, `peligro`). Light theme only.
+ * of the attendance app (identidad §1.3) — and now in the colours of the
+ * company's design system: every colour here is read from `@klima-ds/tokens`
+ * (brand «Solé», light mode), none is typed by hand. Its sole scales are the
+ * attendance's own navy (indigo), lime (green) and sky (blue). Text keeps the
+ * field's rule: at least 18 sp, and the tones that carry words read at 7:1
+ * (`tokens.test.ts`). Light theme only.
  */
+const DS = values.light;
+
+/** `#RRGGBB` of the design system with an alpha, as `rgba(...)`: a scrim has no token of its own. */
+function withAlpha(hex: string, alpha: number): string {
+  const channel = (offset: number): number =>
+    parseInt(hex.slice(offset, offset + 2), 16);
+  return `rgba(${channel(1)}, ${channel(3)}, ${channel(5)}, ${alpha})`;
+}
+
 export const JORNADA_COLORS = {
-  fondo: '#FFFFFF',
-  fondoSuave: '#EDF8FD',
-  tinta: '#111827',
-  tintaSuave: '#475467',
+  fondo: DS['color.neutral.0'],
+  /** The informational card: sky, blue-50. */
+  fondoSuave: DS['brand.sole.blue.50'],
+  tinta: DS['color.neutral.900'],
+  tintaSuave: DS['color.neutral.600'],
   /** Decorative lines only: never text, never a border that carries state. */
-  divisor: '#E5E7EB',
-  marca: '#152644',
-  sobreMarca: '#FFFFFF',
+  divisor: DS['color.border.default'],
+  /** The primary action: `color.action.primary` of brand Solé is indigo-400. */
+  marca: DS['brand.sole.indigo.400'],
+  sobreMarca: DS['color.neutral.0'],
+  /** The foreground of a filled primary action (`action-primary-foreground`, green-400): lime on navy. */
+  sobreAccion: DS['brand.sole.green.400'],
   /** Under navy text, or as a border: never a line or text on white. */
-  acento: '#E2FF65',
-  grabando: '#9F1239',
-  grabandoAnillo: '#FECDD3',
-  exito: '#365314',
-  exitoFondo: '#F7FDDD',
-  aviso: '#FEF3C7',
-  avisoTinta: '#7C2D12',
-  peligro: '#991B1B',
-  peligroFondo: '#FEE2E2',
-  foco: '#1D3663',
-  velo: 'rgba(17, 24, 39, 0.5)',
-  camaraFondo: '#000000',
-  camaraTinta: '#FFFFFF',
-  camaraAcento: '#8CC3E1',
-  /** The attendance's «Check-Out» done card. */
-  marcaSuave: '#E5EBF8',
-  /** The attendance's «Check-In» done border: decorative, the text says the state. */
-  acentoBorde: '#DCFF42',
+  acento: DS['brand.sole.green.400'],
+  grabando: DS['color.red.600'],
+  grabandoAnillo: DS['color.red.300'],
+  /** Done / positive: text on the green family. */
+  exito: DS['brand.sole.green.950'],
+  exitoFondo: DS['brand.sole.green.100'],
+  aviso: DS['color.yellow.200'],
+  avisoTinta: DS['color.yellow.800'],
+  peligro: DS['color.red.700'],
+  peligroFondo: DS['color.red.100'],
+  foco: DS['brand.sole.indigo.300'],
+  velo: withAlpha(DS['color.neutral.900'], 0.5),
+  camaraFondo: DS['color.neutral.950'],
+  camaraTinta: DS['color.neutral.0'],
+  camaraAcento: DS['brand.sole.blue.400'],
+  /** The exit card: indigo-50. */
+  marcaSuave: DS['brand.sole.indigo.50'],
+  /** The «Check-In» done border: decorative, the text says the state. */
+  acentoBorde: DS['brand.sole.green.500'],
   /** The edge of a sky card (`fondoSuave`): decorative. */
-  cieloBorde: '#8CC3E1',
-  tarjetaVerde: '#E9F8E1',
-  tarjetaAzul: '#E5F1F8',
-  tarjetaLima: '#F8FFE9',
-  /** The faint edge of a white card or pill (the attendance's `divider`): decorative, the shadow and the text carry the shape. */
-  divisorSuave: '#F3F4F6',
+  cieloBorde: DS['brand.sole.blue.200'],
+  /** The faint edge of a white card or pill: decorative, the shadow and the text carry the shape. */
+  divisorSuave: DS['color.border.subtle'],
   /** The soft edge of a warn card: decorative. */
-  avisoBorde: '#FCD34D',
+  avisoBorde: DS['color.yellow.300'],
   /** The soft edge of an exit card (`marcaSuave`): decorative. */
-  marcaSuaveBorde: '#C7D2EE',
+  marcaSuaveBorde: DS['brand.sole.indigo.100'],
 } as const;
+
+/**
+ * The family of every text. `undefined` is the system font, as today; the
+ * design system's brand font is Montserrat (`brand.sole.font.family.base`) and
+ * switching is this one line plus the font assets (see the design-system
+ * report). Never set a `fontFamily` anywhere else.
+ */
+export const JORNADA_FONT: { fontFamily: string | undefined } = {
+  fontFamily: undefined,
+};
 
 export enum TextRole {
   DISPLAY = 'display',
@@ -121,7 +146,7 @@ export const JORNADA_BORDER = { control: 2, focus: 3, tarjeta: 1 } as const;
  */
 export const JORNADA_SHADOW = {
   tarjeta: {
-    shadowColor: '#000000',
+    shadowColor: DS['color.neutral.950'],
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.04,
     shadowRadius: 4.5,
@@ -129,7 +154,7 @@ export const JORNADA_SHADOW = {
   },
   /** The small chip on a registry card: the time, «Marcar». */
   chip: {
-    shadowColor: '#6B7280',
+    shadowColor: DS['color.neutral.500'],
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.1,
     shadowRadius: 3.1,

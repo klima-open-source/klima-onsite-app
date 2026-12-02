@@ -20,6 +20,7 @@ import { ScreenHeader } from '../../ui/ScreenHeader';
 import {
   JORNADA_BORDER,
   JORNADA_COLORS,
+  JORNADA_FONT,
   JORNADA_RADIUS,
   JORNADA_SPACE,
   MAX_FONT_SCALE,
@@ -54,6 +55,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: JORNADA_SPACE.md,
     backgroundColor: JORNADA_COLORS.fondo,
     color: JORNADA_COLORS.tinta,
+    fontFamily: JORNADA_FONT.fontFamily,
     fontSize: JORNADA_TYPE[TextRole.BODY_LG].fontSize,
   },
   passwordRow: { flexDirection: 'row', alignItems: 'stretch' },
