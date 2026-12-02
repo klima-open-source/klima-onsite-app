@@ -9,8 +9,8 @@
 --
 -- What the weekly table and the reminders do with them needs the type each report is saved with, so it is
 -- in 20261202080000_safety_store_reports, after the column exists. Here: the role list, assigning, the
--- admin's list, and who counts as the resident assigned on the schedule (`assigned_residents`): only a
--- resident, never an SST or a storekeeper assigned there.
+-- admin's list, and who counts as the resident assigned on the schedule (`assigned_residents`): everyone
+-- it counted before, never an SST or a storekeeper assigned there.
 --
 -- Functions only: the replaced ones keep their signature and their answer for everyone who had one; the new
 -- one is a computed column nobody reads yet. No table, type or policy changes, so the code deployed before
@@ -134,9 +134,10 @@ revoke execute on function public.assignable_people(integer, integer) from publi
 grant execute on function public.assignable_people(integer, integer) to authenticated;
 
 -- ─── The resident assigned, on the schedule ──────────────────────────────────
--- How many residents are assigned today to the project: only `residente` — an SST, a storekeeper, a regional
--- leader or an admin assigned there is not «the resident» the schedule asks for, so a works project with only
--- a storekeeper is still «sin residente asignado». A computed column (`/cronograma` selects it with the
+-- How many people the schedule counts as the resident assigned today to the project: every assignment in
+-- force, as it counted before the new roles (a resident, a regional leader or an admin holding it, and a row
+-- whose person has no role any more), except the SST and the storekeeper — they report too, but they are not
+-- the resident the schedule asks for, so a works project with only them is still «sin residente asignado». A computed column (`/cronograma` selects it with the
 -- projects). Definer rights because who has which role lives in auth.users; it answers only for a project the
 -- caller reads (the projects policy, asked by the project's id: the row handed in is never trusted), and null
 -- for any other. Served by the partial index on assignments in force.
@@ -156,7 +157,7 @@ as $$
       join auth.users u on u.id = a.user_id
       where a.project_id = p.id
         and a.ended_at is null
-        and u.raw_app_meta_data ->> 'role' = 'residente'
+        and coalesce(u.raw_app_meta_data ->> 'role', '') not in ('sst', 'almacenista')
     )
   end
 $$;

@@ -497,8 +497,9 @@ residentes nunca hablan con Solarverso y la app nunca lo espera para dejar repor
   detuvieron, suministros cuya fecha de llegada pasó sin estar en campo, hitos vencidos, retraso
   frente al contrato y obras que Solarverso ya no tiene en construcción. Dice de cuándo es la copia.
   Sigue por obra, y cada obra de un terreno muestra el estado de campo del terreno: sus residentes,
-  su último reporte y sus problemas abiertos. Solo un `residente` cuenta como residente asignado
-  (`assigned_residents`): una obra con solo SST o almacenista sigue «sin residente»; el último
+  su último reporte y sus problemas abiertos. El SST y el almacenista no cuentan como residente asignado
+  (`assigned_residents`; todos los demás asignados cuentan como antes): una obra con solo SST o
+  almacenista sigue «sin residente»; el último
   reporte es de obra y los pendientes del SST no cuentan como problemas.
 - Solarverso devuelve también cédulas y correos de personas; el parser los descarta y nunca llegan
   a la base.

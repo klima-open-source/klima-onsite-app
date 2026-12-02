@@ -881,7 +881,7 @@ const FieldStatusRowSchema = z.object({
   solarverso_id: z.number().nullable(),
   site_codes: z.array(z.string()),
   keeps_site_work: z.boolean(),
-  /** Residents assigned today (`assigned_residents`): an SST or a storekeeper assigned there is not one. */
+  /** Who counts as the resident assigned (`assigned_residents`): everyone assigned but an SST or a storekeeper. */
   assigned_residents: z.number().int().min(0),
   blockers: z.array(z.object({ id: z.string(), category: z.enum(VarianceReason) })),
   reports: z.array(z.object({ report_date: z.string() })),
@@ -925,7 +925,8 @@ async function loadLegacyFieldStatus(event: H3Event, date: string) {
 
 /**
  * What the field side says of each active project the user may see, for
- * `/cronograma`: how many residents are assigned (only a resident is one), its
+ * `/cronograma`: how many count as the resident assigned (everyone assigned but
+ * an SST or a storekeeper, as it counted before those roles existed), its
  * open blockers (what stops the work: an SST's pending items of safety are
  * not), the last day a site report came up to `date` (an SST's or a
  * storekeeper's is not one), the codes of its terrain, and whether an admin

@@ -12396,6 +12396,11 @@ begin
   assert not has_function_privilege('authenticated', 'public.check_blocker_report_type()', 'execute')
     and not has_function_privilege('anon', 'public.check_blocker_report_type()', 'execute'),
     'and its function is nobody''s to call';
+  -- Every role there was before the new ones, and none, still sends the site's report.
+  assert (select bool_and(public.report_type_of_role(r) = 'obra') from unnest(array[
+            'admin', 'coordinador', 'calidad', 'lider_regional', 'residente', 'tecnico_oym', '', null]) r)
+    and public.report_type_of_role('sst') = 'sst' and public.report_type_of_role('almacenista') = 'almacen',
+    'only the two new roles send another type';
   -- Validated apart (20261202090000), so adding it never scanned the reports under an exclusive lock.
   assert (select convalidated from pg_constraint where conname = 'reports_talk_attendees_range'
           and conrelid = 'public.reports'::regclass), 'the attendees'' range holds for every row';
@@ -12556,7 +12561,7 @@ end $$;
 reset role;
 rollback;
 
-\echo '150. on the schedule only a resident counts as the resident assigned; the count follows what the caller reads'
+\echo '150. on the schedule everyone assigned counts as before but the SST and the storekeeper; the count follows what the caller reads'
 begin;
 insert into public.projects (id, code, name) values
   ('10000000-0000-0000-0000-000000001501', '0150', 'Obra con solo almacenista');
@@ -12578,6 +12583,24 @@ begin
     'a role nobody granted anything reads none';
   assert test.count_as('lina', $q$select count(*) from public.projects where code = '0140'$q$) = 0,
     'a regional leader outside its region reads neither';
+end $$;
+-- What counted before the new roles still counts: a regional leader or an admin holding the project, and a row
+-- whose person has no role any more (the schedule counted every assignment in force).
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000001506', 'leo@x.test', '{"role":"lider_regional","name":"Leo Líder"}'),
+  ('00000000-0000-0000-0000-000000001507', 'ada@x.test', '{"role":"admin","name":"Ada Admin"}'),
+  ('00000000-0000-0000-0000-000000001508', 'sin@x.test', '{"name":"Sin Rol"}');
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by) values
+  ('00000000-0000-0000-0000-000000001506', 'Leo Líder', '10000000-0000-0000-0000-000000001501', '00000000-0000-0000-0000-00000000000d'),
+  ('00000000-0000-0000-0000-000000001507', 'Ada Admin', '10000000-0000-0000-0000-000000001501', '00000000-0000-0000-0000-00000000000d'),
+  ('00000000-0000-0000-0000-000000001508', 'Sin Rol', '10000000-0000-0000-0000-000000001501', '00000000-0000-0000-0000-00000000000d');
+do $$
+begin
+  assert test.count_as('carla', $q$select p.assigned_residents from public.projects p where p.code = '0150'$q$)
+    = (select count(*) from public.project_assignments a
+       where a.project_id = '10000000-0000-0000-0000-000000001501' and a.ended_at is null) - 1
+    and test.count_as('carla', $q$select p.assigned_residents from public.projects p where p.code = '0150'$q$) = 3,
+    'the leader, the admin and the role-less row count as before; only the storekeeper does not';
 end $$;
 -- Asked about a project the caller does not read, the function answers nothing, whatever row it is handed: the
 -- region that counts is the project's own, not the one in the row.
