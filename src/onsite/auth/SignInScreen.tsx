@@ -46,7 +46,8 @@ const styles = StyleSheet.create({
     minHeight: FIELD_HEIGHT,
     borderWidth: JORNADA_BORDER.control,
     borderColor: JORNADA_COLORS.tinta,
-    borderRadius: JORNADA_RADIUS.control,
+    // A box, not a pill: a pill reads as a button.
+    borderRadius: JORNADA_RADIUS.campo,
     paddingHorizontal: JORNADA_SPACE.md,
     backgroundColor: JORNADA_COLORS.fondo,
     color: JORNADA_COLORS.tinta,
@@ -64,7 +65,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: JORNADA_BORDER.control,
-    borderColor: JORNADA_COLORS.tinta,
+    borderColor: JORNADA_COLORS.marca,
     borderRadius: JORNADA_RADIUS.control,
   },
   problem: { marginTop: JORNADA_SPACE.xs },

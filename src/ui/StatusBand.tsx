@@ -46,7 +46,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: JORNADA_SPACE.lg,
     marginRight: JORNADA_SPACE.sm,
     borderWidth: JORNADA_BORDER.control,
-    borderColor: JORNADA_COLORS.tinta,
+    borderColor: JORNADA_COLORS.marca,
     borderRadius: JORNADA_RADIUS.control,
     backgroundColor: JORNADA_COLORS.fondo,
   },

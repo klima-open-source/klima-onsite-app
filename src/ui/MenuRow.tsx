@@ -4,6 +4,7 @@ import Feather from 'react-native-vector-icons/Feather';
 import { JText } from './JText';
 import {
   JORNADA_COLORS,
+  JORNADA_RADIUS,
   JORNADA_SPACE,
   TONE_COLOR,
   TextRole,
@@ -32,6 +33,8 @@ export interface MenuRowProps {
 const ROW_HEIGHT = 56;
 const ROW_HEIGHT_WITH_DETAIL = 64;
 const ICON_SIZE = 24;
+/** The attendance's settings rows: the icon in a soft square. */
+const ICON_BOX = 36;
 
 const styles = StyleSheet.create({
   row: {
@@ -43,7 +46,15 @@ const styles = StyleSheet.create({
   },
   withDetail: { minHeight: ROW_HEIGHT_WITH_DETAIL },
   disabled: { opacity: 0.4 },
-  icon: { width: 40 },
+  icon: {
+    width: ICON_BOX,
+    height: ICON_BOX,
+    borderRadius: JORNADA_RADIUS.campo,
+    backgroundColor: JORNADA_COLORS.fondoSuave,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: JORNADA_SPACE.md,
+  },
   press: {
     flex: 1,
     flexDirection: 'row',
@@ -79,12 +90,13 @@ export function MenuRow(props: MenuRowProps): React.JSX.Element {
         onPress={props.onPress}
         style={[styles.press, disabled && styles.disabled]}
       >
-        <Feather
-          name={props.icon}
-          size={ICON_SIZE}
-          color={TONE_COLOR[TextTone.DEFAULT]}
-          style={styles.icon}
-        />
+        <View style={styles.icon}>
+          <Feather
+            name={props.icon}
+            size={ICON_SIZE}
+            color={JORNADA_COLORS.marca}
+          />
+        </View>
         <View style={styles.texts}>
           <JText role={TextRole.LABEL}>{label}</JText>
           {detail ? (

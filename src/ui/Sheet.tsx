@@ -6,6 +6,7 @@ import { JText } from './JText';
 import {
   JORNADA_COLORS,
   JORNADA_RADIUS,
+  JORNADA_SHADOW,
   JORNADA_SPACE,
   SCREEN_GUTTER,
   TextRole,
@@ -24,6 +25,7 @@ const styles = StyleSheet.create({
     backgroundColor: JORNADA_COLORS.fondo,
     borderTopLeftRadius: JORNADA_RADIUS.sheet,
     borderTopRightRadius: JORNADA_RADIUS.sheet,
+    ...JORNADA_SHADOW.hoja,
     paddingHorizontal: SCREEN_GUTTER,
     paddingTop: JORNADA_SPACE.lg,
     maxHeight: '90%',

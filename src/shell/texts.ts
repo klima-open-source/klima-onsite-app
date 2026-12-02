@@ -14,3 +14,11 @@ export const STRIP_TEXTS = {
   backToHoy: 'Volver a Hoy',
   backToBoard: 'Volver al tablero',
 } as const;
+
+/** Development builds only. */
+export const DIAGNOSTICS_TEXTS = {
+  title: 'Diagnóstico',
+  back: 'Volver',
+  pass: 'OK',
+  fail: 'FALLA',
+} as const;
