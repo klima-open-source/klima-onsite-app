@@ -28,10 +28,7 @@ vi.mock('~~/server/utils/auth-api', async (importActual) => ({
 
 // What the database adds to a session (the role of an approved person and where the account stands) is the
 // repository's own test; here it is a stand-in that gives the user back as she is and an account that is active.
-const account = vi.hoisted(() => ({
-  withAccountRole: vi.fn(),
-  loadAccountStatus: vi.fn(),
-}))
+const account = vi.hoisted(() => ({ accountOf: vi.fn() }))
 vi.mock('~~/server/utils/account-repository', () => account)
 
 const sessionCookies = vi.hoisted(() => ({
@@ -112,8 +109,10 @@ beforeEach(() => {
   ]) {
     mock.mockReset()
   }
-  account.withAccountRole.mockImplementation(async (_event, user) => user)
-  account.loadAccountStatus.mockResolvedValue(AccountStatus.ACTIVE)
+  account.accountOf.mockImplementation(async (_event, user) => ({
+    user,
+    account: AccountStatus.ACTIVE,
+  }))
   body = null
   headers = { ...JSON_HEADERS }
   responseHeaders = {}
@@ -208,8 +207,7 @@ describe('the account the database adds to a session', () => {
       [refresh, authApi.refreshSession],
     ] as const) {
       signIn.mockResolvedValue({ user: accountless, session: TOKENS })
-      account.withAccountRole.mockResolvedValue(approved)
-      account.loadAccountStatus.mockResolvedValue(AccountStatus.ACTIVE)
+      account.accountOf.mockResolvedValue({ user: approved, account: AccountStatus.ACTIVE })
       body = { email: 'a@example.com', password: 'secreto-1', refreshToken: 'refresh-old' }
 
       const { result } = await call(handler)
@@ -220,25 +218,28 @@ describe('the account the database adds to a session', () => {
       })
     }
     // The account's own token is what the database is asked with.
-    expect(account.withAccountRole.mock.calls[0]?.[2]).toBe(TOKENS.accessToken)
-    expect(account.loadAccountStatus.mock.calls[0]?.[2]).toBe(TOKENS.accessToken)
-    // The status is asked of the user the role was filled into.
-    expect(account.loadAccountStatus.mock.calls[0]?.[1]).toBe(approved)
+    expect(account.accountOf.mock.calls[0]?.[2]).toBe(TOKENS.accessToken)
   })
 
-  it('an account that cannot be read at all is a connection problem, never a refused session', async () => {
-    authApi.refreshSession.mockResolvedValue({ user: accountless, session: TOKENS })
-    account.withAccountRole.mockRejectedValue(new AppError('NETWORK', 'down'))
-    body = { refreshToken: 'refresh-old' }
+  it('once the tokens are issued they are always handed over: an account that tells nothing is answered with them and a null account', async () => {
+    // The auth API has rotated the refresh token by now; a 503 here would lose it.
+    for (const [handler, signIn] of [
+      [refresh, authApi.refreshSession],
+      [login, authApi.signIn],
+    ] as const) {
+      signIn.mockResolvedValue({ user: accountless, session: TOKENS })
+      account.accountOf.mockResolvedValue({ user: accountless, account: null })
+      body = { email: 'a@example.com', password: 'secreto-1', refreshToken: 'refresh-old' }
 
-    expect((await call(refresh)).status).toBe(503)
+      const { status: code, result } = await call(handler)
 
-    authApi.signIn.mockResolvedValue({ user: accountless, session: TOKENS })
-    account.withAccountRole.mockResolvedValue(accountless)
-    account.loadAccountStatus.mockRejectedValue(new AppError('NETWORK', 'down'))
-    body = { email: 'a@example.com', password: 'secreto-1' }
-
-    expect((await call(login)).status).toBe(503)
+      expect(code).toBe(200)
+      expect(result).toMatchObject({
+        user: { role: '' },
+        session: TOKENS,
+        client: { account: null },
+      })
+    }
   })
 })
 

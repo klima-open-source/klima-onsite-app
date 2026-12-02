@@ -4,13 +4,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AccountStatus } from '~/features/people/types'
 import { UserRole } from '~/types/user'
 import type { User } from '~/types/user'
-import { loadAccountStatus, withAccountRole } from '~~/server/utils/account-repository'
+import { accountOf, loadAccountStatus, withAccountRole } from '~~/server/utils/account-repository'
 
 // What the database knows about an account that the token does not say: its approved role and where its claim
 // stands. The transport is the real one over a stand-in `$fetch`; what is asserted is whose token is sent, what is
 // asked and how often, and that an outage is never read as «no role».
 
-vi.mock('~/core/logger', () => ({ logger: { error: vi.fn(() => 'logged') } }))
+const logged = vi.hoisted(() => ({ error: vi.fn(() => 'logged') }))
+vi.mock('~/core/logger', () => ({ logger: logged }))
 
 const fetcher = vi.fn()
 
@@ -38,6 +39,7 @@ function failure(status: number, data: unknown): FetchError {
 
 beforeEach(() => {
   fetcher.mockReset()
+  logged.error.mockClear()
   vi.stubGlobal('$fetch', fetcher)
 })
 
@@ -171,5 +173,57 @@ describe('loadAccountStatus', () => {
     await expect(loadAccountStatus(event(), user(''), 'token')).rejects.toMatchObject({
       statusCode: 503,
     })
+  })
+})
+
+describe('accountOf', () => {
+  // Called once the auth API has rotated the tokens: whatever happens here, the route must still hand them over.
+  // The account is then read as «nothing new»: no role, no account state, and the phone asks again later.
+  it('gives the role and the status the database gives', async () => {
+    fetcher.mockResolvedValueOnce('almacenista')
+
+    const result = await accountOf(event(), user(''), 'token')
+
+    expect(result.user.role).toBe(UserRole.STOREKEEPER)
+    expect(result.account).toBe(AccountStatus.ACTIVE)
+  })
+
+  it('never throws when the database is down: the user as the token had her, no account, and a log', async () => {
+    fetcher.mockRejectedValue(failure(500, { message: 'down' }))
+    const signedIn = user('')
+
+    const result = await accountOf(event(), signedIn, 'token')
+
+    expect(result).toEqual({ user: signedIn, account: null })
+    expect(logged.error).toHaveBeenCalled()
+  })
+
+  it('reads a status it does not know as no account, and keeps the role it did get', async () => {
+    fetcher.mockResolvedValueOnce('').mockResolvedValueOnce('algo_nuevo')
+
+    const result = await accountOf(event(), user(''), 'token')
+
+    expect(result.user.role).toBe('')
+    expect(result.account).toBeNull()
+    expect(logged.error).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the role when only the status fails', async () => {
+    fetcher.mockResolvedValueOnce('sst').mockRejectedValueOnce(failure(500, { message: 'down' }))
+
+    const result = await accountOf(event(), user(''), 'token')
+
+    expect(result.user.role).toBe(UserRole.SAFETY_OFFICER)
+    expect(result.account).toBe(AccountStatus.ACTIVE)
+  })
+
+  it('asks nothing of an account that holds a role in its token', async () => {
+    const resident = user(UserRole.RESIDENT)
+
+    expect(await accountOf(event(), resident, 'token')).toEqual({
+      user: resident,
+      account: AccountStatus.ACTIVE,
+    })
+    expect(fetcher).not.toHaveBeenCalled()
   })
 })

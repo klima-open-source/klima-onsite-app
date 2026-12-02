@@ -11,6 +11,7 @@
 import type { H3Event } from 'h3'
 import type { User } from '~/types/user'
 import { z } from 'zod'
+import { logger } from '~/core/logger'
 import { AccountStatus } from '~/features/people/types'
 import { UserRole } from '~/types/user'
 import { apiError } from '~~/server/utils/api-error'
@@ -80,4 +81,31 @@ export async function loadAccountStatus(
     )
   }
   return event.context.accountStatus
+}
+
+/**
+ * The user and the account state to answer a sign-in or a renewal with. Asked only AFTER the auth API issued the
+ * tokens — a renewal has already rotated the refresh token — so it never throws: a refresh token that is rotated
+ * and not delivered is a session lost for good. When the database cannot say (it is down, or it answered something
+ * this server does not know), the user keeps the role her token had (none: no permissions, fail closed) and the
+ * account is null; the failure is logged and the phone asks again later.
+ */
+export async function accountOf(
+  event: H3Event,
+  signedIn: User,
+  accessToken: string,
+): Promise<{ user: User; account: AccountStatus | null }> {
+  let user = signedIn
+  try {
+    user = await withAccountRole(event, signedIn, accessToken)
+  } catch (err) {
+    logger.error('account', err)
+  }
+
+  try {
+    return { user, account: await loadAccountStatus(event, user, accessToken) }
+  } catch (err) {
+    logger.error('account', err)
+    return { user, account: null }
+  }
 }
