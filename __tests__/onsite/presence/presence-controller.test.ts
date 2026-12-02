@@ -1019,6 +1019,131 @@ describe('an answer the phone cannot keep never traps the person (I-M1)', () => 
   });
 });
 
+describe('an OFF whose save failed is saved again until it sticks (F-1)', () => {
+  /** Keeping an answer fails while `failing` says so; everything else is the real store. */
+  function flakySaves(h: Harness): { failing: boolean } {
+    const control = { failing: true };
+    const real = h.store.forOwner.bind(h.store);
+    jest.spyOn(h.store, 'forOwner').mockImplementation(ownerId => {
+      const store = real(ownerId);
+      return {
+        ...store,
+        saveConsent: answer => {
+          if (control.failing) throw new Error('SQLITE_FULL');
+          store.saveConsent(answer);
+        },
+      };
+    });
+    return control;
+  }
+
+  /** A person who had said yes, with the record on. */
+  async function onFor(h: Harness): Promise<void> {
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.controller.snapshot().choice).toBe(PresenceChoice.ON);
+  }
+
+  it('turned off with a save that failed: off for the session, and kept at the next resume that can write', async () => {
+    const h = harness();
+    await onFor(h);
+    const saves = flakySaves(h);
+
+    h.controller.decline();
+    expect(h.controller.snapshot().choice).toBe(PresenceChoice.OFF);
+    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.ACCEPTED);
+
+    // Still failing at the next resume: still off, still waiting to be kept.
+    await jest.advanceTimersByTimeAsync(PRESENCE_RESUME_GAP_MS);
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.ACCEPTED);
+    expect(h.controller.snapshot().choice).toBe(PresenceChoice.OFF);
+
+    // The phone can write again: the next resume keeps the «no».
+    saves.failing = false;
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.DECLINED);
+    expect(h.location.fix).toHaveBeenCalledTimes(1);
+  });
+
+  it('a quick resume, inside the gap where no reading is due, keeps it too', async () => {
+    const h = harness();
+    await onFor(h);
+    const saves = flakySaves(h);
+    h.controller.decline();
+
+    saves.failing = false;
+    // Back at once: inside the resume gap no reading is due, but the «no» is kept.
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.DECLINED);
+  });
+
+  it('«Ahora no» on «Antes de empezar» whose save failed is kept the same way', async () => {
+    const h = harness();
+    h.controller.sessionChanged();
+    await h.settle();
+    const saves = flakySaves(h);
+    h.controller.decline();
+    expect(h.store.forOwner('ana').consent()).toBeNull();
+
+    saves.failing = false;
+    await jest.advanceTimersByTimeAsync(PRESENCE_RESUME_GAP_MS);
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.DECLINED);
+  });
+
+  it('a later «sí» that was kept is never written over by the old «no»', async () => {
+    const h = harness();
+    await onFor(h);
+    const saves = flakySaves(h);
+    h.controller.decline();
+
+    saves.failing = false;
+    h.controller.offerAgain();
+    await h.controller.accept();
+    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.ACCEPTED);
+
+    await jest.advanceTimersByTimeAsync(PRESENCE_RESUME_GAP_MS);
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.ACCEPTED);
+    expect(h.controller.snapshot().choice).toBe(PresenceChoice.ON);
+  });
+
+  it('the same person set up again before it was kept stays off; another person is never given it', async () => {
+    const h = harness();
+    await onFor(h);
+    flakySaves(h);
+    h.controller.decline();
+    h.location.fix.mockClear();
+
+    // The same person, set up again (the provider remounted): the stored «sí» does not win.
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.controller.snapshot().choice).toBe(PresenceChoice.OFF);
+    expect(h.location.fix).not.toHaveBeenCalled();
+
+    // Someone else signs in: their own answer, untouched.
+    jest.restoreAllMocks();
+    h.store.forOwner('beto').saveConsent(PresenceConsent.ACCEPTED);
+    h.setOwner('beto');
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.store.forOwner('beto').consent()).toBe(PresenceConsent.ACCEPTED);
+    expect(h.controller.snapshot().choice).toBe(PresenceChoice.ON);
+  });
+});
+
 describe('the row’s third state: on, without the location permission', () => {
   it('a «sí» whose permission was denied, or later taken back, says so; given again, it says «on»', async () => {
     const h = harness();

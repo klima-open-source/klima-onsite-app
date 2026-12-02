@@ -45,9 +45,11 @@
  *   known, forgets the tracker and removes the geofences. Facts already queued
  *   are still sent.
  * - **An answer that cannot be kept** (a full or read-only `onsite.db`) never
- *   traps anyone on «Antes de empezar»: it holds for this session and is asked
- *   again at the next launch; a «sí» that was not kept counts as «Ahora no» —
- *   nothing is recorded without a kept «sí».
+ *   traps anyone on «Antes de empezar»: it holds for this session; a «sí» that
+ *   was not kept counts as «Ahora no» — nothing is recorded without a kept
+ *   «sí». A «no» (or an OFF) that was not kept is saved again at every check
+ *   and every resume of that person's session until it sticks, so the stored
+ *   «sí» does not come back at the next launch; a «sí» kept later replaces it.
  */
 import { logger } from '~/core/logger';
 import { createCoalescingRunner } from '~/features/reports/sync-lock';
@@ -231,6 +233,8 @@ export function createPresenceController(
   let consent: PresenceConsent | null = null;
   /** The person's answer could not be read: «Antes de empezar» is not shown (it could not be kept either). */
   let consentUnknown = false;
+  /** A «no» the person gave that could not be kept: saved again until it sticks (`keepUnsaved`). */
+  let unsaved: { ownerId: string; answer: PresenceConsent } | null = null;
   /** Waiting for the answer on the Android 11+ line. */
   let backgroundAnswer: ((goOn: boolean) => void) | null = null;
   /** The person asked, on «Qué registra la app», to see «Antes de empezar» again; until that flow ends. */
@@ -338,6 +342,12 @@ export function createPresenceController(
       logger.error(LOG_SCOPE, err);
       return false;
     }
+  }
+
+  /** The person's «no» that could not be kept, tried again (only ever under that person). */
+  function keepUnsaved(): void {
+    if (unsaved === null || unsaved.ownerId !== owner) return;
+    if (keepAnswer(unsaved.answer)) unsaved = null;
   }
 
   /** Asks the system again whether the app may read the position, for the row; never a dialog. */
@@ -517,7 +527,9 @@ export function createPresenceController(
   /** One reading, if the person said yes and the system allows it; judged at once and dropped. Then a pass. */
   async function readAndSend(): Promise<void> {
     const ownerId = deps.ownerId();
-    if (ownerId === null || ownerId !== owner || forbidden()) return;
+    if (ownerId === null || ownerId !== owner) return;
+    keepUnsaved();
+    if (forbidden()) return;
     const asked = generation;
     const store = storeOf(ownerId);
     if (!store) return;
@@ -589,6 +601,9 @@ export function createPresenceController(
     sessionChanged() {
       const next = deps.ownerId();
       const ended = owner !== next;
+      // The last try for the person whose session this was; kept for them only if they stay.
+      keepUnsaved();
+      if (ended) unsaved = null;
       if (owner !== null && ended && openedForOwner) {
         // A session that is over: its stays are closed at what is known (queued under
         // that person, never anyone else), then what the tracker remembered is forgotten.
@@ -621,6 +636,8 @@ export function createPresenceController(
         } else {
           consentUnknown = true;
         }
+        // Their «no» not kept yet still holds over the «sí» that is stored.
+        if (unsaved !== null) consent = unsaved.answer;
       }
       // A session that is over takes its geofences with it; a phone that never had one touches nothing.
       if (ended) clearFences();
@@ -637,7 +654,9 @@ export function createPresenceController(
         tries = 0;
         return;
       }
-      if (owner === null || forbidden()) return;
+      if (owner === null) return;
+      keepUnsaved();
+      if (forbidden()) return;
       // The 403 wait may have ended while the app was away.
       publish();
       startFixTimer();
@@ -665,6 +684,8 @@ export function createPresenceController(
         publish();
         return;
       }
+      // A «sí» kept now is the answer: an earlier «no» still waiting is never written over it.
+      unsaved = null;
       consent = PresenceConsent.ACCEPTED;
       publish();
       const asked = generation;
@@ -697,8 +718,10 @@ export function createPresenceController(
     decline() {
       if (owner === null) return;
       const wasOn = consent === PresenceConsent.ACCEPTED;
-      // Not kept: it still holds for this session; the next launch reads what is kept.
-      keepAnswer(PresenceConsent.DECLINED);
+      // Not kept: it holds for this session, and is saved again at each check and resume until it sticks.
+      unsaved = keepAnswer(PresenceConsent.DECLINED)
+        ? null
+        : { ownerId: owner, answer: PresenceConsent.DECLINED };
       consent = PresenceConsent.DECLINED;
       offered = false;
       // Whatever was started before is not to judge anything any more.
