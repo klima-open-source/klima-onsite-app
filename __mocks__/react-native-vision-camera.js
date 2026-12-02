@@ -1,0 +1,108 @@
+// react-native-vision-camera in Jest: the permission statics, the back
+// camera, and a <Camera> whose `takePhoto` writes a real file (Node's fs), with
+// the ways a phone fails, set by the test:
+//
+// - `__setPermission(kind, status, afterAsking)`: what the phone says before
+//   and after the system dialog ('granted' | 'not-determined' | 'denied' |
+//   'restricted'); a request also counts as asked (`__asked(kind)`);
+// - `__setDevice(null)`: a phone with no back camera;
+// - `__failTakePhoto(error)`: the capture fails (the camera taken by another
+//   screen, a full disk);
+// - `__ignorePath(true)`: the photo lands in the library's own cache folder
+//   (`__cacheDir()`), whatever `path` asked — what the app must move it out of.
+//
+// The rendered <Camera> is a host element named `Camera` carrying its props,
+// so a test can read `isActive`, `device` or `enableLocation`.
+// Plain functions, not `jest.fn` (see the react-native-fs mock).
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const React = require('react');
+
+const BACK = { id: 'back-0', position: 'back', hasFlash: true };
+
+let permissions;
+let asked;
+let device;
+let takeFailure;
+let ignorePath;
+let cacheDir;
+let shots;
+let photos;
+
+function reset() {
+  permissions = {
+    camera: { status: 'granted', afterAsking: 'granted' },
+    microphone: { status: 'granted', afterAsking: 'granted' },
+  };
+  asked = { camera: 0, microphone: 0 };
+  device = BACK;
+  takeFailure = null;
+  ignorePath = false;
+  cacheDir = null;
+  shots = 0;
+  photos = [];
+}
+reset();
+
+function request(kind) {
+  asked[kind] += 1;
+  permissions[kind].status = permissions[kind].afterAsking;
+  return Promise.resolve(
+    permissions[kind].afterAsking === 'granted' ? 'granted' : 'denied',
+  );
+}
+
+function cache() {
+  if (!cacheDir) {
+    cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-camera-cache-'));
+  }
+  return cacheDir;
+}
+
+async function takePhoto(options) {
+  photos.push(options);
+  if (takeFailure) throw takeFailure;
+  shots += 1;
+  const dir = options && options.path && !ignorePath ? options.path : cache();
+  const file = path.join(dir, `mrousavy${shots}.jpg`);
+  fs.writeFileSync(file, `full-size jpeg ${shots}`);
+  return {
+    path: file,
+    width: 4000,
+    height: 3000,
+    isRawPhoto: false,
+    orientation: 'portrait',
+    isMirrored: false,
+  };
+}
+
+const Camera = React.forwardRef(function Camera(props, ref) {
+  React.useImperativeHandle(ref, () => ({ takePhoto }), []);
+  return React.createElement('Camera', props);
+});
+Camera.getCameraPermissionStatus = () => permissions.camera.status;
+Camera.getMicrophonePermissionStatus = () => permissions.microphone.status;
+Camera.requestCameraPermission = () => request('camera');
+Camera.requestMicrophonePermission = () => request('microphone');
+
+module.exports = {
+  Camera,
+  useCameraDevice: () => device,
+  __setPermission(kind, status, afterAsking = status) {
+    permissions[kind] = { status, afterAsking };
+  },
+  __asked: kind => asked[kind],
+  __setDevice(next) {
+    device = next;
+  },
+  __failTakePhoto(error) {
+    takeFailure = error;
+  },
+  __ignorePath(value) {
+    ignorePath = value;
+  },
+  __cacheDir: cache,
+  __photos: () => photos,
+  __reset: reset,
+};

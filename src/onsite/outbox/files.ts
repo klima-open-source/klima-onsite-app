@@ -23,6 +23,31 @@ const TMP_DIR = 'onsite/tmp';
 const SAFE_NAME = /^[A-Za-z0-9_-]+$/;
 const FILE_SCHEME = 'file://';
 
+/**
+ * The one extension a capture's temporary file may carry: iOS's recorder
+ * (AVAudioRecorder) picks the container from it, so a voice note is written
+ * as `<mediaId>.m4a` to come out an MPEG-4 file. Nothing else gets one — a
+ * photo's file stays `<mediaId>` — and a name a library chose for itself
+ * (`mrousavy123.jpg`, `<UUID>.JPEG`) is never a capture.
+ */
+export enum CaptureExtension {
+  M4A = 'm4a',
+}
+
+const CAPTURE_EXTENSIONS: ReadonlySet<string> = new Set(
+  Object.values(CaptureExtension),
+);
+
+/** `<safe name>` or `<safe name>.<a capture's extension>`: one dot at most, and only before an allowed extension. */
+function isCaptureName(name: string): boolean {
+  const dot = name.indexOf('.');
+  if (dot < 0) return SAFE_NAME.test(name);
+  return (
+    SAFE_NAME.test(name.slice(0, dot)) &&
+    CAPTURE_EXTENSIONS.has(name.slice(dot + 1))
+  );
+}
+
 const MESSAGE_BAD_NAME = 'El archivo no tiene un nombre válido.';
 const MESSAGE_NOTHING_TO_SAVE = 'La grabación ya no está en el teléfono.';
 const MESSAGE_PROBE_LATE =
@@ -108,20 +133,25 @@ export function createOnsiteFiles(
       await fs.mkdir(dir, DIR_OPTIONS);
       return dir;
     },
-    tmpPathFor(mediaId) {
-      if (!SAFE_NAME.test(mediaId)) {
+    tmpPathFor(mediaId, extension) {
+      if (
+        !SAFE_NAME.test(mediaId) ||
+        (extension !== undefined && !CAPTURE_EXTENSIONS.has(extension))
+      ) {
         throw new AppError('UNKNOWN', MESSAGE_BAD_NAME);
       }
-      return `${absolute(TMP_DIR)}/${mediaId}`;
+      const name = extension ? `${mediaId}.${extension}` : mediaId;
+      return `${absolute(TMP_DIR)}/${name}`;
     },
     isCaptureTmp(file) {
-      // Exactly `<Documents>/onsite/tmp/<one safe name>`, written the plain way:
-      // no dot segments, no doubled or trailing slash, no sub-folder, and not
-      // an alias of the folder (`/private/var/...`) — anything else is not a capture.
+      // Exactly `<Documents>/onsite/tmp/<one safe name>[.m4a]`, written the
+      // plain way: no dot segments, no doubled or trailing slash, no
+      // sub-folder, and not an alias of the folder (`/private/var/...`) —
+      // anything else is not a capture.
       const dir = absolute(TMP_DIR);
       if (file !== normalized(file) || !file.startsWith(`${dir}/`))
         return false;
-      return SAFE_NAME.test(file.slice(dir.length + 1));
+      return isCaptureName(file.slice(dir.length + 1));
     },
     hasTemp: file => isFileThere(file),
     async saveFrom(tmpPath, mediaId, extension) {

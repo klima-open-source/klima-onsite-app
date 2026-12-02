@@ -6,6 +6,7 @@ import path from 'path';
 import { COPIED_TEXTS } from '../../src/onsite/home/texts';
 import { MENU_TEXTS } from '../../src/onsite/menu/texts';
 import { OUTBOX_COPIED_TEXTS } from '../../src/onsite/outbox/texts';
+import { CAPTURE_COPIED_TEXTS } from '../../src/onsite/report/texts';
 
 const root = path.resolve(__dirname, '..', '..');
 
@@ -49,6 +50,34 @@ const COPIED: ReadonlyArray<{ text: string; file: string }> = [
   {
     text: OUTBOX_COPIED_TEXTS.reviewTimedOut,
     file: 'web/app/features/reports/services/outbox-gateway.ts',
+  },
+  {
+    text: CAPTURE_COPIED_TEXTS.nothingRecorded,
+    file: 'web/app/features/reports/report-screen.ts',
+  },
+  {
+    text: CAPTURE_COPIED_TEXTS.audioEmpty,
+    file: 'web/app/features/reports/media.ts',
+  },
+  {
+    text: CAPTURE_COPIED_TEXTS.microphoneFailed,
+    file: 'web/app/features/reports/report-screen.ts',
+  },
+  {
+    text: CAPTURE_COPIED_TEXTS.photoFailed,
+    file: 'web/app/composables/useVoiceReport.ts',
+  },
+  {
+    text: CAPTURE_COPIED_TEXTS.waitForPhoto,
+    file: 'web/app/features/reports/report-screen.ts',
+  },
+  {
+    text: CAPTURE_COPIED_TEXTS.photoSaved,
+    file: 'web/app/features/reports/components/PhotoButton.vue',
+  },
+  {
+    text: CAPTURE_COPIED_TEXTS.photosSaved,
+    file: 'web/app/features/reports/components/PhotoButton.vue',
   },
 ];
 

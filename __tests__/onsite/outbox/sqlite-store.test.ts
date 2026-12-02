@@ -18,6 +18,7 @@ import {
   syncOutbox,
 } from '~/features/reports/outbox';
 import { MediaKind } from '~/features/reports/types';
+import { CaptureExtension } from '../../../src/onsite/outbox/files';
 import type { FileSystem } from '../../../src/onsite/outbox/files';
 import type { RunStatement } from '../../../src/onsite/outbox/sql';
 import type { NativeFile } from '../../../src/onsite/outbox/sqlite-store';
@@ -651,12 +652,17 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
         expect(filesOnDisk(phone).sort()).toEqual(['m1.m4a', 'm2.m4a']);
       });
 
-      it('isCaptureTmp accepts exactly one safe name directly under onsite/tmp', () => {
+      it('isCaptureTmp accepts exactly one safe name directly under onsite/tmp, with no extension or the one a recording needs', () => {
         const phone = newPhone();
         const dir = path.join(phone.docs, 'onsite', 'tmp');
         expect(phone.files.isCaptureTmp(phone.files.tmpPathFor('abc-1'))).toBe(
           true,
         );
+        expect(
+          phone.files.isCaptureTmp(
+            phone.files.tmpPathFor('abc-1', CaptureExtension.M4A),
+          ),
+        ).toBe(true);
         for (const bad of [
           dir,
           `${dir}/`,
@@ -665,10 +671,40 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
           `${dir}/a b`,
           `${dir}/.hidden`,
           `${dir}/../tmp/a`,
-          `${dir}/a.m4a`,
+          // What a library names its own files: never a capture.
+          `${dir}/a.jpg`,
+          `${dir}/a.JPEG`,
+          `${dir}/mrousavy123.jpg`,
+          `${dir}/a.M4A`,
+          `${dir}/a.m4a.m4a`,
+          `${dir}/a..m4a`,
+          `${dir}/.m4a`,
+          `${dir}/a.`,
+          `${dir}/a.m4a/`,
+          `${dir}/a.m4a/b`,
+          `${dir}/../media/a.m4a`,
         ]) {
           expect([bad, phone.files.isCaptureTmp(bad)]).toEqual([bad, false]);
         }
+      });
+
+      it('a recording kept under its extension is stored like any capture, and named by its type', async () => {
+        const phone = newPhone();
+        const tmp = phone.files.tmpPathFor('m1', CaptureExtension.M4A);
+        expect(tmp).toBe(path.join(phone.docs, 'onsite', 'tmp', 'm1.m4a'));
+        fs.mkdirSync(path.dirname(tmp), { recursive: true });
+        fs.writeFileSync(tmp, 'aac');
+
+        const kept = await phone.store.saveFile('m1', 'r1', tmp, 'audio/mp4');
+
+        expect(pathOf(kept.uri)).toBe(
+          path.join(phone.docs, 'onsite', 'media', 'm1.m4a'),
+        );
+        expect(fs.existsSync(tmp)).toBe(false);
+        // An extension that is not a capture's is refused before building any path.
+        expect(() =>
+          phone.files.tmpPathFor('m1', 'jpg' as CaptureExtension),
+        ).toThrow();
       });
     });
 

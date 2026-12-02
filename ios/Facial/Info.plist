@@ -37,6 +37,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Solé Face ID necesita acceso a la cámara para el reconocimiento facial</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Klima Onsite usa el micrófono para grabar los audios de tus reportes de obra.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Solé Face ID necesita tu ubicación para validar que el registro se haga dentro del proyecto seleccionado.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

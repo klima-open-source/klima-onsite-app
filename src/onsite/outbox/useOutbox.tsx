@@ -30,29 +30,14 @@ import { SessionStatus } from '../auth/auth-service';
 import { useSession } from '../auth/SessionProvider';
 import { bogotaDay } from '../version';
 import { createAttendanceSender } from './attendance-sender';
-import { openOnsiteDb } from './db';
-import { createOnsiteFiles } from './files';
-import { createSqliteLease } from './lease';
 import { createOutboxController } from './outbox-controller';
 import type { OutboxController, OutboxSnapshot } from './outbox-controller';
+import { openOutboxDb } from './outbox-db';
 import { createOnsiteRunner } from './runner';
-import type { OutboxDb } from './runner';
-import { createSqliteOutboxStore } from './sqlite-store';
 
 /** Who holds the lease: this app's runtime (the background task brings its own, T2.13). */
 enum LeaseHolderRole {
   APP = 'app',
-}
-
-/** `onsite.db` (opened once per runtime), with the store and the lease over that one connection. */
-function openOutboxDb(): OutboxDb {
-  const db = openOnsiteDb();
-  const files = createOnsiteFiles();
-  return {
-    store: createSqliteOutboxStore(db, files),
-    lease: createSqliteLease(db),
-    files,
-  };
 }
 
 const OutboxContext = createContext<OutboxController | null>(null);

@@ -79,3 +79,36 @@ describe('the launch window', () => {
     ).toEqual([]);
   });
 });
+
+describe('what the captures of a report need from the phone', () => {
+  const plist = fs.readFileSync(
+    path.resolve(__dirname, '..', '..', 'ios', 'Facial', 'Info.plist'),
+    'utf8',
+  );
+  const permission = (name: string) =>
+    new RegExp(`<uses-permission android:name="android.permission.${name}"\\s*/>`);
+
+  it('Android asks for the microphone and can buzz; the library’s shared-storage permissions are taken out', () => {
+    expect(manifest).toMatch(permission('RECORD_AUDIO'));
+    expect(manifest).toMatch(permission('VIBRATE'));
+    for (const storage of ['READ_EXTERNAL_STORAGE', 'WRITE_EXTERNAL_STORAGE']) {
+      expect(manifest).toMatch(
+        new RegExp(
+          `<uses-permission android:name="android.permission.${storage}" tools:node="remove"\\s*/>`,
+        ),
+      );
+    }
+    expect(manifest).toContain('xmlns:tools="http://schemas.android.com/tools"');
+  });
+
+  it('nothing records in the background: no microphone service on Android, no audio background mode on iOS', () => {
+    expect(manifest).not.toMatch(/FOREGROUND_SERVICE_MICROPHONE|foregroundServiceType="microphone"/);
+    expect(plist).not.toMatch(/<string>audio<\/string>/);
+  });
+
+  it('iOS says why it wants the microphone, in Spanish (spec §8.5)', () => {
+    expect(plist).toContain(
+      '<key>NSMicrophoneUsageDescription</key>\n\t<string>Klima Onsite usa el micrófono para grabar los audios de tus reportes de obra.</string>',
+    );
+  });
+});

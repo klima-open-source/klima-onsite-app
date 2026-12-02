@@ -39,6 +39,7 @@ import type {
 } from '~/features/reports/outbox';
 import { isWaiting, SyncStage } from '~/features/reports/outbox';
 import { MediaKind } from '~/features/reports/types';
+import type { CaptureExtension } from './files';
 import type { WriteFence } from './lease';
 import { isThenable } from './sql';
 import type { SqlDb, SqlRow, SqlValue } from './sql';
@@ -63,9 +64,9 @@ export interface OnsiteFiles {
   ): Promise<{ relPath: string; size: number }>;
   /** Creates `Documents/onsite/tmp` (out of the cloud backup) and returns it: where captures are written. */
   prepareTmpDir(): Promise<string>;
-  /** Where the capture of `mediaId` goes: under `onsite/tmp`, never a purgeable folder. */
-  tmpPathFor(mediaId: string): string;
-  /** Whether `path` is exactly one file directly inside the capture folder, written the plain way. The only kind of path `saveFile` accepts. */
+  /** Where the capture of `mediaId` goes: under `onsite/tmp`, never a purgeable folder; with `extension` only when a recorder needs one. */
+  tmpPathFor(mediaId: string, extension?: CaptureExtension): string;
+  /** Whether `path` is exactly one file directly inside the capture folder, written the plain way (`tmpPathFor`). The only kind of path `saveFile` accepts. */
   isCaptureTmp(path: string): boolean;
   /** Whether a regular capture file (not a folder) is there. */
   hasTemp(path: string): Promise<boolean>;

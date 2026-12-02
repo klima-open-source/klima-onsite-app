@@ -21,4 +21,5 @@ module.exports = {
   readFile: unavailable('readFile'),
   writeFile: unavailable('writeFile'),
   copyFile: unavailable('copyFile'),
+  getFSInfo: unavailable('getFSInfo'),
 };
