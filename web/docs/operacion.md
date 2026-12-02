@@ -663,6 +663,68 @@ de esa tanda), sola, en su propia transacción, como las demás y **fuera de hor
 10. **Prueba de la tarea (en el proyecto de pruebas, no en producción):** que una persona aprobada tenga rol sin
     token nuevo y que quien pasó a otro teléfono quede sin rol y sin obra al instante.
 
+### Acceso por cédula: encendido
+
+**Esto NO es parte del despliegue de diciembre.** Hasta el último paso de esta lista el teléfono sigue entrando como hoy
+(correo y contraseña) y nada de lo de abajo cambia para quien ya usa la app: la cuenta anónima está apagada en el
+servidor, los reclamos están cerrados en la base y la migración del paso 10 solo agrega. Se enciende **en este orden**;
+cada punto es condición del siguiente.
+
+0. **Antes de empezar (ya hechos):** la migración del paso 10 aplicada; el servidor desplegado con estas rutas
+   (`/api/auth/native/device`, `/claim`, `/claim-status` y `/api/people/*`); y **`drop_legacy` aplicado primero** (o el
+   `REVOKE` de `reporting_ranking` confirmado): el registro anónimo da una sesión a cualquiera, y el ranking viejo de
+   residentes era legible por toda sesión.
+1. **Variables en Vercel** (nombres en `web/.env.example`; ninguna con valor en el repositorio):
+   - `NUXT_CEDULA_PEPPER`: al menos 32 caracteres al azar, **con respaldo en el gestor de secretos**. Si falta o es más
+     corta, `/claim` responde 500 y lo deja en el registro (`[cedula] NUXT_CEDULA_PEPPER is missing or shorter than 32
+     characters.`, sin su valor). Perderla obliga a todos a reclamar de nuevo; cambiarla deja de reconocer a quien ya
+     está aprobado.
+   - `NUXT_DEVICE_ACCOUNTS_ENABLED`: **vacía o `false`** hasta el punto 5. Solo el valor literal `true` abre
+     `/api/auth/native/device`; apagada, la ruta responde 404 como si no existiera.
+   - `NUXT_DEVICE_CAPTCHA_REQUIRED`: se deja **vacía** (la ruta exige el token del CAPTCHA). Solo `false` lo deja de exigir
+     y solo tiene sentido en pruebas locales. El servidor **solo pasa** el token a Supabase (`gotrue_meta_security`); quien
+     lo valida es el CAPTCHA del proyecto de Supabase.
+2. **Texto de autorización de datos publicado por jurídica**: una fila en `account_consent_versions`
+   (`insert into public.account_consent_versions (version, text_sha256) values ('<versión>', '<sha256>');`). Sin ella todo
+   reclamo responde `consentimiento_no_publicado` (503 al teléfono).
+3. **CAPTCHA del registro anónimo encendido y probado** en Supabase (Authentication › Attack Protection). El teléfono
+   necesita una vista web para resolverlo (tarea P1); sin eso la ruta lo exige y nadie entra. Límite de anónimas en su valor
+   por defecto: **no** subirlo a 300 por hora.
+4. **Solo ahora «Allow anonymous sign-ins»** (Authentication › Sign In / Providers) y la regla del **WAF de Vercel**: 20
+   llamadas por 10 minutos por IP a `/api/auth/native/device` y a `/api/auth/native/claim` (una cuadrilla en la misma antena
+   comparte IP; si estorba, se sube sin publicar versión). El servidor **no tiene limitador propio** (la aplicación no tiene
+   ninguno que reutilizar): lo acotan el CAPTCHA, los límites de Supabase, la regla del WAF y, en la base, los topes por
+   cuenta, por cédula y por obra.
+5. **Encender la cuenta del teléfono:** `NUXT_DEVICE_ACCOUNTS_ENABLED=true` y volver a desplegar. Prueba con `curl`: sin
+   token de CAPTCHA responde 400 «Falta la verificación de seguridad.»; con uno bueno, una sesión con `user.role` vacío y
+   `client.account = "sin_reclamar"`; `GET /auth/v1/user` con ese token dice `is_anonymous: true`; y con ese mismo token
+   `GET /api/projects` responde 403 (sin rol no hay permisos).
+6. **Códigos de obra puestos y entregados:** cada residente abre `/personas` (o llama `POST /api/people/join-code`), pone
+   el código de su obra y lo entrega: se muestra **una sola vez**. Hay que decirle que **rotarlo corta de golpe a todas las
+   cuentas de una oleada** que lo tuviera.
+7. **Prueba de recordatorios y de la tabla semanal con un aprobado** (solo hay equivalencia por diff y por las pruebas del
+   implementador): con la primera persona aprobada de verdad, comprobar al cierre de esa semana que le llegan los
+   recordatorios y que aparece en la tabla.
+8. **El dueño confirma el fin de la gracia de 15 días** de `can_report_in` para cuentas sin ningún rol.
+9. **Solo entonces abrir los reclamos:** `select public.set_claim_settings(true, true);` (o `PUT /api/people/settings` con
+   `{"claimsOpen": true, "claimRequiresCode": true}`). **Nunca** `claimRequiresCode` en `false` en producción: el id del
+   lugar no es secreto y cualquiera con la app podría apuntar un reclamo a una obra. Cada cambio queda en
+   `claim_settings_log`, con quién lo hizo.
+10. **Quien aprueba se retira, no se borra:** una cuenta con `project_assignments.assigned_by` o con reportes no se puede
+    borrar del panel (llaves anteriores sin `on delete set null`). Para quitarle el rol a un residente que aprobaba:
+    `retire_person` (o `POST /api/people/<id>/retire`); `reinstate_person` (`POST /api/people/<id>/reinstate`, solo la
+    oficina) le devuelve el rol pero **no su obra**: la oficina se la asigna de nuevo. Para borrar datos de un extraño:
+    `erase_claim` / `erase_claims_of` (paso 10, puntos 6 y 7).
+
+**Para apagarlo de golpe:** `select public.set_claim_settings(false, true);` cierra los reclamos al instante (lo que ya se
+aprobó sigue valiendo); `NUXT_DEVICE_ACCOUNTS_ENABLED` vacía y un nuevo despliegue cierra la ruta de las cuentas; y
+«Allow anonymous sign-ins» apagado en Supabase cierra el registro directo (el único que el servidor no controla).
+
+**Lo que las rutas no cubren aún** (para quien arme la pantalla, S5): quien aprueba ve solicitudes, no personas; para
+retirar a alguien un residente necesita el identificador de la persona, que ninguna lista le da hoy (`pending_claims`
+solo trae solicitudes y `people` lo lee solo la oficina). Hace falta una función de lectura de las personas de la obra
+antes de que el botón «Retirar» exista para el residente.
+
 ### Lo que no se puede cambiar después de aplicar por primera vez
 
 - **Las tablas encadenadas.** Cada fila entra a `om_ledger` con el hash de `to_jsonb(fila)`. Agregar, quitar,
