@@ -7,6 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { AppState, StatusBar, View, StyleSheet } from 'react-native';
+import type { StatusBarProps } from 'react-native';
 import {
   DefaultTheme,
   NavigationContainer,
@@ -77,16 +78,9 @@ function DevGallery(props: { onBack: () => void }): React.JSX.Element | null {
   return null;
 }
 
-/** A blank screen in the app's own white, with dark icons on white: never the system's grey bar. */
+/** A blank screen in the app's own white, before the first screen is known. */
 function NeutralScreen(): React.JSX.Element {
-  return (
-    <View style={styles.neutral}>
-      <StatusBar
-        barStyle="dark-content"
-        backgroundColor={JORNADA_COLORS.fondo}
-      />
-    </View>
-  );
+  return <View style={styles.neutral} />;
 }
 
 /** The restoring session is tried again this many times on its own (every `RESTORE_AUTO_RETRY_MS * 2`); after that only a foreground or the person do. */
@@ -181,34 +175,27 @@ function AsistenciaRoute({
       : STRIP_TEXTS.backToHome;
 
   return (
-    <>
-      {/* The attendance screens are white: dark icons on white over them (they set none of their own). */}
-      <StatusBar
-        barStyle="dark-content"
-        backgroundColor={JORNADA_COLORS.fondo}
-      />
+    <View style={styles.fill}>
       <View style={styles.fill}>
-        <View style={styles.fill}>
-          <FacialGate
-            onLeave={hasSession ? toKlima : undefined}
-            leaveLabel={hasSession ? backLabel : undefined}
-            reassureReports={canOpenInSession(state, OnsiteScreen.HOY)}
-          >
-            <FacialNavigator />
-          </FacialGate>
-        </View>
-        {strip ? (
-          <ShellStripBar
-            strip={strip}
-            onPress={() =>
-              strip.kind === ShellStripKind.SIGN_IN
-                ? navigation.navigate(ShellRoute.ENTRAR)
-                : toKlima()
-            }
-          />
-        ) : null}
+        <FacialGate
+          onLeave={hasSession ? toKlima : undefined}
+          leaveLabel={hasSession ? backLabel : undefined}
+          reassureReports={canOpenInSession(state, OnsiteScreen.HOY)}
+        >
+          <FacialNavigator />
+        </FacialGate>
       </View>
-    </>
+      {strip ? (
+        <ShellStripBar
+          strip={strip}
+          onPress={() =>
+            strip.kind === ShellStripKind.SIGN_IN
+              ? navigation.navigate(ShellRoute.ENTRAR)
+              : toKlima()
+          }
+        />
+      ) : null}
+    </View>
   );
 }
 
@@ -342,6 +329,48 @@ export default function RootNavigator(): React.JSX.Element {
   );
 }
 
+/**
+ * The shell routes whose screens wear the navy header: only while one of them
+ * is in front is the status bar navy with light icons. Over attendance (its
+ * own screens and cameras, frozen) nothing of the app's is in the bar's stack,
+ * so it is the system's own, exactly as before Klima had a look of its own.
+ */
+const NAVY_ROUTES: ReadonlySet<ShellRoute> = new Set([
+  ShellRoute.INICIO,
+  ShellRoute.ENTRAR,
+  ShellRoute.KLIMA,
+  ShellRoute.DIAGNOSTICO,
+  ShellRoute.GALERIA,
+]);
+
+export const BRAND_STATUS_BAR: StatusBarProps = {
+  barStyle: 'light-content',
+  backgroundColor: JORNADA_COLORS.marca,
+};
+
+/** Paints the status bar for the shell route in front: call it when the navigation is ready and on every change. */
+function useBrandStatusBar(): () => void {
+  const entry = useRef<StatusBarProps | null>(null);
+  useEffect(
+    () => () => {
+      if (entry.current) StatusBar.popStackEntry(entry.current);
+      entry.current = null;
+    },
+    [],
+  );
+  return useCallback(() => {
+    if (!navigationRef.isReady()) return;
+    const root = navigationRef.getRootState();
+    const navy = NAVY_ROUTES.has(root.routes[root.index].name as ShellRoute);
+    if (navy && !entry.current) {
+      entry.current = StatusBar.pushStackEntry(BRAND_STATUS_BAR);
+    } else if (!navy && entry.current) {
+      StatusBar.popStackEntry(entry.current);
+      entry.current = null;
+    }
+  }, []);
+}
+
 function Shell(): React.JSX.Element {
   const { state, retryRestore } = useSession();
   const attendance = useAttendance();
@@ -359,6 +388,7 @@ function Shell(): React.JSX.Element {
       }).route,
   );
   const signInEditing = useRef(false);
+  const paintStatusBar = useBrandStatusBar();
   // Always the latest function, without being a reason to restart the retry timer below.
   const retry = useRef(retryRestore);
   retry.current = retryRestore;
@@ -440,7 +470,12 @@ function Shell(): React.JSX.Element {
           return false; // only watching: the touch goes on to whoever it was for
         }}
       >
-        <NavigationContainer ref={navigationRef} theme={THEME}>
+        <NavigationContainer
+          ref={navigationRef}
+          theme={THEME}
+          onReady={paintStatusBar}
+          onStateChange={paintStatusBar}
+        >
           <Stack.Navigator
             initialRouteName={initialRoute}
             screenOptions={{ headerShown: false }}

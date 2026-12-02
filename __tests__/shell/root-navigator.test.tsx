@@ -167,6 +167,7 @@ jest.mock('../../src/shell/DiagnosticsScreen', () => {
 });
 
 import RootNavigator, {
+  BRAND_STATUS_BAR,
   RESTORE_AUTO_RETRY_MAX_TRIES,
 } from '../../src/shell/RootNavigator';
 import { LOGO_TEST_ID } from '../../src/shell/EntryScreen';
@@ -1095,26 +1096,49 @@ function flatStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('RootNavigator: the status bar', () => {
-  it('navy with light icons under a navy header; white with dark icons over the attendance screens', async () => {
+  function watchBar() {
+    const stack: unknown[] = [];
+    jest.spyOn(StatusBar, 'pushStackEntry').mockImplementation(props => {
+      stack.push(props);
+      return props;
+    });
+    jest.spyOn(StatusBar, 'popStackEntry').mockImplementation(entry => {
+      stack.splice(stack.indexOf(entry), 1);
+    });
+    return stack;
+  }
+
+  it('navy with light icons while a navy-header route is in front; over attendance the system bar, untouched', async () => {
+    const stack = watchBar();
     const renderer = await open(SIGNED_OUT);
-    const bars = () =>
-      renderer.root
-        .findAllByType(StatusBar)
-        .map(bar => [bar.props.barStyle, bar.props.backgroundColor]);
-    expect(bars()).toEqual([['light-content', '#152644']]);
+    expect(stack).toEqual([BRAND_STATUS_BAR]);
+
     press(renderer, 'MARCAR ASISTENCIA');
     await flush();
-    // The last one mounted is the one in force: the attendance stack's.
-    expect(bars().at(-1)).toEqual(['dark-content', '#FFFFFF']);
+    expect(stack).toEqual([]);
+    // Nothing of the app paints the bar over the frozen screens.
+    expect(renderer.root.findAllByType(StatusBar)).toEqual([]);
+
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(stack).toEqual([BRAND_STATUS_BAR]);
   });
 
-  it('the neutral first moment is white with dark icons, never the system grey', () => {
+  it('a phone with face profiles and no session opens on attendance and sees nothing new in the bar', async () => {
+    const stack = watchBar();
+    const renderer = await open(SIGNED_OUT, snapshotWith(2, 'Juan'));
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    expect(StatusBar.pushStackEntry).not.toHaveBeenCalled();
+    expect(stack).toEqual([]);
+  });
+
+  it('the neutral first moment paints nothing either', () => {
+    watchBar();
     mockAuth = SIGNED_OUT;
     mockSnapshot.mockReturnValue(new Promise(() => undefined));
     const renderer = render(app());
-    expect(renderer.root.findByType(StatusBar).props.backgroundColor).toBe(
-      '#FFFFFF',
-    );
+    expect(renderer.root.findAllByType(StatusBar)).toEqual([]);
+    expect(StatusBar.pushStackEntry).not.toHaveBeenCalled();
   });
 });
 

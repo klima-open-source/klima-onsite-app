@@ -44,6 +44,11 @@ function byTestId(
 }
 
 describe('ScreenHeader', () => {
+  it('leaves the status bar to the shell: it paints none of its own', () => {
+    const renderer = render(<ScreenHeader title="Avisos" />);
+    expect(renderer.root.findAllByType(StatusBar)).toEqual([]);
+  });
+
   it('is navy, under the status bar, with the title as the screen header and the subtitle below', () => {
     const renderer = render(
       <ScreenHeader
@@ -65,14 +70,6 @@ describe('ScreenHeader', () => {
     );
     expect(header.props.children).toBe('0054 · Magangué Occ.');
     expect(buttonLabels(renderer)).toEqual([]);
-  });
-
-  it('paints the status bar navy with light icons while it is on screen', () => {
-    const renderer = render(<ScreenHeader title="Avisos" />);
-    expect(renderer.root.findByType(StatusBar).props).toMatchObject({
-      barStyle: 'light-content',
-      backgroundColor: C.marca,
-    });
   });
 
   it('with a way back, offers it as a 56 dp button that says where it goes', () => {
