@@ -33,3 +33,12 @@ declare const crypto: { randomUUID(): string };
  * device in Phase 1: if Hermes lacks it, the native code supplies a polyfill.
  */
 declare function atob(data: string): string;
+
+/**
+ * `web/app/features/visits/extraction.ts` measures the bytes of an extraction
+ * with it, on the server. The phone only takes that module's types (through
+ * `visits/review.ts`), so nothing native calls it; the lint rule forbids it.
+ */
+declare class TextEncoder {
+  encode(input?: string): Uint8Array;
+}
