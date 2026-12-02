@@ -448,6 +448,10 @@ El SST y el almacenista tienen exactamente `projects:read`, `reports:create`, `r
 `notices:read`, `usage:write`, `terms:accept` y `presence:write`: lo de un residente menos los
 visitantes, que llegan con su propia tarea, igual que la bitácora de material.
 
+Con `reports:create` cada quien ve además en qué van los bloqueos que abrió con sus reportes
+(`GET /api/blockers/mine`, «Lo que pediste» en los Avisos del teléfono): solo los suyos, por su
+sesión, abiertos o resueltos y por quién, el más nuevo primero y por páginas.
+
 La pantalla de inicio la decide `homeFor` (`features/assignments/home.ts`): con obra y permiso de
 reportar, el reporte; sin obra y con tablero, el tablero; sin obra ni tablero, «¿Cuál es tu obra?».
 

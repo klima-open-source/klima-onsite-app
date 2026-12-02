@@ -16,7 +16,8 @@ import { UserRole } from '~/types/user'
  *
  * - `projects:read` — open the app and list the projects one is assigned to.
  * - `projects:manage` — bring the project list in line with Solarverso.
- * - `reports:create` — write site reports, from the field screens.
+ * - `reports:create` — write site reports, from the field screens, and see what
+ *   became of the blockers one's own reports opened («Lo que pediste»).
  * - `board:read` — see which projects reported today and how the week is going.
  * - `ranking:read` — see the weekly table (who sent the week's reports, and the
  *   full days in a row) and one's own streak under today's reports. Everyone

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { OvertimeSchema } from '~/features/reports/schemas'
 import { logger } from '~/core/logger'
 import {
+  BlockerStatus,
   MediaKind,
   ReportMoment,
   ReportType,
@@ -19,6 +20,7 @@ import {
   findPublishableReport,
   lenientList,
   listAssignedProjects,
+  listMyBlockers,
   listOperatingFarmCodes,
   listOperatingFarmIds,
   loadDayBoard,
@@ -533,6 +535,66 @@ describe('the blockers a report may touch', () => {
       status: 'eq.abierto',
       id: 'in.(b1,b2)',
     })
+  })
+})
+
+describe('«Lo que pediste»: the blockers a person opened', () => {
+  const row = (n: number, closer: { author_name: string } | null) => ({
+    id: `b${n}`,
+    description: `Bloqueo ${n}`,
+    category: VarianceReason.MATERIALS,
+    status: closer ? BlockerStatus.CLOSED : BlockerStatus.OPEN,
+    created_at: `2026-12-0${(n % 9) + 1}T12:00:00+00:00`,
+    closed_at: closer ? '2026-12-09T22:00:00+00:00' : null,
+    closer,
+  })
+
+  it('asks only for hers, the newest first, with who closed each one, one row more than a page', async () => {
+    supabaseRequest.mockResolvedValue([])
+    await listMyBlockers(event, 'ana', 2)
+    expect(supabaseRequest.mock.calls[0]![2]).toBe('/blockers')
+    expect(supabaseRequest.mock.calls[0]![3]?.query).toEqual({
+      select:
+        'id,description,category,status,created_at,closed_at,closer:reports!blockers_closed_report_id_fkey(author_name)',
+      opened_by: 'eq.ana',
+      order: 'created_at.desc,id.desc',
+      limit: 31,
+      offset: 30,
+    })
+  })
+
+  it('a closed one says who closed it; an open one, or a closing report she cannot read, names nobody', async () => {
+    supabaseRequest.mockResolvedValue([row(1, { author_name: 'Ana Residente' }), row(2, null)])
+    expect(await listMyBlockers(event, 'ana', 1)).toEqual({
+      items: [
+        {
+          id: 'b1',
+          description: 'Bloqueo 1',
+          category: VarianceReason.MATERIALS,
+          status: BlockerStatus.CLOSED,
+          openedAt: '2026-12-02T12:00:00+00:00',
+          closedAt: '2026-12-09T22:00:00+00:00',
+          closedByName: 'Ana Residente',
+        },
+        {
+          id: 'b2',
+          description: 'Bloqueo 2',
+          category: VarianceReason.MATERIALS,
+          status: BlockerStatus.OPEN,
+          openedAt: '2026-12-03T12:00:00+00:00',
+          closedAt: null,
+          closedByName: null,
+        },
+      ],
+      hasMore: false,
+    })
+  })
+
+  it('a page never carries the row that only says more follow', async () => {
+    supabaseRequest.mockResolvedValue(Array.from({ length: 31 }, (_, n) => row(n, null)))
+    const page = await listMyBlockers(event, 'ana', 1)
+    expect(page.items).toHaveLength(30)
+    expect(page.hasMore).toBe(true)
   })
 })
 

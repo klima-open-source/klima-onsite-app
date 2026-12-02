@@ -12651,4 +12651,69 @@ end $$;
 reset role;
 rollback;
 
+-- ─── TN.3: «Lo que pediste» ──────────────────────────────────────────────────
+
+\echo '152. «Lo que pediste»: each person reads the blockers she opened and who closed them; nobody of another terrain reads them, whoever they name'
+-- What `GET /api/blockers/mine` asks, as each caller: the blockers `opened_by` her own id (from her session),
+-- with the name its closing report was signed with. Friday 2026-11-27 on 0140: Rosa asks for two things in the
+-- morning and her afternoon report says one arrived; Sara asks for a pending item of safety.
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000001404', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001521', '10000000-0000-0000-0000-000000001401',
+  'inicio', '{"capturedAt":"2026-11-27T12:10:00Z","newBlockers":[
+    {"id":"30000000-0000-0000-0000-000000001521","description":"falta cable de 35 mm","category":"materiales","owner":null,"dueDate":null},
+    {"id":"30000000-0000-0000-0000-000000001522","description":"permiso del predio 3","category":"tramites","owner":null,"dueDate":null}]}'));
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001522', '10000000-0000-0000-0000-000000001401',
+  'cierre', '{"capturedAt":"2026-11-27T22:00:00Z","closedBlockerIds":["30000000-0000-0000-0000-000000001521"]}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001523', '10000000-0000-0000-0000-000000001401',
+  'inicio', '{"capturedAt":"2026-11-27T12:20:00Z","newBlockers":[{"id":"30000000-0000-0000-0000-000000001523",
+    "description":"señalizar la zanja","category":"seguridad_trabajo","owner":"Construyendo","dueDate":"2026-11-28"}]}'));
+reset role;
+do $$
+declare
+  v_mine constant text := $q$select coalesce(jsonb_agg(jsonb_build_object(
+      'id', b.id, 'status', b.status, 'closed', b.closed_at is not null,
+      'closedBy', (select r.author_name from public.reports r where r.id = b.closed_report_id))
+      order by b.created_at desc, b.id desc), '[]')
+    from public.blockers b where b.opened_by = auth.uid()
+      and b.id in ('30000000-0000-0000-0000-000000001521', '30000000-0000-0000-0000-000000001522',
+                   '30000000-0000-0000-0000-000000001523')$q$;
+  v_named constant text := $q$select count(*) from public.blockers b
+    where b.opened_by = '00000000-0000-0000-0000-000000001404'$q$;
+begin
+  assert test.json_as('rosa', v_mine) = jsonb_build_array(
+      jsonb_build_object('id', '30000000-0000-0000-0000-000000001522', 'status', 'abierto', 'closed', false, 'closedBy', null),
+      jsonb_build_object('id', '30000000-0000-0000-0000-000000001521', 'status', 'cerrado', 'closed', true,
+                         'closedBy', 'Rosa Residente')),
+    'a resident sees only the blockers she opened: the open one, and the closed one with who closed it';
+  assert test.json_as('sara', v_mine) = jsonb_build_array(
+      jsonb_build_object('id', '30000000-0000-0000-0000-000000001523', 'status', 'abierto', 'closed', false, 'closedBy', null)),
+    'asking with her own session, the SST of the same project gets hers alone, never Rosa''s';
+  assert test.count_as('beni', v_named) = 0,
+    'a resident of another terrain reads none of Rosa''s, even naming her';
+  assert test.count_as('otis', v_named) = 0, 'nor an Operario, who reports nothing';
+  assert test.count_as('eva', v_named) = 0, 'nor a role nobody granted anything';
+end $$;
+-- Without a session, nothing either.
+select set_config('request.jwt.claims', '', true), set_config('role', 'anon', true);
+do $$
+begin
+  assert (select count(*) from public.blockers where opened_by = '00000000-0000-0000-0000-000000001404') = 0,
+    'a visitor with no session reads none';
+end $$;
+reset role;
+do $$
+begin
+  -- The names the repository's query depends on: the closing report's foreign key (its embedding hint) and the
+  -- index of the filter.
+  assert exists (select 1 from pg_constraint
+                 where conname = 'blockers_closed_report_id_fkey' and conrelid = 'public.blockers'::regclass),
+    'the closing report''s foreign key keeps the name the endpoint names';
+  assert exists (select 1 from pg_indexes where schemaname = 'public' and indexname = 'blockers_opened_by_idx'),
+    'whose blockers is an indexed filter';
+end $$;
+rollback;
+
 \echo 'ALL ACCESS CHECKS PASSED'

@@ -7,10 +7,12 @@
  * that changes shape fails here, loudly, instead of somewhere in a template.
  */
 import type { H3Event } from 'h3'
+import type { Page } from '~/features/assignments/types'
 import type { ReminderSlot } from '~/features/reports/reminders'
 import type {
   Blocker,
   BoardMomentRow,
+  MyBlocker,
   PendingMomentReminderRow,
   PendingReminderRow,
   Project,
@@ -743,6 +745,58 @@ export async function findOpenBlockers(
     },
   })
   return z.array(OpenBlockerRowSchema).parse(rows)
+}
+
+/** «Lo que pediste», a page at a time: a resident opens a few a day. */
+const MY_BLOCKERS_PAGE_SIZE = 30
+
+const MyBlockerRowSchema = z.object({
+  id: z.string(),
+  description: z.string(),
+  category: z.enum(VarianceReason),
+  status: z.enum(BlockerStatus),
+  created_at: z.string(),
+  closed_at: z.string().nullable(),
+  // The closing report, as the caller may read it (RLS): none while open, none for a report out of her sight.
+  closer: z.object({ author_name: z.string() }).nullable(),
+})
+
+/**
+ * The blockers `userId` opened (each opened by her own report, as `opened_by`
+ * records), newest first, a page of them and whether more follow — with who
+ * closed each one: the name its closing report was signed with. The policies
+ * still decide what is read; asking only for hers is what makes it «mine».
+ */
+export async function listMyBlockers(
+  event: H3Event,
+  userId: string,
+  page: number,
+): Promise<Page<MyBlocker>> {
+  const rows = await supabaseRequest(event, SupabaseApi.REST, Table.BLOCKERS, {
+    query: {
+      // The hint names the one relation meant: a blocker joins reports twice (opened and closed).
+      select:
+        'id,description,category,status,created_at,closed_at,closer:reports!blockers_closed_report_id_fkey(author_name)',
+      opened_by: `eq.${userId}`,
+      order: 'created_at.desc,id.desc',
+      // One row more than a page: it says whether another follows.
+      limit: MY_BLOCKERS_PAGE_SIZE + 1,
+      offset: (page - 1) * MY_BLOCKERS_PAGE_SIZE,
+    },
+  })
+  const parsed = z.array(MyBlockerRowSchema).parse(rows)
+  return {
+    items: parsed.slice(0, MY_BLOCKERS_PAGE_SIZE).map((row) => ({
+      id: row.id,
+      description: row.description,
+      category: row.category,
+      status: row.status,
+      openedAt: row.created_at,
+      closedAt: row.closed_at,
+      closedByName: row.closer?.author_name ?? null,
+    })),
+    hasMore: parsed.length > MY_BLOCKERS_PAGE_SIZE,
+  }
 }
 
 export async function downloadReportMedia(event: H3Event, storagePath: string): Promise<Blob> {

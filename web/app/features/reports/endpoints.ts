@@ -8,6 +8,8 @@ export enum ReportsEndpoint {
   SCHEDULE = '/api/schedule',
   LOCATION_PINGS = '/api/location-pings',
   PUSH_SUBSCRIPTIONS = '/api/push-subscriptions',
+  /** «Lo que pediste»: the blockers the caller opened, and what became of them. */
+  MY_BLOCKERS = '/api/blockers/mine',
 }
 
 export function reportMediaPath(reportId: string): string {

@@ -102,6 +102,21 @@ export interface Blocker {
   createdAt: string
 }
 
+/**
+ * A blocker the person opened with her own reports, and what became of it:
+ * «Lo que pediste». Who closed it is the name the closing report was signed
+ * with, as the board names who reported; null when that report cannot be read.
+ */
+export interface MyBlocker {
+  id: string
+  description: string
+  category: VarianceReason
+  status: BlockerStatus
+  openedAt: string
+  closedAt: string | null
+  closedByName: string | null
+}
+
 export interface Project {
   id: string
   code: string
