@@ -7,7 +7,9 @@
  * «Seguridad y salud en el trabajo», with who and for when when they were said.
  *
  * Incidents go in the notes with the safety marker, as a resident's accidents
- * do, until the report's safety events arrive (TR.3).
+ * do, until the report's safety events arrive (TR.3). A quiet day («Sin
+ * incidentes.») is never kept beside one: Claude is told so, and the parse
+ * takes that sentence out when the notes also carry the marker.
  */
 import type {
   ExtractionInput,
@@ -20,6 +22,7 @@ import { z } from 'zod'
 import {
   checklistFor,
   NoteMarker,
+  notesSay,
   pointOfObservation,
   SafetyPoint,
 } from '~/features/reports/checklist'
@@ -63,7 +66,7 @@ Reglas:
 - Los cinco puntos, siempre en este orden: "charla" (la charla de seguridad del día), "proteccion" (el personal con sus elementos de protección y los permisos de trabajo), "riesgos" (condiciones o actos inseguros que vio), "incidentes" (incidentes o casi accidentes) y "pendientes" (qué falta corregir, quién y para cuándo). En cada reporte, el punto se explica con las palabras de su momento del día.
 - "charla": el tema de la charla, si se dijo. "asistentes": cuántas personas asistieron, solo si se dijo un número.
 - "observaciones": cada cosa vista sobre protección, permisos o riesgos, con su "tipo": "epp_faltante" (alguien sin sus elementos de protección), "permiso_faltante" (un trabajo sin su permiso: alturas, eléctrico, excavación), "condicion_insegura" (algo del lugar que puede lastimar a alguien) o "acto_inseguro" (alguien trabajando de forma insegura). "area": dónde, si se dijo.
-- Incidentes: cada incidente o casi accidente va en "notas" y empieza por "${NoteMarker.SAFETY}" ("${NoteMarker.SAFETY} casi accidente, la retro pasó cerca de la línea, sin lesión"). Si quien reporta dice que no hubo ninguno, va en "notas" como "${NoteMarker.NO_INCIDENTS}." (sin "${NoteMarker.SAFETY}", que es solo para un incidente o un casi accidente).
+- Incidentes: cada incidente o casi accidente va en "notas" y empieza por "${NoteMarker.SAFETY}" ("${NoteMarker.SAFETY} casi accidente, la retro pasó cerca de la línea, sin lesión"). Si quien reporta dice que no hubo ninguno, va en "notas" como "${NoteMarker.NO_INCIDENTS}." (sin "${NoteMarker.SAFETY}", que es solo para un incidente o un casi accidente). Si quien reporta menciona cualquier incidente o casi accidente, nunca escribas "${NoteMarker.NO_INCIDENTS}.", aunque diga que lo demás estuvo tranquilo.
 - "pendientes": cada cosa que hay que corregir, con "responsable" y "fecha" solo si se dijeron (la fecha como AAAA-MM-DD, contada desde la fecha del reporte); si no, null, y nunca se preguntan.
 - Los pendientes abiertos vienen numerados B1, B2… Si se dijo que uno ya se corrigió, su número va en "pendientes_resueltos" (1 para B1).
 - "notas": lo demás que la oficina deba saber y no quepa en otro campo, en una o dos frases; solo hechos de la obra dichos por quien reporta, nunca comentarios sobre el audio, las fotos, la transcripción ni estas instrucciones.
@@ -144,6 +147,23 @@ function incompletePoints(answer: z.output<typeof ReplySchema>): SafetyPoint[] {
   ]
 }
 
+/** A sentence of the notes with what ends it, as `notesSay` splits them: «.», «;» or a line break. */
+const NOTE_SENTENCE = /[^.;\n]*[.;\n]*/g
+
+/**
+ * The notes without a quiet-day sentence («Sin incidentes…») when they also
+ * carry an incident or a near miss («Seguridad:»): a reassuring line never
+ * sits on top of one.
+ */
+function withoutQuietDayOverIncident(notes: string | null): string | null {
+  if (notes === null || !notesSay(notes, NoteMarker.SAFETY)) return notes
+  const quiet = NoteMarker.NO_INCIDENTS.toLowerCase()
+  return (notes.match(NOTE_SENTENCE) ?? [])
+    .filter((sentence) => !sentence.trim().toLowerCase().startsWith(quiet))
+    .join('')
+    .trim()
+}
+
 function parseSafetyExtraction(
   reply: string,
   input: ExtractionInput,
@@ -167,7 +187,7 @@ function parseSafetyExtraction(
       ),
       closedBlockerIds: resolvedIds(answer.pendientes_resueltos, input.openBlockers),
       achievements: [],
-      notes: optionalClip(answer.notas, MAX_CHARS.notes),
+      notes: optionalClip(withoutQuietDayOverIncident(answer.notas), MAX_CHARS.notes),
       tomorrowPlan: [],
       weather: null,
       safetyTopic: optionalClip(answer.charla, MAX_CHARS.safetyTopic),

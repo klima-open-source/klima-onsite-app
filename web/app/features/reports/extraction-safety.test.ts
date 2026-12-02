@@ -196,6 +196,30 @@ describe('what Claude is told of a safety report', () => {
     expect(SAFETY_READER.systemPrompt).toContain('va en "notas" como "Sin incidentes."')
   })
 
+  it('never writes a quiet day when the same audio mentions an incident or a near miss', () => {
+    expect(SAFETY_READER.systemPrompt).toContain(
+      'Si quien reporta menciona cualquier incidente o casi accidente, nunca escribas "Sin incidentes.", aunque diga que lo demás estuvo tranquilo.',
+    )
+  })
+
+  it('an incident with its marker takes a quiet-day sentence out of the notes: one cannot mask the other', () => {
+    expect(
+      parse({
+        notas: 'Seguridad: casi accidente, la retro pasó cerca de la línea, sin lesión. Sin incidentes en el resto de la obra.',
+      })?.extraction.notes,
+    ).toBe('Seguridad: casi accidente, la retro pasó cerca de la línea, sin lesión.')
+    expect(parse({ notas: 'Sin incidentes; Seguridad: un corte leve en la mano' })?.extraction.notes).toBe(
+      'Seguridad: un corte leve en la mano',
+    )
+    expect(
+      parse({ notas: 'Charla dada.\nSin incidentes.\nSeguridad: casi accidente con la grúa.' })?.extraction.notes,
+    ).toBe('Charla dada. Seguridad: casi accidente con la grúa.')
+    // Without the marker, the quiet day stays as said; a sentence that only mentions days without incidents too.
+    expect(parse({ notas: 'Llevamos 30 días sin incidentes. Sin incidentes.' })?.extraction.notes).toBe(
+      'Llevamos 30 días sin incidentes. Sin incidentes.',
+    )
+  })
+
   it('a quiet day is kept in the notes as said, and counts as the incidents point', () => {
     const parsed = parse({ notas: 'Sin incidentes.', cubiertos: [] })
     expect(parsed?.extraction.notes).toBe('Sin incidentes.')
