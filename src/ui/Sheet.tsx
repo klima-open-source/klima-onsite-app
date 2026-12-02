@@ -44,7 +44,8 @@ const styles = StyleSheet.create({
 
 /**
  * A bottom sheet. The system back closes it (`onRequestClose`), a tap outside
- * closes it, and a 56 dp «Cerrar» is always there for whoever cannot do either.
+ * closes it, and a «Cerrar» of 56 dp or more is always there for whoever
+ * cannot do either.
  */
 export function Sheet(props: {
   open: boolean;
@@ -52,6 +53,8 @@ export function Sheet(props: {
   title: string;
   /** What the always-present close control says; «Cerrar» when absent. */
   closeLabel?: string;
+  /** A sheet whose one action is to close it makes that control the filled 64 dp one; the outline 56 dp otherwise. */
+  closeIsTheAction?: boolean;
   children: React.ReactNode;
 }): React.JSX.Element {
   const closeLabel = props.closeLabel ?? CLOSE_LABEL;
@@ -88,8 +91,12 @@ export function Sheet(props: {
           <View style={styles.gap} />
           <BigActionButton
             label={closeLabel}
-            variant={ButtonVariant.OUTLINE}
-            size={ButtonSize.L}
+            variant={
+              props.closeIsTheAction
+                ? ButtonVariant.FILLED
+                : ButtonVariant.OUTLINE
+            }
+            size={props.closeIsTheAction ? ButtonSize.XL : ButtonSize.L}
             onPress={props.onClose}
           />
         </View>

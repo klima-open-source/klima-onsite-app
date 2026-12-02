@@ -3,16 +3,25 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
-import { AppState, StatusBar, View, StyleSheet } from 'react-native';
+import {
+  Appearance,
+  AppState,
+  Platform,
+  StatusBar,
+  View,
+  StyleSheet,
+} from 'react-native';
 import type { StatusBarProps } from 'react-native';
 import {
   DefaultTheme,
   NavigationContainer,
   createNavigationContainerRef,
   useFocusEffect,
+  useIsFocused,
   useNavigationState,
 } from '@react-navigation/native';
 import type { NavigationState } from '@react-navigation/native';
@@ -50,6 +59,8 @@ import { NATIVE_APP_VERSION } from '../onsite/version';
 import { JORNADA_COLORS } from '../ui/tokens';
 import { DiagnosticsScreen } from './DiagnosticsScreen';
 import { EntryScreen } from './EntryScreen';
+import { RenameNoticeSheet, useRenameNotice } from './RenameNotice';
+import type { RenameNotice } from './RenameNotice';
 import { ShellStripBar } from './ShellStrip';
 import { decideEntry, routeAfterSessionChange } from './entry';
 import { shellStripFor, ShellStripKind } from './strip';
@@ -102,6 +113,12 @@ const SignInEditingContext = createContext<{ current: boolean }>({
 
 /** `FacialNavigator`'s `initialRouteName`. */
 const FACIAL_INITIAL_ROUTE: keyof RootStackParams = 'Login';
+
+/** Whether the notice of the new name is owed, read once by the root; attendance shows it over its Login. */
+const RenameNoticeContext = createContext<RenameNotice>({
+  due: false,
+  dismiss: () => undefined,
+});
 
 type ShellProps<R extends ShellRoute> = NativeStackScreenProps<
   ShellStackParams,
@@ -165,6 +182,8 @@ function AsistenciaRoute({
   const { state } = useSession();
   const { project } = useMyProject();
   const { refresh: readAttendanceAgain } = useAttendance();
+  const renameNotice = useContext(RenameNoticeContext);
+  const focused = useIsFocused();
   // Leaving attendance — back to Klima or anywhere else — what it holds (a face enrolled,
   // a mark made) is read again at once, not only at the next return to the foreground.
   useFocusEffect(useCallback(() => readAttendanceAgain, [readAttendanceAgain]));
@@ -188,27 +207,36 @@ function AsistenciaRoute({
       : STRIP_TEXTS.backToHome;
 
   return (
-    <View style={styles.fill}>
+    <>
       <View style={styles.fill}>
-        <FacialGate
-          onLeave={hasSession ? toKlima : undefined}
-          leaveLabel={hasSession ? backLabel : undefined}
-          reassureReports={canOpenInSession(state, OnsiteScreen.HOY)}
-        >
-          <FacialNavigator />
-        </FacialGate>
+        <View style={styles.fill}>
+          <FacialGate
+            onLeave={hasSession ? toKlima : undefined}
+            leaveLabel={hasSession ? backLabel : undefined}
+            reassureReports={canOpenInSession(state, OnsiteScreen.HOY)}
+          >
+            <FacialNavigator />
+          </FacialGate>
+        </View>
+        {strip ? (
+          <ShellStripBar
+            strip={strip}
+            onPress={() =>
+              strip.kind === ShellStripKind.SIGN_IN
+                ? navigation.navigate(ShellRoute.ENTRAR)
+                : toKlima()
+            }
+          />
+        ) : null}
       </View>
-      {strip ? (
-        <ShellStripBar
-          strip={strip}
-          onPress={() =>
-            strip.kind === ShellStripKind.SIGN_IN
-              ? navigation.navigate(ShellRoute.ENTRAR)
-              : toKlima()
-          }
-        />
-      ) : null}
-    </View>
+      {/* Over the Login (or the gate before it), never over a camera or another attendance screen. */}
+      <RenameNoticeSheet
+        open={
+          renameNotice.due && focused && facialRoute === FACIAL_INITIAL_ROUTE
+        }
+        onClose={renameNotice.dismiss}
+      />
+    </>
   );
 }
 
@@ -370,8 +398,8 @@ export default function RootNavigator(): React.JSX.Element {
 /**
  * The shell routes whose screens wear the navy header: only while one of them
  * is in front is the status bar navy with light icons. Over attendance (its
- * own screens and cameras, frozen) nothing of the app's is in the bar's stack,
- * so it is the system's own, exactly as before Klima had a look of its own.
+ * own screens and cameras, frozen) the bar is the one it had before Klima had
+ * a look of its own (`ATTENDANCE_STATUS_BAR`).
  */
 const NAVY_ROUTES: ReadonlySet<ShellRoute> = new Set([
   ShellRoute.INICIO,
@@ -385,9 +413,56 @@ export const BRAND_STATUS_BAR: StatusBarProps = {
   backgroundColor: JORNADA_COLORS.marca,
 };
 
-/** Paints the status bar for the shell route in front: call it when the navigation is ready and on every change. */
-function useBrandStatusBar(): () => void {
+/**
+ * Android's bar over attendance, as it has always been: AppCompat's own
+ * `colorPrimaryDark` with light icons — `material_grey_600` by day, black by
+ * night. The launch theme paints the window's bar white now (`styles.xml`, so
+ * no grey strip shows while the app loads), and that white would otherwise be
+ * the bar over the frozen screens, with light icons on it. iOS changed nothing
+ * at launch: there attendance keeps the system's bar, with nothing pushed.
+ */
+export const ATTENDANCE_STATUS_BAR = {
+  day: { barStyle: 'light-content', backgroundColor: '#757575' },
+  night: { barStyle: 'light-content', backgroundColor: '#000000' },
+} as const satisfies Record<string, StatusBarProps>;
+
+/** The bar for the shell route in front; null leaves the system's. */
+function statusBarFor(name: string): StatusBarProps | null {
+  if (
+    NAVY_ROUTES.has(name as ShellRoute) ||
+    name === devGallery()?.GALLERY_ROUTE
+  ) {
+    return BRAND_STATUS_BAR;
+  }
+  if (name === ShellRoute.ASISTENCIA && Platform.OS === 'android') {
+    return Appearance.getColorScheme() === 'dark'
+      ? ATTENDANCE_STATUS_BAR.night
+      : ATTENDANCE_STATUS_BAR.day;
+  }
+  return null;
+}
+
+/**
+ * Paints the status bar for the shell route in front: call it when the
+ * navigation is ready and on every change. Attendance as the first screen (a
+ * phone with face profiles and no session) gets its bar earlier, in the commit
+ * that first draws it, so the launch's white never shows over the frozen
+ * screens. The app's own first screens are painted when the container is
+ * ready, as always.
+ */
+function useShellStatusBar(initialRoute: ShellRoute): () => void {
   const entry = useRef<StatusBarProps | null>(null);
+  const painted = useRef<StatusBarProps | null>(null);
+  const paint = useCallback((name: string) => {
+    const wanted = statusBarFor(name);
+    if (wanted === painted.current) return;
+    if (entry.current) StatusBar.popStackEntry(entry.current);
+    entry.current = wanted ? StatusBar.pushStackEntry(wanted) : null;
+    painted.current = wanted;
+  }, []);
+  useLayoutEffect(() => {
+    if (initialRoute === ShellRoute.ASISTENCIA) paint(initialRoute);
+  }, [initialRoute, paint]);
   useEffect(
     () => () => {
       if (entry.current) StatusBar.popStackEntry(entry.current);
@@ -398,17 +473,8 @@ function useBrandStatusBar(): () => void {
   return useCallback(() => {
     if (!navigationRef.isReady()) return;
     const root = navigationRef.getRootState();
-    const name = root.routes[root.index].name;
-    const navy =
-      NAVY_ROUTES.has(name as ShellRoute) ||
-      name === devGallery()?.GALLERY_ROUTE;
-    if (navy && !entry.current) {
-      entry.current = StatusBar.pushStackEntry(BRAND_STATUS_BAR);
-    } else if (!navy && entry.current) {
-      StatusBar.popStackEntry(entry.current);
-      entry.current = null;
-    }
-  }, []);
+    paint(root.routes[root.index].name);
+  }, [paint]);
 }
 
 function Shell(): React.JSX.Element {
@@ -428,7 +494,8 @@ function Shell(): React.JSX.Element {
       }).route,
   );
   const signInEditing = useRef(false);
-  const paintStatusBar = useBrandStatusBar();
+  const renameNotice = useRenameNotice(faceProfiles);
+  const paintStatusBar = useShellStatusBar(initialRoute);
   const gallery = devGallery();
   // Always the latest function, without being a reason to restart the retry timer below.
   const retry = useRef(retryRestore);
@@ -504,61 +571,63 @@ function Shell(): React.JSX.Element {
 
   return (
     <SignInEditingContext.Provider value={signInEditing}>
-      <View
-        style={styles.fill}
-        onStartShouldSetResponderCapture={() => {
-          touched.current = true;
-          return false; // only watching: the touch goes on to whoever it was for
-        }}
-      >
-        <NavigationContainer
-          ref={navigationRef}
-          theme={THEME}
-          onReady={paintStatusBar}
-          onStateChange={paintStatusBar}
+      <RenameNoticeContext.Provider value={renameNotice}>
+        <View
+          style={styles.fill}
+          onStartShouldSetResponderCapture={() => {
+            touched.current = true;
+            return false; // only watching: the touch goes on to whoever it was for
+          }}
         >
-          <Stack.Navigator
-            initialRouteName={initialRoute}
-            screenOptions={{ headerShown: false }}
+          <NavigationContainer
+            ref={navigationRef}
+            theme={THEME}
+            onReady={paintStatusBar}
+            onStateChange={paintStatusBar}
           >
-            <Stack.Screen name={ShellRoute.INICIO} component={InicioRoute} />
-            <Stack.Screen
-              name={ShellRoute.ASISTENCIA}
-              component={AsistenciaRoute}
-              initialParams={{ origin: AttendanceOrigin.ENTRY }}
-            />
-            <Stack.Screen name={ShellRoute.ENTRAR} component={EntrarRoute} />
-            <Stack.Screen name={ShellRoute.KLIMA} component={KlimaRoute} />
-            {__DEV__ ? (
-              <Stack.Screen name={ShellRoute.DIAGNOSTICO}>
-                {({ navigation }) => {
-                  return (
-                    <DiagnosticsScreen
-                      onBack={() => navigation.goBack()}
-                      tools={
-                        gallery ? (
-                          <gallery.GalleryRow
-                            onPress={() =>
-                              navigation.navigate(gallery.GALLERY_ROUTE)
-                            }
-                          />
-                        ) : null
-                      }
-                    />
-                  );
-                }}
-              </Stack.Screen>
-            ) : null}
-            {__DEV__ && gallery ? (
-              <Stack.Screen name={gallery.GALLERY_ROUTE}>
-                {({ navigation }) => (
-                  <gallery.GalleryScreen onBack={() => navigation.goBack()} />
-                )}
-              </Stack.Screen>
-            ) : null}
-          </Stack.Navigator>
-        </NavigationContainer>
-      </View>
+            <Stack.Navigator
+              initialRouteName={initialRoute}
+              screenOptions={{ headerShown: false }}
+            >
+              <Stack.Screen name={ShellRoute.INICIO} component={InicioRoute} />
+              <Stack.Screen
+                name={ShellRoute.ASISTENCIA}
+                component={AsistenciaRoute}
+                initialParams={{ origin: AttendanceOrigin.ENTRY }}
+              />
+              <Stack.Screen name={ShellRoute.ENTRAR} component={EntrarRoute} />
+              <Stack.Screen name={ShellRoute.KLIMA} component={KlimaRoute} />
+              {__DEV__ ? (
+                <Stack.Screen name={ShellRoute.DIAGNOSTICO}>
+                  {({ navigation }) => {
+                    return (
+                      <DiagnosticsScreen
+                        onBack={() => navigation.goBack()}
+                        tools={
+                          gallery ? (
+                            <gallery.GalleryRow
+                              onPress={() =>
+                                navigation.navigate(gallery.GALLERY_ROUTE)
+                              }
+                            />
+                          ) : null
+                        }
+                      />
+                    );
+                  }}
+                </Stack.Screen>
+              ) : null}
+              {__DEV__ && gallery ? (
+                <Stack.Screen name={gallery.GALLERY_ROUTE}>
+                  {({ navigation }) => (
+                    <gallery.GalleryScreen onBack={() => navigation.goBack()} />
+                  )}
+                </Stack.Screen>
+              ) : null}
+            </Stack.Navigator>
+          </NavigationContainer>
+        </View>
+      </RenameNoticeContext.Provider>
     </SignInEditingContext.Provider>
   );
 }

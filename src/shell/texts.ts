@@ -23,3 +23,11 @@ export const DIAGNOSTICS_TEXTS = {
   pass: 'OK',
   fail: 'FALLA',
 } as const;
+
+/** Identidad §1.6 (enm. T4.8): once, to a phone where people already marked attendance under the old name. */
+export const RENAME_TEXTS = {
+  title: 'Solé Face ID ahora se llama Klima Onsite',
+  body: 'Marcas igual que siempre: con tu cara.',
+  data: 'Tus datos siguen en este teléfono.',
+  ok: 'ENTENDIDO',
+} as const;

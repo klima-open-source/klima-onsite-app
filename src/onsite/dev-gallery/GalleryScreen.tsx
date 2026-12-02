@@ -59,6 +59,7 @@ import {
 } from '../presence/presence-controller';
 import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
 import { PendingReason } from '../report/capture-keeper';
+import { RenameNoticeSheet } from '../../shell/RenameNotice';
 import { StoreHomeView } from '../store/StoreHomeView';
 import { StoreReportScreen } from '../store/StoreReportScreen';
 import {
@@ -266,10 +267,10 @@ function storeReport(
   );
 }
 
-/** Every state the gallery shows, by name. */
+/** Every state the gallery shows, by name; `back` returns to the list (for a sheet that covers the banner). */
 const STATES: ReadonlyArray<{
   title: string;
-  render: () => React.JSX.Element;
+  render: (back: () => void) => React.JSX.Element;
 }> = [
   { title: 'Casa · en reposo', render: () => home(SAMPLE_REPORTS.idle) },
   { title: 'Casa · grabando', render: () => home(SAMPLE_REPORTS.recording) },
@@ -605,6 +606,10 @@ const STATES: ReadonlyArray<{
     render: () => presenceIntro(PresenceIntroStep.BACKGROUND, true),
   },
   {
+    title: 'Aviso del nombre nuevo (sobre el Login de la asistencia)',
+    render: back => <RenameNoticeSheet open onClose={back} />,
+  },
+  {
     title: 'Mi cuenta',
     render: () => (
       <MyAccountView
@@ -671,7 +676,7 @@ export function GalleryScreen(props: {
   if (shown !== null) {
     return (
       <SampleFrame onBack={() => setShown(null)}>
-        {STATES[shown].render()}
+        {STATES[shown].render(() => setShown(null))}
       </SampleFrame>
     );
   }
