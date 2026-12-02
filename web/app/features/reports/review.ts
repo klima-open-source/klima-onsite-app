@@ -85,9 +85,14 @@ const OVERNIGHT_CATEGORIES: readonly VarianceReason[] = [
   VarianceReason.LAND,
 ]
 
-/** Whether the notes say it, wherever: the notes may say other things first. */
+/**
+ * Whether a note starts with the marker: at the start of the notes or of a
+ * sentence, never inside another one («la interventoría llegó: a las 9»).
+ */
 function notesSay(notes: string | null, marker: NoteMarker): boolean {
-  return (notes ?? '').toLowerCase().includes(marker.toLowerCase())
+  return (notes ?? '')
+    .split(/[.\n]+/)
+    .some((note) => note.trim().toLowerCase().startsWith(marker.toLowerCase()))
 }
 
 /** What each point holds, as the data proves it at this moment of the day. */

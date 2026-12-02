@@ -497,7 +497,7 @@ watch(
 </script>
 
 <template>
-  <div class="flex min-h-dvh flex-col" @pointerdown.capture="onPhotoClosed">
+  <div class="flex h-dvh flex-col" @pointerdown.capture="onPhotoClosed">
     <header class="flex min-h-[60px] items-center gap-2 border-b-2 py-0.5 pr-2 pl-4">
       <!--
         The person's one project, never a choice, and under it the rest of its terrain. A name
@@ -600,8 +600,11 @@ watch(
       <!--
         The list of what to tell, or today's reports, in the same room. On a small screen this
         is what gives way — it scrolls — so AUDIO, FOTO and ENVIAR are never covered or pushed off.
+        The screen has a fixed height (`h-dvh`) so that something has to give; what still does not
+        fit (the keyboard open) spills to the page, which scrolls. The rows stick out by 6 px, which
+        the padding here takes back so nothing is clipped.
       -->
-      <div class="relative min-h-0 shrink overflow-y-auto">
+      <div class="relative -mx-1.5 min-h-0 shrink overflow-x-hidden overflow-y-auto px-1.5">
         <div :class="listingToday && 'invisible'">
           <p class="text-lg leading-6 font-medium text-foreground/80">{{ when }}</p>
           <PointsList class="mt-1.5" :review="marks" :moment="moment" />

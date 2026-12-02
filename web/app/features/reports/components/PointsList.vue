@@ -2,7 +2,7 @@
 import type { Component } from 'vue'
 import type { ReviewMarks } from '~/features/reports/report-screen'
 import type { ReportMoment } from '~/features/reports/types'
-import { CircleAlertIcon, CircleCheckBigIcon, CircleIcon } from '@lucide/vue'
+import { ChevronDownIcon, CircleAlertIcon, CircleCheckBigIcon, CircleIcon } from '@lucide/vue'
 import type { ChecklistItem } from '~/features/reports/checklist'
 import { CHECKLIST, CHECKLIST_TITLES, checklistLabel } from '~/features/reports/checklist'
 import { listTitle, PointState, pointState } from '~/features/reports/report-screen'
@@ -46,7 +46,7 @@ const points = computed(() =>
     <h2 :id="titleId" class="text-lg leading-6 font-bold" aria-live="polite">
       {{ listTitle(review) }}
     </h2>
-    <ul class="mt-1 flex flex-col gap-0.5">
+    <ul class="mt-1 flex flex-col">
       <li
         v-for="point in points"
         :key="point.item"
@@ -59,7 +59,7 @@ const points = computed(() =>
       >
         <button
           type="button"
-          class="flex w-full items-center gap-2.5 py-0.5 text-left"
+          class="flex min-h-11 w-full items-center gap-2.5 text-left"
           :aria-expanded="open === point.item"
           @click="open = open === point.item ? null : point.item"
         >
@@ -68,10 +68,14 @@ const points = computed(() =>
             :class="['size-6 shrink-0', point.state === PointState.MISSING && 'stroke-3']"
             aria-hidden="true"
           />
-          <span>
+          <span class="min-w-0 flex-1">
             {{ CHECKLIST_TITLES[point.item] }}
             <span class="sr-only">: {{ STATE_LABELS[point.state] }}</span>
           </span>
+          <ChevronDownIcon
+            :class="['size-5 shrink-0 text-foreground/60', open === point.item && 'rotate-180']"
+            aria-hidden="true"
+          />
         </button>
         <p v-if="open === point.item" class="pb-1 pl-[34px] text-base leading-5 font-normal">
           {{ point.description }}

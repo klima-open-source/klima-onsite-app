@@ -81,6 +81,49 @@ describe('the report screen layout', () => {
   })
 })
 
+/** The elements from the root down to `target`, the target included; null when it is not below. */
+function pathTo(from: ElementNode, target: ElementNode): ElementNode[] | null {
+  if (from === target) return [from]
+  for (const child of from.children.filter(isElement)) {
+    const path = pathTo(child, target)
+    if (path) return [from, ...path]
+  }
+  return null
+}
+
+describe('the height chain of the report screen', () => {
+  const nodes = template('./ReportScreen.vue')
+  const root = nodes[0]!
+  const scroll = nodes.find(
+    (node) => /\boverflow-y-auto\b/.test(classOf(node)) && has(node, 'PointsList'),
+  )!
+  const path = pathTo(root, scroll)!
+
+  it('starts from a fixed height, not a minimum, or nothing below ever has to shrink', () => {
+    expect(classOf(root)).toMatch(/(^|\s)h-dvh(\s|$)/)
+    expect(classOf(root)).not.toMatch(/\bmin-h-dvh\b/)
+    expect(classOf(root)).toMatch(/\bflex-col\b/)
+  })
+
+  it('lets every box that fills the column between the root and the scroll area shrink', () => {
+    const between = path.slice(1, -1)
+    const column = between.filter((node) => /\bflex-1\b|\bh-full\b/.test(classOf(node)))
+    expect(column.length).toBeGreaterThan(0)
+    for (const node of column) {
+      expect(classOf(node)).toMatch(/\bmin-h-0\b/)
+      expect(classOf(node)).toMatch(/\bflex-col\b/)
+    }
+    expect(classOf(scroll)).toMatch(/\bmin-h-0\b/)
+    expect(classOf(scroll)).toMatch(/\bshrink\b/)
+  })
+
+  it('does not clip the rows, and never scrolls sideways', () => {
+    expect(classOf(scroll)).toMatch(/(^|\s)-mx-1\.5(\s|$)/)
+    expect(classOf(scroll)).toMatch(/(^|\s)px-1\.5(\s|$)/)
+    expect(classOf(scroll)).toMatch(/\boverflow-x-hidden\b/)
+  })
+})
+
 describe('the points list', () => {
   const elements = template('./PointsList.vue')
 
@@ -91,5 +134,11 @@ describe('the points list', () => {
     // The phrase is conditional on the opened point, never always there.
     const phrase = elements.find((node) => directive(node, 'if') !== null)
     expect(directive(phrase!, 'if')).toContain('open')
+  })
+
+  it('has a target of 44 px at least and a chevron that says it opens', () => {
+    const toggle = elements.find((node) => node.tag === 'button')!
+    expect(classOf(toggle)).toMatch(/\bmin-h-11\b/)
+    expect(below(toggle).map((node) => node.tag)).toContain('ChevronDownIcon')
   })
 })
