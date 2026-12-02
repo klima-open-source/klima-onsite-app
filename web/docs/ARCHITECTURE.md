@@ -165,16 +165,22 @@ que cambia es el lector (`extraction-safety.ts`, `extraction-store.ts`) y su lis
 - **Seguridad**, cinco puntos: `charla` (Charla), `proteccion` (Protección y permisos), `riesgos`,
   `incidentes` y `pendientes`. La charla va a `safety_topic` y `talk_attendees`; protección y
   riesgos, a `report_safety_observations` (`epp_faltante`, `permiso_faltante`,
-  `condicion_insegura`, `acto_inseguro`, con descripción y área); los incidentes, a las notas con
-  «Seguridad:» (hasta los eventos de seguridad de TR.3); los pendientes, a `blockers` de motivo
-  `seguridad_trabajo`, con responsable y fecha si se dijeron.
+  `condicion_insegura`, `acto_inseguro`, con descripción y área); cada incidente o casi accidente, a
+  las notas con «Seguridad:» (que no hubo ninguno no se escribe: basta marcar el punto; hasta los
+  eventos de seguridad de TR.3); los pendientes, a `blockers` de motivo `seguridad_trabajo`, con
+  responsable y fecha si se dijeron.
 - **Almacén**, cuatro puntos: `movimientos`, `por_agotarse`, `esperado` y `novedades`. Los tres
   primeros quedan en las notas, una línea cada uno con su marcador («Movimiento:», «Por agotarse:»,
   «Llega:»), hasta los suministros de TR.3; lo que no cuadra es un bloqueo de motivo `seguridad`.
 
-Cada tipo cierra solo los bloqueos que le tocan (la base lo exige en `apply_report_extraction` y la
-revisión solo le muestra esos): la obra, los de la obra; el SST, sus pendientes; el almacén, ninguno.
-La pantalla de campo de la web elige la lista por el rol (`reportTypeOf`).
+Cada tipo abre y cierra solo los bloqueos que le tocan, por cualquier camino: la obra abre y cierra
+los de la obra; el SST, sus pendientes; el almacén abre solo los de orden público y no cierra
+ninguno. La base lo exige con un disparador en `blockers` (`blockers_report_type_rule`, con
+`report_may_open` y `report_may_close`): un reporte o una revisión que abra o cierre otro se
+rechaza entero, nunca se recategoriza. `POST /api/reports` lo revisa antes de guardar, para
+responder con un error tipado; la revisión y `GET /api/projects` solo muestran los que el tipo de
+la persona puede cerrar (`reasonsClosedBy`). La pantalla de campo de la web elige la lista por el
+rol (`reportTypeOf`).
 
 **Reglas para no inventar.**
 
@@ -351,7 +357,7 @@ scripts/
 | `reports.site_status`, `site_distance_m`                                      | El sello de ubicación y a qué distancia del sitio se escribió                                                                                                                               | Las de `reports`                                                                                                                                                                               |
 | `reports.resident_text`, `resident_text_at`                                   | Lo que el residente escribió en vez de hablar, y cuándo cambió por última vez                                                                                                               | Las de `reports`                                                                                                                                                                               |
 | `reports.achievements`, `absences`, `overtime`                                | Logros, ausencias y horas extra (con `check` de forma y de tamaño)                                                                                                                          | Las de `reports`                                                                                                                                                                               |
-| `reports.weather`, `safety_topic`, `tomorrow_plan`, `contractor_issues`       | Dato histórico: lo que guardaron los reportes de antes del rediseño. Ya no se piden ni se extraen                                                                                           | Las de `reports`                                                                                                                                                                               |
+| `reports.weather`, `safety_topic`, `tomorrow_plan`, `contractor_issues`       | Clima, charla de seguridad y plan de mañana: la revisión los vuelve a leer (la charla, también la del SST). Los incumplimientos de contratistas son dato histórico: ya no se extraen        | Las de `reports`                                                                                                                                                                               |
 | `reports.extracted_at`, `review_count`, `last_review_ms`, `extraction_failed` | Cuándo se leyó, cuántas revisiones tuvo, cuánto tardó la última y si la última falló                                                                                                        | Las de `reports`                                                                                                                                                                               |
 | `report_activities`                                                           | Actividades del reporte: estado, avance %, motivo, partida (`edt`)                                                                                                                          | Se leen como su reporte; solo las escriben `submit_report` y `apply_report_extraction`                                                                                                         |
 | `report_media`                                                                | Fotos y notas de voz (con transcripción y ubicación de cada una); el archivo vive en el bucket privado `report-media`                                                                       | Autor, hasta 15 días y en la carpeta de su reporte, solo con las columnas que manda el servidor; transcripción y publicación, por funciones                                                    |
@@ -491,7 +497,9 @@ residentes nunca hablan con Solarverso y la app nunca lo espera para dejar repor
   detuvieron, suministros cuya fecha de llegada pasó sin estar en campo, hitos vencidos, retraso
   frente al contrato y obras que Solarverso ya no tiene en construcción. Dice de cuándo es la copia.
   Sigue por obra, y cada obra de un terreno muestra el estado de campo del terreno: sus residentes,
-  su último reporte y sus problemas abiertos.
+  su último reporte y sus problemas abiertos. Solo un `residente` cuenta como residente asignado
+  (`assigned_residents`): una obra con solo SST o almacenista sigue «sin residente»; el último
+  reporte es de obra y los pendientes del SST no cuentan como problemas.
 - Solarverso devuelve también cédulas y correos de personas; el parser los descarta y nunca llegan
   a la base.
 
@@ -507,10 +515,15 @@ pero sin recortar.
 
 Los momentos cuentan solo los reportes de la obra: uno del SST o del almacenista en el mismo momento
 no lo llena ni pasa a ser el último, y en el mensaje del día va como bloque propio («🦺 Seguridad»,
-«📦 Almacén») después de los momentos, en el mismo hilo. Un pendiente del SST no está entre los
-problemas que frenan la obra (ni en el tablero ni en el cronograma); una novedad del almacén sí.
-«Quién trabaja» sigue siendo todo el que tiene obra asignada en el terreno, también el SST y el
-almacenista.
+«📦 Almacén») después de los momentos, en el mismo hilo. Si el día no cabe en Discord, los reportes
+se recortan a su primera línea del más viejo al más nuevo según su hora, sean de obra, del SST o del
+almacén, y uno que cuente un accidente o casi accidente («Seguridad:») se recorta de último. Un
+pendiente del SST no está entre los problemas que frenan la obra (ni en el tablero ni en el
+cronograma): el tablero lo muestra aparte, «🦺 Pendientes de seguridad», mientras siga abierto, sea
+cual sea el día que se mire. Una novedad del almacén sí frena la obra. «Quién trabaja» sigue siendo
+todo el que tiene obra asignada en el terreno, también el SST y el almacenista. La tabla de la
+semana y los recordatorios cuentan cada reporte por el tipo con que se guardó, nunca por el rol que
+la persona tenga hoy.
 
 ## Tabla de la semana y racha
 
