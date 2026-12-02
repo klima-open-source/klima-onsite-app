@@ -58,12 +58,26 @@ function slotOf(instant: string | Date): Slot {
   return { date: todayIn(APP_TIME_ZONE, new Date(instant)), moment: momentOf(instant) }
 }
 
-function isAssignedDuring(spans: readonly AssignedSpan[], slot: Slot): boolean {
+/** A span on a real project, from the moment it began to the moment it ended (none while in force). */
+interface SpanSlots {
+  from: Slot
+  until: Slot | null
+}
+
+function realSpans(spans: readonly AssignedSpan[]): SpanSlots[] {
+  return spans
+    .filter((span) => span.realProject)
+    .map((span) => ({
+      from: slotOf(span.from),
+      until: span.until === null ? null : slotOf(span.until),
+    }))
+}
+
+function isAssignedDuring(spans: readonly SpanSlots[], slot: Slot): boolean {
   return spans.some(
     (span) =>
-      span.realProject &&
-      compareSlots(slot, slotOf(span.from)) >= 0 &&
-      (span.until === null || compareSlots(slot, slotOf(span.until)) <= 0),
+      compareSlots(slot, span.from) >= 0 &&
+      (span.until === null || compareSlots(slot, span.until) <= 0),
   )
 }
 
@@ -105,6 +119,7 @@ export function monthOnTime(input: {
   reports: readonly MonthReport[]
 }): MonthOnTime {
   const now = slotOf(input.now)
+  const assigned = realSpans(input.assigned)
   const sent = new Set(
     input.reports
       .filter((report) => report.heard && report.realProject && report.type === input.type)
@@ -123,7 +138,7 @@ export function monthOnTime(input: {
         expected += 1
       } else if (
         slots.every((slot) => compareSlots(slot, now) < 0) &&
-        slots.some((slot) => isAssignedDuring(input.assigned, slot))
+        slots.some((slot) => isAssignedDuring(assigned, slot))
       ) {
         expected += 1
       }
