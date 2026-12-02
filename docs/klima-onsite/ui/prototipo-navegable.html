@@ -1,0 +1,389 @@
+<title>Klima Onsite: prototipo navegable</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+<style>
+/* Layout: dos columnas en pantalla ancha (teléfono navegable + mapa de accesos); una columna en móvil. */
+:root{
+  --bg:#F4F6F9; --surface:#FFFFFF; --fg:#111827; --muted:#4B5563; --line:#D9DEE6; --chip:#FEF3C7; --chip-fg:#7A4B00; --hl:#152644; --hl-fg:#FFFFFF;
+  --a-bg:#F9FAFB; --a-paper:#FFFFFF; --a-navy:#152644; --a-lime:#E2FF65; --a-sky:#EDF8FD; --a-skyline:#8CC3E1;
+  --a-ink:#111827; --a-soft:#4B5563; --a-border:#E5E7EB; --a-green:#F7FDDD; --a-greenline:#ADDD05;
+  --a-indigo:#E5EBF8; --a-indigoink:#1D3663; --a-warn:#FEF3C7; --a-warnink:#7A4B00; --a-red:#B4123A; --a-redbg:#FFEFF3;
+  --body:"Inter",system-ui,sans-serif;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){ --bg:#0E1420; --surface:#161E2E; --fg:#F1F4F9; --muted:#B4BDCB; --line:#33405A; --chip:#3A2A08; --chip-fg:#FCD34D; --hl:#E2FF65; --hl-fg:#152644; color-scheme:dark } }
+:root[data-theme="dark"]{ --bg:#0E1420; --surface:#161E2E; --fg:#F1F4F9; --muted:#B4BDCB; --line:#33405A; --chip:#3A2A08; --chip-fg:#FCD34D; --hl:#E2FF65; --hl-fg:#152644; color-scheme:dark }
+body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:16px;line-height:1.55}
+.wrap{max-width:1040px;margin:0 auto;padding-block:28px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:28px}
+h1{font-size:clamp(28px,5vw,38px);line-height:1.12;margin:0;font-weight:800;letter-spacing:-.01em;text-wrap:balance}
+h2{font-size:20px;margin:0;font-weight:700}
+p{margin:0;max-width:65ch}
+.lede{color:var(--muted);font-size:18px}
+header{display:flex;flex-direction:column;gap:12px}
+.tag{align-self:flex-start;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:4px 10px;border-radius:999px;background:var(--chip);color:var(--chip-fg)}
+.cols{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:32px;align-items:start}
+@media (max-width:760px){.cols{grid-template-columns:minmax(0,1fr)}}
+.left,.right{display:flex;flex-direction:column;gap:14px;min-width:0}
+.roles{display:flex;flex-wrap:wrap;gap:8px}
+.roles button{font:inherit;font-size:14px;font-weight:600;padding:8px 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--fg);cursor:pointer}
+.roles button[aria-pressed="true"]{background:var(--hl);color:var(--hl-fg);border-color:var(--hl)}
+.path{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:14px}
+.path b{font-weight:700}
+.path span{color:var(--muted)}
+.map{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:6px 16px}
+.map dl{margin:0}
+.map div{padding:10px 0;border-bottom:1px solid var(--line)}
+.map div:last-child{border-bottom:0}
+.map dt{font-weight:700}
+.map dd{margin:0;color:var(--muted);font-size:15px}
+.rules{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:6px}
+/* teléfono */
+.phone{border:1px solid var(--line);border-radius:26px;background:var(--a-bg);color:var(--a-ink);overflow:hidden;font-size:14px;line-height:1.35;display:flex;flex-direction:column;height:640px;box-shadow:0 8px 22px rgba(21,38,68,.12)}
+.scr{display:none;flex-direction:column;flex:1;min-height:0}
+.scr.on{display:flex}
+.top{background:var(--a-navy);color:#F3F8FC;padding:14px;display:flex;align-items:center;gap:10px}
+.top>div{flex:1;min-width:0}
+.top b{font-size:16px;display:block}.top span{opacity:.85;font-size:12px}
+.back{flex:0 0 38px;height:38px;border-radius:50%;border:1.5px solid #F3F8FC;background:transparent;color:#F3F8FC;font:inherit;font-weight:800;font-size:18px;cursor:pointer}
+.body{padding:12px 14px;display:flex;flex-direction:column;gap:10px;flex:1;overflow-y:auto}
+.card{background:var(--a-paper);border:1px solid var(--a-border);border-radius:14px;padding:11px 12px;box-shadow:0 1px 2px rgba(0,0,0,.05);display:flex;flex-direction:column;gap:4px;color:var(--a-ink);font:inherit;text-align:left;width:100%}
+button.card,button.btn,button.mic{cursor:pointer}
+button.card:hover,button.btn:hover{outline:2px solid var(--a-skyline)}
+button:focus-visible{outline:3px solid var(--a-skyline);outline-offset:2px}
+.card.sky{background:var(--a-sky);border-color:var(--a-skyline)}
+.card.lime{background:var(--a-green);border-color:var(--a-greenline)}
+.card.indigo{background:var(--a-indigo);border-color:var(--a-indigoink);color:var(--a-indigoink)}
+.card.warn{background:var(--a-warn);border-color:#E6C45A;color:var(--a-warnink)}
+.card.red{background:var(--a-redbg);border-color:var(--a-red);color:var(--a-red)}
+.card.navy{background:var(--a-navy);border-color:var(--a-navy);color:#F3F8FC}
+.card.navy .go{color:var(--a-lime)}
+.card b{font-size:15px}
+.line{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.go{font-weight:800;color:var(--a-navy)}
+.soft{color:var(--a-soft)}
+.big{font-size:26px;font-weight:800;line-height:1.1}
+.kp{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.kp div{display:flex;flex-direction:column}
+.kp b{font-size:21px;font-weight:800;color:var(--a-lime);line-height:1.1}
+.kp span{font-size:11px;opacity:.9}
+.btn{border-radius:14px;padding:14px 12px;font:inherit;font-weight:800;text-align:center;letter-spacing:.02em;font-size:13px;border:0;width:100%}
+.btn.fill{background:var(--a-navy);color:#fff}
+.btn.lime{background:var(--a-lime);color:var(--a-navy)}
+.btn.out{background:var(--a-paper);border:1.5px solid var(--a-navy);color:var(--a-navy)}
+.btn.ghost{background:var(--a-paper);border:1px solid var(--a-border);color:var(--a-ink);font-weight:600}
+.btn small{display:block;font-weight:500;font-size:11px;letter-spacing:0}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.mic{align-self:center;flex:0 0 auto;width:116px;height:116px;border-radius:50%;background:var(--a-navy);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;font:inherit;font-weight:800;box-shadow:0 8px 16px rgba(21,38,68,.25);border:4px solid var(--a-lime)}
+.mic.rec{background:var(--a-red);border-color:#fff;box-shadow:0 0 0 8px var(--a-redbg)}
+.mic small{font-weight:500;font-size:10px}
+.face{align-self:center;width:150px;height:190px;border-radius:50%;border:4px dashed var(--a-navy);display:flex;align-items:center;justify-content:center;color:var(--a-soft);text-align:center;padding:10px}
+.badge{display:inline-block;min-width:16px;padding:0 6px;border-radius:999px;background:var(--a-navy);color:#fff;font-size:10px;font-weight:700}
+ul.pts{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
+ul.pts li{display:flex;gap:8px;align-items:baseline}
+ul.pts li::before{content:"";flex:0 0 8px;height:8px;border-radius:50%;background:var(--a-skyline);transform:translateY(-1px)}
+ul.si li::before{background:var(--a-greenline)}
+ul.no li::before{background:var(--a-red)}
+</style>
+
+<div class="wrap">
+<header>
+  <span class="tag">Prototipo navegable · todavía no construido</span>
+  <h1>Toca el teléfono: así se llega a cada pantalla</h1>
+  <p class="lede">Elige un rol y navega. Todo sale de la casa y vuelve a ella con la flecha. Ninguna pantalla queda a más de dos toques.</p>
+</header>
+
+<div class="cols">
+<div class="left">
+  <div class="roles" role="group" aria-label="Rol">
+    <button data-role="res" aria-pressed="true">Residente</button>
+    <button data-role="alm" aria-pressed="false">Almacenista</button>
+    <button data-role="sst" aria-pressed="false">SST</button>
+    <button data-role="tec" aria-pressed="false">Técnico OyM</button>
+    <button data-role="tra" aria-pressed="false">Trabajador</button>
+  </div>
+  <div class="path" aria-live="polite"><span>Estás en: </span><b id="crumb">Casa</b><span id="taps"> · 0 toques desde la casa</span></div>
+
+  <div class="phone">
+    <!-- CASAS -->
+    <div class="scr" id="home-res" data-name="Casa">
+      <div class="top"><div><b>0054 · Magangué Occ.</b><span>Reporte del mediodía</span></div></div>
+      <div class="body">
+        <button class="mic" data-go="grabando">AUDIO<small>Toca y habla</small></button>
+        <div class="two"><button class="btn ghost" data-go="foto">FOTO</button><button class="btn fill" data-go="enviado">ENVIAR</button></div>
+        <button class="card" data-go="guia"><div class="line"><b>Qué contar</b><span class="go">ver ›</span></div><span class="soft">Logrado · Sigue · Personal · Materiales · Frenos</span></button>
+        <button class="card lime" data-go="jornada"><div class="line"><b>Jornada</b><span class="go">›</span></div><span>Entrada 7:02 a. m. · llevas 5 h 10 min</span></button>
+        <button class="card" data-go="avisos"><div class="line"><b>Avisos <span class="badge">2</span></b><span class="go">›</span></div><span class="soft">Resuelto: cable 4 mm llega mañana</span></button>
+        <button class="card navy" data-go="registro"><div class="line"><b>Mi registro</b><span class="go">›</span></div><div class="kp"><div><b>12</b><span>reportes a tiempo seguidos</span></div><div><b>6 h</b><span>extra este mes</span></div></div></button>
+        <button class="btn ghost" data-go="visitantes">Llegaron visitantes</button>
+      </div>
+    </div>
+    <div class="scr" id="home-alm" data-name="Casa">
+      <div class="top"><div><b>Almacén · 0054</b><span>Magangué Occidente</span></div></div>
+      <div class="body">
+        <div class="two"><button class="btn fill" data-go="entra">ENTRA<small>material</small></button><button class="btn out" data-go="sale">SALE<small>material</small></button></div>
+        <button class="btn lime" data-go="visitantes">LLEGARON VISITANTES</button>
+        <button class="btn out" data-go="reporte">REPORTE DE AUDIO<small>Cómo va el almacén</small></button>
+        <button class="card" data-go="hoy"><div class="line"><b>Hoy</b><span class="go">ver todo ›</span></div><span class="soft">8:10 Entra 40 módulos · 11:05 Sale 2 carretes</span></button>
+        <button class="card lime" data-go="jornada"><div class="line"><b>Jornada</b><span class="go">›</span></div><span>Entrada 6:50 a. m.</span></button>
+        <button class="card" data-go="avisos"><div class="line"><b>Avisos <span class="badge">1</span></b><span class="go">›</span></div><span class="soft">Camión de estructura a las 2 p. m.</span></button>
+        <button class="card navy" data-go="registro"><div class="line"><b>Mi registro</b><span class="go">›</span></div><div class="kp"><div><b>31</b><span>movimientos este mes</span></div><div><b>4 h</b><span>extra este mes</span></div></div></button>
+      </div>
+    </div>
+    <div class="scr" id="home-tec" data-name="Casa">
+      <div class="top"><div><b>Visita · Mompox Norte</b><span>Llegaste 9:14 a. m.</span></div></div>
+      <div class="body">
+        <button class="mic" data-go="grabando">AUDIO<small>Cuenta la visita</small></button>
+        <div class="two"><button class="btn ghost" data-go="foto">FOTO</button><button class="btn fill" data-go="enviado">CERRAR VISITA</button></div>
+        <button class="btn out" data-go="visitantes">LLEGARON VISITANTES</button>
+        <button class="card lime" data-go="jornada"><div class="line"><b>Jornada</b><span class="go">›</span></div><span>Entrada 7:30 a. m.</span></button>
+        <button class="card" data-go="avisos"><div class="line"><b>Avisos</b><span class="go">›</span></div><span class="soft">Sin avisos nuevos</span></button>
+        <button class="card navy" data-go="registro"><div class="line"><b>Mi registro</b><span class="go">›</span></div><div class="kp"><div><b>9</b><span>visitas este mes</span></div><div><b>2 h</b><span>extra este mes</span></div></div></button>
+      </div>
+    </div>
+    <div class="scr" id="home-tra" data-name="Casa">
+      <div class="top"><div><b>Hola, Juan</b><span>Operario · Magangué Occ.</span></div></div>
+      <div class="body">
+        <div class="two"><div class="card lime"><b>ENTRADA</b><span>6:58 a. m.</span></div><div class="card"><b>SALIDA</b><span class="soft">Pendiente</span></div></div>
+        <button class="btn fill" data-go="rostro">MARCAR SALIDA</button>
+        <button class="card navy" data-go="registro"><div class="line"><b>Mi registro</b><span class="go">›</span></div><div class="kp"><div><b>14 h 30</b><span>extra este mes</span></div><div><b>22</b><span>días completos</span></div></div></button>
+        <button class="card" data-go="avisos"><div class="line"><b>Avisos</b><span class="go">›</span></div><span class="soft">Sin avisos nuevos</span></button>
+        
+        <button class="btn ghost" data-go="visitantes">Vi a alguien extraño</button>
+      </div>
+    </div>
+
+    <div class="scr" id="home-sst" data-name="Casa">
+      <div class="top"><div><b>SST · 0054 Magangué Occ.</b><span>Reporte de seguridad</span></div></div>
+      <div class="body">
+        <button class="mic" data-go="grabando">AUDIO<small>Toca y habla</small></button>
+        <div class="two"><button class="btn ghost" data-go="foto">FOTO</button><button class="btn fill" data-go="enviado">ENVIAR</button></div>
+        <button class="card" data-go="guia-sst"><div class="line"><b>Qué contar</b><span class="go">ver ›</span></div><span class="soft">Charla · Personal y EPP · Riesgos · Incidentes · Pendientes</span></button>
+        <button class="card lime" data-go="jornada"><div class="line"><b>Jornada</b><span class="go">›</span></div><span>Entrada 6:45 a. m.</span></button>
+        <button class="card" data-go="avisos"><div class="line"><b>Avisos</b><span class="go">›</span></div><span class="soft">Sin avisos nuevos</span></button>
+        <button class="card navy" data-go="registro"><div class="line"><b>Mi registro</b><span class="go">›</span></div><div class="kp"><div><b>18</b><span>reportes a tiempo seguidos</span></div><div><b>3 h</b><span>extra este mes</span></div></div></button>
+        <button class="btn ghost" data-go="visitantes">Llegaron visitantes</button>
+      </div>
+    </div>
+    <div class="scr" id="guia-sst" data-name="Qué contar">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Qué contar</b><span>Reporte de seguridad</span></div></div>
+      <div class="body">
+        <div class="card"><b>1 · Charla del día</b><span class="soft">Si se dio, y el tema.</span></div>
+        <div class="card"><b>2 · Personal y protección</b><span class="soft">Cuántos hay y si todos tienen sus elementos.</span></div>
+        <div class="card"><b>3 · Riesgos que viste</b><span class="soft">Condiciones o actos inseguros.</span></div>
+        <div class="card"><b>4 · Incidentes</b><span class="soft">Qué pasó, o que no hubo.</span></div>
+        <div class="card"><b>5 · Pendientes</b><span class="soft">Qué falta corregir y quién debe hacerlo.</span></div>
+      </div>
+    </div>
+    <div class="scr" id="reporte" data-name="Reporte de audio">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Reporte de audio</b><span>Almacén · 0054</span></div></div>
+      <div class="body">
+        <button class="mic" data-go="grabando">AUDIO<small>Toca y habla</small></button>
+        <div class="card"><b>Cuenta</b><ul class="pts"><li>Qué entró y qué salió hoy</li><li>Qué está por agotarse</li><li>Qué se espera que llegue</li><li>Faltantes, daños o algo que no cuadra</li></ul></div>
+        <div class="two"><button class="btn ghost" data-go="foto">FOTO</button><button class="btn fill" data-go="enviado">ENVIAR</button></div>
+      </div>
+    </div>
+
+    <!-- REPORTAR -->
+    <div class="scr" id="guia" data-name="Qué contar">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Qué contar</b><span>Reporte del mediodía</span></div></div>
+      <div class="body">
+        <div class="card"><b>1 · Qué se logró</b><span class="soft">Desde el último reporte, con cantidades.</span></div>
+        <div class="card"><b>2 · Qué sigue</b><span class="soft">Las próximas 4 o 5 horas.</span></div>
+        <div class="card"><b>3 · Personal</b><span class="soft">Si está completo, y quién falta.</span></div>
+        <div class="card"><b>4 · Materiales y equipos</b><span class="soft">Qué falta y qué llegó.</span></div>
+        <div class="card"><b>5 · Qué los frena</b><span class="soft">Bloqueos y seguridad.</span></div>
+      </div>
+    </div>
+    <div class="scr" id="grabando" data-name="Grabando" data-inplace>
+      <div class="top"><div><b>Grabando</b><span>1:12</span></div></div>
+      <div class="body">
+        <button class="mic rec" data-back>1:12<small>Toca para parar</small></button>
+        <div class="card"><b>Cuenta</b><ul class="pts"><li>Qué se logró</li><li>Qué sigue</li><li>Personal</li><li>Materiales y equipos</li><li>Qué los frena</li></ul></div>
+        <div class="soft" style="text-align:center">Al parar vuelves a la casa, con el audio listo para enviar.</div>
+      </div>
+    </div>
+    <div class="scr" id="foto" data-name="Cámara" data-inplace>
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Cámara</b><span>Foto de obra</span></div></div>
+      <div class="body">
+        <div class="card sky" style="flex:1;justify-content:center;align-items:center"><span class="soft">Vista de la cámara</span></div>
+        <button class="btn fill" data-back>TOMAR FOTO</button>
+        <div class="soft" style="text-align:center">Vuelves a la casa con la foto agregada.</div>
+      </div>
+    </div>
+    <div class="scr" id="enviado" data-name="Enviado">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Enviado 12:41 p. m.</b><span>0054 · Magangué Occ.</span></div></div>
+      <div class="body">
+        <div class="card lime"><b>Llegó a la oficina · a tiempo</b><span>1 audio y 2 fotos · racha: 13</span></div>
+        <div class="card"><b>Entendí</b><ul class="pts si"><li>Hincado: 42 de 60 perfiles</li><li>Tarde: terminar la fila 3</li><li>Faltan 2 de la cuadrilla eléctrica</li></ul></div>
+        <div class="card warn"><b>Te faltó contar</b><span>Materiales y equipos.</span></div>
+        <button class="btn out" data-go="grabando">AGREGAR OTRO AUDIO</button>
+        <button class="btn fill" data-home>LISTO</button>
+      </div>
+    </div>
+    <div class="scr" id="entra" data-name="Entra material">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Entra material</b><span>Almacén · 0054</span></div></div>
+      <div class="body">
+        <button class="mic" data-go="grabando">AUDIO<small>Qué llegó y cuánto</small></button>
+        <div class="two"><button class="btn ghost" data-go="foto">FOTO<small>remisión</small></button><button class="btn ghost" data-go="foto">FOTO<small>placa</small></button></div>
+        <button class="btn fill" data-home>GUARDAR ENTRADA</button>
+      </div>
+    </div>
+    <div class="scr" id="sale" data-name="Sale material">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Sale material</b><span>Almacén · 0054</span></div></div>
+      <div class="body">
+        <button class="mic" data-go="grabando">AUDIO<small>Qué sale y para dónde</small></button>
+        <div class="two"><button class="btn ghost" data-go="foto">FOTO<small>material</small></button><button class="btn ghost" data-go="foto">FOTO<small>placa</small></button></div>
+        <button class="btn fill" data-home>GUARDAR SALIDA</button>
+      </div>
+    </div>
+    <div class="scr" id="hoy" data-name="Hoy en almacén">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Hoy en almacén</b><span>3 movimientos</span></div></div>
+      <div class="body">
+        <div class="card"><b>8:10 · Entra</b><span class="soft">40 módulos · placa GXK123</span></div>
+        <div class="card"><b>9:30 · Visitantes</b><span class="soft">3 de interventoría</span></div>
+        <div class="card"><b>11:05 · Sale</b><span class="soft">2 carretes de cable</span></div>
+      </div>
+    </div>
+    <div class="scr" id="visitantes" data-name="Visitantes">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Visitantes</b><span>0054 · Magangué Occ.</span></div></div>
+      <div class="body">
+        <button class="card red" data-home><b>HAY DESCONOCIDOS</b><span>Avisar ya a la empresa</span></button>
+        <button class="mic" data-go="grabando">AUDIO<small>Quiénes son</small></button>
+        <div class="card"><b>Cuenta</b><ul class="pts"><li>De qué empresa vienen</li><li>A qué vinieron</li><li>Cuántos y en qué vehículo</li></ul></div>
+        <button class="btn fill" data-home>ENVIAR</button>
+      </div>
+    </div>
+    <div class="scr" id="avisar" data-name="Avisar de algo">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Avisar de algo</b><span>Magangué Occidente</span></div></div>
+      <div class="body">
+        <div class="card sky"><b>¿Qué debe saber la obra?</b><span class="soft">Un daño, un riesgo, algo que falta.</span></div>
+        <button class="mic" data-go="grabando">AUDIO<small>Toca y habla</small></button>
+        <div class="two"><button class="btn ghost" data-go="foto">FOTO</button><button class="btn fill" data-home>ENVIAR</button></div>
+      </div>
+    </div>
+
+    <!-- JORNADA -->
+    <div class="scr" id="jornada" data-name="Jornada">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Jornada</b><span>Lunes 1 de diciembre</span></div></div>
+      <div class="body">
+        <div class="two"><div class="card lime"><b>ENTRADA</b><span>7:02 a. m.</span></div><div class="card"><b>SALIDA</b><span class="soft">Pendiente</span></div></div>
+        <div class="card"><span class="soft">Llevas hoy</span><span class="big">5 h 10 min</span></div>
+        <button class="btn fill" data-go="rostro">MARCAR SALIDA</button>
+      </div>
+    </div>
+    <div class="scr" id="rostro" data-name="Marcar con el rostro">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Mira a la cámara</b><span>Marcar salida</span></div></div>
+      <div class="body">
+        <div class="face">Tu cara aquí</div>
+        <div class="soft" style="text-align:center">Dos segundos. Funciona sin internet.</div>
+        <button class="btn fill" data-home>LISTO · SALIDA 5:10 p. m.</button>
+      </div>
+    </div>
+
+    <!-- AVISOS -->
+    <div class="scr" id="avisos" data-name="Avisos">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Avisos</b><span>2 sin leer</span></div></div>
+      <div class="body">
+        <div class="card lime"><b>Resuelto · cable 4 mm</b><span>Llega mañana a las 7 a. m.</span></div>
+        <div class="card sky"><b>De la oficina · hoy 10:15</b><span>Mañana visita de interventoría a las 9 a. m.</span></div>
+        <div class="card"><b>En revisión · bomba dañada</b><span class="soft">La oficina ya lo vio.</span></div>
+        <div class="card"><b>Por enviar</b><span class="soft">1 reporte guardado. Sale solo con señal.</span></div>
+      </div>
+    </div>
+
+    <!-- MI REGISTRO -->
+    <div class="scr" id="registro" data-name="Mi registro">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Mi registro</b><span>Diciembre</span></div></div>
+      <div class="body">
+        <div class="card navy"><span>Reportes a tiempo</span><div class="kp"><div><b>12</b><span>seguidos</span></div><div><b>38 de 40</b><span>este mes</span></div></div></div>
+        <div class="card"><span class="soft">Tiempo extra este mes</span><span class="big">6 h 00 min</span><span class="soft">Aprobadas: 4 h · Por aprobar: 2 h</span></div>
+        <button class="card" data-go="reportes"><div class="line"><b>Mis reportes</b><span class="go">›</span></div></button>
+        <button class="card" data-go="ingresos"><div class="line"><b>Mis ingresos a granjas</b><span class="go">›</span></div></button>
+        <button class="card" data-go="que"><div class="line"><b>Qué registra la app</b><span class="go">›</span></div></button>
+        <button class="card" data-go="cuenta"><div class="line"><b>Mi cuenta</b><span class="go">›</span></div></button>
+      </div>
+    </div>
+    <div class="scr" id="reportes" data-name="Mis reportes">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Mis reportes</b><span>Diciembre</span></div></div>
+      <div class="body">
+        <div class="card"><b>Hoy · mediodía</b><span class="soft">Enviado 12:41 p. m. · a tiempo</span></div>
+        <div class="card"><b>Hoy · mañana</b><span class="soft">Enviado 7:20 a. m. · a tiempo</span></div>
+        <div class="card"><b>Ayer · cierre</b><span class="soft">Enviado 5:05 p. m. · a tiempo</span></div>
+      </div>
+    </div>
+    <div class="scr" id="ingresos" data-name="Mis ingresos a granjas">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Mis ingresos a granjas</b><span>Últimos 7 días</span></div></div>
+      <div class="body">
+        <div class="card"><b>Lun 1 · Magangué Occ.</b><span class="soft">Entraste 6:55 a. m.</span></div>
+        <div class="card sky"><b>Esto es todo lo que se guarda</b><span class="soft">Qué granja y a qué hora.</span></div>
+      </div>
+    </div>
+    <div class="scr" id="que" data-name="Qué registra la app">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Qué registra la app</b><span>Sin letra menuda</span></div></div>
+      <div class="body">
+        <div class="card"><b>Sí registra</b><ul class="pts si"><li>Tu entrada y tu salida</li><li>Los reportes que envías</li><li>Cuándo entras o sales de una minigranja</li></ul></div>
+        <div class="card"><b>No registra</b><ul class="pts no"><li>Dónde estás fuera de las minigranjas</li><li>Tus recorridos</li><li>Tu rostro: no sale del teléfono</li></ul></div>
+      </div>
+    </div>
+    <div class="scr" id="cuenta" data-name="Mi cuenta">
+      <div class="top"><button class="back" data-back aria-label="Volver">‹</button><div><b>Mi cuenta</b><span>Tu correo y tu obra</span></div></div>
+      <div class="body">
+        <div class="card"><b>Obra</b><span class="soft">0054 · Magangué Occidente</span></div>
+        <div class="card"><b>Términos y privacidad</b></div>
+        <div class="card"><b>Cerrar sesión</b></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="right">
+  <h2>Las tres reglas de navegación</h2>
+  <ol class="rules">
+    <li><b>Todo sale de la casa.</b> Al abrir la app, cada persona ve la casa de su rol.</li>
+    <li><b>Una tarjeta abre una pantalla.</b> La flecha de arriba, o el botón atrás del teléfono, devuelve a donde estabas.</li>
+    <li><b>Terminar algo devuelve a la casa.</b> Enviar, guardar o marcar no dejan a nadie perdido en una pantalla interna.</li>
+  </ol>
+  <h2>Cómo se llega a cada pantalla</h2>
+  <div class="map"><dl>
+    <div><dt>Grabar, foto y enviar</dt><dd>Están en la casa de quien reporta. Cero toques para llegar.</dd></div>
+    <div><dt>Qué contar</dt><dd>Casa → tarjeta «Qué contar». Un toque.</dd></div>
+    <div><dt>Jornada y marcar</dt><dd>Casa → tarjeta «Jornada» → «Marcar». Para el trabajador, marcar está en la casa.</dd></div>
+    <div><dt>Avisos</dt><dd>Casa → tarjeta «Avisos». Un toque. El número indica los no leídos.</dd></div>
+    <div><dt>Mi registro</dt><dd>Casa → tarjeta azul. Un toque. Los dos números ya se leen sin entrar.</dd></div>
+    <div><dt>Mis reportes, mis ingresos, qué registra la app, mi cuenta</dt><dd>Casa → Mi registro → la fila. Dos toques.</dd></div>
+    <div><dt>Entra o sale material</dt><dd>En la casa del almacenista. Cero toques.</dd></div>
+    <div><dt>Reporte de audio del almacenista</dt><dd>Casa → «Reporte de audio». Un toque.</dd></div>
+    <div><dt>Reporte de SST</dt><dd>Está en la casa de SST. Cero toques.</dd></div>
+    <div><dt>Visitantes</dt><dd>Un botón en la casa de cada rol.</dd></div>
+    <div><dt>Aviso de llegada</dt><dd>Una notificación del teléfono. Tocarla abre directo la pantalla de marcar.</dd></div>
+  </dl></div>
+  <p style="color:var(--muted);font-size:14px">Es un prototipo de navegación: los datos son de ejemplo y nada se graba ni se envía.</p>
+</div>
+</div>
+</div>
+
+<script>
+(function(){
+  var stack=[], role='res';
+  var crumb=document.getElementById('crumb'), taps=document.getElementById('taps');
+  function home(){return 'home-'+role;}
+  function show(){
+    var id=stack[stack.length-1];
+    document.querySelectorAll('.scr').forEach(function(s){s.classList.toggle('on',s.id===id);});
+    crumb.textContent=stack.map(function(i){return document.getElementById(i).dataset.name;}).join(' › ');
+    var n=stack.filter(function(i){return !document.getElementById(i).hasAttribute('data-inplace');}).length-1;
+    taps.textContent=' · '+n+(n===1?' toque':' toques')+' desde la casa';
+    var b=document.querySelector('.scr.on .body'); if(b) b.scrollTop=0;
+  }
+  function reset(){stack=[home()];show();}
+  document.addEventListener('click',function(e){
+    var t=e.target.closest('[data-go],[data-back],[data-home],[data-role]'); if(!t) return;
+    if(t.dataset.role){role=t.dataset.role;
+      document.querySelectorAll('[data-role]').forEach(function(b){b.setAttribute('aria-pressed',b===t?'true':'false');});
+      reset();return;}
+    if(t.hasAttribute('data-home')){reset();return;}
+    if(t.hasAttribute('data-back')){if(stack.length>1)stack.pop();show();return;}
+    if(document.getElementById(t.dataset.go)){stack.push(t.dataset.go);show();}
+  });
+  reset();
+})();
+</script>

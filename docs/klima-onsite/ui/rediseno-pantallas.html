@@ -1,0 +1,345 @@
+<title>Klima Onsite: el rediseño completo</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+<style>
+/* Layout: columna de lectura; el recorrido de la app en orden de uso, una fila de teléfonos por momento. */
+:root{
+  --bg:#F4F6F9; --surface:#FFFFFF; --fg:#111827; --muted:#4B5563; --line:#D9DEE6; --chip:#FEF3C7; --chip-fg:#7A4B00; --hl:#152644; --hl-fg:#FFFFFF;
+  --a-bg:#F9FAFB; --a-paper:#FFFFFF; --a-navy:#152644; --a-lime:#E2FF65; --a-sky:#EDF8FD; --a-skyline:#8CC3E1;
+  --a-ink:#111827; --a-soft:#4B5563; --a-border:#E5E7EB; --a-green:#F7FDDD; --a-greenline:#ADDD05;
+  --a-indigo:#E5EBF8; --a-indigoink:#1D3663; --a-warn:#FEF3C7; --a-warnink:#7A4B00; --a-red:#B4123A; --a-redbg:#FFEFF3;
+  --body:"Inter",system-ui,sans-serif;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){ --bg:#0E1420; --surface:#161E2E; --fg:#F1F4F9; --muted:#B4BDCB; --line:#33405A; --chip:#3A2A08; --chip-fg:#FCD34D; --hl:#E2FF65; --hl-fg:#152644; color-scheme:dark } }
+:root[data-theme="dark"]{ --bg:#0E1420; --surface:#161E2E; --fg:#F1F4F9; --muted:#B4BDCB; --line:#33405A; --chip:#3A2A08; --chip-fg:#FCD34D; --hl:#E2FF65; --hl-fg:#152644; color-scheme:dark }
+body{background:var(--bg);color:var(--fg);font-family:var(--body);font-size:16px;line-height:1.55}
+.wrap{max-width:1120px;margin:0 auto;padding-block:32px 64px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:48px}
+h1{font-size:clamp(30px,5.4vw,42px);line-height:1.1;margin:0;font-weight:800;letter-spacing:-.015em;text-wrap:balance}
+h2{font-size:23px;margin:0;font-weight:700;text-wrap:balance}
+p{margin:0;max-width:65ch}
+.lede{color:var(--muted);font-size:18px}
+header,section{display:flex;flex-direction:column;gap:14px}
+.tag{align-self:flex-start;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:4px 10px;border-radius:999px;background:var(--chip);color:var(--chip-fg)}
+.num{align-self:flex-start;font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;padding:4px 10px;border-radius:999px;background:var(--hl);color:var(--hl-fg)}
+.row{display:flex;gap:20px;overflow-x:auto;padding-bottom:12px;scroll-snap-type:x proximity}
+.item{flex:0 0 auto;width:258px;display:flex;flex-direction:column;gap:10px;scroll-snap-align:start;min-width:0}
+.cap{font-size:14px;color:var(--muted)}
+.cap b{color:var(--fg);display:block;font-size:15px}
+.note{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+.grid div{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px}
+.grid b{display:block;font-size:16px}
+.grid span{color:var(--muted);font-size:14px}
+.phone{border:1px solid var(--line);border-radius:24px;background:var(--a-bg);color:var(--a-ink);overflow:hidden;font-size:13px;line-height:1.35;display:flex;flex-direction:column;min-height:520px;box-shadow:0 6px 18px rgba(21,38,68,.10)}
+.top{background:var(--a-navy);color:#F3F8FC;padding:14px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.top b{font-size:15px;display:block}.top span{opacity:.85;font-size:12px}
+.av{flex:0 0 34px;height:34px;border-radius:50%;background:var(--a-lime);color:var(--a-navy);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px}
+.back{flex:0 0 34px;height:34px;border-radius:50%;border:1.5px solid #F3F8FC;display:flex;align-items:center;justify-content:center;font-weight:800}
+.body{padding:12px 14px;display:flex;flex-direction:column;gap:10px;flex:1}
+.card{background:var(--a-paper);border:1px solid var(--a-border);border-radius:14px;padding:11px 12px;box-shadow:0 1px 2px rgba(0,0,0,.05);display:flex;flex-direction:column;gap:4px}
+.card.sky{background:var(--a-sky);border-color:var(--a-skyline)}
+.card.lime{background:var(--a-green);border-color:var(--a-greenline)}
+.card.indigo{background:var(--a-indigo);border-color:var(--a-indigoink);color:var(--a-indigoink)}
+.card.warn{background:var(--a-warn);border-color:#E6C45A;color:var(--a-warnink)}
+.card.red{background:var(--a-redbg);border-color:var(--a-red);color:var(--a-red)}
+.card.navy{background:var(--a-navy);border-color:var(--a-navy);color:#F3F8FC}
+.card.navy .go{color:var(--a-lime)}
+.card b{font-size:14px}
+.line{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.go{font-weight:800;color:var(--a-navy)}
+.soft{color:var(--a-soft)}
+.big{font-size:24px;font-weight:800;line-height:1.1}
+.kp{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.kp div{display:flex;flex-direction:column}
+.kp b{font-size:20px;font-weight:800;color:var(--a-lime);line-height:1.1}
+.kp span{font-size:11px;opacity:.9}
+.btn{border-radius:14px;padding:13px 12px;font-weight:800;text-align:center;letter-spacing:.02em;font-size:13px}
+.btn.fill{background:var(--a-navy);color:#fff}
+.btn.lime{background:var(--a-lime);color:var(--a-navy)}
+.btn.out{background:var(--a-paper);border:1.5px solid var(--a-navy);color:var(--a-navy)}
+.btn.ghost{background:var(--a-paper);border:1px solid var(--a-border);color:var(--a-ink);font-weight:600}
+.btn.stop{background:var(--a-red);color:#fff}
+.btn small{display:block;font-weight:500;font-size:11px;letter-spacing:0}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.mic{align-self:center;width:112px;height:112px;border-radius:50%;background:var(--a-navy);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;font-weight:800;box-shadow:0 8px 16px rgba(21,38,68,.25);border:4px solid var(--a-lime)}
+.mic.rec{background:var(--a-red);border-color:#fff;box-shadow:0 0 0 8px var(--a-redbg)}
+.mic small{font-weight:500;font-size:10px}
+.wave{display:flex;gap:4px;align-items:center;justify-content:center;height:34px}
+.wave i{width:5px;border-radius:3px;background:var(--a-navy)}
+.badge{display:inline-block;min-width:16px;padding:0 6px;border-radius:999px;background:var(--a-navy);color:#fff;font-size:10px;font-weight:700}
+ul.pts{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
+ul.pts li{display:flex;gap:8px;align-items:baseline}
+ul.pts li::before{content:"";flex:0 0 8px;height:8px;border-radius:50%;background:var(--a-skyline);transform:translateY(-1px)}
+ul.si li::before{background:var(--a-greenline)}
+ul.no li::before{background:var(--a-red)}
+ul.done li.ok::before{background:var(--a-greenline)}
+.g{display:flex;align-items:center;gap:10px;justify-content:center}
+.gl{width:18px;height:18px;border-radius:50%;background:conic-gradient(#EA4335 0 25%,#FBBC05 0 50%,#34A853 0 75%,#4285F4 0)}
+.sep{display:flex;align-items:center;gap:8px;color:var(--a-soft);font-size:12px}
+.sep::before,.sep::after{content:"";flex:1;height:1px;background:var(--a-border)}
+.push{background:var(--a-ink);color:#fff;border-radius:14px;padding:10px 12px;display:flex;flex-direction:column;gap:2px}
+.push span{opacity:.8;font-size:11px}
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.days i{height:22px;border-radius:6px;background:var(--a-greenline)}
+.days i.off{background:var(--a-border)}
+.days i.now{background:var(--a-paper);border:2px solid var(--a-navy)}
+</style>
+
+<div class="wrap">
+<header>
+  <span class="tag">Rediseño completo · todavía no construido</span>
+  <h1>Klima Onsite: reportar es la casa, y cada persona ve lo que gana</h1>
+  <p class="lede">Una sola app con el aspecto de la app facial. Sin menú abajo: una pantalla de inicio por rol, con la acción principal arriba y tarjetas que dicen en qué va todo lo demás.</p>
+  <div class="grid">
+    <div><b>Reportar primero</b><span>Audio, fotos y enviar ocupan el lugar principal para quien reporta.</span></div>
+    <div><b>La jornada da horas</b><span>Entrada y salida con el rostro; las horas extras siempre a la vista.</span></div>
+    <div><b>Lo que pides vuelve</b><span>Avisos trae la respuesta de la oficina a cada pedido o bloqueo.</span></div>
+    <div><b>Tus datos son tuyos</b><span>Mi registro muestra horas, racha de reportes a tiempo y qué registra la app.</span></div>
+  </div>
+</header>
+
+<section>
+  <span class="num">1 · Entrar</span>
+  <h2>Una cuenta para cada persona</h2>
+  <p>Un toque con Google o correo y contraseña, también con correo personal. Se hace una vez; después el gesto diario es el rostro.</p>
+  <div class="row">
+    <div class="item"><div class="phone">
+      <div class="top"><div><b>Klima Onsite</b><span>Reportes y jornada de obra</span></div></div>
+      <div class="body">
+        <div class="card sky"><b>Cuenta lo que pasa en la obra</b><span class="soft">Con tu voz y fotos. Sirve sin internet.</span></div>
+        <div class="card"><b>Tus horas, bien contadas</b><span class="soft">Marcas con tu cara y ves tus horas extras.</span></div>
+        <div class="btn ghost g"><span class="gl"></span>CONTINUAR CON GOOGLE</div>
+        <div class="sep">o</div>
+        <div class="btn out">ENTRAR CON CORREO</div>
+        <div class="soft" style="text-align:center">¿Primera vez? Sirve tu correo personal.</div>
+      </div></div>
+      <div class="cap"><b>Entrada única</b>En iPhone se suma «Iniciar con Apple».</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div><b>Antes de empezar</b><span>Una sola vez</span></div></div>
+      <div class="body">
+        <div class="card sky"><b>La app sabe cuándo llegas a una minigranja</b><span class="soft">Así te recuerda marcar y tus horas quedan bien contadas.</span></div>
+        <div class="card"><b>Queda tu registro de ingreso</b><span class="soft">Qué granja y a qué hora. Lo ves en Mi registro.</span></div>
+        <div class="card"><b>No te sigue</b><span class="soft">Fuera de las minigranjas no se registra dónde estás.</span></div>
+        <div class="btn fill">ENTENDIDO, CONTINUAR</div>
+        <div class="btn ghost">Leer los términos completos</div>
+      </div></div>
+      <div class="cap"><b>Primer ingreso</b>Dice qué se registra, con palabras claras. Después la app no lo vuelve a mencionar.</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div><b>Hola, Juan</b><span>Cuenta creada</span></div><div class="av">JP</div></div>
+      <div class="body">
+        <div class="card warn"><b>Falta que te activen</b><span>Tu cuenta aún no está ligada a una obra.</span></div>
+        <div class="card"><b>Mientras tanto</b><span class="soft">Puedes marcar tu jornada como siempre.</span></div>
+        <div class="btn fill">MARCAR ENTRADA</div>
+        <div class="btn ghost">Tengo un código de mi obra</div>
+      </div></div>
+      <div class="cap"><b>Cuenta sin activar</b>No puede hacer nada más hasta que la empresa la active. La jornada nunca se bloquea.</div></div>
+  </div>
+</section>
+
+<section>
+  <span class="num">2 · La casa</span>
+  <h2>Una pantalla de inicio por rol</h2>
+  <p>La acción principal arriba. Debajo, tarjetas que se leen sin entrar: Jornada, Avisos y Mi registro, que muestra el valor para la persona.</p>
+  <div class="row">
+    <div class="item"><div class="phone">
+      <div class="top"><div><b>0054 · Magangué Occ.</b><span>Reporte del mediodía</span></div><div class="av">MA</div></div>
+      <div class="body">
+        <div class="mic">AUDIO<small>Toca y habla</small></div>
+        <div class="two"><div class="btn ghost">FOTO</div><div class="btn fill">ENVIAR</div></div>
+        <div class="card lime"><div class="line"><b>Jornada</b><span class="go">›</span></div><span>Entrada 7:02 a. m. · llevas 5 h 10 min</span></div>
+        <div class="card"><div class="line"><b>Avisos <span class="badge">2</span></b><span class="go">›</span></div><span class="soft">Resuelto: cable 4 mm llega mañana</span></div>
+        <div class="card navy"><div class="line"><b>Mi registro</b><span class="go">›</span></div>
+          <div class="kp"><div><b>12</b><span>reportes a tiempo seguidos</span></div><div><b>6 h</b><span>extra este mes</span></div></div></div>
+      </div></div>
+      <div class="cap"><b>Residente</b>El audio manda. Su racha de reportes a tiempo está siempre visible.</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div><b>Almacén · 0054</b><span>Magangué Occidente</span></div><div class="av">LS</div></div>
+      <div class="body">
+        <div class="two"><div class="btn fill">ENTRA<small>material</small></div><div class="btn out">SALE<small>material</small></div></div>
+        <div class="btn lime">LLEGARON VISITANTES</div>
+        <div class="card"><div class="line"><b>Hoy</b><span class="go">ver todo ›</span></div><span class="soft">8:10 Entra 40 módulos · 11:05 Sale 2 carretes</span></div>
+        <div class="card lime"><div class="line"><b>Jornada</b><span class="go">›</span></div><span>Entrada 6:50 a. m.</span></div>
+        <div class="card"><div class="line"><b>Avisos <span class="badge">1</span></b><span class="go">›</span></div><span class="soft">Camión de estructura a las 2 p. m.</span></div>
+        <div class="card navy"><div class="line"><b>Mi registro</b><span class="go">›</span></div>
+          <div class="kp"><div><b>31</b><span>movimientos este mes</span></div><div><b>4 h</b><span>extra este mes</span></div></div></div>
+      </div></div>
+      <div class="cap"><b>Almacenista</b>Responde por lo que entra, lo que sale y quién visita.</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div><b>Visita · Mompox Norte</b><span>Llegaste 9:14 a. m.</span></div><div class="av">CR</div></div>
+      <div class="body">
+        <div class="mic">AUDIO<small>Cuenta la visita</small></div>
+        <div class="two"><div class="btn ghost">FOTO</div><div class="btn fill">CERRAR VISITA</div></div>
+        <div class="btn out">LLEGARON VISITANTES</div>
+        <div class="card"><div class="line"><b>Avisos</b><span class="go">›</span></div><span class="soft">Sin avisos nuevos</span></div>
+        <div class="card navy"><div class="line"><b>Mi registro</b><span class="go">›</span></div>
+          <div class="kp"><div><b>9</b><span>visitas este mes</span></div><div><b>2 h</b><span>extra este mes</span></div></div></div>
+      </div></div>
+      <div class="cap"><b>Técnico de OyM</b>Al llegar a una granja, la casa ya es el reporte de esa visita.</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div><b>Hola, Juan</b><span>Operario · Magangué Occ.</span></div><div class="av">JP</div></div>
+      <div class="body">
+        <div class="two"><div class="card lime"><b>ENTRADA</b><span>6:58 a. m.</span></div><div class="card"><b>SALIDA</b><span class="soft">Pendiente</span></div></div>
+        <div class="btn fill">MARCAR SALIDA</div>
+        <div class="card navy"><div class="line"><b>Mi registro</b><span class="go">›</span></div>
+          <div class="kp"><div><b>14 h 30</b><span>extra este mes</span></div><div><b>22</b><span>días completos</span></div></div></div>
+        <div class="card"><div class="line"><b>Avisos</b><span class="go">›</span></div><span class="soft">Sin avisos nuevos</span></div>
+        <div class="btn ghost">Avisar de algo en la obra</div>
+      </div></div>
+      <div class="cap"><b>Trabajador o cuadrilla contratista</b>Su casa es la jornada. Puede avisar de algo, sin puntos obligatorios.</div></div>
+  </div>
+</section>
+
+<section>
+  <span class="num">3 · Reportar</span>
+  <h2>Hablar, mirar qué se entendió, seguir trabajando</h2>
+  <p>Cinco puntos, siempre los mismos y en el mismo orden. La app marca los que ya escuchó y nunca bloquea el envío.</p>
+  <div class="row">
+    <div class="item"><div class="phone">
+      <div class="top"><div class="back">‹</div><div style="flex:1"><b>Qué contar</b><span>Reporte del mediodía</span></div></div>
+      <div class="body">
+        <div class="card"><b>1 · Qué se logró</b><span class="soft">Desde el último reporte, con cantidades.</span></div>
+        <div class="card"><b>2 · Qué sigue</b><span class="soft">Las próximas 4 o 5 horas.</span></div>
+        <div class="card"><b>3 · Personal</b><span class="soft">Si está completo, y quién falta.</span></div>
+        <div class="card"><b>4 · Materiales y equipos</b><span class="soft">Qué falta y qué llegó.</span></div>
+        <div class="card"><b>5 · Qué los frena</b><span class="soft">Bloqueos y cualquier tema de seguridad.</span></div>
+      </div></div>
+      <div class="cap"><b>La guía</b>A un toque desde la casa. En el cierre, «qué sigue» pasa a ser el plan de mañana.</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div><b>0054 · Magangué Occ.</b><span>Grabando</span></div><div class="av">MA</div></div>
+      <div class="body">
+        <div class="mic rec">1:12<small>Toca para parar</small></div>
+        <div class="wave"><i style="height:10px"></i><i style="height:22px"></i><i style="height:30px"></i><i style="height:16px"></i><i style="height:26px"></i><i style="height:12px"></i><i style="height:28px"></i><i style="height:18px"></i><i style="height:8px"></i></div>
+        <div class="card"><b>Cuenta</b>
+          <ul class="pts"><li>Qué se logró</li><li>Qué sigue</li><li>Personal</li><li>Materiales y equipos</li><li>Qué los frena</li></ul></div>
+        <div class="soft" style="text-align:center">Se guarda en el teléfono mientras hablas.</div>
+      </div></div>
+      <div class="cap"><b>Grabando</b>Los cinco puntos quedan a la vista mientras habla. Si se apaga la pantalla, no se pierde.</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div><b>0054 · Magangué Occ.</b><span>Enviado 12:41 p. m.</span></div><div class="av">MA</div></div>
+      <div class="body">
+        <div class="card lime"><b>Llegó a la oficina · a tiempo</b><span>1 audio y 2 fotos · racha: 13</span></div>
+        <div class="card"><b>Entendí</b>
+          <ul class="pts si"><li>Hincado: 42 de 60 perfiles</li><li>Tarde: terminar la fila 3</li><li>Faltan 2 de la cuadrilla eléctrica</li><li>Sin bloqueos ni incidentes</li></ul></div>
+        <div class="card warn"><b>Te faltó contar</b><span>Materiales y equipos.</span></div>
+        <div class="btn out">AGREGAR OTRO AUDIO</div>
+      </div></div>
+      <div class="cap"><b>Después de enviar</b>Lo que entendió, lo que faltó y la racha que sube.</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div class="back">‹</div><div style="flex:1"><b>Entra material</b><span>Almacén · 0054</span></div></div>
+      <div class="body">
+        <div class="mic">AUDIO<small>Qué llegó y cuánto</small></div>
+        <div class="two"><div class="btn ghost">FOTO<small>remisión</small></div><div class="btn ghost">FOTO<small>placa</small></div></div>
+        <div class="card"><b>Cuenta</b>
+          <ul class="pts"><li>Qué material y cuánto</li><li>Quién lo trae y de dónde</li><li>Si llegó completo y en buen estado</li></ul></div>
+        <div class="btn fill">GUARDAR ENTRADA</div>
+      </div></div>
+      <div class="cap"><b>Movimiento de almacén</b>Voz y dos fotos. «Sale material» es igual, con quién lo retira y para dónde va.</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div class="back">‹</div><div style="flex:1"><b>Visitantes</b><span>0054 · Magangué Occ.</span></div></div>
+      <div class="body">
+        <div class="card red"><b>HAY DESCONOCIDOS</b><span>Avisar ya a la empresa</span></div>
+        <div class="mic">AUDIO<small>Quiénes son</small></div>
+        <div class="card"><b>Cuenta</b>
+          <ul class="pts"><li>De qué empresa o entidad vienen</li><li>A qué vinieron</li><li>Cuántos y en qué vehículo</li><li>Quién los dejó entrar</li></ul></div>
+        <div class="btn fill">ENVIAR</div>
+      </div></div>
+      <div class="cap"><b>Visitantes</b>Al alcance de cualquiera con cuenta en esa granja. No se piden cédulas ni teléfonos.</div></div>
+  </div>
+</section>
+
+<section>
+  <span class="num">4 · Jornada</span>
+  <h2>Marcar toma dos segundos; las horas quedan a la vista</h2>
+  <div class="row">
+    <div class="item"><div class="phone">
+      <div class="top"><div class="back">‹</div><div style="flex:1"><b>Jornada</b><span>Martes 2 de diciembre</span></div></div>
+      <div class="body">
+        <div class="push"><b>Llegaste a Magangué Occidente</b><span>¿Marcar tu entrada? · ahora</span></div>
+        <div class="two"><div class="card"><b>ENTRADA</b><span class="soft">Pendiente</span></div><div class="card"><b>SALIDA</b><span class="soft">Primero la entrada</span></div></div>
+        <div class="btn fill">MARCAR ENTRADA</div>
+        <div class="soft" style="text-align:center">Con tu cara. Funciona sin internet.</div>
+      </div></div>
+      <div class="cap"><b>Aviso de llegada</b>La app nota que llegaste y te lo recuerda, para que ninguna hora se pierda por olvido.</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div class="back">‹</div><div style="flex:1"><b>Jornada</b><span>Lunes 1 de diciembre</span></div></div>
+      <div class="body">
+        <div class="two"><div class="card lime"><b>ENTRADA</b><span>6:58 a. m.</span></div><div class="card indigo"><b>SALIDA</b><span>5:10 p. m.</span></div></div>
+        <div class="card"><span class="soft">Trabajaste hoy</span><span class="big">9 h 12 min</span><span class="soft">Tiempo extra estimado: 1 h 12 min</span></div>
+        <div class="card"><b>Esta semana</b><div class="days"><i></i><i></i><i></i><i></i><i class="now"></i><i class="off"></i><i class="off"></i></div><span class="soft">4 días completos</span></div>
+      </div></div>
+      <div class="cap"><b>El día cerrado</b>Entrada en lima, salida en índigo, como en la app facial. El extra es estimado hasta que el líder lo aprueba.</div></div>
+  </div>
+</section>
+
+<section>
+  <span class="num">5 · Avisos</span>
+  <h2>La oficina responde</h2>
+  <div class="row">
+    <div class="item"><div class="phone">
+      <div class="top"><div class="back">‹</div><div style="flex:1"><b>Avisos</b><span>2 sin leer</span></div></div>
+      <div class="body">
+        <div class="card lime"><b>Resuelto · cable 4 mm</b><span>Lo pediste ayer en el cierre. Llega mañana a las 7 a. m.</span></div>
+        <div class="card sky"><b>De la oficina · hoy 10:15</b><span>Mañana visita de interventoría a las 9 a. m.</span></div>
+        <div class="card"><b>En revisión · bomba dañada</b><span class="soft">La oficina ya lo vio. Te avisamos.</span></div>
+        <div class="card"><b>Por enviar</b><span class="soft">1 reporte guardado. Sale solo cuando haya señal.</span></div>
+      </div></div>
+      <div class="cap"><b>Lo que pediste, con respuesta</b>Un material o un bloqueo reportado no cae al vacío: aquí se ve en qué va.</div></div>
+  </div>
+</section>
+
+<section>
+  <span class="num">6 · Mi registro</span>
+  <h2>Los datos de cada persona, primero para ella</h2>
+  <p>Aquí está el valor: horas extras, la racha de reportes a tiempo y, en palabras claras, qué registra la app.</p>
+  <div class="row">
+    <div class="item"><div class="phone">
+      <div class="top"><div class="back">‹</div><div style="flex:1"><b>Mi registro</b><span>María · Diciembre</span></div></div>
+      <div class="body">
+        <div class="card navy"><span>Reportes a tiempo</span><div class="kp"><div><b>13</b><span>seguidos</span></div><div><b>38 de 40</b><span>este mes</span></div></div></div>
+        <div class="card"><span class="soft">Tiempo extra este mes</span><span class="big">6 h 00 min</span><span class="soft">Aprobadas: 4 h · Por aprobar: 2 h</span></div>
+        <div class="card"><div class="line"><b>Mis reportes</b><span class="go">›</span></div></div>
+        <div class="card"><div class="line"><b>Mis ingresos a granjas</b><span class="go">›</span></div></div>
+        <div class="card"><div class="line"><b>Qué registra la app</b><span class="go">›</span></div></div>
+        <div class="card"><div class="line"><b>Mi cuenta</b><span class="go">›</span></div></div>
+      </div></div>
+      <div class="cap"><b>El resumen</b>Un reporte guardado sin señal antes de la hora cuenta como a tiempo.</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div class="back">‹</div><div style="flex:1"><b>Qué registra la app</b><span>Sin letra menuda</span></div></div>
+      <div class="body">
+        <div class="card"><b>Sí registra</b>
+          <ul class="pts si"><li>Tu entrada y tu salida</li><li>Los reportes que envías</li><li>Cuándo entras o sales de una minigranja de la empresa</li></ul></div>
+        <div class="card"><b>No registra</b>
+          <ul class="pts no"><li>Dónde estás fuera de las minigranjas</li><li>Tus recorridos</li><li>Tus fotos, contactos o mensajes</li><li>Tu rostro: no sale del teléfono</li></ul></div>
+        <div class="card sky"><b>Para qué</b><span class="soft">Para recordarte marcar, contar bien tus horas y por la seguridad de las instalaciones.</span></div>
+      </div></div>
+      <div class="cap"><b>Siempre a la mano, nunca encima</b>No aparece como letrero. Queda aquí para quien quiera leerla.</div></div>
+    <div class="item"><div class="phone">
+      <div class="top"><div class="back">‹</div><div style="flex:1"><b>Mis ingresos a granjas</b><span>Últimos 7 días</span></div></div>
+      <div class="body">
+        <div class="card"><b>Lun 1 · Magangué Occ.</b><span class="soft">Entraste 6:55 a. m. · Saliste 5:20 p. m.</span></div>
+        <div class="card"><b>Mar 2 · Magangué Occ.</b><span class="soft">Entraste 6:58 a. m.</span></div>
+        <div class="card sky"><b>Esto es todo lo que se guarda</b><span class="soft">Qué granja y a qué hora. Nada más.</span></div>
+      </div></div>
+      <div class="cap"><b>El mismo dato que ve la empresa</b>Le sirve a cada persona para demostrar dónde estuvo.</div></div>
+  </div>
+</section>
+
+<section>
+  <span class="num">Solo auditoría · no está en la app de campo</span>
+  <h2>Lo que ven hasta tres personas de confianza</h2>
+  <p>Los criterios de alerta son internos: ninguna pantalla de la app de campo los menciona.</p>
+  <div class="row">
+    <div class="item"><div class="phone">
+      <div class="top"><div><b>Ingresos por revisar</b><span>Solo auditoría</span></div></div>
+      <div class="body">
+        <div class="card red"><b>0044 · Mompox Norte</b><span>Mar 2 · 11:42 p. m. · cuenta de contratista</span></div>
+        <div class="card"><b>Qué se sabe</b>
+          <ul class="pts"><li>Entró 11:42 p. m., salió 12:20 a. m.</li><li>Sin turno ni visita en esa granja</li><li>Segundo ingreso de este tipo en el mes</li></ul></div>
+        <div class="two"><div class="btn out">JUSTIFICADO</div><div class="btn fill">REVISAR</div></div>
+        <div class="soft">Es una pregunta, no una acusación.</div>
+      </div></div>
+      <div class="cap"><b>Un ingreso fuera de lo esperado</b>Lo mínimo para preguntar. La oficina general no ve esto.</div></div>
+  </div>
+  <p class="note"><b>Lo que esta página es.</b> Una propuesta dibujada con los colores de la app facial, que recoge tus decisiones de hoy. No está construida. El documento de diseño formal y la investigación con fuentes siguen en curso y pueden ajustar textos, el registro de ingreso por razones legales, y cómo se define «a tiempo».</p>
+</section>
+</div>
