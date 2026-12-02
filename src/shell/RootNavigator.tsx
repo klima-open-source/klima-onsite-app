@@ -27,6 +27,7 @@ import {
 } from '../onsite/auth/auth-service';
 import { useSession } from '../onsite/auth/SessionProvider';
 import { SignInScreen } from '../onsite/auth/SignInScreen';
+import { PendingCapturesProvider } from '../onsite/home/pending-captures';
 import { MyProjectProvider, useMyProject } from '../onsite/home/use-my-project';
 import { MenuEntry } from '../onsite/menu/menu';
 import OnsiteNavigator from '../onsite/navigation/OnsiteNavigator';
@@ -279,9 +280,11 @@ export default function RootNavigator(): React.JSX.Element {
   // Once the app is up it never goes back to waiting (a sign-out must not unmount the stack).
   if (!ready) return <View style={styles.neutral} />;
   return (
-    <MyProjectProvider>
-      <Shell />
-    </MyProjectProvider>
+    <PendingCapturesProvider>
+      <MyProjectProvider>
+        <Shell />
+      </MyProjectProvider>
+    </PendingCapturesProvider>
   );
 }
 

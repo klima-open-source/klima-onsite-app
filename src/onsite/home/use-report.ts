@@ -20,8 +20,10 @@
  *   one the screen loses by going away is kept by `useRecorder`'s hand-over.
  *   An audio whose native stop never answered goes to the keeper marked
  *   `unsettled`, so a file that may still grow is never attached.
- * - **Nothing is lost to a failure.** A capture the phone could not keep stays
- *   here with what its reason allows («Reintentar», «Descartar»); only the
+ * - **Nothing is lost to a failure.** A capture the phone could not keep is
+ *   held per person above the screen (`PendingCaptures`), so it outlives this
+ *   home — and a keep that settles after the home went away still lands there.
+ *   It offers what its reason allows («Reintentar», «Descartar»); only the
  *   keeper's own discard deletes it, only when the person asks, and a capture
  *   a report already holds is said to be kept, never discarded.
  * - **ENVIAR** marks the report finished on the phone (the web's `finish`) and
@@ -53,6 +55,7 @@ import {
 import type {
   CaptureContext,
   CaptureFile,
+  KeepOutcome,
   PendingCapture,
 } from '../report/capture-keeper';
 import type { CapturedPhoto } from '../report/photo';
@@ -61,6 +64,7 @@ import type { RecordedAudioFile, RecorderDeps } from '../report/recorder';
 import { CAPTURE_COPIED_TEXTS } from '../report/texts';
 import { useRecorder } from '../report/useRecorder';
 import { sentStateOf } from './casa';
+import { usePendingCaptures } from './pending-captures';
 import type { SentState } from './casa';
 import { CASA_TEXTS } from './texts';
 
@@ -96,8 +100,8 @@ interface ReportView {
   phase: RecorderPhase;
   /** Seconds since the recording started. */
   recordingSeconds: number;
-  /** A capture the phone could not keep: with «Reintentar» and «Descartar». */
-  pending: PendingCapture | null;
+  /** The captures of this person the phone could not keep, oldest first. */
+  pendings: readonly PendingCapture[];
   /** The line that says what went wrong, or what to do; null when all is well. */
   problem: string | null;
   /** ENVIAR takes a tap: something said, nothing being captured, kept or finished. */
@@ -107,8 +111,8 @@ interface ReportView {
   toggleRecording(): void;
   keepPhoto(photo: CapturedPhoto, openedAt: Date): void;
   send(): void;
-  retryPending(): void;
-  discardPending(): void;
+  retryPending(pending: PendingCapture): void;
+  discardPending(pending: PendingCapture): void;
   /** Says why something cannot happen now (leaving while recording). */
   tell(line: string): void;
 }
@@ -134,7 +138,7 @@ export function useReport(input: {
   const [entries, setEntries] = useState<OutboxEntry[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [phase, setPhase] = useState(RecorderPhase.IDLE);
-  const [pending, setPending] = useState<PendingCapture | null>(null);
+  const { holder, pendings } = usePendingCaptures(ownerId);
   const [problem, setProblem] = useState<string | null>(null);
   const [sentId, setSentId] = useState<string | null>(null);
   const [keeping, setKeeping] = useState(0);
@@ -198,20 +202,24 @@ export function useReport(input: {
     return next;
   }
 
-  /** Keeps a capture in the outbox, in its turn; one the phone could not keep stays on screen. */
+  /** Whatever a try ended in, the holder knows it — whether or not this home is still there. */
+  const settleOutcome = (
+    ownerOf: string,
+    mediaId: string,
+    outcome: KeepOutcome,
+  ) => {
+    if (outcome.status === KeepStatus.PENDING) holder.hold(ownerOf, outcome);
+    else holder.release(ownerOf, mediaId);
+  };
+
+  /** Keeps a capture in the outbox, in its turn; one the phone could not keep is held for its author. */
   const keep = (capture: CaptureFile, context: CaptureContext) => {
     setKeeping(count => count + 1);
     return inTurn(async () => {
       try {
         const outcome = await keeper.keep(capture, context);
-        if (!mounted.current) return;
-        if (outcome.status === KeepStatus.PENDING) {
-          setPending(outcome);
-          setProblem(outcome.message);
-        } else {
-          setPending(null);
-        }
-        await reload();
+        settleOutcome(context.ownerId, capture.mediaId, outcome);
+        if (mounted.current) await reload();
       } finally {
         if (mounted.current) setKeeping(count => count - 1);
       }
@@ -312,7 +320,7 @@ export function useReport(input: {
   };
 
   const toggleRecording = () => {
-    if (pending || finishing) return;
+    if (pendings.length > 0 || finishing) return;
     if (phaseNow.current === RecorderPhase.IDLE) {
       startRecording().catch(err => logger.error(LOG_SCOPE, err));
       return;
@@ -345,7 +353,7 @@ export function useReport(input: {
   const canSend =
     !capturing &&
     !finishing &&
-    pending === null &&
+    pendings.length === 0 &&
     !!inProgress &&
     hasSomethingSaid(inProgress);
 
@@ -388,22 +396,14 @@ export function useReport(input: {
       });
   };
 
-  const retryPending = () => {
-    const held = pending;
-    if (!held) return;
+  const retryPending = (held: PendingCapture) => {
     setProblem(null);
     setKeeping(count => count + 1);
     inTurn(async () => {
       try {
         const outcome = await held.retry();
-        if (!mounted.current) return;
-        if (outcome.status === KeepStatus.PENDING) {
-          setPending(outcome);
-          setProblem(outcome.message);
-        } else {
-          setPending(null);
-        }
-        await reload();
+        settleOutcome(ownerId, held.capture.mediaId, outcome);
+        if (mounted.current) await reload();
       } finally {
         if (mounted.current) setKeeping(count => count - 1);
       }
@@ -411,14 +411,12 @@ export function useReport(input: {
   };
 
   /** The keeper's own discard, awaited: a capture a report already holds is said to be kept, not discarded. */
-  const discardPending = () => {
-    const held = pending;
-    if (!held) return;
+  const discardPending = (held: PendingCapture) => {
     held
       .discard()
       .then(async outcome => {
+        holder.release(ownerId, held.capture.mediaId);
         if (!mounted.current) return;
-        setPending(current => (current === held ? null : current));
         if (outcome === DiscardOutcome.ALREADY_KEPT) {
           setProblem(CASA_TEXTS.alreadyKept);
           await reload();
@@ -450,7 +448,7 @@ export function useReport(input: {
       phase === RecorderPhase.RECORDING
         ? Math.max(0, Math.floor((now - recordingSince.current) / 1000))
         : 0,
-    pending,
+    pendings,
     problem,
     canSend,
     busy: capturing || finishing,

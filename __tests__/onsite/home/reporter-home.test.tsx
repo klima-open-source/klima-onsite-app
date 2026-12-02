@@ -16,6 +16,7 @@ import {
   ReporterHome,
 } from '../../../src/onsite/home/ReporterHome';
 import type { ReporterHomeProps } from '../../../src/onsite/home/ReporterHome';
+import { PendingCapturesProvider } from '../../../src/onsite/home/pending-captures';
 import type { ReportDeps } from '../../../src/onsite/home/use-report';
 import { CaptureExtension } from '../../../src/onsite/outbox/files';
 import { createCaptureKeeper } from '../../../src/onsite/report/capture-keeper';
@@ -29,6 +30,7 @@ import {
   hasButton,
   press,
   render,
+  rerender,
   textsOf,
 } from '../../../test-support/screen';
 import { newPhone } from '../../../test-support/sqlite-phone';
@@ -138,17 +140,29 @@ function home(props: Partial<ReporterHomeProps> = {}) {
     onOpenAvisos: jest.fn(),
     onOpenRecord: jest.fn(),
   };
-  const renderer = render(
-    <ReporterHome
-      user={USER}
-      project={PROJECT}
-      attendance={null}
-      {...callbacks}
-      deps={deps()}
-      {...props}
-    />,
+  const given = deps();
+  const tree = (shown: boolean, user: User = USER) => (
+    <PendingCapturesProvider>
+      {shown ? (
+        <ReporterHome
+          user={user}
+          project={PROJECT}
+          attendance={null}
+          {...callbacks}
+          deps={given}
+          {...props}
+        />
+      ) : null}
+    </PendingCapturesProvider>
   );
-  return { renderer, ...callbacks };
+  const renderer = render(tree(true));
+  return {
+    renderer,
+    ...callbacks,
+    /** The home goes away, or comes back (for `user`), under the same app. */
+    show: (shown: boolean, user?: User) =>
+      rerender(renderer, tree(shown, user)),
+  };
 }
 
 /** Lets the file system, SQLite and the promises between them finish. */
@@ -798,5 +812,70 @@ describe('ReporterHome: with the recorder and keeper of fix rounds 1 and 2', () 
       'Termina la grabación antes de salir.',
     );
     expect(textsOf(renderer)).toContain('Guardado: 1 audio');
+  });
+});
+
+describe('ReporterHome: a capture the phone could not keep outlives the home', () => {
+  it('the home going away and coming back finds it again, with «Reintentar» that still works', async () => {
+    const view = home();
+    await settle();
+    press(view.renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    failOpen = true;
+    press(view.renderer, '0:05');
+    await settle();
+    expect(hasButton(view.renderer, 'Reintentar')).toBe(true);
+
+    view.show(false);
+    await settle();
+    view.show(true);
+    await settle();
+    expect(textsOf(view.renderer)).toContain('Tu audio de 0:05 sigue aquí.');
+
+    failOpen = false;
+    press(view.renderer, 'Reintentar');
+    await settle();
+    expect(textsOf(view.renderer)).toContain('Guardado: 1 audio');
+  });
+
+  it('a recording kept after the home went away, and not kept, is waiting when it comes back', async () => {
+    const view = home();
+    await settle();
+    press(view.renderer, 'AUDIO');
+    await settle();
+    await wait(3_000);
+    failOpen = true;
+    view.show(false);
+    await settle();
+    failOpen = false;
+    view.show(true);
+    await settle();
+    expect(hasButton(view.renderer, 'Reintentar')).toBe(true);
+    expect(textsOf(view.renderer)).toContain('Tu audio de 0:03 sigue aquí.');
+  });
+
+  it('it stays its author’s: the next person signed in on the phone never sees it', async () => {
+    const view = home();
+    await settle();
+    press(view.renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    failOpen = true;
+    press(view.renderer, '0:05');
+    await settle();
+    failOpen = false;
+
+    view.show(false);
+    await settle();
+    view.show(true, { ...USER, id: 'otra', email: 'otra@example.com' });
+    await settle();
+    expect(hasButton(view.renderer, 'Reintentar')).toBe(false);
+
+    view.show(false);
+    await settle();
+    view.show(true);
+    await settle();
+    expect(hasButton(view.renderer, 'Reintentar')).toBe(true);
   });
 });

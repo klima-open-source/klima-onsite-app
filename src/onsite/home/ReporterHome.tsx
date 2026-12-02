@@ -357,7 +357,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
               : PHASE_LINE[phase]
           }
           disabled={
-            report.pending !== null ||
+            report.pendings.length > 0 ||
             report.phase === RecorderPhase.STARTING ||
             report.phase === RecorderPhase.STOPPING ||
             (!recording && report.busy)
@@ -387,18 +387,17 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
                 {statusLine}
               </JText>
             </View>
-            {report.pending ? (
-              <>
+            {report.pendings.map(pending => (
+              <View key={pending.capture.mediaId}>
                 <PendingCard
-                  key={report.pending.capture.mediaId}
-                  pending={report.pending}
+                  pending={pending}
                   busy={report.busy}
-                  onRetry={report.retryPending}
-                  onDiscard={report.discardPending}
+                  onRetry={() => report.retryPending(pending)}
+                  onDiscard={() => report.discardPending(pending)}
                 />
                 <View style={styles.gap} />
-              </>
-            ) : null}
+              </View>
+            ))}
             <View style={styles.row}>
               <View style={styles.half}>
                 <BigActionButton
@@ -407,7 +406,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
                   variant={ButtonVariant.OUTLINE}
                   size={ButtonSize.XL}
                   disabled={
-                    report.busy || photosFull || report.pending !== null
+                    report.busy || photosFull || report.pendings.length > 0
                   }
                   onPress={() => setCamera(true)}
                 />
