@@ -22,6 +22,7 @@ import {
 } from '../../../src/onsite/home/sign-out';
 import type { ReportDeps } from '../../../src/onsite/home/use-report';
 import { HomeHold } from '../../../src/onsite/home/use-my-project';
+import { SENT_CARD_HOLD_MS } from '../../../src/onsite/home/use-report-home';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
 import { StoreHome } from '../../../src/onsite/store/StoreHome';
 import type { StoreHomeProps } from '../../../src/onsite/store/StoreHome';
@@ -418,6 +419,30 @@ describe('the store’s report', () => {
     await settle();
     await recorded(renderer);
     expect(mockHold.held[mockHold.held.length - 1]).toBe(HomeHold.REPORT);
+  });
+
+  it('its screen open, even empty, holds the project and the home, as the camera does (M3)', async () => {
+    const { renderer } = storeHome();
+    await settle();
+    expect(mockHold.held.at(-1)).toBe(HomeHold.NONE);
+    press(renderer, 'REPORTE DE AUDIO');
+    await settle();
+    expect(mockHold.held.at(-1)).toBe(HomeHold.REPORT);
+    press(renderer, 'Volver');
+    await settle();
+    expect(mockHold.held.at(-1)).toBe(HomeHold.NONE);
+  });
+
+  it('after ENVIAR the home still holds a moment, so «Enviado» is seen before a waiting change applies (M2)', async () => {
+    const { renderer } = storeHome();
+    await settle();
+    await recorded(renderer);
+    press(renderer, 'ENVIAR');
+    await settle();
+    expect(hasButton(renderer, 'Volver')).toBe(false);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.REPORT);
+    await wait(SENT_CARD_HOLD_MS);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.NONE);
   });
 
   it('FOTO opens the camera over the report, and the photo goes in it', async () => {

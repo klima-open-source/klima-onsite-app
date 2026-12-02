@@ -4,9 +4,10 @@
  * (`useReport`), the camera, the hold on what the home is built from, and the
  * phone's back. While the microphone is open or the audio is being saved,
  * back keeps the person where they are and says why; a sign-out first stops
- * and keeps a recording under way. A report on screen (or the camera open for
- * one) holds the project and the home: a change the server made waits until
- * it is sent or let go, and a tap that starts a capture holds at once. A
+ * and keeps a recording under way. A report on screen (its own screen or the
+ * camera open for one, or «Enviado» just shown) holds the project and the
+ * home: a change the server made waits until it is sent or let go, and the
+ * person has seen it was sent; a tap that starts a capture holds at once. A
  * capture under way (the microphone opening, open or saving; the camera open;
  * a photo being kept) is the strongest hold: the farm-entry record shows no
  * system dialog until it is over.
@@ -28,6 +29,12 @@ import { RecorderPhase, useReport } from './use-report';
 import type { ReportDeps, ReportView } from './use-report';
 
 const LOG_SCOPE = 'report';
+
+/**
+ * After ENVIAR the home keeps holding this long, so «Enviado» is seen before
+ * a change of project or role that waited swaps the home.
+ */
+export const SENT_CARD_HOLD_MS = 15_000;
 
 /** Why a screen cannot be left while the recorder is busy (the web's `leaveBlockReason`). */
 const LEAVE_LINE: Record<Exclude<RecorderPhase, RecorderPhase.IDLE>, string> = {
@@ -53,23 +60,39 @@ export function useReportHome(input: {
   project: HomeProject;
   deps?: ReportDeps;
   onSent?: () => void;
+  /** The report's own screen is open over the home (the store's): it holds as the camera does. */
+  reportOpen?: boolean;
 }): ReportHome {
   const outbox = useOutbox();
+  const [sentAt, setSentAt] = useState<number | null>(null);
   const report = useReport({
     ownerId: input.user.id,
     projectId: input.project.id,
     outbox,
     deps: input.deps,
-    onSent: input.onSent,
+    onSent: () => {
+      setSentAt(Date.now());
+      input.onSent?.();
+    },
   });
   const [cameraOpen, setCameraOpen] = useState(false);
   const { tell, phase } = report;
+
+  // «Enviado» on screen: held for a moment, then let go.
+  useEffect(() => {
+    if (sentAt === null) return undefined;
+    const timer = setTimeout(() => setSentAt(null), SENT_CARD_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [sentAt]);
 
   useBeforeSignOut(report.finishCaptures);
   const capturing =
     cameraOpen || report.busy || phase !== RecorderPhase.IDLE;
   const reportOnScreen =
-    report.pendings.length > 0 || (report.inProgress?.media.length ?? 0) > 0;
+    input.reportOpen === true ||
+    sentAt !== null ||
+    report.pendings.length > 0 ||
+    (report.inProgress?.media.length ?? 0) > 0;
   const holdNow = useProjectHold(
     capturing
       ? HomeHold.CAPTURE

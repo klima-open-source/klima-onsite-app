@@ -6,7 +6,9 @@
  * nothing in progress is lost by going back and forth. ENVIAR there goes back
  * home, which says how the report stands; back (the arrow or the phone's)
  * goes home too, except while the microphone is open or the audio is being
- * saved: then it says why and stays. Nothing here is sample data.
+ * saved: then it says why and stays. The report's screen open, even empty,
+ * holds the project and the home, as the camera does. Nothing here is sample
+ * data.
  */
 import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { BackHandler } from 'react-native';
@@ -27,6 +29,7 @@ export function StoreHome(props: StoreHomeProps): React.JSX.Element {
     project: props.project,
     deps: props.deps,
     onSent: () => setReportOpen(false),
+    reportOpen,
   });
   const { report, leaveLine } = home;
   const { jornada } = useJornada();

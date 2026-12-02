@@ -31,6 +31,7 @@ import {
 } from '../../../src/onsite/home/sign-out';
 import type { ReportDeps } from '../../../src/onsite/home/use-report';
 import { HomeHold } from '../../../src/onsite/home/use-my-project';
+import { SENT_CARD_HOLD_MS } from '../../../src/onsite/home/use-report-home';
 import { CaptureExtension } from '../../../src/onsite/outbox/files';
 import {
   createCaptureKeeper,
@@ -645,6 +646,18 @@ describe('ReporterHome: ENVIAR', () => {
     expect(hasButton(renderer, 'Avisos. Un reporte no se pudo enviar.')).toBe(
       true,
     );
+  });
+
+  it('the home still holds a moment after ENVIAR, so «Enviado» is seen before a waiting change of project or role (M2)', async () => {
+    const { renderer } = await saidSomething();
+    press(renderer, 'ENVIAR');
+    await settle();
+    expect(textsOf(renderer)).toContain('a 0054 · Magangué Occidente · 1 audio');
+    expect(mockHold.held.at(-1)).toBe(HomeHold.REPORT);
+    await wait(SENT_CARD_HOLD_MS - 1_000);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.REPORT);
+    await wait(1_000);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.NONE);
   });
 
   it('the next AUDIO starts a new report', async () => {
