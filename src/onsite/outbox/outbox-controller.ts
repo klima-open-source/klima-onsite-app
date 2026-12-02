@@ -37,6 +37,13 @@ export const RETRY_JITTER = 0.2;
 /** After this many waits the timer gives up until the next trigger (the app coming to the front, a capture, the network back). */
 export const RETRY_MAX_TRIES = 8;
 
+/** The wait before try number `tries` (0 first): doubling from `RETRY_FIRST_MS` up to `RETRY_MAX_MS`, with ± `RETRY_JITTER`. `random` is [0, 1). */
+export function retryWaitMs(tries: number, random: () => number): number {
+  const wait = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** tries);
+  const jitter = 1 - RETRY_JITTER + 2 * RETRY_JITTER * random();
+  return Math.round(wait * jitter);
+}
+
 const ATTENDANCE_SCOPE = 'attendance-sender';
 const OUTBOX_SCOPE = 'outbox';
 
@@ -209,13 +216,12 @@ export function createOutboxController(
 
   function scheduleRetry(): void {
     stopTimer();
-    const wait = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** tries);
-    const jitter = 1 - RETRY_JITTER + 2 * RETRY_JITTER * random();
+    const wait = retryWaitMs(tries, random);
     tries += 1;
     timer = setTimeout(() => {
       timer = null;
       pass(false).catch(() => undefined);
-    }, Math.round(wait * jitter));
+    }, wait);
   }
 
   async function settle(outcome: RunOutcome, asked: number): Promise<void> {

@@ -3,6 +3,7 @@
  */
 import path from 'path';
 import { AppError } from '~/core/errors';
+import { PresenceKind } from '~/features/presence/types';
 import type {
   OnsiteApi,
   OnsiteRequest,
@@ -18,7 +19,6 @@ import {
   PresenceSyncSkip,
 } from '../../../src/onsite/presence/presence-sync';
 import type { PresenceSyncDeps } from '../../../src/onsite/presence/presence-sync';
-import { PresenceKind } from '../../../src/onsite/presence/tracker';
 import { UploadStop } from '../../../src/onsite/presence/uploader';
 import { openNodeSqlite, tempDir } from '../../../test-support/node-sqlite';
 
@@ -88,7 +88,7 @@ function queueFor(store: PresenceStore, owner: string, count: number): void {
       state,
       events: Array.from({ length: count }, (_, i) => ({
         farmId: 'a',
-        kind: PresenceKind.ENTERED,
+        kind: PresenceKind.ARRIVAL,
         occurredAt: T0 + i,
       })),
     }),
@@ -160,9 +160,10 @@ describe('a pass of the farm-entry record', () => {
     expect(outcome).toEqual({
       ownerId: 'ana',
       skipped: null,
-      upload: { sent: 2, dropped: 0, stoppedBy: null },
+      upload: { sent: 2, dropped: 0, stoppedBy: null, noTerms: false },
       forbidden: false,
       retryLater: false,
+      noTerms: false,
     });
     expect(calls.map(call => call.path)).toEqual([
       '/api/presence/farms',
@@ -240,6 +241,21 @@ describe('a pass of the farm-entry record', () => {
       upload: { sent: 1 },
     });
     expect(calls).toHaveLength(2);
+  });
+
+  it('a fact refused for terms not accepted is said to the caller', async () => {
+    const { api } = server({
+      events: async ({ init }) => {
+        const body = init.body as { events: Array<{ id: string }> };
+        return answer(200, {
+          results: body.events.map(event => ({ id: event.id, outcome: 'sin_terminos' })),
+        });
+      },
+    });
+    const { store, sync: s } = sync({ api });
+    queueFor(store, 'ana', 1);
+    expect(await s.run()).toMatchObject({ noTerms: true, retryLater: false });
+    expect(store.forOwner('ana').pending(10)).toEqual([]);
   });
 
   it('the person changing mid-call stops the call in flight', async () => {

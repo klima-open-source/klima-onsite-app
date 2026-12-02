@@ -8,14 +8,13 @@ import type {
   OnsiteRequest,
   OnsiteResponse,
 } from '../../../src/onsite/net/api';
+import { PRESENCE_MAX_EVENTS_PER_REQUEST } from '~/features/presence/rules';
+import { PresenceKind, PresenceOutcome } from '~/features/presence/types';
 import {
   CatalogAnswerKind,
   createPresenceGateway,
-  PRESENCE_EVENTS_PER_REQUEST,
-  PresenceOutcome,
 } from '../../../src/onsite/presence/gateway';
 import type { OutgoingPresenceEvent } from '../../../src/onsite/presence/gateway';
-import { PresenceKind } from '../../../src/onsite/presence/tracker';
 
 interface Call {
   path: string;
@@ -69,7 +68,7 @@ function event(
   return {
     id: '5f2b1c0d-9e8f-4a7b-8c6d-5e4f3a2b1c0d',
     farmId: FARM.id,
-    kind: PresenceKind.ENTERED,
+    kind: PresenceKind.ARRIVAL,
     occurredAt: '2026-12-02T14:40:00.000Z',
     radiusM: 300,
     ...overrides,
@@ -194,10 +193,13 @@ describe('the facts', () => {
 
     const outcomes = await gatewayOver(api).sendEvents([
       event({ id: 'e1' }),
-      event({ id: 'e2', kind: PresenceKind.LEFT, radiusM: null }),
+      event({ id: 'e2', kind: PresenceKind.DEPARTURE, radiusM: null }),
     ]);
 
-    expect(outcomes).toEqual([PresenceOutcome.SAVED, PresenceOutcome.REPEATED]);
+    expect(outcomes).toEqual([
+      PresenceOutcome.STORED,
+      PresenceOutcome.DUPLICATE,
+    ]);
     expect(calls).toHaveLength(1);
     expect(calls[0].path).toBe('/api/presence/events');
     expect(calls[0].init.method).toBe(HttpMethod.POST);
@@ -247,14 +249,14 @@ describe('the facts', () => {
       wire.map((_, i) => event({ id: `e${i}` })),
     );
     expect(outcomes).toEqual([
-      PresenceOutcome.SAVED,
-      PresenceOutcome.REPEATED,
+      PresenceOutcome.STORED,
+      PresenceOutcome.DUPLICATE,
       PresenceOutcome.INVALID,
       PresenceOutcome.TOO_OLD,
       PresenceOutcome.NO_TERMS,
       PresenceOutcome.UNKNOWN_FARM,
       PresenceOutcome.DAILY_CAP,
-      PresenceOutcome.OTHER,
+      null,
     ]);
   });
 
@@ -281,12 +283,12 @@ describe('the facts', () => {
     await expect(gatewayOver(api).sendEvents([])).rejects.toThrow(RangeError);
     await expect(
       gatewayOver(api).sendEvents(
-        Array.from({ length: PRESENCE_EVENTS_PER_REQUEST + 1 }, (_, i) =>
+        Array.from({ length: PRESENCE_MAX_EVENTS_PER_REQUEST + 1 }, (_, i) =>
           event({ id: `e${i}` }),
         ),
       ),
     ).rejects.toThrow(RangeError);
     expect(calls).toEqual([]);
-    expect(PRESENCE_EVENTS_PER_REQUEST).toBe(50);
+    expect(PRESENCE_MAX_EVENTS_PER_REQUEST).toBe(50);
   });
 });

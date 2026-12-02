@@ -1,6 +1,7 @@
 /**
  * @jest-environment node
  */
+import { PresenceKind } from '~/features/presence/types';
 import path from 'path';
 import type { PresenceFarm } from '~/features/visits/presence';
 import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
@@ -12,7 +13,6 @@ import {
 import {
   EMPTY_TRACKER,
   FarmPhase,
-  PresenceKind,
 } from '../../../src/onsite/presence/tracker';
 import type {
   PresenceEvent,
@@ -45,12 +45,12 @@ function counter(prefix = 'e'): () => string {
 
 const entered = (farmId: string, occurredAt: number): PresenceEvent => ({
   farmId,
-  kind: PresenceKind.ENTERED,
+  kind: PresenceKind.ARRIVAL,
   occurredAt,
 });
 const left = (farmId: string, occurredAt: number): PresenceEvent => ({
   farmId,
-  kind: PresenceKind.LEFT,
+  kind: PresenceKind.DEPARTURE,
   occurredAt,
 });
 
@@ -145,7 +145,7 @@ describe('the presence store: tracking and the queue', () => {
       {
         id: 'e1',
         farmId: 'a',
-        kind: PresenceKind.ENTERED,
+        kind: PresenceKind.ARRIVAL,
         occurredAt: '2026-12-02T14:00:00.000Z',
       },
     ]);
@@ -365,6 +365,22 @@ describe('the presence store: what survives', () => {
       'quizas',
     ]);
     expect(createPresenceStore(db).forOwner(ANA).consent()).toBeNull();
+  });
+});
+
+describe('the presence store: the pause for terms not accepted', () => {
+  it('is kept per person, and an unreadable one is none', () => {
+    const db = freshDb();
+    const phone = createPresenceStore(db);
+    expect(phone.forOwner(ANA).pausedAt()).toBeNull();
+    phone.forOwner(ANA).pause(T0);
+    expect(phone.forOwner(ANA).pausedAt()).toBe(T0);
+    expect(phone.forOwner(BETO).pausedAt()).toBeNull();
+    db.execute('UPDATE onsite_kv SET value = ? WHERE key = ?', [
+      'ayer',
+      `presence_paused:${ANA}`,
+    ]);
+    expect(phone.forOwner(ANA).pausedAt()).toBeNull();
   });
 });
 

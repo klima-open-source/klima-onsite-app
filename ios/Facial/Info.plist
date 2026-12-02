@@ -40,9 +40,9 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Klima Onsite usa el micrófono para grabar los audios de tus reportes de obra.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Solé Face ID necesita tu ubicación para validar que el registro se haga dentro del proyecto seleccionado.</string>
+	<string>Klima Onsite anota cuándo entras y sales de las minigranjas de la empresa para recordarte marcar y contar bien tus horas.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Solé Face ID necesita tu ubicación para validar que el registro se haga dentro del proyecto seleccionado.</string>
+	<string>Para anotar cuándo entras y sales de las minigranjas aunque la app esté cerrada: así te recuerda marcar, cuenta bien tus horas y ayuda a la seguridad de las instalaciones. Lejos de las minigranjas no anota nada.</string>
 	<key>RCTNewArchEnabled</key>
 	<true/>
 	<key>UIAppFonts</key>

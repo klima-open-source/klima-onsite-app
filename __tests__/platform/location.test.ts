@@ -1,0 +1,192 @@
+/**
+ * The phone's position for the farm-entry record: asked for only after
+ * «Antes de empezar», read once at a time, and never held past the reading.
+ */
+import { PermissionsAndroid, Platform } from 'react-native';
+import Geolocation from 'react-native-geolocation-service';
+import {
+  askLocationAccess,
+  currentReading,
+  hasLocationAccess,
+  READING_DEADLINE_MS,
+} from '../../src/platform/location';
+
+jest.mock('react-native-geolocation-service', () => ({
+  __esModule: true,
+  default: {
+    requestAuthorization: jest.fn(),
+    getCurrentPosition: jest.fn(),
+  },
+}));
+
+const requestAuthorization = Geolocation.requestAuthorization as jest.Mock;
+const getCurrentPosition = Geolocation.getCurrentPosition as jest.Mock;
+
+const FINE = PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION;
+const COARSE = PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION;
+const GRANTED = PermissionsAndroid.RESULTS.GRANTED;
+const DENIED = PermissionsAndroid.RESULTS.DENIED;
+const NEVER = PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN;
+
+function onPlatform(os: 'android' | 'ios'): void {
+  Object.defineProperty(Platform, 'OS', { configurable: true, get: () => os });
+}
+
+let check: jest.SpyInstance;
+let requestMultiple: jest.SpyInstance;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  check = jest.spyOn(PermissionsAndroid, 'check');
+  requestMultiple = jest.spyOn(PermissionsAndroid, 'requestMultiple');
+});
+
+afterEach(() => {
+  check.mockRestore();
+  requestMultiple.mockRestore();
+  onPlatform('ios');
+});
+
+describe('Android', () => {
+  beforeEach(() => onPlatform('android'));
+
+  it('checks without asking: precise or approximate both count', async () => {
+    for (const [fine, coarse, expected] of [
+      [true, false, true],
+      [false, true, true],
+      [false, false, false],
+    ] as const) {
+      check.mockImplementation(async (permission: string) =>
+        permission === FINE ? fine : coarse,
+      );
+      expect(await hasLocationAccess()).toBe(expected);
+    }
+    expect(requestMultiple).not.toHaveBeenCalled();
+  });
+
+  it('asks for the position while in use, never in the background', async () => {
+    requestMultiple.mockResolvedValue({ [FINE]: GRANTED, [COARSE]: GRANTED });
+    expect(await askLocationAccess()).toBe(true);
+    expect(requestMultiple).toHaveBeenCalledWith([FINE, COARSE]);
+
+    requestMultiple.mockResolvedValue({ [FINE]: DENIED, [COARSE]: GRANTED });
+    expect(await askLocationAccess()).toBe(true);
+
+    for (const answer of [DENIED, NEVER]) {
+      requestMultiple.mockResolvedValue({ [FINE]: answer, [COARSE]: answer });
+      expect(await askLocationAccess()).toBe(false);
+    }
+  });
+
+  it('a permission module that fails is no access, never a crash', async () => {
+    check.mockRejectedValue(new Error('no activity'));
+    requestMultiple.mockRejectedValue(new Error('no activity'));
+    expect(await hasLocationAccess()).toBe(false);
+    expect(await askLocationAccess()).toBe(false);
+  });
+});
+
+describe('iOS', () => {
+  beforeEach(() => onPlatform('ios'));
+
+  it('asks for «when in use»; only «granted» is access', async () => {
+    for (const [answer, expected] of [
+      ['granted', true],
+      ['denied', false],
+      ['disabled', false],
+      ['restricted', false],
+    ] as const) {
+      requestAuthorization.mockResolvedValue(answer);
+      expect(await askLocationAccess()).toBe(expected);
+      expect(await hasLocationAccess()).toBe(expected);
+    }
+    expect(requestAuthorization).toHaveBeenCalledWith('whenInUse');
+    expect(requestAuthorization).not.toHaveBeenCalledWith('always');
+  });
+
+  it('a failure is no access', async () => {
+    requestAuthorization.mockRejectedValue(new Error('x'));
+    expect(await hasLocationAccess()).toBe(false);
+  });
+});
+
+describe('one reading', () => {
+  const NOW = Date.parse('2026-12-02T14:00:00.000Z');
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: NOW });
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it('one reading, with its accuracy and when the phone took it, without a dialog to turn the location on', async () => {
+    getCurrentPosition.mockImplementation(success =>
+      success({
+        coords: { latitude: 9.5, longitude: -74.5, accuracy: 12 },
+        timestamp: NOW - 5_000,
+        mocked: false,
+      }),
+    );
+
+    expect(await currentReading()).toEqual({
+      latitude: 9.5,
+      longitude: -74.5,
+      accuracyM: 12,
+      at: NOW - 5_000,
+    });
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1);
+    const options = getCurrentPosition.mock.calls[0][2];
+    expect(options).toMatchObject({
+      showLocationDialog: false,
+      forceRequestLocation: false,
+    });
+    expect(options.timeout).toBeLessThan(READING_DEADLINE_MS);
+  });
+
+  it('a reading dated after it arrived is dated when it arrived (a clock that runs ahead)', async () => {
+    getCurrentPosition.mockImplementation(success =>
+      success({
+        coords: { latitude: 9.5, longitude: -74.5, accuracy: 12 },
+        timestamp: NOW + 60_000,
+      }),
+    );
+    expect((await currentReading())?.at).toBe(NOW);
+  });
+
+  it('no accuracy is kept as none', async () => {
+    getCurrentPosition.mockImplementation(success =>
+      success({ coords: { latitude: 9.5, longitude: -74.5 }, timestamp: NOW }),
+    );
+    expect((await currentReading())?.accuracyM).toBeNull();
+  });
+
+  it('an error, or no answer at all, is no reading', async () => {
+    getCurrentPosition.mockImplementation((_, failure) =>
+      failure({ code: 3, message: 'timeout' }),
+    );
+    expect(await currentReading()).toBeNull();
+
+    getCurrentPosition.mockImplementation(() => undefined);
+    const pending = currentReading();
+    await jest.advanceTimersByTimeAsync(READING_DEADLINE_MS);
+    expect(await pending).toBeNull();
+
+    getCurrentPosition.mockImplementation(() => {
+      throw new Error('no native module');
+    });
+    expect(await currentReading()).toBeNull();
+  });
+
+  it('an answer after the deadline is dropped', async () => {
+    let late: ((position: unknown) => void) | undefined;
+    getCurrentPosition.mockImplementation(success => {
+      late = success;
+    });
+    const pending = currentReading();
+    await jest.advanceTimersByTimeAsync(READING_DEADLINE_MS);
+    late?.({
+      coords: { latitude: 9.5, longitude: -74.5, accuracy: 12 },
+      timestamp: NOW,
+    });
+    expect(await pending).toBeNull();
+  });
+});

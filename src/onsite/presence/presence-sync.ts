@@ -44,6 +44,8 @@ export interface PresenceSyncOutcome {
   forbidden: boolean;
   /** Something passing stopped part of it: worth another pass later. */
   retryLater: boolean;
+  /** The server refused a fact for terms not accepted: pause the record, quietly. */
+  noTerms: boolean;
 }
 
 export interface PresenceSyncDeps {
@@ -77,6 +79,7 @@ export function createPresenceSync(deps: PresenceSyncDeps): PresenceSync {
     upload: null,
     forbidden: false,
     retryLater: skip === PresenceSyncSkip.STORAGE,
+    noTerms: false,
   });
 
   async function connected(): Promise<boolean | null> {
@@ -105,6 +108,7 @@ export function createPresenceSync(deps: PresenceSyncDeps): PresenceSync {
       upload: null,
       forbidden: false,
       retryLater: false,
+      noTerms: false,
     };
     try {
       const store = phone.forOwner(ownerId);
@@ -131,6 +135,7 @@ export function createPresenceSync(deps: PresenceSyncDeps): PresenceSync {
         forbidden: upload.stoppedBy === UploadStop.FORBIDDEN,
         retryLater:
           outcome.retryLater || upload.stoppedBy === UploadStop.RETRY_LATER,
+        noTerms: upload.noTerms,
       };
     } catch (err) {
       // The store failed mid-pass: the facts are where they were.

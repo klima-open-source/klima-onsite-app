@@ -79,8 +79,8 @@ const MIGRATIONS: readonly Migration[] = [
   {
     // The farm-entry record (`src/onsite/presence/`). The queue keeps the fact
     // and nothing else: who, which farm, which way, when — never a position
-    // (`presence-store.test.ts` pins its columns). The kinds are
-    // `PresenceKind`'s values, frozen here. The catalog keeps each farm's own
+    // (`presence-store.test.ts` pins its columns). The kinds are the shared
+    // `PresenceKind`'s values (the server's), frozen here. The catalog keeps each farm's own
     // point (company data, not a person's), per person, as the server gave it.
     version: 2,
     statements: [
@@ -88,7 +88,7 @@ const MIGRATIONS: readonly Migration[] = [
         id          TEXT PRIMARY KEY,
         owner_id    TEXT NOT NULL,
         farm_id     TEXT NOT NULL,
-        kind        TEXT NOT NULL CHECK (kind IN ('entered', 'left')),
+        kind        TEXT NOT NULL CHECK (kind IN ('llegada', 'salida')),
         occurred_at TEXT NOT NULL
       )`,
       'CREATE INDEX IF NOT EXISTS presence_events_owner_occurred_idx ON presence_events (owner_id, occurred_at)',

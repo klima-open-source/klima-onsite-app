@@ -52,6 +52,8 @@
     "web/app/features/usage/types.ts",
     "web/app/features/usage/summary.ts",
     "web/app/features/terms/text.ts",
+    "web/app/features/presence/rules.ts",
+    "web/app/features/presence/types.ts",
     "web/app/features/visits/presence.ts",
     "web/app/features/visits/rules.ts",
     "web/app/features/visits/types.ts",

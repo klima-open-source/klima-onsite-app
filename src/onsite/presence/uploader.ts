@@ -10,17 +10,23 @@
  * - A batch the server cannot read (`BAD_REQUEST`) is sent again one fact at a
  *   time; a single fact it cannot read is dropped, with a log line.
  * - Facts older than the server keeps are dropped first, with a log line.
+ * - A daily cap reached (`tope_diario`) or terms not accepted (`sin_terminos`)
+ *   are answers like any other: final, logged by count, never sent again.
+ *   The run says when the terms were missing (`noTerms`), so the caller can
+ *   pause the record quietly instead of making facts the server will refuse.
  * - `stillOn` is asked before every call: the person changed, the run stops.
  *
  * What is logged is how many and why, never which farm or when.
  */
 import { AppError, normalizeError } from '~/core/errors';
 import { logger } from '~/core/logger';
-import {
-  PRESENCE_EVENTS_PER_REQUEST,
-  PresenceOutcome,
+import { PRESENCE_MAX_EVENTS_PER_REQUEST } from '~/features/presence/rules';
+import { PresenceOutcome } from '~/features/presence/types';
+import type {
+  BatchOutcome,
+  OutgoingPresenceEvent,
+  PresenceGateway,
 } from './gateway';
-import type { OutgoingPresenceEvent, PresenceGateway } from './gateway';
 import type {
   PresenceOwnerStore,
   QueuedPresenceEvent,
@@ -45,6 +51,8 @@ export interface UploadResult {
   /** Facts dropped without an answer: too old, or unreadable to the server. */
   dropped: number;
   stoppedBy: UploadStop | null;
+  /** The server answered at least one fact `sin_terminos`: the person has not accepted the terms. */
+  noTerms: boolean;
 }
 
 export interface UploadDeps {
@@ -55,22 +63,25 @@ export interface UploadDeps {
   stillOn: () => boolean;
 }
 
-const KEPT: ReadonlySet<PresenceOutcome> = new Set([
-  PresenceOutcome.SAVED,
-  PresenceOutcome.REPEATED,
+const KEPT: ReadonlySet<BatchOutcome> = new Set([
+  PresenceOutcome.STORED,
+  PresenceOutcome.DUPLICATE,
 ]);
+/** How an outcome this app does not know is named in the log. */
+const UNKNOWN_OUTCOME = 'desconocido';
 
 const MESSAGE_UNREADABLE_DROPPED =
   'El servidor no pudo leer un ingreso; se descarta.';
 const MESSAGE_NOT_REMOVED =
   'Un ingreso enviado sigue en la bandeja; se intenta en la próxima corrida.';
 
-/** «El servidor no guardó 3 ingresos: no_terms 2, other 1.», or null when it kept them all. */
-function notKeptMessage(outcomes: readonly PresenceOutcome[]): string | null {
-  const counts = new Map<PresenceOutcome, number>();
+/** «El servidor no guardó 3 ingresos: sin_terminos 2, desconocido 1.», or null when it kept them all. */
+function notKeptMessage(outcomes: readonly BatchOutcome[]): string | null {
+  const counts = new Map<string, number>();
   outcomes
     .filter(outcome => !KEPT.has(outcome))
-    .forEach(outcome => counts.set(outcome, (counts.get(outcome) ?? 0) + 1));
+    .map(outcome => outcome ?? UNKNOWN_OUTCOME)
+    .forEach(name => counts.set(name, (counts.get(name) ?? 0) + 1));
   if (counts.size === 0) return null;
   const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
   const detail = [...counts]
@@ -89,19 +100,21 @@ export async function uploadPresence(deps: UploadDeps): Promise<UploadResult> {
     radiusM: radius.get(event.farmId) ?? null,
   });
   /** One at a time after the server could not read a batch. */
-  let size = PRESENCE_EVENTS_PER_REQUEST;
+  let size = PRESENCE_MAX_EVENTS_PER_REQUEST;
   /** Ids already taken out in this run: seeing one again means the store did not take it out. */
   const answered = new Set<string>();
-  const stop = (stoppedBy: UploadStop): UploadResult => ({
+  let noTerms = false;
+  const stop = (stoppedBy: UploadStop | null): UploadResult => ({
     sent,
     dropped,
     stoppedBy,
+    noTerms,
   });
 
   for (;;) {
     if (!deps.stillOn()) return stop(UploadStop.RETRY_LATER);
     const batch = store.pending(size);
-    if (batch.length === 0) return { sent, dropped, stoppedBy: null };
+    if (batch.length === 0) return stop(null);
     if (batch.some(event => answered.has(event.id))) {
       logger.error(LOG_SCOPE, new AppError('UNKNOWN', MESSAGE_NOT_REMOVED));
       return stop(UploadStop.RETRY_LATER);
@@ -112,6 +125,7 @@ export async function uploadPresence(deps: UploadDeps): Promise<UploadResult> {
       store.remove(ids);
       ids.forEach(id => answered.add(id));
       sent += batch.length;
+      noTerms = noTerms || outcomes.includes(PresenceOutcome.NO_TERMS);
       const message = notKeptMessage(outcomes);
       if (message) logger.error(LOG_SCOPE, new AppError('UNKNOWN', message));
     } catch (err) {

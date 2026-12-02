@@ -4,17 +4,15 @@
 import path from 'path';
 import { AppError } from '~/core/errors';
 import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
-import {
-  PRESENCE_EVENTS_PER_REQUEST,
-  PresenceOutcome,
-} from '../../../src/onsite/presence/gateway';
+import { PRESENCE_MAX_EVENTS_PER_REQUEST } from '~/features/presence/rules';
+import { PresenceKind, PresenceOutcome } from '~/features/presence/types';
 import type {
+  BatchOutcome,
   OutgoingPresenceEvent,
   PresenceGateway,
 } from '../../../src/onsite/presence/gateway';
 import { createPresenceStore } from '../../../src/onsite/presence/presence-store';
 import type { PresenceOwnerStore } from '../../../src/onsite/presence/presence-store';
-import { PresenceKind } from '../../../src/onsite/presence/tracker';
 import type { PresenceEvent } from '../../../src/onsite/presence/tracker';
 import {
   PRESENCE_EVENT_MAX_AGE_MS,
@@ -47,13 +45,13 @@ function queue(
   let n = 0;
   const events: PresenceEvent[] = Array.from({ length: count }, (_, i) => ({
     farmId: 'a',
-    kind: i % 2 === 0 ? PresenceKind.ENTERED : PresenceKind.LEFT,
+    kind: i % 2 === 0 ? PresenceKind.ARRIVAL : PresenceKind.DEPARTURE,
     occurredAt: from + i * 1000,
   }));
   store.track(state => ({ state, events }), () => `${prefix}${(n += 1)}`);
 }
 
-type Answer = (batch: readonly OutgoingPresenceEvent[]) => Promise<PresenceOutcome[]>;
+type Answer = (batch: readonly OutgoingPresenceEvent[]) => Promise<BatchOutcome[]>;
 
 function gatewayAnswering(...answers: Answer[]) {
   const batches: OutgoingPresenceEvent[][] = [];
@@ -71,7 +69,7 @@ function gatewayAnswering(...answers: Answer[]) {
   return { gateway, batches };
 }
 
-const allSaved: Answer = async batch => batch.map(() => PresenceOutcome.SAVED);
+const allSaved: Answer = async batch => batch.map(() => PresenceOutcome.STORED);
 const failing =
   (code: ConstructorParameters<typeof AppError>[0]): Answer =>
   async () => {
@@ -91,17 +89,19 @@ beforeEach(() => mockLogError.mockClear());
 describe('uploading the farm-entry facts', () => {
   it('sends them oldest first, in batches the server takes, and takes out what it answered', async () => {
     const store = ownerStore();
-    queue(store, PRESENCE_EVENTS_PER_REQUEST + 3);
+    queue(store, PRESENCE_MAX_EVENTS_PER_REQUEST + 3);
     const { gateway, batches } = gatewayAnswering(allSaved);
 
     const result = await upload(store, gateway);
 
-    expect(result).toEqual({ sent: 53, dropped: 0, stoppedBy: null });
+    expect(result).toEqual({ sent: 53, dropped: 0, stoppedBy: null,
+      noTerms: false,
+    });
     expect(batches.map(batch => batch.length)).toEqual([50, 3]);
     expect(batches[0][0]).toEqual({
       id: 'e1',
       farmId: 'a',
-      kind: PresenceKind.ENTERED,
+      kind: PresenceKind.ARRIVAL,
       occurredAt: '2026-12-02T14:00:00.000Z',
       radiusM: null,
     });
@@ -127,32 +127,36 @@ describe('uploading the farm-entry facts', () => {
       sent: 0,
       dropped: 0,
       stoppedBy: null,
+      noTerms: false,
     });
     expect(batches).toEqual([]);
   });
 
-  it('every outcome is final; those not kept are logged by count, never by content', async () => {
+  it('every outcome is final — a daily cap and missing terms too; those not kept are logged by count, never by content', async () => {
     const store = ownerStore();
     queue(store, 4);
-    const { gateway } = gatewayAnswering(async () => [
-      PresenceOutcome.SAVED,
+    const { gateway, batches } = gatewayAnswering(async () => [
+      PresenceOutcome.STORED,
       PresenceOutcome.NO_TERMS,
-      PresenceOutcome.NO_TERMS,
-      PresenceOutcome.OTHER,
+      PresenceOutcome.DAILY_CAP,
+      null,
     ]);
 
     expect(await upload(store, gateway)).toEqual({
       sent: 4,
       dropped: 0,
       stoppedBy: null,
+      noTerms: true,
     });
+    // Never sent again: a capped or refused fact is not retried.
+    expect(batches).toHaveLength(1);
 
     expect(store.pending(10)).toEqual([]);
     expect(mockLogError).toHaveBeenCalledTimes(1);
     const [scope, error] = mockLogError.mock.calls[0] as [string, Error];
     expect(scope).toBe('presence');
     expect(error.message).toBe(
-      'El servidor no guardó 3 ingresos: no_terms 2, other 1.',
+      'El servidor no guardó 3 ingresos: sin_terminos 1, tope_diario 1, desconocido 1.',
     );
   });
 
@@ -168,7 +172,9 @@ describe('uploading the farm-entry facts', () => {
       const { gateway, batches } = gatewayAnswering(failing(code));
       expect([code, await upload(store, gateway)]).toEqual([
         code,
-        { sent: 0, dropped: 0, stoppedBy: UploadStop.RETRY_LATER },
+        { sent: 0, dropped: 0, stoppedBy: UploadStop.RETRY_LATER,
+      noTerms: false,
+    },
       ]);
       expect(batches).toHaveLength(1);
       expect(store.pending(10)).toHaveLength(3);
@@ -183,6 +189,7 @@ describe('uploading the farm-entry facts', () => {
       sent: 0,
       dropped: 0,
       stoppedBy: UploadStop.FORBIDDEN,
+      noTerms: false,
     });
     expect(batches).toHaveLength(1);
     expect(store.pending(10)).toHaveLength(3);
@@ -195,13 +202,14 @@ describe('uploading the farm-entry facts', () => {
       if (batch.length > 1 || batch[0].id === 'e2') {
         throw new AppError('BAD_REQUEST');
       }
-      return [PresenceOutcome.SAVED];
+      return [PresenceOutcome.STORED];
     });
 
     expect(await upload(store, gateway)).toEqual({
       sent: 2,
       dropped: 1,
       stoppedBy: null,
+      noTerms: false,
     });
 
     expect(batches.map(batch => batch.map(event => event.id))).toEqual([
@@ -226,6 +234,7 @@ describe('uploading the farm-entry facts', () => {
       sent: 1,
       dropped: 2,
       stoppedBy: null,
+      noTerms: false,
     });
     expect(batches).toHaveLength(1);
     expect(mockLogError).toHaveBeenCalledTimes(1);
@@ -234,17 +243,18 @@ describe('uploading the farm-entry facts', () => {
 
   it('a person who changed mid-run stops it before the next call', async () => {
     const store = ownerStore();
-    queue(store, PRESENCE_EVENTS_PER_REQUEST + 1);
+    queue(store, PRESENCE_MAX_EVENTS_PER_REQUEST + 1);
     let on = true;
     const { gateway, batches } = gatewayAnswering(async batch => {
       on = false;
-      return batch.map(() => PresenceOutcome.SAVED);
+      return batch.map(() => PresenceOutcome.STORED);
     });
 
     expect(await upload(store, gateway, () => on)).toEqual({
       sent: 50,
       dropped: 0,
       stoppedBy: UploadStop.RETRY_LATER,
+      noTerms: false,
     });
     expect(batches).toHaveLength(1);
     expect(store.pending(10)).toHaveLength(1);

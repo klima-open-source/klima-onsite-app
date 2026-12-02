@@ -1,0 +1,496 @@
+/**
+ * @jest-environment node
+ *
+ * The farm-entry record in the foreground: «Antes de empezar» once per
+ * person, the permission only after it, one reading at start and resume and
+ * at most every few minutes on screen, and nothing at all for a phone without
+ * a person, a «no», or a denied permission. Real `onsite.db` (node:sqlite) and
+ * real tracker; the position, the server pass and the platform are stand-ins.
+ */
+import { PresenceKind } from '~/features/presence/types';
+import path from 'path';
+import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
+import { RETRY_FIRST_MS } from '../../../src/onsite/outbox/outbox-controller';
+import { CATALOG_REFRESH_AFTER_MS } from '../../../src/onsite/presence/catalog';
+import {
+  createPresenceController,
+  PRESENCE_FIX_EVERY_MS,
+  PRESENCE_RESUME_GAP_MS,
+  PRESENCE_TERMS_PAUSE_MS,
+} from '../../../src/onsite/presence/presence-controller';
+import type {
+  PresenceController,
+  PresenceControllerDeps,
+  PresenceLocation,
+} from '../../../src/onsite/presence/presence-controller';
+import {
+  createPresenceStore,
+  PresenceConsent,
+} from '../../../src/onsite/presence/presence-store';
+import type { PresenceStore } from '../../../src/onsite/presence/presence-store';
+import type { PresenceSyncOutcome } from '../../../src/onsite/presence/presence-sync';
+import {
+  ARRIVAL_DWELL_MS,
+  FarmPhase,
+} from '../../../src/onsite/presence/tracker';
+import type { Fix } from '../../../src/onsite/presence/tracker';
+import { openNodeSqlite, tempDir } from '../../../test-support/node-sqlite';
+
+const mockLogError = jest.fn();
+jest.mock('~/core/logger', () => ({
+  logger: { error: (...args: unknown[]) => mockLogError(...args) },
+}));
+
+const T0 = Date.parse('2026-12-02T14:00:00.000Z');
+const FARM_POINT = { latitude: 9.5, longitude: -74.5 };
+const FAR_AWAY = { latitude: 9.6, longitude: -74.5 };
+
+const QUIET: PresenceSyncOutcome = {
+  ownerId: 'ana',
+  skipped: null,
+  upload: { sent: 0, dropped: 0, stoppedBy: null, noTerms: false },
+  forbidden: false,
+  retryLater: false,
+  noTerms: false,
+};
+
+interface Harness {
+  controller: PresenceController;
+  store: PresenceStore;
+  opened: jest.Mock;
+  location: {
+    granted: jest.Mock;
+    ask: jest.Mock;
+    fix: jest.Mock;
+  };
+  sync: jest.Mock;
+  setOwner(owner: string | null): void;
+  setActive(active: boolean): void;
+  /** Lets every pending promise and timer up to now run. */
+  settle(): Promise<void>;
+}
+
+function harness(
+  overrides: Partial<PresenceControllerDeps> = {},
+  options: { owner?: string | null; catalog?: boolean } = {},
+): Harness {
+  const { db } = openNodeSqlite(path.join(tempDir(), 'onsite.db'));
+  migrateOnsiteDb(db);
+  const store = createPresenceStore(db);
+  if (options.catalog !== false) {
+    for (const owner of ['ana', 'beto']) {
+      store
+        .forOwner(owner)
+        .replaceCatalog(
+          [{ id: 'a', code: '0054', site: FARM_POINT, radiusM: 300 }],
+          '"v1"',
+          T0,
+        );
+    }
+  }
+  let owner: string | null = options.owner === undefined ? 'ana' : options.owner;
+  let active = true;
+  const opened = jest.fn(() => store);
+  const reading = (point: { latitude: number; longitude: number }): Fix => ({
+    ...point,
+    accuracyM: 10,
+    at: Date.now(),
+  });
+  const location = {
+    granted: jest.fn(async () => true),
+    ask: jest.fn(async () => true),
+    fix: jest.fn(async () => reading(FARM_POINT)),
+  };
+  const sync = jest.fn(async (): Promise<PresenceSyncOutcome> => QUIET);
+  const controller = createPresenceController({
+    open: opened,
+    sync,
+    location: location as PresenceLocation,
+    ownerId: () => owner,
+    isActive: () => active,
+    newId: (() => {
+      let n = 0;
+      return () => `id-${(n += 1)}`;
+    })(),
+    random: () => 0.5,
+    ...overrides,
+  });
+  return {
+    controller,
+    store,
+    opened,
+    location,
+    sync,
+    setOwner: next => {
+      owner = next;
+    },
+    setActive: next => {
+      active = next;
+    },
+    settle: () => jest.advanceTimersByTimeAsync(0),
+  };
+}
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: T0 + 60_000 });
+  mockLogError.mockClear();
+});
+afterEach(() => jest.useRealTimers());
+
+describe('«Antes de empezar»', () => {
+  it('a person who has not answered sees it; nothing is read or asked meanwhile', async () => {
+    const h = harness();
+    h.controller.sessionChanged();
+    await h.settle();
+
+    expect(h.controller.snapshot().intro).toBe(true);
+    expect(h.location.granted).not.toHaveBeenCalled();
+    expect(h.location.ask).not.toHaveBeenCalled();
+    expect(h.location.fix).not.toHaveBeenCalled();
+  });
+
+  it('«ENTENDIDO, CONTINUAR» keeps the answer, then asks the system, then reads once', async () => {
+    const h = harness();
+    h.controller.sessionChanged();
+    const order: string[] = [];
+    h.location.ask.mockImplementation(async () => {
+      order.push(
+        `ask (consent ${h.store.forOwner('ana').consent()}, intro ${h.controller.snapshot().intro})`,
+      );
+      return true;
+    });
+
+    await h.controller.accept();
+    await h.settle();
+
+    expect(order).toEqual(['ask (consent accepted, intro false)']);
+    expect(h.location.fix).toHaveBeenCalledTimes(1);
+    expect(h.store.forOwner('ana').tracker().farms).toEqual({
+      a: { phase: FarmPhase.ARRIVING, since: T0 + 60_000 },
+    });
+  });
+
+  it('a denied permission after «continuar» reads nothing and asks no more', async () => {
+    const h = harness();
+    h.controller.sessionChanged();
+    h.location.ask.mockResolvedValue(false);
+    h.location.granted.mockResolvedValue(false);
+
+    await h.controller.accept();
+    await h.settle();
+    h.controller.setActive(true);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 3);
+
+    expect(h.location.ask).toHaveBeenCalledTimes(1);
+    expect(h.location.fix).not.toHaveBeenCalled();
+    expect(h.controller.snapshot().intro).toBe(false);
+  });
+
+  it('«Ahora no» is kept: not shown again, nothing asked, nothing read — also after a restart', async () => {
+    const h = harness();
+    h.controller.sessionChanged();
+    h.controller.decline();
+    await h.settle();
+    h.controller.setActive(true);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 3);
+
+    expect(h.controller.snapshot().intro).toBe(false);
+    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.DECLINED);
+    expect(h.location.ask).not.toHaveBeenCalled();
+    expect(h.location.granted).not.toHaveBeenCalled();
+    expect(h.location.fix).not.toHaveBeenCalled();
+
+    const again = createPresenceController({
+      open: () => h.store,
+      sync: h.sync,
+      location: h.location as PresenceLocation,
+      ownerId: () => 'ana',
+      isActive: () => true,
+      newId: () => 'x',
+    });
+    again.sessionChanged();
+    expect(again.snapshot().intro).toBe(false);
+  });
+
+  it('can be offered again on purpose (a row in settings), and the new answer is kept', async () => {
+    const h = harness();
+    h.controller.sessionChanged();
+    h.controller.decline();
+    h.controller.offerAgain();
+    expect(h.controller.snapshot().intro).toBe(true);
+    await h.controller.accept();
+    expect(h.store.forOwner('ana').consent()).toBe(PresenceConsent.ACCEPTED);
+    expect(h.controller.snapshot().intro).toBe(false);
+  });
+
+  it('is per person: another person on the same phone is asked their own', async () => {
+    const h = harness();
+    h.controller.sessionChanged();
+    await h.controller.accept();
+    h.setOwner(null);
+    h.controller.sessionChanged();
+    h.setOwner('beto');
+    h.controller.sessionChanged();
+    expect(h.controller.snapshot().intro).toBe(true);
+  });
+
+  it('tells its listeners when it changes', async () => {
+    const h = harness();
+    const heard = jest.fn();
+    h.controller.subscribe(heard);
+    h.controller.sessionChanged();
+    h.controller.decline();
+    expect(heard).toHaveBeenCalled();
+    const calls = heard.mock.calls.length;
+    h.controller.decline();
+    expect(heard.mock.calls.length).toBe(calls);
+  });
+});
+
+describe('a phone without a person', () => {
+  it('opens nothing, asks nothing, reads nothing, shows nothing', async () => {
+    const h = harness({}, { owner: null });
+    h.controller.sessionChanged();
+    h.controller.setActive(true);
+    h.controller.networkBack();
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 3);
+
+    expect(h.opened).not.toHaveBeenCalled();
+    expect(h.sync).not.toHaveBeenCalled();
+    expect(h.location.granted).not.toHaveBeenCalled();
+    expect(h.location.fix).not.toHaveBeenCalled();
+    expect(h.controller.snapshot().intro).toBe(false);
+    await h.controller.accept();
+    h.controller.decline();
+    expect(h.opened).not.toHaveBeenCalled();
+  });
+});
+
+describe('readings in the foreground', () => {
+  async function accepted(h: Harness): Promise<void> {
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+  }
+
+  it('one reading when the app starts with the person, checked (never asked) first', async () => {
+    const h = harness();
+    await accepted(h);
+    expect(h.location.granted).toHaveBeenCalled();
+    expect(h.location.ask).not.toHaveBeenCalled();
+    expect(h.location.fix).toHaveBeenCalledTimes(1);
+  });
+
+  it('at most one reading every few minutes while on screen, none in the background', async () => {
+    const h = harness();
+    await accepted(h);
+    h.controller.setActive(true);
+    await h.settle();
+    // The resume right after the start takes none.
+    expect(h.location.fix).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS);
+    expect(h.location.fix).toHaveBeenCalledTimes(2);
+
+    h.setActive(false);
+    h.controller.setActive(false);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 5);
+    expect(h.location.fix).toHaveBeenCalledTimes(2);
+
+    // Back on screen past the gap: one reading at once.
+    h.setActive(true);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.location.fix).toHaveBeenCalledTimes(3);
+  });
+
+  it('a resume soon after the last reading takes none', async () => {
+    const h = harness();
+    await accepted(h);
+    h.controller.setActive(false);
+    await jest.advanceTimersByTimeAsync(PRESENCE_RESUME_GAP_MS - 1_000);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.location.fix).toHaveBeenCalledTimes(1);
+  });
+
+  it('readings on the farm become an entry, queued and sent', async () => {
+    const h = harness();
+    await accepted(h);
+    expect(h.sync).toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(ARRIVAL_DWELL_MS);
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    // Two readings two minutes apart: the dwell is met only if the gap is long enough.
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS);
+    const pending = h.store.forOwner('ana').pending(10);
+    expect(pending.map(event => event.kind)).toEqual([PresenceKind.ARRIVAL]);
+    expect(pending[0].occurredAt).toBe(new Date(T0 + 60_000).toISOString());
+    expect(h.sync.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('without a catalog it asks the server first, and takes no reading if there is still none', async () => {
+    const h = harness({}, { catalog: false });
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.sync).toHaveBeenCalled();
+    expect(h.location.fix).not.toHaveBeenCalled();
+  });
+
+  it('a permission taken back in settings: no reading, and nothing is asked', async () => {
+    const h = harness();
+    h.location.granted.mockResolvedValue(false);
+    await accepted(h);
+    expect(h.location.fix).not.toHaveBeenCalled();
+    expect(h.location.ask).not.toHaveBeenCalled();
+  });
+
+  it('a reading that lands after the person signed out is dropped', async () => {
+    const h = harness();
+    let land: ((fix: Fix | null) => void) | undefined;
+    h.location.fix.mockImplementation(
+      () =>
+        new Promise<Fix | null>(resolve => {
+          land = resolve;
+        }),
+    );
+    await accepted(h);
+    h.setOwner(null);
+    h.controller.sessionChanged();
+    land?.({ ...FARM_POINT, accuracyM: 10, at: Date.now() });
+    await h.settle();
+    expect(h.store.forOwner('ana').tracker().farms).toEqual({});
+    expect(h.store.forOwner('ana').pending(10)).toEqual([]);
+  });
+
+  it('the readings are never logged', async () => {
+    const h = harness();
+    h.location.fix.mockResolvedValue({ ...FAR_AWAY, accuracyM: 10, at: Date.now() });
+    await accepted(h);
+    expect(JSON.stringify(mockLogError.mock.calls)).not.toMatch(/9\.6|74\.5/);
+  });
+});
+
+describe('the server pass', () => {
+  async function accepted(h: Harness): Promise<void> {
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+  }
+
+  it('the network back sends what waits', async () => {
+    const h = harness();
+    await accepted(h);
+    const before = h.sync.mock.calls.length;
+    h.controller.networkBack();
+    await h.settle();
+    expect(h.sync.mock.calls.length).toBe(before + 1);
+  });
+
+  it('a pass to try again is retried on a timer while on screen, with the outbox’s waits', async () => {
+    const h = harness();
+    h.sync.mockResolvedValue({ ...QUIET, retryLater: true });
+    await accepted(h);
+    const before = h.sync.mock.calls.length;
+    await jest.advanceTimersByTimeAsync(RETRY_FIRST_MS);
+    expect(h.sync.mock.calls.length).toBe(before + 1);
+    // The background stops the timer.
+    h.setActive(false);
+    h.controller.setActive(false);
+    await jest.advanceTimersByTimeAsync(RETRY_FIRST_MS * 10);
+    expect(h.sync.mock.calls.length).toBe(before + 1);
+  });
+
+  it('an account the server refuses stops everything for the session', async () => {
+    const h = harness();
+    h.sync.mockResolvedValue({ ...QUIET, forbidden: true });
+    await accepted(h);
+    const reads = h.location.fix.mock.calls.length;
+    const passes = h.sync.mock.calls.length;
+    h.controller.networkBack();
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 3 + CATALOG_REFRESH_AFTER_MS);
+    expect(h.location.fix.mock.calls.length).toBe(reads);
+    expect(h.sync.mock.calls.length).toBe(passes);
+    expect(h.controller.snapshot().intro).toBe(false);
+  });
+});
+
+describe('terms not accepted', () => {
+  it('pauses the record quietly: no reading, no fact, nothing on screen — and tries again a day later', async () => {
+    const h = harness();
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.sync.mockResolvedValueOnce({ ...QUIET, noTerms: true });
+    h.controller.sessionChanged();
+    await h.settle();
+    expect(h.store.forOwner('ana').pausedAt()).toBe(T0 + 60_000);
+    const reads = h.location.fix.mock.calls.length;
+
+    h.controller.setActive(true);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 6);
+    expect(h.location.fix.mock.calls.length).toBe(reads);
+    expect(h.controller.snapshot().intro).toBe(false);
+    expect(mockLogError).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(PRESENCE_TERMS_PAUSE_MS);
+    expect(h.location.fix.mock.calls.length).toBeGreaterThan(reads);
+  });
+});
+
+describe('signing out', () => {
+  it('forgets what the tracker remembered, keeps the queue, and stops the timers', async () => {
+    const h = harness();
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.store.forOwner('ana').track(
+      state => ({
+        state: { ...state, farms: { a: { phase: FarmPhase.INSIDE, since: T0 } } },
+        events: [{ farmId: 'a', kind: PresenceKind.ARRIVAL, occurredAt: T0 }],
+      }),
+      () => 'e1',
+    );
+    h.controller.sessionChanged();
+    await h.settle();
+    const reads = h.location.fix.mock.calls.length;
+
+    h.setOwner(null);
+    h.controller.sessionChanged();
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 3);
+
+    expect(h.store.forOwner('ana').tracker().farms).toEqual({});
+    expect(h.store.forOwner('ana').pending(10)).toHaveLength(1);
+    expect(h.location.fix.mock.calls.length).toBe(reads);
+    expect(h.controller.snapshot().intro).toBe(false);
+  });
+
+  it('detached (the provider let go), no timer runs; attached again, they do', async () => {
+    const h = harness();
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    h.controller.detach();
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 2);
+    expect(h.location.fix).toHaveBeenCalledTimes(1);
+    h.controller.attach();
+    h.controller.setActive(true);
+    await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS);
+    expect(h.location.fix.mock.calls.length).toBeGreaterThan(1);
+  });
+});
+
+describe('storage that fails', () => {
+  it('a database that does not open shows nothing and never throws', async () => {
+    const h = harness({
+      open: () => {
+        throw new Error('disco lleno');
+      },
+    });
+    expect(() => h.controller.sessionChanged()).not.toThrow();
+    await h.settle();
+    expect(h.controller.snapshot().intro).toBe(false);
+    await expect(h.controller.accept()).resolves.toBeUndefined();
+    expect(() => h.controller.decline()).not.toThrow();
+  });
+});

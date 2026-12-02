@@ -25,6 +25,7 @@
  * An event is a clue, not proof: the readings may lag or be hundreds of
  * metres off, and the phone that computes it can be fooled.
  */
+import { PresenceKind } from '~/features/presence/types';
 import { presenceOf } from '~/features/visits/presence';
 import type { PresenceFarm } from '~/features/visits/presence';
 import { FixStatus, PlaceStatus } from '~/features/visits/types';
@@ -48,12 +49,10 @@ export interface Fix {
   at: number;
 }
 
-export enum PresenceKind {
-  ENTERED = 'entered',
-  LEFT = 'left',
-}
-
-/** The fact to keep and send: which farm, which way, when. Nothing in it is a position. */
+/**
+ * The fact to keep and send: which farm, which way (the server's own
+ * `PresenceKind`: `llegada`, `salida`), when. Nothing in it is a position.
+ */
 export interface PresenceEvent {
   farmId: string;
   kind: PresenceKind;
@@ -136,7 +135,7 @@ function step(
       if (nearness === Nearness.ON && elapsed >= ARRIVAL_DWELL_MS) {
         return {
           memory: { phase: FarmPhase.INSIDE, since: memory.since },
-          event: { farmId, kind: PresenceKind.ENTERED, occurredAt: memory.since },
+          event: { farmId, kind: PresenceKind.ARRIVAL, occurredAt: memory.since },
         };
       }
       return stay;
@@ -144,7 +143,7 @@ function step(
       if (nearness !== Nearness.FAR || elapsed < FLAP_WINDOW_MS) return stay;
       return {
         memory: { phase: FarmPhase.LEFT, since: at },
-        event: { farmId, kind: PresenceKind.LEFT, occurredAt: at },
+        event: { farmId, kind: PresenceKind.DEPARTURE, occurredAt: at },
       };
     case FarmPhase.LEFT:
       if (elapsed < FLAP_WINDOW_MS) return stay;

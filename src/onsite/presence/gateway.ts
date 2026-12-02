@@ -15,11 +15,13 @@
  */
 import { z } from 'zod';
 import { AppError } from '~/core/errors';
+import { PRESENCE_MAX_EVENTS_PER_REQUEST } from '~/features/presence/rules';
+import { PresenceOutcome } from '~/features/presence/types';
+import type { PresenceKind } from '~/features/presence/types';
 import type { PresenceFarm } from '~/features/visits/presence';
 import { SUBMIT_REQUEST_TIMEOUT_MS } from '~/features/reports/outbox-timeouts';
 import { HttpMethod } from '../net/api';
 import type { OnsiteApi } from '../net/api';
-import { PresenceKind } from './tracker';
 
 enum PresenceEndpoint {
   FARMS = '/api/presence/farms',
@@ -31,56 +33,15 @@ enum PresenceHeader {
   ETAG = 'etag',
 }
 
-/** The contract's `kind`. */
-enum WireKind {
-  ARRIVAL = 'llegada',
-  DEPARTURE = 'salida',
-}
-
-/** The contract's `outcome`, each one final. */
-enum WireOutcome {
-  SAVED = 'guardado',
-  REPEATED = 'repetido',
-  INVALID = 'invalido',
-  TOO_OLD = 'antiguo',
-  NO_TERMS = 'sin_terminos',
-  UNKNOWN_FARM = 'granja_desconocida',
-  DAILY_CAP = 'tope_diario',
-}
-
-/** What the server did with one fact. Every outcome takes it out of the queue. */
-export enum PresenceOutcome {
-  SAVED = 'saved',
-  REPEATED = 'repeated',
-  INVALID = 'invalid',
-  TOO_OLD = 'too_old',
-  NO_TERMS = 'no_terms',
-  UNKNOWN_FARM = 'unknown_farm',
-  DAILY_CAP = 'daily_cap',
-  /** One a newer server says and this app does not know: final all the same. */
-  OTHER = 'other',
-}
-
-const KIND_ON_WIRE: Record<PresenceKind, WireKind> = {
-  [PresenceKind.ENTERED]: WireKind.ARRIVAL,
-  [PresenceKind.LEFT]: WireKind.DEPARTURE,
-};
-
-const OUTCOME_OF_WIRE: Record<WireOutcome, PresenceOutcome> = {
-  [WireOutcome.SAVED]: PresenceOutcome.SAVED,
-  [WireOutcome.REPEATED]: PresenceOutcome.REPEATED,
-  [WireOutcome.INVALID]: PresenceOutcome.INVALID,
-  [WireOutcome.TOO_OLD]: PresenceOutcome.TOO_OLD,
-  [WireOutcome.NO_TERMS]: PresenceOutcome.NO_TERMS,
-  [WireOutcome.UNKNOWN_FARM]: PresenceOutcome.UNKNOWN_FARM,
-  [WireOutcome.DAILY_CAP]: PresenceOutcome.DAILY_CAP,
-};
-
-/** The most facts one request may carry (`PRESENCE_MAX_EVENTS_PER_REQUEST`). */
-export const PRESENCE_EVENTS_PER_REQUEST = 50;
+/**
+ * What the server did with one fact (the shared `PresenceOutcome`), or null
+ * for one a newer server says and this app does not know. Every one is final:
+ * it takes the fact out of the queue.
+ */
+export type BatchOutcome = PresenceOutcome | null;
 
 const HTTP_NOT_MODIFIED = 304;
-/** Up to 2000 farms on a rural connection. */
+/** Up to a thousand farms on a rural connection. */
 const FARMS_REQUEST_TIMEOUT_MS = 60_000;
 const EVENTS_REQUEST_TIMEOUT_MS = SUBMIT_REQUEST_TIMEOUT_MS;
 
@@ -105,7 +66,7 @@ const ResultsSchema = z.object({
   ),
 });
 
-const WireOutcomeSchema = z.enum(WireOutcome);
+const OutcomeSchema = z.enum(PresenceOutcome);
 
 export enum CatalogAnswerKind {
   CHANGED = 'changed',
@@ -131,11 +92,11 @@ export interface PresenceGateway {
   /** The catalog, asked with the version the phone has (`If-None-Match`). */
   farms(etag: string | null): Promise<CatalogAnswer>;
   /**
-   * Sends 1 to `PRESENCE_EVENTS_PER_REQUEST` facts and gives what the server
-   * did with each, in the same order. Throws (retry later, nothing is final)
-   * when the call fails or the answer does not line up with what was sent.
+   * Sends 1 to `PRESENCE_MAX_EVENTS_PER_REQUEST` facts and gives what the
+   * server did with each, in the same order. Throws (retry later, nothing is
+   * final) when the call fails or the answer does not line up with what was sent.
    */
-  sendEvents(events: readonly OutgoingPresenceEvent[]): Promise<PresenceOutcome[]>;
+  sendEvents(events: readonly OutgoingPresenceEvent[]): Promise<BatchOutcome[]>;
 }
 
 export interface PresenceGatewayDeps {
@@ -156,9 +117,9 @@ function farmOf(raw: unknown): PresenceFarm | null {
   return { id, code, site, radiusM };
 }
 
-function outcomeOf(wire: string): PresenceOutcome {
-  const known = WireOutcomeSchema.safeParse(wire);
-  return known.success ? OUTCOME_OF_WIRE[known.data] : PresenceOutcome.OTHER;
+function outcomeOf(wire: string): BatchOutcome {
+  const known = OutcomeSchema.safeParse(wire);
+  return known.success ? known.data : null;
 }
 
 export function createPresenceGateway(
@@ -197,10 +158,10 @@ export function createPresenceGateway(
     async sendEvents(events) {
       if (
         events.length === 0 ||
-        events.length > PRESENCE_EVENTS_PER_REQUEST
+        events.length > PRESENCE_MAX_EVENTS_PER_REQUEST
       ) {
         throw new RangeError(
-          `A batch carries 1 to ${PRESENCE_EVENTS_PER_REQUEST} facts, not ${events.length}.`,
+          `A batch carries 1 to ${PRESENCE_MAX_EVENTS_PER_REQUEST} facts, not ${events.length}.`,
         );
       }
       const raw = await api.request<unknown>(PresenceEndpoint.EVENTS, {
@@ -210,7 +171,7 @@ export function createPresenceGateway(
           events: events.map(event => ({
             id: event.id,
             projectId: event.farmId,
-            kind: KIND_ON_WIRE[event.kind],
+            kind: event.kind,
             occurredAt: event.occurredAt,
             deviceId,
             radiusM: event.radiusM,

@@ -1,13 +1,13 @@
 /**
  * @jest-environment node
  */
+import { PresenceKind } from '~/features/presence/types';
 import type { PresenceFarm } from '~/features/visits/presence';
 import { OM_FAR_MARGIN_M } from '~/features/visits/rules';
 import {
   ARRIVAL_DWELL_MS,
   EMPTY_TRACKER,
   FLAP_WINDOW_MS,
-  PresenceKind,
   trackFix,
 } from '../../../src/onsite/presence/tracker';
 import type {
@@ -74,12 +74,12 @@ function run(
 
 const entered = (farmId: string, occurredAt: number): PresenceEvent => ({
   farmId,
-  kind: PresenceKind.ENTERED,
+  kind: PresenceKind.ARRIVAL,
   occurredAt,
 });
 const left = (farmId: string, occurredAt: number): PresenceEvent => ({
   farmId,
-  kind: PresenceKind.LEFT,
+  kind: PresenceKind.DEPARTURE,
   occurredAt,
 });
 
@@ -330,7 +330,7 @@ describe('the presence tracker: flapping', () => {
       expect(gap).toBeGreaterThanOrEqual(
         Math.min(FLAP_WINDOW_MS, ARRIVAL_DWELL_MS),
       );
-      if (events[i].kind === PresenceKind.ENTERED) {
+      if (events[i].kind === PresenceKind.ARRIVAL) {
         expect(gap).toBeGreaterThanOrEqual(FLAP_WINDOW_MS);
       }
     }

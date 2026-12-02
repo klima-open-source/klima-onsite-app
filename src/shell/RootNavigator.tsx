@@ -30,6 +30,8 @@ import { SignInScreen } from '../onsite/auth/SignInScreen';
 import { MenuEntry } from '../onsite/menu/menu';
 import OnsiteNavigator from '../onsite/navigation/OnsiteNavigator';
 import { OnsiteScreen } from '../onsite/navigation/screens';
+import { PresenceIntroScreen } from '../onsite/presence/PresenceIntroScreen';
+import { usePresenceIntro } from '../onsite/presence/usePresence';
 import { NATIVE_APP_VERSION } from '../onsite/version';
 import { JORNADA_COLORS } from '../ui/tokens';
 import { DiagnosticsScreen } from './DiagnosticsScreen';
@@ -199,6 +201,7 @@ function EntrarRoute({ navigation, route }: ShellProps<ShellRoute.ENTRAR>) {
 function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
   const { state, signOut } = useSession();
   const attendance = useAttendance();
+  const presence = usePresenceIntro();
   const decision = decideEntry({
     auth: state,
     faceProfiles: attendance.snapshot?.profiles.length ?? null,
@@ -216,6 +219,15 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
     }, [gone, goneTo]),
   );
   if (!decision.klima) return null;
+  // Once per person, before Klima's first room: «Ahora no» is one tap away.
+  if (presence.show) {
+    return (
+      <PresenceIntroScreen
+        onContinue={presence.accept}
+        onNotNow={presence.decline}
+      />
+    );
+  }
   const snapshot = attendance.snapshot;
   const owner = snapshot?.profiles.find(
     profile => profile.personaId === snapshot.currentPersonaId,

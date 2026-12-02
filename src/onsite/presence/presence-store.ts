@@ -15,9 +15,10 @@
  */
 import { AppError } from '~/core/errors';
 import { logger } from '~/core/logger';
+import { PresenceKind } from '~/features/presence/types';
 import type { PresenceFarm } from '~/features/visits/presence';
 import type { SqlDb, SqlRow } from '../outbox/sql';
-import { EMPTY_TRACKER, FarmPhase, PresenceKind } from './tracker';
+import { EMPTY_TRACKER, FarmPhase } from './tracker';
 import type {
   FarmMemory,
   PresenceEvent,
@@ -80,6 +81,9 @@ export interface PresenceOwnerStore {
   touchCatalog(fetchedAt: number): void;
   consent(): PresenceConsent | null;
   saveConsent(consent: PresenceConsent): void;
+  /** When the record was paused because the server said the terms are not accepted; null when it is not. */
+  pausedAt(): number | null;
+  pause(at: number): void;
 }
 
 export interface PresenceStore {
@@ -97,6 +101,7 @@ enum PresenceKvPrefix {
   TRACKER = 'presence_tracker:',
   CATALOG = 'presence_catalog:',
   CONSENT = 'presence_consent:',
+  PAUSED = 'presence_paused:',
 }
 
 const MESSAGE_TRACKER_UNREADABLE =
@@ -203,6 +208,7 @@ export function createPresenceStore(db: SqlDb): PresenceStore {
     const trackerKey = `${PresenceKvPrefix.TRACKER}${ownerId}`;
     const catalogKey = `${PresenceKvPrefix.CATALOG}${ownerId}`;
     const consentKey = `${PresenceKvPrefix.CONSENT}${ownerId}`;
+    const pausedKey = `${PresenceKvPrefix.PAUSED}${ownerId}`;
 
     function tracker(): TrackerState {
       const raw = readKv(trackerKey);
@@ -343,6 +349,17 @@ export function createPresenceStore(db: SqlDb): PresenceStore {
 
       saveConsent(consent) {
         writeKv(consentKey, consent);
+      },
+
+      pausedAt() {
+        const raw = readKv(pausedKey);
+        if (raw === undefined) return null;
+        const at = Number(raw);
+        return Number.isFinite(at) ? at : null;
+      },
+
+      pause(at) {
+        writeKv(pausedKey, String(at));
       },
     };
   }

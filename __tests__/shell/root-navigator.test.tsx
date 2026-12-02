@@ -128,6 +128,18 @@ jest.mock('../../src/facial/navigation/FacialNavigator', () => {
       ),
   };
 });
+// --- the farm-entry record: whether «Antes de empezar» is due, and its answers ---
+let mockPresenceIntro = false;
+const mockPresenceAccept = jest.fn(async () => undefined);
+const mockPresenceDecline = jest.fn();
+jest.mock('../../src/onsite/presence/usePresence', () => ({
+  usePresenceIntro: () => ({
+    show: mockPresenceIntro,
+    accept: mockPresenceAccept,
+    decline: mockPresenceDecline,
+    offerAgain: () => undefined,
+  }),
+}));
 const mockSnapshot = jest.fn();
 jest.mock('../../src/facial/bridge', () => ({
   ATTENDANCE_BRIDGE_TIMEOUT_MS: 1_500,
@@ -256,6 +268,7 @@ async function open(
 beforeEach(() => {
   jest.clearAllMocks();
   jest.useRealTimers();
+  mockPresenceIntro = false;
   mockGate.mounts = 0;
   mockGate.unmounts = 0;
   mockInicio.renders = 0;
@@ -554,6 +567,25 @@ describe('RootNavigator: the first screen of every state', () => {
   it('a role with no native home says «No tienes acceso.»', async () => {
     const renderer = await open(signedIn(UserRole.OM_TECHNICIAN));
     expect(textsOf(renderer)).toContain('No tienes acceso.');
+  });
+
+  it('a person due «Antes de empezar» sees it before Klima, and both answers reach the record', async () => {
+    mockPresenceIntro = true;
+    const renderer = await open(signedIn(UserRole.OM_TECHNICIAN));
+    expect(textsOf(renderer)).toContain('Antes de empezar');
+    expect(textsOf(renderer)).not.toContain('No tienes acceso.');
+    expect(hasButton(renderer, 'ENTENDIDO, CONTINUAR')).toBe(true);
+    press(renderer, 'Ahora no');
+    expect(mockPresenceDecline).toHaveBeenCalledTimes(1);
+    press(renderer, 'ENTENDIDO, CONTINUAR');
+    await flush();
+    expect(mockPresenceAccept).toHaveBeenCalledTimes(1);
+  });
+
+  it('signed out, «Antes de empezar» is never drawn', async () => {
+    mockPresenceIntro = true;
+    const renderer = await open(SIGNED_OUT);
+    expect(textsOf(renderer)).not.toContain('Antes de empezar');
   });
 
   it('development: a long press on the logo opens the diagnostics', async () => {

@@ -1,0 +1,127 @@
+/**
+ * The phone's position, for the farm-entry record: whether the app may read
+ * it, the system's own dialog to ask (only after «Antes de empezar», which
+ * explains it first), and one reading at a time — never a watch, so the GPS is
+ * on only for as long as one reading takes. Over
+ * `react-native-geolocation-service`, already in the app for attendance
+ * (`src/facial/services/LocationService.ts`, which stays as it is), and
+ * React Native's `PermissionsAndroid`.
+ *
+ * A reading is handed to the caller and kept nowhere: not here, not in a log
+ * (an error from the library carries a code and a message, never a position).
+ *
+ * - Android: the precise or the approximate permission both count (Android 12+
+ *   lets the person choose); "ask" shows the system dialog for both.
+ * - iOS: there is no way to read the state without asking, so both "check" and
+ *   "ask" are `requestAuthorization('whenInUse')`, which shows the dialog only
+ *   the first time. The caller only checks after the person accepted
+ *   «Antes de empezar».
+ * - No dialog to turn the location on (`showLocationDialog: false`): with the
+ *   location off there is simply no reading. The app never insists.
+ */
+import { PermissionsAndroid, Platform } from 'react-native';
+import Geolocation from 'react-native-geolocation-service';
+import type {
+  AuthorizationResult,
+  GeoPosition,
+} from 'react-native-geolocation-service';
+import { FRESH_FIX_MAX_AGE_MS } from '~/features/reports/location';
+
+/** One reading of the phone: memory only. */
+export interface LocationReading {
+  latitude: number;
+  longitude: number;
+  /** Metres; null when the system gave none. */
+  accuracyM: number | null;
+  /** When the phone took it (epoch ms), never later than when it arrived. */
+  at: number;
+}
+
+/** How long one reading may take before the app gives up on it. */
+export const READING_DEADLINE_MS = 20_000;
+/** The library's own timeout, inside the deadline so it normally answers first. */
+const READING_TIMEOUT_MS = 15_000;
+
+const IOS_WHEN_IN_USE = 'whenInUse';
+const IOS_GRANTED: AuthorizationResult = 'granted';
+
+const FOREGROUND_PERMISSIONS = [
+  PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+  PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION,
+];
+
+async function iosWhenInUse(): Promise<boolean> {
+  try {
+    return (await Geolocation.requestAuthorization(IOS_WHEN_IN_USE)) === IOS_GRANTED;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the app may read the position while it is in use. Never shows a dialog (see iOS above). */
+export async function hasLocationAccess(): Promise<boolean> {
+  if (Platform.OS === 'ios') return iosWhenInUse();
+  try {
+    for (const permission of FOREGROUND_PERMISSIONS) {
+      if (await PermissionsAndroid.check(permission)) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** The system's dialog for the position while the app is in use. True when granted. */
+export async function askLocationAccess(): Promise<boolean> {
+  if (Platform.OS === 'ios') return iosWhenInUse();
+  try {
+    const answers = await PermissionsAndroid.requestMultiple(
+      FOREGROUND_PERMISSIONS,
+    );
+    return FOREGROUND_PERMISSIONS.some(
+      permission => answers[permission] === PermissionsAndroid.RESULTS.GRANTED,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readingOf(position: GeoPosition, arrivedAt: number): LocationReading {
+  const { latitude, longitude, accuracy } = position.coords;
+  return {
+    latitude,
+    longitude,
+    accuracyM: typeof accuracy === 'number' ? accuracy : null,
+    at: Math.min(position.timestamp, arrivedAt),
+  };
+}
+
+/** One reading, or null when there is none (no access, location off, no fix in time). */
+export function currentReading(): Promise<LocationReading | null> {
+  return new Promise(resolve => {
+    let settled = false;
+    const settle = (reading: LocationReading | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolve(reading);
+    };
+    // The platform may never call back: the deadline answers for it.
+    const deadline = setTimeout(() => settle(null), READING_DEADLINE_MS);
+    try {
+      Geolocation.getCurrentPosition(
+        position => settle(readingOf(position, Date.now())),
+        () => settle(null),
+        {
+          enableHighAccuracy: true,
+          timeout: READING_TIMEOUT_MS,
+          maximumAge: FRESH_FIX_MAX_AGE_MS,
+          showLocationDialog: false,
+          forceRequestLocation: false,
+        },
+      );
+    } catch {
+      settle(null);
+    }
+  });
+}
