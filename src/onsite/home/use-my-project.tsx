@@ -11,9 +11,10 @@
  *   A failed ask is tried again by itself (5 s, doubling to 2 min), when the
  *   network comes back and when the app comes to the front.
  * - **The copy is its owner's**: removed on a real sign-out (a person signed
- *   in, then signed out — never the provisional signed-out of a slow cold
- *   start, nor the restore's own «try later»), and a copy of someone else is
- *   removed when it is read.
+ *   in, then signed out — also while the session shown was still the
+ *   provisional one; never the provisional signed-out of a slow cold start,
+ *   nor the restore's own «try later»), and a copy of someone else is removed
+ *   when it is read.
  * - **A role changed at a session refresh** (the home it opens: the
  *   resident's, the SST's, the storekeeper's) waits for the same safe moment
  *   (`useHeldWhileReporting`).
@@ -119,7 +120,7 @@ interface State {
 export function MyProjectProvider(props: {
   children: React.ReactNode;
 }): React.JSX.Element {
-  const { state, api, provisional } = useSession();
+  const { state, api, provisional, epoch } = useSession();
   const [cache] = useState(() => createMyProjectCache(AsyncStorage));
   // The latest client, without being a reason to ask again: only the person is.
   const client = useRef(api);
@@ -147,20 +148,29 @@ export function MyProjectProvider(props: {
   }, []);
 
   // The copy is its owner's: it goes with a real sign-out — a person the service
-  // itself had signed in, then signed out. A cold start that shows signed out
-  // while storage is slow is not one.
+  // itself had signed in, then signed out; or a person shown signed in before the
+  // service answered (provisional), then signed out: a sign-out moves the session's
+  // epoch. A cold start that shows signed out while storage is slow is not one, nor
+  // the restore's own «try later», which moves no epoch.
   const signedInSeen = useRef(false);
+  /** The epoch when a provisional signed-in was shown; null when none was. */
+  const provisionalSignedInAt = useRef<number | null>(null);
   useEffect(() => {
-    if (state.status === SessionStatus.SIGNED_IN && !provisional) {
-      signedInSeen.current = true;
+    if (state.status === SessionStatus.SIGNED_IN) {
+      if (provisional) provisionalSignedInAt.current = epoch();
+      else signedInSeen.current = true;
       return;
     }
-    if (state.status !== SessionStatus.SIGNED_OUT || !signedInSeen.current) {
-      return;
-    }
+    if (state.status !== SessionStatus.SIGNED_OUT) return;
+    const signedOutFromProvisional =
+      !provisional &&
+      provisionalSignedInAt.current !== null &&
+      provisionalSignedInAt.current !== epoch();
+    if (!signedInSeen.current && !signedOutFromProvisional) return;
     signedInSeen.current = false;
+    provisionalSignedInAt.current = null;
     cache.clear().catch(err => logger.error(LOG_SCOPE, err));
-  }, [state.status, provisional, cache]);
+  }, [state.status, provisional, cache, epoch]);
 
   useEffect(() => {
     if (userId === null) {

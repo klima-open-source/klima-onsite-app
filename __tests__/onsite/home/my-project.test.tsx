@@ -43,11 +43,15 @@ let mockState: AuthState = { status: SessionStatus.SIGNED_OUT, profile: null };
 const mockRequest = jest.fn();
 const mockApi: OnsiteApi = { request: (...args) => mockRequest(...args) };
 let mockProvisional = false;
+/** The session's epoch: every sign-in and sign-out moves it; the restore's own «try later» does not. */
+let mockEpoch = 0;
+const mockEpochOf = () => mockEpoch;
 jest.mock('../../../src/onsite/auth/SessionProvider', () => ({
   useSession: () => ({
     state: mockState,
     api: mockApi,
     provisional: mockProvisional,
+    epoch: mockEpochOf,
   }),
 }));
 let mockRegained: () => void = () => undefined;
@@ -153,6 +157,7 @@ function roleTree(role: UserRole, held: boolean) {
 beforeEach(async () => {
   jest.clearAllMocks();
   mockProvisional = false;
+  mockEpoch = 0;
   jest.useRealTimers();
   mockAppState.length = 0;
   jest
@@ -522,6 +527,44 @@ describe('MyProjectProvider', () => {
     await expect(
       AsyncStorage.getItem(OnsiteStorageKey.MY_PROJECT),
     ).resolves.toBeNull();
+  });
+
+  it('signing out while the session shown is still the provisional one (the service never answered) removes the copy too (M-R2-1)', async () => {
+    await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
+    mockRequest.mockReturnValue(new Promise(() => undefined));
+    mockProvisional = true;
+    const renderer = open(signedIn(UserRole.RESIDENT, true));
+    await flush();
+    expect(textsOf(renderer)).toEqual(['known:0054']);
+
+    // The person signs out: the sign-out moves the epoch, and the service says SIGNED_OUT.
+    mockEpoch = 2;
+    mockProvisional = false;
+    rerender(
+      renderer,
+      tree({ status: SessionStatus.SIGNED_OUT, profile: null }),
+    );
+    await flush();
+    await expect(
+      AsyncStorage.getItem(OnsiteStorageKey.MY_PROJECT),
+    ).resolves.toBeNull();
+  });
+
+  it('the restore’s own «try later» after a provisional signed-in is not a sign-out: the copy stays', async () => {
+    await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
+    mockRequest.mockReturnValue(new Promise(() => undefined));
+    mockProvisional = true;
+    const renderer = open(signedIn(UserRole.RESIDENT, true));
+    await flush();
+    mockProvisional = false;
+    rerender(
+      renderer,
+      tree({ status: SessionStatus.SIGNED_OUT, profile: null }),
+    );
+    await flush();
+    await expect(
+      AsyncStorage.getItem(OnsiteStorageKey.MY_PROJECT),
+    ).resolves.not.toBeNull();
   });
 
   it('a storage that never answers holds the neutral moment only for its bounded time', async () => {
