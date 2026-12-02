@@ -824,9 +824,9 @@ se rechaza (ya no podría reportarse). Las negativas son exactamente: no ser té
 **Orden de todas las migraciones de O&M**, cada una en su propia llamada, una a la vez y de menor a mayor número:
 `20261202000000_oym_role_terms`, `20261202010000_oym_farms`, `20261202020000_oym_visits`,
 `20261202025000_oym_catalog_fetches`, **`20261202029000_oym_visit_storage`**, **`20261202030000_oym_visit_report`**,
-`20261202035000_oym_visitors` (reutiliza `public.om_try_uuid`, que crea la 029000; no la vuelve a crear),
-`20261202040000_oym_alerts`. Cada migración nueva se aplica **sola**: nunca dos en una misma llamada, y la de
-visitantes nunca junto con las del reporte.
+**`20261202034000_oym_visitor_storage`**, **`20261202035000_oym_visitors`** (reutilizan `public.om_try_uuid`, que crea la
+029000; no la vuelven a crear), `20261202040000_oym_alerts`. Cada migración nueva se aplica **sola**: nunca dos en una
+misma llamada, y las de visitantes nunca junto con las del reporte.
 
 **Cómo se aplica cada una** (nunca con `apply_migration`, que no deja poner el tiempo de espera): una llamada
 `begin; set local lock_timeout = '3s'; <el archivo completo>; commit;`.
@@ -857,6 +857,28 @@ mínima (el bucket, `om_try_uuid` y dos políticas) y el bloqueo dura milisegund
    reporte con una foto y ábrelo en la oficina (o desde el hilo de Discord). Si falla, no sigas: el bucket
    `report-media` y sus políticas no se tocan en estas migraciones, así que mira primero
    `select polname from pg_policy where polrelid = 'storage.objects'::regclass;`.
+
+## Desplegar los visitantes (TOyM.V1: `20261202034000_oym_visitor_storage` y `20261202035000_oym_visitors`)
+
+Dos migraciones, **cada una sola, en su propia transacción** (`begin; set local lock_timeout = '3s'; <el archivo>; commit;`),
+**la 034000 y la 035000 una justo después de la otra**, fuera de hora pico.
+
+1. **Antes de la 034000** (igual que la 029000: `create policy` sobre `storage.objects` toma ACCESS EXCLUSIVE):
+   - Mira quién tiene o espera un candado sobre `storage.objects` con la misma consulta de `pg_locks` de arriba; si hay
+     una `dura` de más de unos segundos, espera.
+   - Comprueba que el bucket no tiene archivos: `select count(*) from storage.objects where bucket_id = 'visitor-media';`
+     debe dar **0** (si no es 0, no sigas: alguien lo creó y lo usó a mano).
+2. **Aplica la 034000.** Entre ella y la 035000 las dos funciones de rutas (`can_read_visitor_report`,
+   `can_write_visitor_report`) responden `false` mientras la tabla no exista: subir a ese bucket se **niega**, no falla.
+   Aun así, aplica la 035000 enseguida.
+3. **Aplica la 035000** (toma SHARE ROW EXCLUSIVE sobre `projects`, `auth.users` y `om_visits` solo mientras crea las
+   llaves foráneas; no toca `storage.objects`).
+4. **Después, comprueba que un residente sigue subiendo y viendo su foto** (reporte con foto, ábrelo en la oficina o en el
+   hilo de Discord). Si falla, no sigas: mira `select polname from pg_policy where polrelid = 'storage.objects'::regclass;`.
+5. **Las columnas de las seis tablas encadenadas de visitantes no cambian nunca después del primer despliegue**
+   (`om_visitor_reports`, `om_visitor_departures`, `om_visitor_media`, `om_visitor_transcripts`, `om_visitor_texts`,
+   `om_visitor_reviews`); una prueba fija la lista exacta. El aviso de privacidad de la entrada de cada granja va
+   **antes** de encender el reporte de visitantes ahí.
 
 **Quién escribe qué.** La transcripción, la revisión (y su fallo) y el registro de lo publicado los escribe solo el
 robot de recordatorios (`NUXT_REMINDER_BOT_EMAIL` / `NUXT_REMINDER_BOT_PASSWORD` deben estar puestos en el

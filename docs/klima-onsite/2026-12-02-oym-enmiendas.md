@@ -380,7 +380,7 @@ create table public.om_alerts (
 create index om_alerts_visitor_report_idx on public.om_alerts (visitor_report_id);
 ```
 
-Por eso la migración de visitantes es `20261202025000` (antes de `040000`): la llave foránea necesita la tabla.
+Por eso las migraciones de visitantes (`20261202034000` el bucket, `20261202035000` las tablas) van antes de `040000` (alertas) y de `045000` (alertas de visitantes, TOyM.V4): la llave foránea necesita la tabla.
 
 **Cuándo se evalúa**
 
@@ -638,7 +638,7 @@ lecturas cuando cambia un punto.
 | TOyM.7 | Tipo, `om_alerts` y reglas de A.3; `AlertDetail` nuevo; bloques 113 y 115 con los nombres de A.3; **depende de TOyM.V1** (la llave de `visitor_report_id`) |
 | TOyM.8 | `visit_audit` devuelve por lectura `place`, código de la otra granja, `radiusM`, `status`, `mocked` |
 | TOyM.9 | Crea además `web/app/features/visits/place.ts` y `place.test.ts` (A.1); `orderFarms` usa `distanceM` |
-| TOyM.10 | ADR con la decisión A y las de B; despliega `020000` → `025000` → `030000` → `040000` → `045000`; texto de A.5 |
+| TOyM.10 | ADR con la decisión A y las de B; despliega `020000` → `025000` (catálogo) → `029000` → `030000` → `034000` → `035000` → `040000` → `045000`; texto de A.5 |
 | TOyM.15 | `takeVisitFix` encola el hecho de `placeOf` (A.1) y sus pruebas |
 | TOyM.17 | `GeofenceEvent` sin coordenadas; `mocked` calculado en nativo |
 | TOyM.18 | Migración, endpoint, reglas, `farm_timeline` y pruebas de A.2–A.3 |
@@ -1371,7 +1371,7 @@ dueño los autorizó.
 | 5 | TOyM.7 (enmendado; depende de V1) → **TOyM.V4** | — |
 | 6 | TOyM.8 ∥ **TOyM.V5** | — |
 | 7 | TOyM.9 (con `place.ts`) | — |
-| 8 | TOyM.10: migraciones `020000` → `025000` → `030000` → `040000` → `045000` (→ `070000`) | TOyM.12–TOyM.15 |
+| 8 | TOyM.10: migraciones `020000` → `025000` (catálogo) → `029000` → `030000` → `034000` → `035000` → `040000` → `045000` (→ `070000`) | TOyM.12–TOyM.15 |
 | 9 | — | **TOyM.V6** → **TOyM.V7** → TOyM.16 (OyM 1 lleva visitantes si los avisos de entrada ya están puestos en las granjas del piloto; si no, la siguiente versión interna) |
 | 10 | TOyM.18 (presencia sin coordenadas, `visitantes_sin_presencia`, `farm_timeline`) | TOyM.17–TOyM.18 |
 | 11 | — | TOyM.19–TOyM.20 ∥ **TOyM.V8** (con la F5) |
@@ -1444,6 +1444,12 @@ bucket y sus políticas, y las funciones de la tabla).
 
 **Depende de:** TOyM.V1, TOyM.4 (patrón de repositorio y `correctedCapturedAt`), TOyM.5 (puertos `MediaPorts` de
 `report-media.ts`). **Va:** después de TOyM.5.
+
+**Nota de TOyM.V1:** el servidor tapa los números largos (`redactIdNumbers`) **también en el texto escrito**
+(`PUT .../text`), no solo en las transcripciones; la base vuelve a taparlos como respaldo (7 o más dígitos, con
+espacios, puntos o guiones sueltos; no toca placas, horas, fechas ISO ni cantidades menores). `flaggedUnknown` es
+obligatorio y booleano en `POST /api/visitor-reports` (de lo contrario `22023`): el esquema zod no le da valor por
+omisión.
 
 **Archivos**
 
@@ -1551,6 +1557,10 @@ hilo.
 
 ## TOyM.V4 — Alertas de visitantes
 
+**Nota de TOyM.V1:** `visitantes_de_noche` se vuelve a evaluar al **publicar y al marcar la salida**, no solo al crear el
+reporte: la hora que cuenta es `reported_at`, pero la severidad depende de `not_expected` y `unknown_people`, que
+llegan con la revisión, después de la creación.
+
 **Depende de:** TOyM.7 (enmendado: tipo, `om_alerts.visitor_report_id`, robot, canal privado), TOyM.V3. **Va:**
 después de TOyM.7.
 
@@ -1629,6 +1639,11 @@ después de TOyM.7.
 
 **Depende de:** T2.1–T2.5, TOyM.9 (patrón de bandeja pura), TOyM.13 (corrida con varias bandejas), TOyM.V2.
 
+**Nota de TOyM.V1:** «SÍ, AVISAR» **siempre acuña un id de reporte NUEVO**: la base responde `22023` («Ese reporte ya
+existe con otros datos.») si un id propio ya guardado con `flaggedUnknown = false` se reenvía con `true`, y la
+bandeja nunca debe reutilizar el id de un reporte ya creado para convertirlo en aviso. La bandeja nunca omite ni
+convierte `flaggedUnknown`: es un booleano obligatorio.
+
 **Archivos:** `web/app/features/visitors/outbox.ts` y su prueba (puro: `VisitorEntry`, `VisitorStore<F>`,
 `VisitorsGateway<F>`, `syncVisitorReports`); `src/onsite/outbox/db.ts` (migración de `onsite.db`: `visitor_entries`,
 `visitor_files`); `src/onsite/visitors/visitor-store.ts`, `visitor-gateway.ts`; `src/onsite/outbox/runner.ts`.
@@ -1645,6 +1660,9 @@ an unsent visitor report`; `no coordinate is written to onsite.db`; `only the ow
 **Commit:** `feat(onsite): bandeja de visitantes en la misma corrida, con los desconocidos primero`
 
 ## TOyM.V7 — «Reportar visitantes» en el teléfono (esbozo)
+
+**Nota de TOyM.V1:** el botón «SÍ, AVISAR» siempre acuña un id de reporte nuevo (ver TOyM.V6); un reporte ya empezado
+sin la alarma no se «convierte» en aviso.
 
 **Depende de:** T1.7a (Jornada), T1.9 (menú), T2.7 (grabadora), T2.8 (fotos), TOyM.14 (O1, O3, O5 del técnico),
 TOyM.V6.
@@ -1778,7 +1796,7 @@ no preguntar).
 25. **Tablas y bucket propios, de solo agregar y encadenados; sin `details jsonb`; los hechos los calcula la base del
     JSON.** · Un reporte sin visita, y prueba que se sostiene. · Código parecido al de visitas, compartido por
     puertos.
-26. **Migración de visitantes antes que la de alertas (`025000`), y `om_alerts.visitor_report_id` desde su creación.**
+26. **Migración de visitantes (`034000` y `035000`) antes que la de alertas (`040000`), y `om_alerts.visitor_report_id` desde su creación.**
     · Una columna de una tabla encadenada no se agrega después. · TOyM.7 espera a TOyM.V1, que es corta.
 27. **Sin ubicación en los reportes de visitantes; los cruces salen de la visita y la presencia; `visitantes_sin_presencia`
     es baja y respeta «me contaron».** · Decisión A, y nunca culpar a quien avisa de lejos. · Hasta OyM 2, un reporte
@@ -1813,6 +1831,15 @@ no preguntar).
    esperados, y base de las visitas anunciadas de v2).
 7. **Autorizar** que los visitantes entren en OyM 1 (decisión 30) y la prioridad de TOyM.V1–TOyM.V5 justo después de
    TOyM.3.
+8. **El aviso de la entrada va antes de encender el reporte de visitantes en cada granja.** Si el despliegue pasa de las
+   granjas piloto, hace falta un interruptor por granja (una tabla nueva después; hoy la función vale para toda granja
+   a la que quien reporta tiene acceso).
+9. **Derechos de los visitantes (conocer, corregir, suprimir) frente a tablas de solo agregar y encadenadas:** decisión
+   jurídica. Hoy nada se cambia ni se borra; la purga de 24 meses (diseño §12.1) tendría que sacar filas encadenadas
+   con un procedimiento que deje constancia.
+10. **Un líder regional en una granja de su región donde no está asignado no puede reportar visitantes hoy**
+    (`can_report_visitors_at` pide estar asignado). Decisión del dueño; el cambio es solo de la función, sin tocar
+    tablas.
 
 (Para el controlador, no para el dueño: el banner del principio —`cerca` en el tipo y el `check`— antes de aplicar la
 migración de TOyM.3.)
