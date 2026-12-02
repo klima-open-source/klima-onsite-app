@@ -18,6 +18,34 @@
  * process inherits no trust: a force-stop or a reboot leaves nothing it could
  * read). An exit or a silence is only trusted under the epoch the farm's
  * circles were registered in.
+ *
+ * **What the watch file's modification time reveals (M2-e).** The epoch lives
+ * in its own prefs file, `shared_prefs/klima_geofence_watch.xml`: two integers
+ * (the counter, and the boot count it last moved in) — no time, no position,
+ * no farm. Its mtime is the one thing in it that says *when*: the moment of the
+ * last move, which is the latest of these (`KlimaGeofences.kt`,
+ * `KlimaGeofenceReceiver.kt`, `KlimaPresenceJobService.kt`):
+ *   - a plan from nothing: the first plan of each process (the app opened by a
+ *     person who said yes, or the restore after a reboot or an app update),
+ *     and the next one after a failed plan or after GEOFENCE_NOT_AVAILABLE;
+ *   - a plan that failed, and a departure circle whose radius changed;
+ *   - GEOFENCE_NOT_AVAILABLE itself (the system dropped every geofence);
+ *   - a clear that had something to remove: a sign-out, the record turned
+ *     off, the permission taken back, a refused account, the terms pause, a
+ *     catalog too old;
+ *   - every transition delivered: the phone crossing the circle of one of the
+ *     farms then watched (entering, dwelling in or leaving its radius, or
+ *     leaving its outer ring), whether or not the tracker turns it into a
+ *     fact;
+ *   - a transition whose job the system refused, lost or stopped.
+ * So an examiner of the phone learns the time of the last of these, never
+ * which one, never where. When the last one was a delivery, that time is when
+ * the phone was at the edge of one of the farms watched then (which farms,
+ * `klima_geofences.xml` lists by id; their entries and exits are facts in
+ * `onsite.db` anyway). The file exists only on builds with the background half
+ * (Gradle `klimaPresenceBackground`, off in release) and only once the record
+ * handed geofences to the system: never for a phone without a Klima session,
+ * nor after «Ahora no»; reading the epoch never creates it.
  */
 import { NativeModules } from 'react-native';
 
