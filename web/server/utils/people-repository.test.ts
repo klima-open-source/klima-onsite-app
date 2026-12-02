@@ -13,6 +13,7 @@ import {
   approveClaim,
   cancelMyClaim,
   listPeople,
+  loadClaimAvailability,
   joinCodeStatus,
   listPendingClaims,
   loadClaimSettings,
@@ -166,6 +167,7 @@ const CARD = {
   held_for_office: false,
   can_decide: true,
   created_at: '2026-12-03T10:00:00.000Z',
+  total: 7,
 }
 
 describe('listPendingClaims', () => {
@@ -187,6 +189,7 @@ describe('listPendingClaims', () => {
 
     expect(page).toEqual({
       hasMore: false,
+      total: 7,
       items: [
         {
           id: CARD.id,
@@ -217,6 +220,12 @@ describe('listPendingClaims', () => {
 
     expect(page.hasMore).toBe(true)
     expect(page.items).toHaveLength(50)
+  })
+
+  it('has no total on a page past the end', async () => {
+    fetcher.mockResolvedValue([])
+
+    expect((await listPendingClaims(event, 9)).total).toBe(0)
   })
 
   it('refuses a card that is not what the database promises', async () => {
@@ -274,6 +283,33 @@ describe("the approvers' functions", () => {
     const { data } = await refusalOf(() => rejectClaim(event, CARD.id, RejectReason.WRONG_DATA))
 
     expect(JSON.stringify(data)).not.toContain('people')
+  })
+})
+
+describe('loadClaimAvailability', () => {
+  it('asks as a visitor, with the public key, and reads the two booleans', async () => {
+    fetcher.mockResolvedValue([{ claims_open: true, consent_published: false, extra: 1 }])
+
+    expect(await loadClaimAvailability(event)).toEqual({ claimsOpen: true, consentPublished: false })
+    expect(fetcher).toHaveBeenCalledWith(
+      '/rest/v1/rpc/claim_availability',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer publishable-test-key' }),
+      }),
+    )
+  })
+
+  it('says closed and unpublished when the database does not have the function yet', async () => {
+    fetcher.mockRejectedValue(failure(404, { code: 'PGRST202', message: 'Could not find the function' }))
+
+    expect(await loadClaimAvailability(event)).toEqual({ claimsOpen: false, consentPublished: false })
+  })
+
+  it('fails on an outage or an answer it does not know, and never says open for it', async () => {
+    fetcher.mockRejectedValueOnce(failure(500, { message: 'down' }))
+    await expect(loadClaimAvailability(event)).rejects.toThrow()
+    fetcher.mockResolvedValueOnce([{ claims_open: 'sí' }])
+    await expect(loadClaimAvailability(event)).rejects.toThrow()
   })
 })
 
@@ -374,8 +410,27 @@ describe('the settings and the limits', () => {
     retention_days: 30,
   }
 
-  it('reads the one row, asking for the named columns only', async () => {
-    fetcher.mockResolvedValue([ROW])
+  const RANGES = [
+    ['approver_window', 5, 100],
+    ['max_pending_per_project', 10, 1000],
+    ['max_claims_per_project_day', 10, 500],
+    ['max_claims_per_account_day', 1, 10],
+    ['max_claims_per_digest_account_day', 1, 10],
+    ['pending_days', 3, 60],
+    ['retention_days', 7, 365],
+  ].map(([limit_name, min_value, max_value]) => ({ limit_name, min_value, max_value }))
+
+  function answering(log: unknown[] = []) {
+    fetcher.mockImplementation(async (path: string) => {
+      if (path === '/rest/v1/claim_settings') return [ROW]
+      if (path === '/rest/v1/claim_settings_log') return log
+      if (path === '/rest/v1/rpc/claim_limit_ranges') return RANGES
+      throw new Error(`unexpected ${path}`)
+    })
+  }
+
+  it('reads the switches, the limits, their bounds and who changed them last', async () => {
+    answering([{ changed_by_name: 'Darío Admin', changed_at: '2026-12-04T09:00:00.000Z' }])
 
     const settings = await loadClaimSettings(event)
 
@@ -391,18 +446,52 @@ describe('the settings and the limits', () => {
         pendingDays: 14,
         retentionDays: 30,
       },
+      ranges: {
+        approverWindow: { min: 5, max: 100 },
+        maxPendingPerProject: { min: 10, max: 1000 },
+        maxClaimsPerProjectDay: { min: 10, max: 500 },
+        maxClaimsPerAccountDay: { min: 1, max: 10 },
+        maxClaimsPerDigestAccountDay: { min: 1, max: 10 },
+        pendingDays: { min: 3, max: 60 },
+        retentionDays: { min: 7, max: 365 },
+      },
+      updatedBy: 'Darío Admin',
+      updatedAt: '2026-12-04T09:00:00.000Z',
     })
-    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+    const settingsCall = fetcher.mock.calls.find(([path]) => path === '/rest/v1/claim_settings')
+    expect(settingsCall?.[1]).toMatchObject({
       query: {
         select:
           'claims_open,claim_requires_code,approver_window,max_pending_per_project,max_claims_per_project_day,max_claims_per_account_day,max_claims_per_digest_account_day,pending_days,retention_days',
         limit: 1,
       },
     })
+    const logCall = fetcher.mock.calls.find(([path]) => path === '/rest/v1/claim_settings_log')
+    expect(logCall?.[1]).toMatchObject({
+      query: { select: 'changed_by_name,changed_at', order: 'changed_at.desc', limit: 1 },
+    })
+  })
+
+  it('says nobody changed them when the log is empty', async () => {
+    answering([])
+
+    expect(await loadClaimSettings(event)).toMatchObject({ updatedBy: null, updatedAt: null })
+  })
+
+  it('refuses when the database leaves a range out, rather than inventing one', async () => {
+    answering()
+    fetcher.mockImplementation(async (path: string) => {
+      if (path === '/rest/v1/claim_settings') return [ROW]
+      if (path === '/rest/v1/claim_settings_log') return []
+      return RANGES.slice(1)
+    })
+
+    await expect(loadClaimSettings(event)).rejects.toThrow()
   })
 
   it('reads an empty answer, which is what a caller without the right gets, as a failure', async () => {
-    fetcher.mockResolvedValue([])
+    answering()
+    fetcher.mockImplementation(async (path: string) => (path.endsWith('claim_limit_ranges') ? RANGES : []))
 
     await expect(loadClaimSettings(event)).rejects.toThrow()
   })

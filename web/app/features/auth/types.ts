@@ -51,3 +51,12 @@ export interface NativeSessionResponse {
 export interface ClaimStatusResponse {
   account: AccountStatus | null
 }
+
+/**
+ * What `GET /api/auth/native/config` answers to anyone, before the phone has an account: whether claims are open and
+ * whether the consent text they rest on is published. Two values, no counts; cacheable for a short while.
+ */
+export interface NativePublicConfig {
+  claimsOpen: boolean
+  consentPublished: boolean
+}

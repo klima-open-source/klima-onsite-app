@@ -5,6 +5,7 @@ import { AccountStatus } from '~/features/people/types'
 import { UserRole } from '~/types/user'
 import type { User } from '~/types/user'
 import { accountOf, loadAccountStatus, withAccountRole } from '~~/server/utils/account-repository'
+import { nativeClientConfig } from '~~/server/utils/native-client'
 
 // What the database knows about an account that the token does not say: its approved role and where its claim
 // stands. The transport is the real one over a stand-in `$fetch`; what is asserted is whose token is sent, what is
@@ -173,6 +174,64 @@ describe('loadAccountStatus', () => {
     await expect(loadAccountStatus(event(), user(''), 'token')).rejects.toMatchObject({
       statusCode: 503,
     })
+  })
+})
+
+describe('the reporting home of an approved claim account', () => {
+  // An approved field person has no web account: without the native report she lands on «Usa la web». The role the
+  // database gives marks her for it; the global switch still decides, and a person with a role in her token keeps
+  // exactly her own per-person flag.
+  const config = (enabled: boolean) =>
+    vi.stubGlobal('useRuntimeConfig', () => ({
+      supabaseUrl: 'https://supabase.test',
+      supabaseKey: 'publishable-test-key',
+      nativeReportEnabled: enabled,
+      nativeMinVersion: '',
+    }))
+
+  async function screenOf(role: string, status: AccountStatus | null, enabled = true) {
+    config(enabled)
+    fetcher.mockResolvedValueOnce(role)
+    const request = event()
+    const filled = await withAccountRole(request, user(''), 'token')
+    return nativeClientConfig(request, filled, status).reportScreen
+  }
+
+  it.each([UserRole.STOREKEEPER, UserRole.SAFETY_OFFICER, UserRole.RESIDENT])(
+    'an approved %s from my_role() has the native report',
+    async (role) => {
+      expect(await screenOf(role, AccountStatus.ACTIVE)).toBe(true)
+    },
+  )
+
+  it('a pending, unclaimed, rejected or deactivated account has no role, so no native report', async () => {
+    for (const status of [
+      AccountStatus.PENDING,
+      AccountStatus.UNCLAIMED,
+      AccountStatus.REJECTED,
+      AccountStatus.DEACTIVATED,
+    ]) {
+      expect(await screenOf('', status)).toBe(false)
+    }
+  })
+
+  it('the global switch off turns it off for them too', async () => {
+    expect(await screenOf(UserRole.STOREKEEPER, AccountStatus.ACTIVE, false)).toBe(false)
+  })
+
+  it('a role the app does not know gets nothing', async () => {
+    expect(await screenOf('superuser', null)).toBe(false)
+  })
+
+  it('an e-mail account keeps today\'s per-person flag, with or without it, asked of nobody', async () => {
+    config(true)
+    const request = event()
+    const withFlag = await withAccountRole(request, { ...user(UserRole.RESIDENT), nativeReport: true }, 'token')
+    const without = await withAccountRole(request, user(UserRole.RESIDENT), 'token')
+
+    expect(nativeClientConfig(request, withFlag, AccountStatus.ACTIVE).reportScreen).toBe(true)
+    expect(nativeClientConfig(request, without, AccountStatus.ACTIVE).reportScreen).toBe(false)
+    expect(fetcher).not.toHaveBeenCalled()
   })
 })
 

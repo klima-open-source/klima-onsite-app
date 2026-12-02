@@ -17,6 +17,9 @@ vi.mock('~~/server/utils/auth-api', async (importActual) => ({
   ...authApi,
 }))
 
+const repository = vi.hoisted(() => ({ loadClaimAvailability: vi.fn() }))
+vi.mock('~~/server/utils/people-repository', () => repository)
+
 const sessionCookies = vi.hoisted(() => ({ setAuthSession: vi.fn(), clearAuthSession: vi.fn() }))
 vi.mock('~~/server/utils/session', async (importActual) => ({
   ...(await importActual<typeof import('~~/server/utils/session')>()),
@@ -84,6 +87,7 @@ function fetchError(httpStatus: number | null, data?: unknown, headers: Record<s
 
 beforeEach(() => {
   authApi.signUpAnonymous.mockReset()
+  repository.loadClaimAvailability.mockReset().mockResolvedValue({ claimsOpen: true, consentPublished: true })
   sessionCookies.setAuthSession.mockReset()
   logged.error.mockClear()
   configure()
@@ -116,6 +120,35 @@ describe('POST /api/auth/native/device', () => {
     await call()
 
     expect(authApi.signUpAnonymous.mock.calls[0]?.[1]).toBe('captcha-solved')
+  })
+
+  it('makes no account while the claims are closed: a typed 503 the phone reads as «not yet»', async () => {
+    repository.loadClaimAvailability.mockResolvedValue({ claimsOpen: false, consentPublished: true })
+
+    const { status, result } = await call()
+
+    expect(status).toBe(503)
+    expect(result).toEqual({
+      status: 'SERVER_ERROR',
+      message: 'Todavía no se reciben solicitudes. Intenta más adelante.',
+    })
+    expect(authApi.signUpAnonymous).not.toHaveBeenCalled()
+  })
+
+  it('a database that cannot say whether claims are open is a connection problem, and no account is made', async () => {
+    repository.loadClaimAvailability.mockRejectedValue(new AppError('SERVER_ERROR', 'down'))
+
+    expect((await call()).status).toBe(503)
+    expect(authApi.signUpAnonymous).not.toHaveBeenCalled()
+  })
+
+  it('does not even ask the database for a request that is off or has no CAPTCHA', async () => {
+    body = {}
+    await call()
+    configure({ deviceAccountsEnabled: false })
+    await call()
+
+    expect(repository.loadClaimAvailability).not.toHaveBeenCalled()
   })
 
   it('is off unless the flag is a literal true: the route answers as if it did not exist', async () => {

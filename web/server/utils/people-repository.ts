@@ -10,17 +10,23 @@
 import type { H3Event } from 'h3'
 import type { ApiError } from '~~/server/utils/api-error'
 import type { Page } from '~/features/assignments/types'
+import type { NativePublicConfig } from '~/features/auth/types'
 import type {
   ClaimLimits,
   ClaimSettings,
-  PendingClaim,
+  PendingClaimsPage,
   PersonOfProject,
   RejectReason,
 } from '~/features/people/types'
 import { z } from 'zod'
 import { ClaimableRole, ClaimKind, ClaimOutcome, PersonStatus } from '~/features/people/types'
 import { apiError, tooManyRequestsError } from '~~/server/utils/api-error'
-import { databaseRefusal, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
+import {
+  databaseRefusal,
+  isMissingFunction,
+  SupabaseApi,
+  supabaseRequest,
+} from '~~/server/utils/supabase'
 
 enum Rpc {
   CLAIM_ACCOUNT = '/rpc/claim_account',
@@ -28,6 +34,7 @@ enum Rpc {
   APPROVE_CLAIM = '/rpc/approve_claim',
   REJECT_CLAIM = '/rpc/reject_claim',
   CANCEL_MY_CLAIM = '/rpc/cancel_my_claim',
+  CLAIM_AVAILABILITY = '/rpc/claim_availability',
   PEOPLE_OF_MY_PROJECT = '/rpc/people_of_my_project',
   RETIRE_PERSON = '/rpc/retire_person',
   REINSTATE_PERSON = '/rpc/reinstate_person',
@@ -35,10 +42,12 @@ enum Rpc {
   JOIN_CODE_STATUS = '/rpc/join_code_status',
   SET_CLAIM_SETTINGS = '/rpc/set_claim_settings',
   SET_CLAIM_LIMITS = '/rpc/set_claim_limits',
+  CLAIM_LIMIT_RANGES = '/rpc/claim_limit_ranges',
 }
 
 enum Table {
   CLAIM_SETTINGS = '/claim_settings',
+  CLAIM_SETTINGS_LOG = '/claim_settings_log',
 }
 
 /** The SQLSTATEs the functions raise on purpose (`raise exception … using errcode`). */
@@ -115,6 +124,29 @@ export async function submitClaim(event: H3Event, input: ClaimInput): Promise<Cl
   return z.enum(ClaimOutcome).parse(answer)
 }
 
+const AvailabilityRowSchema = z.object({
+  claims_open: z.boolean(),
+  consent_published: z.boolean(),
+})
+
+/**
+ * Whether claims are open and the consent text is published, asked as a visitor: with the project's public key,
+ * since no account exists yet (that is the point). A database without the function (the migration is not applied)
+ * says closed and unpublished: nothing can be claimed there.
+ */
+export async function loadClaimAvailability(event: H3Event): Promise<NativePublicConfig> {
+  const answer = await supabaseRequest(event, SupabaseApi.REST, Rpc.CLAIM_AVAILABILITY, {
+    method: 'POST',
+    body: {},
+    accessToken: useRuntimeConfig(event).supabaseKey,
+    tolerate: isMissingFunction,
+  })
+  if (answer === null) return { claimsOpen: false, consentPublished: false }
+
+  const [row] = z.tuple([AvailabilityRowSchema]).parse(answer)
+  return { claimsOpen: row.claims_open, consentPublished: row.consent_published }
+}
+
 // ─── The approvers' side ─────────────────────────────────────────────────────
 
 /** What a function of the approvers raised on purpose, in the words it was written in. */
@@ -170,13 +202,17 @@ const ClaimRowSchema = z.object({
   held_for_office: z.boolean(),
   can_decide: z.boolean(),
   created_at: z.string(),
+  total: z.number().int(),
 })
 
 /**
  * The pending claims the caller may see — a resident's the first of her project's window, the office's all —
  * oldest first. The fields are the card's and nothing else: no cédula, no digest.
  */
-export async function listPendingClaims(event: H3Event, page: number): Promise<Page<PendingClaim>> {
+export async function listPendingClaims(
+  event: H3Event,
+  page: number,
+): Promise<PendingClaimsPage> {
   const rows = z.array(ClaimRowSchema).parse(
     await call(event, Rpc.PENDING_CLAIMS, {
       // One row more than a page: that row says whether another follows.
@@ -187,6 +223,7 @@ export async function listPendingClaims(event: H3Event, page: number): Promise<P
 
   return {
     hasMore: rows.length > PEOPLE_PAGE_SIZE,
+    total: rows[0]?.total ?? 0,
     items: rows.slice(0, PEOPLE_PAGE_SIZE).map((row) => ({
       id: row.id,
       claimedName: row.claimed_name,
@@ -317,12 +354,48 @@ const SettingsRowSchema = z.object({
   retention_days: z.number(),
 })
 
-/** The switches and the limits, which only the office reads (the table's own policy). */
+/** The column of each limit, in the table and in the ranges the database holds: the one list that maps both. */
+const LIMIT_COLUMNS = {
+  approverWindow: 'approver_window',
+  maxPendingPerProject: 'max_pending_per_project',
+  maxClaimsPerProjectDay: 'max_claims_per_project_day',
+  maxClaimsPerAccountDay: 'max_claims_per_account_day',
+  maxClaimsPerDigestAccountDay: 'max_claims_per_digest_account_day',
+  pendingDays: 'pending_days',
+  retentionDays: 'retention_days',
+} as const satisfies Record<keyof ClaimLimits, string>
+
+const LastChangeRowSchema = z.object({ changed_by_name: z.string().nullable(), changed_at: z.string() })
+const RangeRowSchema = z.object({ limit_name: z.string(), min_value: z.number(), max_value: z.number() })
+
+/**
+ * The switches, the limits, their bounds and who changed them last — all of it only the office reads (the
+ * table's own policy and the function's guard). The bounds come from the database so the screen keeps no copy.
+ */
 export async function loadClaimSettings(event: H3Event): Promise<ClaimSettings> {
-  const rows = await supabaseRequest(event, SupabaseApi.REST, Table.CLAIM_SETTINGS, {
-    query: { select: Object.keys(SettingsRowSchema.shape).join(','), limit: 1 },
-  })
+  const [rows, changes, ranges] = await Promise.all([
+    supabaseRequest(event, SupabaseApi.REST, Table.CLAIM_SETTINGS, {
+      query: { select: Object.keys(SettingsRowSchema.shape).join(','), limit: 1 },
+    }),
+    supabaseRequest(event, SupabaseApi.REST, Table.CLAIM_SETTINGS_LOG, {
+      query: { select: 'changed_by_name,changed_at', order: 'changed_at.desc', limit: 1 },
+    }),
+    call(event, Rpc.CLAIM_LIMIT_RANGES, {}),
+  ])
   const [row] = z.tuple([SettingsRowSchema]).parse(rows)
+  const [last] = z.array(LastChangeRowSchema).max(1).parse(changes)
+  const bounds = new Map(
+    z
+      .array(RangeRowSchema)
+      .parse(ranges)
+      .map((range) => [range.limit_name, { min: range.min_value, max: range.max_value }]),
+  )
+  const rangeOf = (column: string) => {
+    const range = bounds.get(column)
+    if (!range) throw new Error(`The database sent no range for ${column}.`)
+    return range
+  }
+
   return {
     claimsOpen: row.claims_open,
     claimRequiresCode: row.claim_requires_code,
@@ -335,6 +408,17 @@ export async function loadClaimSettings(event: H3Event): Promise<ClaimSettings> 
       pendingDays: row.pending_days,
       retentionDays: row.retention_days,
     },
+    ranges: {
+      approverWindow: rangeOf(LIMIT_COLUMNS.approverWindow),
+      maxPendingPerProject: rangeOf(LIMIT_COLUMNS.maxPendingPerProject),
+      maxClaimsPerProjectDay: rangeOf(LIMIT_COLUMNS.maxClaimsPerProjectDay),
+      maxClaimsPerAccountDay: rangeOf(LIMIT_COLUMNS.maxClaimsPerAccountDay),
+      maxClaimsPerDigestAccountDay: rangeOf(LIMIT_COLUMNS.maxClaimsPerDigestAccountDay),
+      pendingDays: rangeOf(LIMIT_COLUMNS.pendingDays),
+      retentionDays: rangeOf(LIMIT_COLUMNS.retentionDays),
+    },
+    updatedBy: last?.changed_by_name ?? null,
+    updatedAt: last?.changed_at ?? null,
   }
 }
 

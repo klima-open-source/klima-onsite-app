@@ -1,4 +1,4 @@
-import type { ProjectOption } from '~/features/assignments/types'
+import type { Page, ProjectOption } from '~/features/assignments/types'
 
 /**
  * Where an account stands, exactly as the database says it (`my_account_status()`): the phone reads it to know
@@ -100,6 +100,11 @@ export interface PendingClaim {
   createdAt: string
 }
 
+/** A page of the approver's list, with how many pending claims she may see in all (zero on a page past the end). */
+export interface PendingClaimsPage extends Page<PendingClaim> {
+  total: number
+}
+
 /** The named limits of the queue, one row in the database (`claim_settings`). */
 export interface ClaimLimits {
   approverWindow: number
@@ -111,12 +116,24 @@ export interface ClaimLimits {
   retentionDays: number
 }
 
+/** The bounds the database holds for one limit: what the office's screen offers, and what it refuses outside of. */
+export interface LimitRange {
+  min: number
+  max: number
+}
+
 export interface ClaimSettings {
   /** Closed until an office account opens it. */
   claimsOpen: boolean
   /** The project's code is required to claim. Never turned off in production. */
   claimRequiresCode: boolean
   limits: ClaimLimits
+  /** The bounds of each limit, read from the database so the screen keeps no copy of them. */
+  ranges: Record<keyof ClaimLimits, LimitRange>
+  /** Who changed the switches or the limits last, by the name she had; null if nobody ever did. */
+  updatedBy: string | null
+  /** When (ISO); null if nobody ever did. */
+  updatedAt: string | null
 }
 
 /** The two switches of the claims, as the settings screen sends them. */
