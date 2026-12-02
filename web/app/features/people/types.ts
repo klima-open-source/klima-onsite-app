@@ -118,3 +118,16 @@ export interface ClaimSettings {
   claimRequiresCode: boolean
   limits: ClaimLimits
 }
+
+/** The two switches of the claims, as the settings screen sends them. */
+export type ClaimSwitches = Pick<ClaimSettings, 'claimsOpen' | 'claimRequiresCode'>
+
+/** When the caller's project got its join code; the code itself can never be read again. */
+export interface JoinCodeStatus {
+  rotatedAt: string | null
+}
+
+/** A code just put on a project: the only time anyone sees it. */
+export interface RotatedJoinCode {
+  code: string
+}
