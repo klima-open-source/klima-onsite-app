@@ -92,8 +92,8 @@ describe('hasPermission', () => {
 describe('the O&M permissions', () => {
   const granted = (role: UserRole) => [...ROLE_PERMISSIONS[role]].toSorted()
 
-  it('an O&M technician holds exactly terms:accept, visits:create and usage:write', () => {
-    expect(granted(UserRole.OM_TECHNICIAN)).toEqual(['terms:accept', 'usage:write', 'visits:create'])
+  it('an O&M technician holds exactly terms:accept, visits:create, visitors:report and usage:write', () => {
+    expect(granted(UserRole.OM_TECHNICIAN)).toEqual(['terms:accept', 'usage:write', 'visitors:report', 'visits:create'])
     // No projects, reports or board: the technician never sees a site report.
     expect(hasPermission(ROLE_PERMISSIONS, UserRole.OM_TECHNICIAN, 'projects:read')).toBe(false)
     expect(hasPermission(ROLE_PERMISSIONS, UserRole.OM_TECHNICIAN, 'reports:create')).toBe(false)
@@ -108,9 +108,17 @@ describe('the O&M permissions', () => {
     }
   })
 
-  it('a resident gains only terms:accept', () => {
+  it('a resident gains only terms:accept and, for visitors, visitors:report', () => {
     expect(granted(UserRole.RESIDENT)).toEqual(
-      ['projects:read', 'reports:create', 'ranking:read', 'notices:read', 'usage:write', 'terms:accept'].toSorted(),
+      [
+        'projects:read',
+        'reports:create',
+        'ranking:read',
+        'notices:read',
+        'usage:write',
+        'terms:accept',
+        'visitors:report',
+      ].toSorted(),
     )
     expect(granted(UserRole.REGIONAL_LEADER)).toEqual(
       [
@@ -122,6 +130,7 @@ describe('the O&M permissions', () => {
         'notices:read',
         'usage:write',
         'terms:accept',
+        'visitors:report',
       ].toSorted(),
     )
     for (const permission of ['visits:create', 'visits:read', 'visits:audit'] as const) {
@@ -134,6 +143,67 @@ describe('the O&M permissions', () => {
     for (const permission of ['terms:accept', 'visits:create', 'visits:read', 'visits:audit'] as const) {
       expect(hasPermission(ROLE_PERMISSIONS, 'jefe_de_algo', permission)).toBe(false)
     }
+  })
+})
+
+describe('the visitors permissions', () => {
+  const VISITOR_PERMISSIONS = ['visitors:report', 'visitors:read'] as const
+
+  it('visitors:report is for whoever is at a farm: technician, resident, regional leader and an admin', () => {
+    for (const role of [UserRole.OM_TECHNICIAN, UserRole.RESIDENT, UserRole.REGIONAL_LEADER, UserRole.ADMIN]) {
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'visitors:report')).toBe(true)
+    }
+    // The office is not on the farm: it reads, it does not report.
+    for (const role of [UserRole.COORDINATOR, UserRole.QUALITY]) {
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'visitors:report')).toBe(false)
+    }
+  })
+
+  it('visitors:read is the office alone: admin, coordinator and quality', () => {
+    for (const role of [UserRole.ADMIN, UserRole.COORDINATOR, UserRole.QUALITY]) {
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'visitors:read')).toBe(true)
+    }
+    // Neither a regional leader, nor a resident, nor a technician reads a visitor's name or plate.
+    for (const role of [UserRole.REGIONAL_LEADER, UserRole.RESIDENT, UserRole.OM_TECHNICIAN]) {
+      expect(hasPermission(ROLE_PERMISSIONS, role, 'visitors:read')).toBe(false)
+    }
+  })
+
+  it('an unknown role, no role and a role that was never granted anything hold neither (deny by default)', () => {
+    for (const permission of VISITOR_PERMISSIONS) {
+      expect(hasPermission(ROLE_PERMISSIONS, 'jefe_de_algo', permission)).toBe(false)
+      expect(hasPermission(ROLE_PERMISSIONS, 'invitado', permission)).toBe(false)
+      expect(hasPermission(ROLE_PERMISSIONS, null, permission)).toBe(false)
+      expect(hasPermission(ROLE_PERMISSIONS, undefined, permission)).toBe(false)
+      expect(hasPermission(ROLE_PERMISSIONS, '', permission)).toBe(false)
+    }
+  })
+
+  it('everything else every role could do before is exactly as it was', () => {
+    const withoutVisitors = (role: UserRole) =>
+      [...ROLE_PERMISSIONS[role]].filter((permission) => !permission.startsWith('visitors:')).toSorted()
+    const office = [
+      'projects:read', 'board:read', 'ranking:read', 'notices:send', 'notices:read', 'usage:write', 'usage:read',
+      'terms:accept', 'visits:read', 'visits:audit',
+    ].toSorted()
+    expect(withoutVisitors(UserRole.COORDINATOR)).toEqual(office)
+    expect(withoutVisitors(UserRole.QUALITY)).toEqual(office)
+    expect(withoutVisitors(UserRole.ADMIN)).toEqual(
+      [
+        'projects:read', 'projects:manage', 'reports:create', 'board:read', 'ranking:read', 'notices:send',
+        'notices:read', 'usage:write', 'usage:read', 'assignments:manage', 'terms:accept', 'visits:read', 'visits:audit',
+      ].toSorted(),
+    )
+    expect(withoutVisitors(UserRole.REGIONAL_LEADER)).toEqual(
+      [
+        'projects:read', 'reports:create', 'board:read', 'ranking:read', 'notices:send', 'notices:read',
+        'usage:write', 'terms:accept',
+      ].toSorted(),
+    )
+    expect(withoutVisitors(UserRole.RESIDENT)).toEqual(
+      ['projects:read', 'reports:create', 'ranking:read', 'notices:read', 'usage:write', 'terms:accept'].toSorted(),
+    )
+    expect(withoutVisitors(UserRole.OM_TECHNICIAN)).toEqual(['terms:accept', 'usage:write', 'visits:create'])
   })
 })
 

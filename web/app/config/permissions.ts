@@ -31,6 +31,13 @@ import { UserRole } from '~/types/user'
  * - `visits:read` — read the O&M visits and their reports: the office.
  * - `visits:audit` — the integrity views. The database asks for the audit flag
  *   as well (`is_auditor()`), so this alone opens nothing.
+ * - `visitors:report` — report visitors at a farm one is at: create the report, add its files and
+ *   text, mark the departure, have it reviewed and published. The database decides WHERE
+ *   (`can_report_visitors_at`): a resident only on his own site. Their endpoints arrive with the
+ *   server half (TOyM.V2).
+ * - `visitors:read` — read the visitors' reports, with names and plates, and search by plate: the
+ *   office. Nobody else reads them (a regional leader sees the farm's thread, which has none of
+ *   that); the database checks it too (RLS).
  */
 export type Permission =
   | 'projects:read'
@@ -47,6 +54,8 @@ export type Permission =
   | 'visits:create'
   | 'visits:read'
   | 'visits:audit'
+  | 'visitors:report'
+  | 'visitors:read'
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.ADMIN]: 'Ingeniero de proyectos',
@@ -72,6 +81,7 @@ const OFFICE_READER_PERMISSIONS = [
   'terms:accept',
   'visits:read',
   'visits:audit',
+  'visitors:read',
 ] as const satisfies readonly Permission[]
 
 /**
@@ -105,6 +115,8 @@ export const ROLE_PERMISSIONS = {
     'terms:accept',
     'visits:read',
     'visits:audit',
+    'visitors:report',
+    'visitors:read',
   ],
   [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,
   [UserRole.QUALITY]: OFFICE_READER_PERMISSIONS,
@@ -119,6 +131,7 @@ export const ROLE_PERMISSIONS = {
     'notices:read',
     'usage:write',
     'terms:accept',
+    'visitors:report',
   ],
   [UserRole.RESIDENT]: [
     'projects:read',
@@ -127,10 +140,11 @@ export const ROLE_PERMISSIONS = {
     'notices:read',
     'usage:write',
     'terms:accept',
+    'visitors:report',
   ],
-  // Never sees a project, a report or the board: only the visits it makes, and
-  // the terms those visits rest on.
-  [UserRole.OM_TECHNICIAN]: ['terms:accept', 'visits:create', 'usage:write'],
+  // Never sees a project, a report or the board: only the visits it makes, the visitors it
+  // reports at a farm, and the terms those visits rest on.
+  [UserRole.OM_TECHNICIAN]: ['terms:accept', 'visits:create', 'visitors:report', 'usage:write'],
 } as const satisfies Record<UserRole, readonly Permission[]>
 
 /**
