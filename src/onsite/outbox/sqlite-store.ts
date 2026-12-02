@@ -71,6 +71,8 @@ export interface OnsiteFiles {
   hasTemp(path: string): Promise<boolean>;
   /** The stored file's size in bytes, or null if it is not there. */
   sizeOf(relPath: string): Promise<number | null>;
+  /** The size of the regular file an upload reads from `uri` (`uriOf`), or null if none is there. */
+  sizeOfUri(uri: string): Promise<number | null>;
   /** Puts a stored file back in the capture folder. */
   moveBack(relPath: string, tmpPath: string): Promise<void>;
   /** Removes a temporary file if it is there. */

@@ -350,6 +350,75 @@ describe('another person, a cancelled call', () => {
   });
 });
 
+describe('a call sent as one person', () => {
+  /** A token whose payload names `sub`; `n` only makes two tokens of the same person differ. */
+  function tokenOf(sub: string, n = 1): string {
+    const part = (value: object) =>
+      Buffer.from(JSON.stringify(value)).toString('base64url');
+    return `${part({ alg: 'HS256' })}.${part({ sub, n })}.sig`;
+  }
+
+  it('goes out only with that person’s token, on the first send and on the replay', async () => {
+    const { api, seen } = setup(
+      [json(401, { status: 'UNAUTHORIZED' }), json(200, { ok: true })],
+      {
+        accessToken: jest.fn(async () => tokenOf('ana')),
+        refresh: jest.fn(async () => tokenOf('ana', 2)),
+      },
+    );
+
+    await expect(
+      api.request('/api/reports', { timeoutMs: 1000, sentAs: 'ana' }),
+    ).resolves.toEqual({ ok: true });
+
+    expect(seen.map(({ init }) => headerOf(init, 'authorization'))).toEqual([
+      `Bearer ${tokenOf('ana')}`,
+      `Bearer ${tokenOf('ana', 2)}`,
+    ]);
+  });
+
+  it('a token of someone else sends nothing and fails as UNAUTHORIZED', async () => {
+    const { api, fetchImpl, source } = setup([json(200, {})], {
+      accessToken: jest.fn(async () => tokenOf('beto')),
+    });
+
+    await expect(
+      api.request('/api/reports', { timeoutMs: 1000, sentAs: 'ana' }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(source.refresh).not.toHaveBeenCalled();
+  });
+
+  it('a renewal that brings someone else’s token is not replayed', async () => {
+    const { api, seen } = setup(
+      [json(401, { status: 'UNAUTHORIZED' }), json(200, {})],
+      {
+        accessToken: jest.fn(async () => tokenOf('ana')),
+        refresh: jest.fn(async () => tokenOf('beto')),
+      },
+    );
+
+    await expect(
+      api.request('/api/reports', { timeoutMs: 1000, sentAs: 'ana' }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    expect(seen).toHaveLength(1);
+  });
+
+  it('a token the phone cannot read is not sent: whose it is cannot be told', async () => {
+    const { api, fetchImpl } = setup([json(200, {})], {
+      accessToken: jest.fn(async () => 'not-a-jwt'),
+    });
+
+    await expect(
+      api.request('/api/reports', { timeoutMs: 1000, sentAs: 'ana' }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
 describe('what an error carries', () => {
   it('never keeps the request: no cause, no token in what gets logged', async () => {
     const { api } = setup([

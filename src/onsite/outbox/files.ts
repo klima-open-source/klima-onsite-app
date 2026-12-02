@@ -57,7 +57,11 @@ export function createOnsiteFiles(
   /** Read on every call: the folder of this launch, not of the one that saved the file. */
   documents: () => string = () => RNFS.DocumentDirectoryPath,
 ): OnsiteFiles {
-  const absolute = (relPath: string) => `${documents()}/${relPath}`;
+  // The one place the documents folder is turned into a plain path: a trailing
+  // slash from the platform must not make every path built on it look unplain
+  // (and so every capture fail `isCaptureTmp`).
+  const base = () => normalized(documents()).replace(/\/$/, '');
+  const absolute = (relPath: string) => `${base()}/${relPath}`;
 
   async function removeIfThere(target: string): Promise<void> {
     if (await fs.exists(target)) await fs.unlink(target);
@@ -117,6 +121,13 @@ export function createOnsiteFiles(
     async sizeOf(relPath) {
       const target = absolute(relPath);
       if (!(await fs.exists(target))) return null;
+      return Number((await fs.stat(target)).size);
+    },
+    async sizeOfUri(uri) {
+      const target = uri.startsWith(FILE_SCHEME)
+        ? uri.slice(FILE_SCHEME.length)
+        : uri;
+      if (!(await isFileThere(target))) return null;
       return Number((await fs.stat(target)).size);
     },
     async moveBack(relPath, tmpPath) {

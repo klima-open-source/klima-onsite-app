@@ -6,6 +6,7 @@ import { SUBMIT_REQUEST_TIMEOUT_MS } from '~/features/reports/outbox-timeouts';
 import type { User } from '~/types/user';
 import { scrubError, withDeadline } from '../net/api';
 import type { TokenSource } from '../net/api';
+import { jwtClaims } from '../net/jwt';
 import { forgetSessionAfterReinstall, OnsiteStorageKey } from './profile-cache';
 import type {
   CachedProfile,
@@ -130,29 +131,6 @@ function parseProfile(raw: unknown): Pick<CachedProfile, 'user' | 'client'> {
     user: user as unknown as User,
     client: client as unknown as NativeClientConfig,
   };
-}
-
-/** The claims of a JWT, read without verifying it (the server did). `undefined` = this phone cannot decode. */
-function jwtClaims(token: string): Record<string, unknown> | null | undefined {
-  if (typeof atob !== 'function') return undefined;
-  const payload = token.split('.')[1];
-  if (!payload) return null;
-  const padded = payload
-    .replace(/-/g, '+')
-    .replace(/_/g, '/')
-    .padEnd(Math.ceil(payload.length / 4) * 4, '=');
-  let text: string;
-  try {
-    text = atob(padded);
-  } catch {
-    return undefined;
-  }
-  try {
-    const claims: unknown = JSON.parse(text);
-    return isRecord(claims) ? claims : null;
-  } catch {
-    return null;
-  }
 }
 
 /** Anything unreadable counts as expired: renewing first is the safe side. */

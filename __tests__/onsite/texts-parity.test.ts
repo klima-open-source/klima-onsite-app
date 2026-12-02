@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { COPIED_TEXTS } from '../../src/onsite/home/texts';
 import { MENU_TEXTS } from '../../src/onsite/menu/texts';
+import { OUTBOX_COPIED_TEXTS } from '../../src/onsite/outbox/texts';
 
 const root = path.resolve(__dirname, '..', '..');
 
@@ -44,6 +45,10 @@ const COPIED: ReadonlyArray<{ text: string; file: string }> = [
   {
     text: MENU_TEXTS.signOut,
     file: 'web/app/features/reports/components/FieldMenu.vue',
+  },
+  {
+    text: OUTBOX_COPIED_TEXTS.reviewTimedOut,
+    file: 'web/app/features/reports/services/outbox-gateway.ts',
   },
 ];
 

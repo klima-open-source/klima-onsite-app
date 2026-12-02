@@ -1,6 +1,7 @@
 import { createFetch, FetchError } from 'ofetch';
 import type { ErrorCode } from '~/core/errors';
 import { AppError, normalizeError } from '~/core/errors';
+import { jwtClaims } from './jwt';
 
 export enum HttpMethod {
   GET = 'GET',
@@ -11,6 +12,8 @@ export enum HttpMethod {
 
 const HTTP_UNAUTHORIZED = 401;
 const MESSAGE_CANCELLED = 'Se canceló el envío. Se intentará de nuevo.';
+const MESSAGE_NOT_THEIR_SESSION =
+  'La sesión de este teléfono no es de quien grabó el reporte: no se envía.';
 
 export interface TokenSource {
   accessToken(): Promise<string | null>;
@@ -35,6 +38,13 @@ export interface OnsiteRequest {
   timeoutMessage?: string;
   /** Lets a queue cancel the call (on sign-out, say). It fails as NETWORK: retry later, nothing is lost. */
   signal?: AbortSignal;
+  /**
+   * The person this call may only go out as (a report's author). Before every
+   * send — the first and the replay after a renewal — the token's own `sub`
+   * must be this id; otherwise nothing is sent and the call fails as
+   * UNAUTHORIZED (retry later). A token whose `sub` cannot be read is not sent.
+   */
+  sentAs?: string;
 }
 
 export interface OnsiteApi {
@@ -132,9 +142,16 @@ export function createOnsiteApi(deps: {
     const sameEpoch = () => {
       if (tokens.epoch() !== epoch) throw new AppError('UNAUTHORIZED');
     };
+    // Read from the token itself, right before it is put on the wire.
+    const sentAsAsked = (token: string) => {
+      if (init.sentAs !== undefined && jwtClaims(token)?.sub !== init.sentAs) {
+        throw new AppError('UNAUTHORIZED', MESSAGE_NOT_THEIR_SESSION);
+      }
+    };
     const used = await tokens.accessToken();
     sameEpoch();
     if (!used) throw new AppError('UNAUTHORIZED');
+    sentAsAsked(used);
     try {
       return await send<T>(path, init, used, signal);
     } catch (err) {
@@ -149,6 +166,7 @@ export function createOnsiteApi(deps: {
     const next = current && current !== used ? current : await tokens.refresh();
     sameEpoch();
     if (!next) throw new AppError('UNAUTHORIZED');
+    sentAsAsked(next);
     return send<T>(path, init, next, signal);
   }
 
