@@ -10,7 +10,7 @@
  * `problemas_logros`) are kept: the app cached on phones compares what the
  * review sends with its own list, and ignores a value it does not know.
  */
-import { ReportMoment } from '~/features/reports/types'
+import { ReportMoment, VarianceReason } from '~/features/reports/types'
 
 export enum ChecklistItem {
   DONE = 'trabajo',
@@ -18,6 +18,23 @@ export enum ChecklistItem {
   PEOPLE = 'asistencia',
   SUPPLIES = 'materiales',
   BLOCKERS = 'problemas_logros',
+}
+
+/** What a note of the report starts with when it says one of these: the prompt asks for it, the review looks for it. */
+export enum NoteMarker {
+  SAFETY = 'Seguridad:',
+  ARRIVED = 'Llegó:',
+}
+
+/** The blockers that are a missing material or machine: supplies, not what stops the work. */
+const SUPPLY_CATEGORIES: readonly VarianceReason[] = [
+  VarianceReason.MATERIALS,
+  VarianceReason.EQUIPMENT,
+]
+
+/** The point a blocker belongs to. */
+export function pointOfBlocker(category: VarianceReason): ChecklistItem {
+  return SUPPLY_CATEGORIES.includes(category) ? ChecklistItem.SUPPLIES : ChecklistItem.BLOCKERS
 }
 
 /** The five points, in the order the office reads them. */

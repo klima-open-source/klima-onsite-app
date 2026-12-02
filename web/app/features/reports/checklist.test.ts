@@ -6,8 +6,10 @@ import {
   checklistLabel,
   ChecklistItem,
   missingLine,
+  NoteMarker,
+  pointOfBlocker,
 } from '~/features/reports/checklist'
-import { ReportMoment } from '~/features/reports/types'
+import { ReportMoment, VarianceReason } from '~/features/reports/types'
 
 const MOMENTS = Object.values(ReportMoment)
 
@@ -95,5 +97,20 @@ describe('missingLine', () => {
     expect(
       missingLine([ChecklistItem.DONE, ChecklistItem.PLAN, ChecklistItem.PEOPLE], ReportMoment.MIDDAY),
     ).toBe('Te faltó contar 3 cosas. Graba otro audio o envía así.')
+  })
+})
+
+describe('pointOfBlocker', () => {
+  it('a missing material or machine belongs to supplies, any other blocker to what stops the work', () => {
+    expect(pointOfBlocker(VarianceReason.MATERIALS)).toBe(ChecklistItem.SUPPLIES)
+    expect(pointOfBlocker(VarianceReason.EQUIPMENT)).toBe(ChecklistItem.SUPPLIES)
+    for (const category of [VarianceReason.WEATHER, VarianceReason.PERMITS, VarianceReason.OTHER]) {
+      expect(pointOfBlocker(category)).toBe(ChecklistItem.BLOCKERS)
+    }
+  })
+
+  it('has one marker per kind of note', () => {
+    expect(NoteMarker.SAFETY).toBe('Seguridad:')
+    expect(NoteMarker.ARRIVED).toBe('Llegó:')
   })
 })

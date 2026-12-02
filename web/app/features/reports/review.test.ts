@@ -247,6 +247,23 @@ describe('coverageOf', () => {
       coverageOf([], extraction({ notes: 'Seguridad: casi accidente con la retro' }), MIDDAY)
         .covered,
     ).toEqual([ChecklistItem.BLOCKERS])
+    // Not at the start: the notes may say other things first.
+    expect(
+      coverageOf(
+        [],
+        extraction({ notes: 'Llovió desde las 9. Seguridad: casi accidente con la retro' }),
+        MIDDAY,
+      ).covered,
+    ).toEqual([ChecklistItem.BLOCKERS])
+  })
+
+  it('what arrived, said in the notes, proves supplies', () => {
+    expect(
+      coverageOf([], extraction({ notes: 'Llegó: 2 contenedores de módulos' }), MIDDAY).covered,
+    ).toEqual([ChecklistItem.SUPPLIES])
+    expect(
+      coverageOf([], extraction({ notes: 'Llegó la interventoría.' }), MIDDAY).covered,
+    ).toEqual([])
   })
 
   it('saying nothing is missing covers the point, and the data never removes what Claude claimed', () => {

@@ -632,8 +632,8 @@ describe('microphoneHelpOf', () => {
 })
 
 /** A review as the outbox kept it: JSON, so its points are whatever the phone that saved it knew. */
-function savedPoints(points: string[]): ChecklistItem[] {
-  return points as unknown as ChecklistItem[]
+function savedPoints(json: string): ChecklistItem[] {
+  return JSON.parse(json)
 }
 
 describe('the status line after a review', () => {
@@ -688,8 +688,8 @@ describe('the status line after a review', () => {
   it('a review stored before the five points still reads: old values are ignored, old ones kept', () => {
     // From the outbox of a phone that reviewed under the four old points.
     const stored = review({
-      covered: savedPoints(['trabajo', 'asistencia']),
-      missing: savedPoints(['problemas_logros', 'horas_extra']),
+      covered: savedPoints('["trabajo", "asistencia"]'),
+      missing: savedPoints('["problemas_logros", "horas_extra"]'),
     })
 
     expect(pointState(ChecklistItem.DONE, stored)).toBe(PointState.COVERED)
@@ -699,7 +699,7 @@ describe('the status line after a review', () => {
     expect(listTitle(stored)).toBe('Te faltó una cosa:')
     expect(missingStatus(stored, MIDDAY)).toBe('Te faltó contar si algo los frena o hubo accidentes.')
 
-    const onlyOvertime = review({ covered: savedPoints(['trabajo']), missing: savedPoints(['horas_extra']) })
+    const onlyOvertime = review({ covered: savedPoints('["trabajo"]'), missing: savedPoints('["horas_extra"]') })
     expect(missingStatus(onlyOvertime, MIDDAY)).toBeNull()
     expect(primaryAction({ said: true, review: onlyOvertime })).toBe(PrimaryAction.SEND)
   })

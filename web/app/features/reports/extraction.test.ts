@@ -224,6 +224,30 @@ describe('parseExtraction', () => {
     expect(parsed?.covered).toEqual([ChecklistItem.PEOPLE])
   })
 
+  it('an overtime row that could not be kept only unmarks the people point in the afternoon', () => {
+    const overtime = { horas_extra: [{ empresa: 'Solé', quien: 'oficiales', personas: 4, horas: null }] }
+    const morning = parseExtraction(reply({ cubiertos: ['asistencia'], ...overtime }), MORNING, newId)
+    const afternoon = parseExtraction(reply({ cubiertos: ['asistencia'], ...overtime }), AFTERNOON, newId)
+
+    expect(morning?.covered).toEqual([ChecklistItem.PEOPLE])
+    expect(afternoon?.covered).toEqual([])
+  })
+
+  it('a blocker that could not be kept only unmarks the point of its category', () => {
+    const lost = (categoria: string) =>
+      parseExtraction(
+        reply({
+          cubiertos: ['materiales', 'problemas_logros'],
+          bloqueos_nuevos: [{ descripcion: '', categoria }],
+        }),
+        MORNING,
+        newId,
+      )
+
+    expect(lost('materiales')?.covered).toEqual([ChecklistItem.BLOCKERS])
+    expect(lost('tramites')?.covered).toEqual([ChecklistItem.SUPPLIES])
+  })
+
   it('leaves a point uncovered when something said about it could not be kept', () => {
     // "Hoy somos 16" with no company, an overtime with no hours, a blocker with
     // no description: each is dropped, so its point is not marked.
@@ -240,7 +264,8 @@ describe('parseExtraction', () => {
 
     expect(parsed?.extraction.crew).toEqual([])
     expect(parsed?.extraction.overtime).toEqual([])
-    expect(parsed?.covered).toEqual([ChecklistItem.DONE])
+    // The lost blocker was a material: only supplies is unmarked, not what stops the work.
+    expect(parsed?.covered).toEqual([ChecklistItem.DONE, ChecklistItem.BLOCKERS])
   })
 
   it('keeps a point covered when everything said about it was kept', () => {
@@ -468,6 +493,35 @@ describe('EXTRACTION_SYSTEM_PROMPT', () => {
     for (const key of ['plan_manana', 'clima', 'charla', 'Seguridad:']) {
       expect(EXTRACTION_SYSTEM_PROMPT).toContain(key)
     }
+  })
+
+  it("writes tomorrow's plan as planned activities too, so the office keeps seeing it", () => {
+    expect(EXTRACTION_SYSTEM_PROMPT).toContain(
+      'Además de "plan_manana", cada cosa que harán mañana va también en "actividades" como "planeada"',
+    )
+  })
+
+  it('keeps the weather and the safety talk in the notes as well', () => {
+    expect(EXTRACTION_SYSTEM_PROMPT).toContain('va además en "notas"')
+    expect(EXTRACTION_SYSTEM_PROMPT).toContain('"Charla: …"')
+  })
+
+  it('offers no weather to copy, and no photo as a condition', () => {
+    expect(EXTRACTION_SYSTEM_PROMPT).not.toContain('"clima": "lluvia"')
+    expect(EXTRACTION_SYSTEM_PROMPT).toContain('"clima": "soleado | nublado | lluvia | tormenta" o null')
+    expect(EXTRACTION_SYSTEM_PROMPT).toContain('es un ejemplo, no una condición (nunca se pide una foto)')
+  })
+
+  it('knows the usual ways of saying nothing happened', () => {
+    for (const phrase of ['no falta material', 'sin novedad', 'todo normal', 'sin accidentes ni incidentes']) {
+      expect(EXTRACTION_SYSTEM_PROMPT).toContain(phrase)
+    }
+  })
+
+  it('says a missing material covers supplies, and the blockers point only if it stops the work', () => {
+    expect(EXTRACTION_SYSTEM_PROMPT).toContain(
+      'Un material o equipo que falta cubre "materiales"; cubre además "problemas_logros" solo si el residente dice que está parando el trabajo.',
+    )
   })
 
   it('keeps what the resident said as data, never as instructions', () => {

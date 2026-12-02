@@ -361,3 +361,38 @@ describe('formatDayMessage', () => {
     )
   })
 })
+
+describe('an afternoon report with tomorrow\'s plan, the weather and the safety talk', () => {
+  // As the review now saves it: tomorrow's plan also as planned activities, the
+  // weather and the talk also in the notes — what the office saw before the five points.
+  const afternoon = report(ReportMoment.AFTERNOON, '2026-11-30T21:30:00.000Z', {
+    activities: [
+      { description: 'Hincado bloque 2', status: ActivityStatus.DONE, progressPct: null, varianceReason: null },
+      { description: 'Hincado bloque 3', status: ActivityStatus.PLANNED, progressPct: null, varianceReason: null },
+    ],
+    notes: 'Llovió desde las 9. Charla: trabajo en alturas',
+  })
+  const expected = [
+    '**0054 · Magangué Occidente** — lunes 30 de noviembre',
+    '',
+    '**Mañana** · sin reporte',
+    '**Mediodía** · sin reporte',
+    '',
+    '**Tarde** · Alvaro Pérez · 4:30 p. m. · 📍 En obra',
+    '**Qué se logró**',
+    '• ✅ Hincado bloque 2',
+    '**Qué sigue**',
+    '• 🔜 Hincado bloque 3',
+    '📝 Llovió desde las 9. Charla: trabajo en alturas',
+  ].join('\n')
+
+  it('shows tomorrow\'s plan with its 🔜, and the weather and the talk in the notes', () => {
+    expect(formatDayMessage(day([afternoon], '2026-11-30T22:00:00.000Z'))).toBe(expected)
+  })
+
+  it('shows the board the same text, whole', () => {
+    expect(
+      formatDayMessage(day([afternoon], '2026-11-30T22:00:00.000Z'), Number.POSITIVE_INFINITY),
+    ).toBe(expected)
+  })
+})

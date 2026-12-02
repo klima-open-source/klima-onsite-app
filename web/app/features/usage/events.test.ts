@@ -399,7 +399,7 @@ describe('reviewShownProps', () => {
         ...sentEntry().review!,
         covered: [],
         // From the outbox of a phone that reviewed under the four old points.
-        missing: ['trabajo', 'horas_extra'] as unknown as ChecklistItem[],
+        missing: JSON.parse('["trabajo", "horas_extra"]'),
       },
     })
     expect(reviewShownProps(old, NOW)?.missingPoints).toEqual([ChecklistItem.DONE])

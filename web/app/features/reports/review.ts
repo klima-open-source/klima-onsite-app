@@ -8,7 +8,13 @@
  * same marks. Pure: the server builds it, the phone shows it.
  */
 import type { Extraction, ExtractionReply } from '~/features/reports/extraction'
-import { CHECKLIST, ChecklistItem, missingLine } from '~/features/reports/checklist'
+import {
+  CHECKLIST,
+  ChecklistItem,
+  missingLine,
+  NoteMarker,
+  pointOfBlocker,
+} from '~/features/reports/checklist'
 import { ReportMoment, VarianceReason } from '~/features/reports/types'
 
 export enum ReviewStatus {
@@ -79,20 +85,15 @@ const OVERNIGHT_CATEGORIES: readonly VarianceReason[] = [
   VarianceReason.LAND,
 ]
 
-/** What stops the work for lack of material or machine: the supplies point, not the blockers one. */
-const SUPPLY_CATEGORIES: readonly VarianceReason[] = [
-  VarianceReason.MATERIALS,
-  VarianceReason.EQUIPMENT,
-]
-
-/** A safety event is a note that starts with this, as the prompt asks. */
-const SAFETY_NOTE = /^seguridad:/i
+/** Whether the notes say it, wherever: the notes may say other things first. */
+function notesSay(notes: string | null, marker: NoteMarker): boolean {
+  return (notes ?? '').toLowerCase().includes(marker.toLowerCase())
+}
 
 /** What each point holds, as the data proves it at this moment of the day. */
 function proofs(extraction: Extraction, moment: ReportMoment): Record<ChecklistItem, boolean> {
   const morning = moment === ReportMoment.MORNING
   const afternoon = moment === ReportMoment.AFTERNOON
-  const isSupply = (category: VarianceReason) => SUPPLY_CATEGORIES.includes(category)
 
   return {
     [ChecklistItem.DONE]:
@@ -108,12 +109,17 @@ function proofs(extraction: Extraction, moment: ReportMoment): Record<ChecklistI
       extraction.crew.length > 0 ||
       extraction.absences.length > 0 ||
       (afternoon && extraction.overtime.length > 0),
-    [ChecklistItem.SUPPLIES]: extraction.newBlockers.some((blocker) => isSupply(blocker.category)),
+    [ChecklistItem.SUPPLIES]:
+      extraction.newBlockers.some(
+        (blocker) => pointOfBlocker(blocker.category) === ChecklistItem.SUPPLIES,
+      ) || notesSay(extraction.notes, NoteMarker.ARRIVED),
     [ChecklistItem.BLOCKERS]:
-      extraction.newBlockers.some((blocker) => !isSupply(blocker.category)) ||
+      extraction.newBlockers.some(
+        (blocker) => pointOfBlocker(blocker.category) === ChecklistItem.BLOCKERS,
+      ) ||
       extraction.closedBlockerIds.length > 0 ||
       extraction.safetyTopic !== null ||
-      SAFETY_NOTE.test(extraction.notes ?? ''),
+      notesSay(extraction.notes, NoteMarker.SAFETY),
   }
 }
 
