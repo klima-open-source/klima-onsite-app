@@ -9,6 +9,10 @@ import { UserRole } from '~/types/user'
  *
  * Add one when something in the app needs it, not before. Every entry here has
  * a caller; a permission nobody asks for protects nothing.
+ * (`visitors:report` and `visitors:read` are the one entry added ahead of its caller:
+ * the database half of visitors already exists and the roles that may use it must
+ * be fixed with it; their endpoints arrive in TOyM.V2 (`visitors:report`) and TOyM.V5
+ * (`visitors:read`).)
  *
  * - `projects:read` — open the app and list the projects one is assigned to.
  * - `projects:manage` — bring the project list in line with Solarverso.

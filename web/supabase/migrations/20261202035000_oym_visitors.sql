@@ -84,6 +84,22 @@ $$;
 
 revoke execute on function public.om_normalize_plate(text) from public, anon, authenticated;
 
+-- A BACKSTOP, not the rule (the server redacts first, `redactIdNumbers`): a run of 7 or more digits,
+-- which may be split by single spaces, dots or dashes (an ID number, a phone number), becomes
+-- «[número omitido]». Shorter numbers (hours, quantities, a plate's digits) and ISO dates are left
+-- as they are. What is typed or transcribed is stored with this applied.
+create function public.om_redact_numbers(p_text text) returns text
+language sql immutable
+set search_path = ''
+as $$
+  select regexp_replace(
+    p_text,
+    '(?<![0-9])(?!\d{4}-\d{2}-\d{2}(?![0-9]))[0-9](?:[ .-]?[0-9]){6,}',
+    '[número omitido]', 'g')
+$$;
+
+revoke execute on function public.om_redact_numbers(text) from public, anon, authenticated;
+
 -- ─── Tables ──────────────────────────────────────────────────────────────────
 
 -- The arrival of one or more groups at a farm. The id is the phone's, so that a retry saves
@@ -133,7 +149,8 @@ create table public.om_visitor_media (
   kind public.media_kind not null,
   storage_path text not null unique
     check (storage_path ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]{2,5}$'),
-  mime text not null check (char_length(mime) between 1 and 80),
+  -- The bare, lowercase type: exactly one of the three the server writes.
+  mime text not null check (mime in ('image/jpeg', 'audio/webm', 'audio/mp4')),
   check (public.om_media_consistent(kind, mime, storage_path)),
   content_sha256 text not null check (content_sha256 ~ '^[0-9a-f]{64}$'),
   byte_size integer not null check (byte_size > 0),
@@ -180,8 +197,11 @@ create table public.om_visitor_reviews (
   not_expected boolean not null default false,
   materials_out boolean not null default false,
   told_by_others boolean not null default false,
+  -- At most 10, one-dimensional, none null or empty: '*' stands for a null element, so it fails the pattern.
   plates text[] not null default '{}' check (
-    cardinality(plates) <= 10 and array_to_string(plates, ',') ~ '^([A-Z0-9]{4,8}(,|$))*$'),
+    cardinality(plates) <= 10 and coalesce(array_ndims(plates), 1) = 1
+    and array_to_string(plates, ',', '*') ~ '^([A-Z0-9]{4,8}(,[A-Z0-9]{4,8})*)?$'
+    and not ('' = any (plates))),
   failed boolean not null default false,
   review_ms integer check (review_ms >= 0),
   created_at timestamptz not null default now(),
@@ -302,12 +322,15 @@ create trigger om_visitor_reviews_chain after insert on public.om_visitor_review
 
 -- ─── Who may report where ────────────────────────────────────────────────────
 
--- A technician (TypeScript: `UserRole.OM_TECHNICIAN`): any active farm of his own kind, a test
--- farm for a demo account and a real one for everybody else. A resident, a regional leader or an
--- admin (`UserRole.RESIDENT`, `REGIONAL_LEADER`, `ADMIN`): where he works today, his terrain's
--- other running farms included (`is_project_member`), if the farm is active. Nobody else: the
--- office, the auditors, a role nobody granted anything to, the robot. A question with a plain
--- answer, never an error.
+-- NEVER LOSE A REPORT RECORDED OFFLINE: what was legitimate when it was recorded is not refused
+-- at sync time. So a farm deactivated meanwhile still takes the report. A technician
+-- (TypeScript: `UserRole.OM_TECHNICIAN`): any farm of his own kind (a test farm for a demo account,
+-- a real one for everybody else), as `open_visit` does. A resident, a regional leader or an admin
+-- (`UserRole.RESIDENT`, `REGIONAL_LEADER`, `ADMIN`): where he works today, his terrain's other
+-- running farms included (`is_project_member`), or where he stopped working less than 15 days ago
+-- (`can_report_in`, the grace a report already has). Nobody else: the office, the auditors, a role
+-- nobody granted anything to, the robot, and nobody at a project he never had. A question with a
+-- plain answer, never an error.
 create function public.can_report_visitors_at(p_project_id uuid) returns boolean
 language sql stable
 security definer
@@ -315,10 +338,11 @@ set search_path = ''
 as $$
   select auth.uid() is not null and p_project_id is not null and exists (
     select 1 from public.projects p
-    where p.id = p_project_id and p.active
+    where p.id = p_project_id
       and case
         when public.is_om_technician() then p.is_test = public.is_demo_account()
-        when public.jwt_role() in ('residente', 'lider_regional', 'admin') then public.is_project_member(p.id)
+        when public.jwt_role() in ('residente', 'lider_regional', 'admin')
+          then public.is_project_member(p.id) or public.can_report_in(p.id)
         else false
       end
   )
@@ -338,7 +362,8 @@ grant execute on function public.can_report_visitors_at(uuid) to authenticated;
 -- with the claim kept; one older than 15 days is refused (it could no longer be reported). The
 -- visit is kept only if it is his own, at that farm, under 15 days old: otherwise it is stored
 -- empty, never a refusal. A version that is not the shape of a version is 'desconocida', a phone
--- id that is not a uuid is empty, a flag that is not the JSON `true` is false.
+-- id that is not a uuid is empty. `flaggedUnknown` is the exception: it must be a JSON boolean (22023
+-- if not), and a replay of an own id with another value is 22023 too, never a silent success.
 create function public.record_visitor_report(p_report jsonb) returns void
 language plpgsql
 security definer
@@ -370,6 +395,12 @@ begin
   v_project := public.om_try_uuid(p_report ->> 'projectId');
   v_claimed := public.om_try_timestamptz(p_report ->> 'reportedAt');
   select k into v_platform from unnest(enum_range(null::public.client_platform)) k where k::text = p_report ->> 'platform';
+  -- The ONE strict optional-looking field: `flaggedUnknown` is required and must be a JSON boolean. A
+  -- mapping bug on the phone must fail loudly, never turn an alarm into an ordinary report.
+  if jsonb_typeof(p_report -> 'flaggedUnknown') is distinct from 'boolean' then
+    raise exception 'Los datos del reporte no son válidos.' using errcode = '22023';
+  end if;
+  v_flagged := (p_report ->> 'flaggedUnknown')::boolean;
   if v_id is null or v_project is null or v_claimed is null or v_platform is null then
     raise exception 'Los datos del reporte no son válidos.' using errcode = '22023';
   end if;
@@ -377,7 +408,10 @@ begin
   -- Already saved by an earlier attempt: checked before anything else, so a late retry is never
   -- refused for what changed since (the farm, the clock, the visit).
   if exists (select 1 from public.om_visitor_reports r where r.id = v_id and r.reporter_id = v_uid) then
-    if not exists (select 1 from public.om_visitor_reports r where r.id = v_id and r.project_id = v_project) then
+    -- The same id with another farm, or with another answer to «hay desconocidos», is not the same
+    -- report: never a silent success that leaves the alarm off.
+    if not exists (select 1 from public.om_visitor_reports r
+                   where r.id = v_id and r.project_id = v_project and r.flagged_unknown = v_flagged) then
       raise exception 'Ese reporte ya existe con otros datos.' using errcode = '22023';
     end if;
     return;
@@ -418,8 +452,6 @@ begin
     then p_report ->> 'appVersion'
     else 'desconocida'
   end;
-  v_flagged := case when jsonb_typeof(p_report -> 'flaggedUnknown') = 'boolean'
-                    then (p_report ->> 'flaggedUnknown')::boolean else false end;
 
   insert into public.om_visitor_reports (
     id, project_id, visit_id, reporter_id, reporter_name, reporter_role, reported_at, client_reported_at,
@@ -456,11 +488,16 @@ declare
   v_reported timestamptz;
   v_left timestamptz;
 begin
-  if auth.uid() is null or p_report_id is null or not public.can_write_visitor_report(p_report_id) then
+  if auth.uid() is null or p_report_id is null then
     raise exception 'No puedes marcar la salida de ese reporte.' using errcode = '42501';
   end if;
-  if exists (select 1 from public.om_visitor_departures d where d.report_id = p_report_id) then
+  -- His own departure already saved: a late retry is a no-op, not a refusal for age.
+  if exists (select 1 from public.om_visitor_departures d join public.om_visitor_reports r on r.id = d.report_id
+             where d.report_id = p_report_id and r.reporter_id = auth.uid()) then
     return;
+  end if;
+  if not public.can_write_visitor_report(p_report_id) then
+    raise exception 'No puedes marcar la salida de ese reporte.' using errcode = '42501';
   end if;
 
   select r.reported_at into v_reported from public.om_visitor_reports r where r.id = p_report_id;
@@ -503,6 +540,7 @@ declare
   v_hash text;
   v_size integer;
   v_duration integer;
+  c_max_media constant integer := 40; -- OM_VISITOR_MAX_MEDIA: files of one report
   v_captured timestamptz;
   v_client timestamptz;
 begin
@@ -517,7 +555,9 @@ begin
 
   select k into v_kind from unnest(enum_range(null::public.media_kind)) k where k::text = p_media ->> 'kind';
   v_path := case when jsonb_typeof(p_media -> 'storagePath') = 'string' then p_media ->> 'storagePath' end;
-  v_mime := case when jsonb_typeof(p_media -> 'mime') = 'string' then p_media ->> 'mime' end;
+  -- The bare, lowercase type (`audio/webm;codecs=opus` is `audio/webm`).
+  v_mime := case when jsonb_typeof(p_media -> 'mime') = 'string'
+                 then lower(btrim(split_part(p_media ->> 'mime', ';', 1))) end;
   v_hash := case when jsonb_typeof(p_media -> 'contentSha256') = 'string' then p_media ->> 'contentSha256' end;
   -- A case inside a case: the cast of what is not a number is never evaluated.
   v_size := case when jsonb_typeof(p_media -> 'byteSize') = 'number' then
@@ -537,6 +577,12 @@ begin
   if exists (select 1 from public.om_visitor_media m
              where m.id = v_id and m.report_id = v_report and m.content_sha256 <> v_hash) then
     raise exception 'Los datos del archivo no son válidos.' using errcode = '22023';
+  end if;
+
+  -- A report holds at most 40 files; the same file again is a replay, never a refusal for this.
+  if not exists (select 1 from public.om_visitor_media m where m.id = v_id)
+     and (select count(*) from public.om_visitor_media m where m.report_id = v_report) >= c_max_media then
+    raise exception 'Ese reporte ya tiene todos los archivos que admite.' using errcode = '22023';
   end if;
 
   v_duration := case when v_kind = 'audio' and jsonb_typeof(p_media -> 'durationS') = 'number' then
@@ -569,7 +615,7 @@ grant execute on function public.record_visitor_media(jsonb) to authenticated;
 
 -- What a voice note says, once. Written by the server (the reminders robot), never by the
 -- reporter's own token: the transcript is what the audio SAYS, which only the server heard, and it
--- arrives with the document and phone numbers already covered. No age limit: a review that ran
+-- arrives with the document and phone numbers already covered (and covered again here, as a backstop). No age limit: a review that ran
 -- late still keeps what it paid for. A second text for the same note changes nothing. The note
 -- must exist and be audio (22023: a transcript of nothing is a bug, not a refusal).
 create function public.save_visitor_transcript(p_media_id uuid, p_transcript text) returns void
@@ -592,7 +638,7 @@ begin
   end if;
 
   insert into public.om_visitor_transcripts (media_id, transcript, saved_at)
-  values (p_media_id, left(p_transcript, 20000), clock_timestamp())
+  values (p_media_id, left(public.om_redact_numbers(p_transcript), 20000), clock_timestamp())
   on conflict (media_id) do nothing;
 end;
 $$;
@@ -602,7 +648,8 @@ grant execute on function public.save_visitor_transcript(uuid, text) to authenti
 
 -- What the reporter typed: a row each time, the last by `written_at` is the text; an empty body
 -- clears it. The author, on a report under 15 days old. A time ahead of the server is its now
--- (the claim stays in `client_written_at`). The same id again saves nothing.
+-- (the claim stays in `client_written_at`). The same id again saves nothing. Long digit runs (ID and
+-- phone numbers) are covered before it is stored: a backstop for what the server already redacted.
 create function public.save_visitor_text(
   p_report_id uuid, p_text_id uuid, p_body text, p_written_at timestamptz, p_client_written_at timestamptz default null
 ) returns void
@@ -614,12 +661,18 @@ declare
   v_now timestamptz := public.report_clock();
   v_written timestamptz;
   v_client timestamptz := p_client_written_at;
+  c_max_texts constant integer := 100; -- OM_VISITOR_MAX_TEXTS: saves of one report
 begin
   if auth.uid() is null or not public.can_write_visitor_report(p_report_id) then
     raise exception 'No puedes agregar texto a ese reporte.' using errcode = '42501';
   end if;
   if p_text_id is null or p_body is null or char_length(p_body) > 4000 then
     raise exception 'El texto no es válido.' using errcode = '22023';
+  end if;
+  -- A report holds at most 100 saves of its text; the same one again is a replay.
+  if not exists (select 1 from public.om_visitor_texts t where t.id = p_text_id)
+     and (select count(*) from public.om_visitor_texts t where t.report_id = p_report_id) >= c_max_texts then
+    raise exception 'Ese reporte ya tiene todo el texto que admite.' using errcode = '22023';
   end if;
 
   v_written := coalesce(p_written_at, v_now);
@@ -629,7 +682,7 @@ begin
   end if;
 
   insert into public.om_visitor_texts (id, report_id, body, written_at, client_written_at, received_at)
-  values (p_text_id, p_report_id, p_body, v_written, v_client, clock_timestamp())
+  values (p_text_id, p_report_id, public.om_redact_numbers(p_body), v_written, v_client, clock_timestamp())
   on conflict (id) do nothing;
 end;
 $$;
@@ -1041,10 +1094,11 @@ grant execute on function public.record_visitor_post(uuid, public.om_visitor_pos
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'service_role') then
-    revoke insert, update, delete, truncate on public.om_visitor_reports, public.om_visitor_departures,
+    revoke select, insert, update, delete, truncate on public.om_visitor_reports, public.om_visitor_departures,
       public.om_visitor_media, public.om_visitor_transcripts, public.om_visitor_texts,
       public.om_visitor_reviews, public.om_visitor_posts from service_role;
     revoke execute on function public.om_normalize_plate(text) from service_role;
+    revoke execute on function public.om_redact_numbers(text) from service_role;
     revoke execute on function public.om_visitor_review_json(uuid, boolean) from service_role;
     revoke execute on function public.om_visitor_text_json(uuid) from service_role;
     revoke execute on function public.om_visitor_media_json(uuid) from service_role;

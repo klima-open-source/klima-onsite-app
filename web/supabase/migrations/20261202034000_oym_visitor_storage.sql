@@ -19,8 +19,8 @@
 -- the one that creates the tables they read (`20261202035000`). They are therefore plpgsql (its body
 -- is read when it runs, not when it is created): the tables they name do not exist yet, and nothing
 -- can call them before that migration, because the bucket has no file and no report exists. Until
--- `20261202035000` is applied an upload to this bucket fails with an error instead of being denied;
--- it denies nobody and shows nothing. Applies on its own after `20261202029000` (it needs
+-- `20261202035000` is applied both answer false (they look for the table first): an upload to this
+-- bucket is DENIED, not an error, and nothing is shown. Applies on its own after `20261202029000` (it needs
 -- `om_try_uuid`) and `20261202000000` (`is_supervisor`, `report_clock`).
 --
 -- Who reads (B.2 of the amendments): the person who reported, and whoever reads every report (the
@@ -35,6 +35,10 @@ security definer
 set search_path = ''
 as $$
 begin
+  -- The window between this migration and the one that creates the table DENIES, never errors.
+  if to_regclass('public.om_visitor_reports') is null then
+    return false;
+  end if;
   return exists (
     select 1 from public.om_visitor_reports r
     where r.id = p_report_id and (r.reporter_id = auth.uid() or public.is_supervisor())
@@ -54,6 +58,9 @@ security definer
 set search_path = ''
 as $$
 begin
+  if to_regclass('public.om_visitor_reports') is null then
+    return false;
+  end if;
   return exists (
     select 1 from public.om_visitor_reports r
     where r.id = p_report_id
