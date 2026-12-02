@@ -31,7 +31,10 @@ import {
 } from '../../../src/onsite/home/sign-out';
 import type { ReportDeps } from '../../../src/onsite/home/use-report';
 import { HomeHold } from '../../../src/onsite/home/use-my-project';
-import { SENT_CARD_HOLD_MS } from '../../../src/onsite/home/use-report-home';
+import {
+  KEEP_HOLD_MAX_MS,
+  SENT_CARD_HOLD_MS,
+} from '../../../src/onsite/home/use-report-home';
 import { CaptureExtension } from '../../../src/onsite/outbox/files';
 import {
   createCaptureKeeper,
@@ -1292,6 +1295,37 @@ describe('ReporterHome: fix round 2', () => {
     // Never let go between the stop and the keep: the audio being saved is still the capture.
     const sinceStop = mockHold.held.slice(mockHold.held.lastIndexOf(HomeHold.CAPTURE));
     expect(sinceStop.every(level => level !== HomeHold.NONE)).toBe(true);
+  });
+
+  it('a keep that hangs holds the farm-entry record at most KEEP_HOLD_MAX_MS once nothing records, and the project for as long as it runs (P-4)', async () => {
+    // The keep fails to open the store and then waits for the free space for ever: a native step with no deadline.
+    // Its own media id: the keeper's turns are per media for the whole process, and this one never ends.
+    const { renderer } = home({
+      deps: deps({
+        freeBytes: () => new Promise<number | null>(() => undefined),
+        recorder: {
+          files: phone.files,
+          newId: () => 'colgado-1',
+          mayRecord: async () => true,
+        },
+      }),
+    });
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    failOpen = true;
+    press(renderer, '0:05');
+    await settle();
+    expect(sound.__isRecording()).toBe(false);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.CAPTURE);
+
+    await wait(KEEP_HOLD_MAX_MS - 1_000);
+    expect(mockHold.held.at(-1)).toBe(HomeHold.CAPTURE);
+    await wait(1_000);
+    // Nothing records and AUDIO and FOTO wait for the keep: the record may check again; the project still waits.
+    expect(mockHold.held.at(-1)).toBe(HomeHold.REPORT);
+    expect(isDisabled(renderer, 'AUDIO')).toBe(true);
   });
 
   it('a sign-out past the 10 s wait still keeps the recording under its author, and the next person never sees it', async () => {

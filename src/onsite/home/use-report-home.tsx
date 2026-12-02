@@ -36,6 +36,15 @@ const LOG_SCOPE = 'report';
  */
 export const SENT_CARD_HOLD_MS = 15_000;
 
+/**
+ * Something still being kept or finished (`report.busy`) once the microphone
+ * and the camera are closed counts as a capture under way at most this long:
+ * a keep that hangs (a native file step with no deadline) never pauses the
+ * farm-entry record for good. Nothing can be recording then — AUDIO and FOTO
+ * wait for the keep — and the project and the role stay held while it runs.
+ */
+export const KEEP_HOLD_MAX_MS = 60_000;
+
 /** Why a screen cannot be left while the recorder is busy (the web's `leaveBlockReason`). */
 const LEAVE_LINE: Record<Exclude<RecorderPhase, RecorderPhase.IDLE>, string> = {
   [RecorderPhase.STARTING]: CASA_COPIED_TEXTS.finishRecording,
@@ -85,12 +94,28 @@ export function useReportHome(input: {
     return () => clearTimeout(timer);
   }, [sentAt]);
 
+  // Only keeping or finishing, nothing recording and no camera: a capture under way for a bounded time.
+  const keepingOnly =
+    report.busy && phase === RecorderPhase.IDLE && !cameraOpen;
+  const [keepHoldOver, setKeepHoldOver] = useState(false);
+  useEffect(() => {
+    if (!keepingOnly) return undefined;
+    const timer = setTimeout(() => setKeepHoldOver(true), KEEP_HOLD_MAX_MS);
+    return () => {
+      clearTimeout(timer);
+      setKeepHoldOver(false);
+    };
+  }, [keepingOnly]);
+
   useBeforeSignOut(report.finishCaptures);
   const capturing =
-    cameraOpen || report.busy || phase !== RecorderPhase.IDLE;
+    cameraOpen ||
+    phase !== RecorderPhase.IDLE ||
+    (report.busy && !keepHoldOver);
   const reportOnScreen =
     input.reportOpen === true ||
     sentAt !== null ||
+    report.busy ||
     report.pendings.length > 0 ||
     (report.inProgress?.media.length ?? 0) > 0;
   const holdNow = useProjectHold(
