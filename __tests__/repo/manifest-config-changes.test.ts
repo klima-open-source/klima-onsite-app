@@ -78,6 +78,16 @@ describe('the launch window', () => {
       fs.readdirSync(resDir).filter(d => d.startsWith('values-night')),
     ).toEqual([]);
   });
+
+  // While the bundle loads and the first screen is decided, no grey strip: the bar is the window's white.
+  it('has a white bar with dark icons over it, never the theme’s grey', () => {
+    expect(styles).toContain(
+      '<item name="android:statusBarColor">@android:color/white</item>',
+    );
+    expect(styles).toContain(
+      '<item name="android:windowLightStatusBar">true</item>',
+    );
+  });
 });
 
 describe('what the captures of a report need from the phone', () => {

@@ -6,7 +6,14 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AppState, StatusBar, View, StyleSheet } from 'react-native';
+import {
+  Appearance,
+  AppState,
+  Platform,
+  StatusBar,
+  View,
+  StyleSheet,
+} from 'react-native';
 import type { StatusBarProps } from 'react-native';
 import {
   DefaultTheme,
@@ -370,8 +377,8 @@ export default function RootNavigator(): React.JSX.Element {
 /**
  * The shell routes whose screens wear the navy header: only while one of them
  * is in front is the status bar navy with light icons. Over attendance (its
- * own screens and cameras, frozen) nothing of the app's is in the bar's stack,
- * so it is the system's own, exactly as before Klima had a look of its own.
+ * own screens and cameras, frozen) the bar is the one it had before Klima had
+ * a look of its own (`ATTENDANCE_STATUS_BAR`).
  */
 const NAVY_ROUTES: ReadonlySet<ShellRoute> = new Set([
   ShellRoute.INICIO,
@@ -385,9 +392,39 @@ export const BRAND_STATUS_BAR: StatusBarProps = {
   backgroundColor: JORNADA_COLORS.marca,
 };
 
+/**
+ * Android's bar over attendance, as it has always been: AppCompat's own
+ * `colorPrimaryDark` with light icons — `material_grey_600` by day, black by
+ * night. The launch theme paints the window's bar white now (`styles.xml`, so
+ * no grey strip shows while the app loads), and that white would otherwise be
+ * the bar over the frozen screens, with light icons on it. iOS changed nothing
+ * at launch: there attendance keeps the system's bar, with nothing pushed.
+ */
+export const ATTENDANCE_STATUS_BAR = {
+  day: { barStyle: 'light-content', backgroundColor: '#757575' },
+  night: { barStyle: 'light-content', backgroundColor: '#000000' },
+} as const satisfies Record<string, StatusBarProps>;
+
+/** The bar for the shell route in front; null leaves the system's. */
+function statusBarFor(name: string): StatusBarProps | null {
+  if (
+    NAVY_ROUTES.has(name as ShellRoute) ||
+    name === devGallery()?.GALLERY_ROUTE
+  ) {
+    return BRAND_STATUS_BAR;
+  }
+  if (name === ShellRoute.ASISTENCIA && Platform.OS === 'android') {
+    return Appearance.getColorScheme() === 'dark'
+      ? ATTENDANCE_STATUS_BAR.night
+      : ATTENDANCE_STATUS_BAR.day;
+  }
+  return null;
+}
+
 /** Paints the status bar for the shell route in front: call it when the navigation is ready and on every change. */
-function useBrandStatusBar(): () => void {
+function useShellStatusBar(): () => void {
   const entry = useRef<StatusBarProps | null>(null);
+  const painted = useRef<StatusBarProps | null>(null);
   useEffect(
     () => () => {
       if (entry.current) StatusBar.popStackEntry(entry.current);
@@ -398,16 +435,11 @@ function useBrandStatusBar(): () => void {
   return useCallback(() => {
     if (!navigationRef.isReady()) return;
     const root = navigationRef.getRootState();
-    const name = root.routes[root.index].name;
-    const navy =
-      NAVY_ROUTES.has(name as ShellRoute) ||
-      name === devGallery()?.GALLERY_ROUTE;
-    if (navy && !entry.current) {
-      entry.current = StatusBar.pushStackEntry(BRAND_STATUS_BAR);
-    } else if (!navy && entry.current) {
-      StatusBar.popStackEntry(entry.current);
-      entry.current = null;
-    }
+    const wanted = statusBarFor(root.routes[root.index].name);
+    if (wanted === painted.current) return;
+    if (entry.current) StatusBar.popStackEntry(entry.current);
+    entry.current = wanted ? StatusBar.pushStackEntry(wanted) : null;
+    painted.current = wanted;
   }, []);
 }
 
@@ -428,7 +460,7 @@ function Shell(): React.JSX.Element {
       }).route,
   );
   const signInEditing = useRef(false);
-  const paintStatusBar = useBrandStatusBar();
+  const paintStatusBar = useShellStatusBar();
   const gallery = devGallery();
   // Always the latest function, without being a reason to restart the retry timer below.
   const retry = useRef(retryRestore);

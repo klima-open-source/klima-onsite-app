@@ -4,9 +4,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React from 'react';
 import {
+  Appearance,
   AppState,
   BackHandler,
   DeviceEventEmitter,
+  Platform,
   StatusBar,
 } from 'react-native';
 import type TestRenderer from 'react-test-renderer';
@@ -190,6 +192,7 @@ jest.mock('../../src/shell/DiagnosticsScreen', () => {
 
 import { SCREEN_HEADER_TEST_ID } from '../../src/ui/ScreenHeader';
 import RootNavigator, {
+  ATTENDANCE_STATUS_BAR,
   BRAND_STATUS_BAR,
   RESTORE_AUTO_RETRY_MAX_TRIES,
 } from '../../src/shell/RootNavigator';
@@ -1167,7 +1170,7 @@ describe('RootNavigator: the status bar', () => {
     return stack;
   }
 
-  it('navy with light icons while a navy-header route is in front; over attendance the system bar, untouched', async () => {
+  it('navy with light icons while a navy-header route is in front; over attendance, on iOS, the system bar, untouched', async () => {
     const stack = watchBar();
     const renderer = await open(SIGNED_OUT);
     expect(stack).toEqual([BRAND_STATUS_BAR]);
@@ -1198,7 +1201,7 @@ describe('RootNavigator: the status bar', () => {
     expect(stack).toEqual([BRAND_STATUS_BAR]);
   });
 
-  it('a phone with face profiles and no session opens on attendance and sees nothing new in the bar', async () => {
+  it('on iOS a phone with face profiles and no session opens on attendance and sees nothing new in the bar', async () => {
     const stack = watchBar();
     const renderer = await open(SIGNED_OUT, snapshotWith(2, 'Juan'));
     expect(textsOf(renderer)).toContain('attendance:Login');
@@ -1213,6 +1216,44 @@ describe('RootNavigator: the status bar', () => {
     const renderer = render(app());
     expect(renderer.root.findAllByType(StatusBar)).toEqual([]);
     expect(StatusBar.pushStackEntry).not.toHaveBeenCalled();
+  });
+
+  describe('on Android, where the launch bar is the window’s white', () => {
+    beforeEach(() => {
+      jest.replaceProperty(Platform, 'OS', 'android');
+    });
+
+    it('attendance gets back the grey bar it always had, and leaving it brings the navy back', async () => {
+      const stack = watchBar();
+      const renderer = await open(SIGNED_OUT);
+      expect(stack).toEqual([BRAND_STATUS_BAR]);
+
+      press(renderer, 'MARCAR ASISTENCIA');
+      await flush();
+      expect(stack).toEqual([ATTENDANCE_STATUS_BAR.day]);
+      expect(ATTENDANCE_STATUS_BAR.day).toEqual({
+        barStyle: 'light-content',
+        backgroundColor: '#757575',
+      });
+      // Still nothing of the app inside the frozen screens: the shell paints it from outside.
+      expect(renderer.root.findAllByType(StatusBar)).toEqual([]);
+
+      expect(pressBack()).toBe(true);
+      await flush();
+      expect(stack).toEqual([BRAND_STATUS_BAR]);
+    });
+
+    it('a phone with face profiles and no session opens on attendance with that same bar, black at night as before', async () => {
+      const stack = watchBar();
+      jest.spyOn(Appearance, 'getColorScheme').mockReturnValue('dark');
+      const renderer = await open(SIGNED_OUT, snapshotWith(2, 'Juan'));
+      expect(textsOf(renderer)).toContain('attendance:Login');
+      expect(stack).toEqual([ATTENDANCE_STATUS_BAR.night]);
+      expect(ATTENDANCE_STATUS_BAR.night).toEqual({
+        barStyle: 'light-content',
+        backgroundColor: '#000000',
+      });
+    });
   });
 });
 

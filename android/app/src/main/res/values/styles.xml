@@ -6,6 +6,9 @@
         <item name="android:editTextBackground">@drawable/rn_edit_text_material</item>
         <!-- The app is light-theme only: the launch window (before any JS) is white in day and night mode alike. -->
         <item name="android:windowBackground">@android:color/white</item>
+        <!-- Its bar too, with dark icons: no grey strip while the bundle loads. The shell paints each screen's bar once it is up (RootNavigator). -->
+        <item name="android:statusBarColor">@android:color/white</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 
 </resources>
