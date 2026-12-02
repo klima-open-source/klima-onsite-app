@@ -1174,6 +1174,35 @@ describe('the row’s third state: on, without the location permission', () => {
     expect(h.location.granted).not.toHaveBeenCalled();
     expect(h.controller.snapshot().choice).toBe(PresenceChoice.OFF);
   });
+
+  it('where checking is asking (iOS, after «Permitir una vez»), a quick resume does not check again: no dialog from it (F-2)', async () => {
+    const h = harness();
+    Object.assign(h.location, { checkAsks: true });
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    h.location.granted.mockClear();
+
+    // Back at once, inside the resume gap: nothing is asked of the system.
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.location.granted).not.toHaveBeenCalled();
+    expect(h.location.ask).not.toHaveBeenCalled();
+  });
+
+  it('where checking never asks (Android), the quick resume still refreshes the row', async () => {
+    const h = harness();
+    Object.assign(h.location, { checkAsks: false });
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    h.location.granted.mockClear();
+    h.controller.setActive(false);
+    h.controller.setActive(true);
+    await h.settle();
+    expect(h.location.granted).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('the intro asked for from the row shows in place (M4-b)', () => {

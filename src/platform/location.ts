@@ -13,9 +13,9 @@
  * - Android: the precise or the approximate permission both count (Android 12+
  *   lets the person choose); "ask" shows the system dialog for both.
  * - iOS: there is no way to read the state without asking, so both "check" and
- *   "ask" are `requestAuthorization('whenInUse')`, which shows the dialog only
- *   the first time. The caller only checks after the person accepted
- *   «Antes de empezar».
+ *   "ask" are `requestAuthorization('whenInUse')`, which shows the dialog the
+ *   first time — and again after «Permitir una vez» (`LOCATION_CHECK_ASKS`).
+ *   The caller only checks after the person accepted «Antes de empezar».
  * - No dialog to turn the location on (`showLocationDialog: false`): with the
  *   location off there is simply no reading. The app never insists.
  */
@@ -60,7 +60,13 @@ async function iosWhenInUse(): Promise<boolean> {
   }
 }
 
-/** Whether the app may read the position while it is in use. Never shows a dialog (see iOS above). */
+/**
+ * Whether checking can show the system's dialog: on iOS it is
+ * `requestAuthorization`, and after «Permitir una vez» the dialog comes back.
+ */
+export const LOCATION_CHECK_ASKS = Platform.OS === 'ios';
+
+/** Whether the app may read the position while it is in use. On Android never a dialog; on iOS see above. */
 export async function hasLocationAccess(): Promise<boolean> {
   if (Platform.OS === 'ios') return iosWhenInUse();
   try {

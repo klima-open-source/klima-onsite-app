@@ -88,6 +88,11 @@ export type PresenceReading = Fix & { mocked: boolean | null };
 export interface PresenceLocation {
   /** Whether the app may read the position. Only asked after the person accepted «Antes de empezar». */
   granted(): Promise<boolean>;
+  /**
+   * Whether `granted()` can show the system's dialog: on iOS checking is
+   * asking, and after «Permitir una vez» the dialog comes back. Missing: it cannot.
+   */
+  checkAsks?: boolean;
   /** The system's dialog. Only right after «ENTENDIDO, CONTINUAR». */
   ask(): Promise<boolean>;
   /** One reading, or null. */
@@ -350,7 +355,7 @@ export function createPresenceController(
     if (keepAnswer(unsaved.answer)) unsaved = null;
   }
 
-  /** Asks the system again whether the app may read the position, for the row; never a dialog. */
+  /** Asks the system again whether the app may read the position, for the row (only where that shows no dialog). */
   function refreshPermission(): void {
     const asked = generation;
     deps.location.granted().then(
@@ -664,8 +669,12 @@ export function createPresenceController(
         lastFixAt !== null && now() - lastFixAt < PRESENCE_RESUME_GAP_MS;
       if (!recent) {
         check().catch(() => undefined);
-      } else if (consent === PresenceConsent.ACCEPTED) {
+      } else if (
+        consent === PresenceConsent.ACCEPTED &&
+        !deps.location.checkAsks
+      ) {
         // Back from the phone's settings at once: the row says what the system allows now.
+        // Not where checking is asking (iOS): the next check says it, and a resume never shows the dialog.
         refreshPermission();
       }
     },

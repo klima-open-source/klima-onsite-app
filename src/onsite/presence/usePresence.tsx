@@ -25,6 +25,7 @@ import {
   askLocationAccess,
   currentReading,
   hasLocationAccess,
+  LOCATION_CHECK_ASKS,
   openAppSettings,
 } from '../../platform/location';
 import { isConnected, onConnectivityRegained } from '../../platform/net-state';
@@ -79,6 +80,7 @@ export function PresenceProvider(props: {
         granted: hasLocationAccess,
         ask: askLocationAccess,
         fix: currentReading,
+        checkAsks: LOCATION_CHECK_ASKS,
       },
       clock: clockSignals,
       geofences,
