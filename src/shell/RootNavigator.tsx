@@ -32,12 +32,14 @@ import FacialNavigator from '../facial/navigation/FacialNavigator';
 import type { RootStackParams } from '../facial/navigation/types';
 import { AccountPhase, accountPhaseOf } from '../onsite/account/account-phase';
 import { ClaimScreen } from '../onsite/account/ClaimScreen';
+import { useDeviceSignOut } from '../onsite/account/DeviceSignOutSheet';
 import { WaitingScreen } from '../onsite/account/WaitingScreen';
 import { canOpenInSession, homeScreen } from '../onsite/auth/access';
 import {
   SessionStatus,
   RESTORE_AUTO_RETRY_MS,
 } from '../onsite/auth/auth-service';
+import { SessionKind, sessionKind } from '../onsite/auth/session-kind';
 import { useSession } from '../onsite/auth/SessionProvider';
 import { SignInScreen } from '../onsite/auth/SignInScreen';
 import { PendingCapturesProvider } from '../onsite/home/pending-captures';
@@ -66,6 +68,7 @@ import { RenameNoticeSheet, useRenameNotice } from './RenameNotice';
 import type { RenameNotice } from './RenameNotice';
 import { ShellStripBar } from './ShellStrip';
 import { readLinkIdentity } from './attendance-identity';
+import { ClaimantGate } from './ClaimantGate';
 import {
   decideEntry,
   routeAfterAccountChange,
@@ -295,40 +298,72 @@ function EntrarRoute({ navigation, route }: ShellProps<ShellRoute.ENTRAR>) {
 }
 
 function ActivarRoute({ navigation }: ShellProps<ShellRoute.ACTIVAR>) {
+  const openAttendance = () =>
+    navigation.navigate(ShellRoute.ASISTENCIA, {
+      origin: AttendanceOrigin.ENTRY,
+    });
   return (
-    <ClaimScreen
-      readIdentity={readLinkIdentity}
-      onBack={() =>
-        navigation.canGoBack()
-          ? navigation.goBack()
-          : resetTo(ShellRoute.INICIO)
-      }
-      onOpenAttendance={() =>
-        navigation.navigate(ShellRoute.ASISTENCIA, {
-          origin: AttendanceOrigin.ENTRY,
-        })
-      }
-      onOffice={() => navigation.navigate(ShellRoute.ENTRAR)}
-      onSent={() => resetTo(ShellRoute.ESPERA)}
-    />
+    <ClaimantGate onOpenAttendance={openAttendance}>
+      <ClaimScreen
+        readIdentity={readLinkIdentity}
+        onBack={() =>
+          navigation.canGoBack()
+            ? navigation.goBack()
+            : resetTo(ShellRoute.INICIO)
+        }
+        onOpenAttendance={openAttendance}
+        onOffice={() => navigation.navigate(ShellRoute.ENTRAR)}
+        onSent={() => resetTo(ShellRoute.ESPERA)}
+      />
+    </ClaimantGate>
   );
 }
 
 function EsperaRoute({ navigation }: ShellProps<ShellRoute.ESPERA>) {
+  const openAttendance = () =>
+    navigation.navigate(ShellRoute.ASISTENCIA, {
+      origin: AttendanceOrigin.ENTRY,
+    });
   return (
-    <WaitingScreen
-      onMarkAttendance={() =>
-        navigation.navigate(ShellRoute.ASISTENCIA, {
-          origin: AttendanceOrigin.ENTRY,
-        })
-      }
-      onSendAgain={() => navigation.navigate(ShellRoute.ACTIVAR)}
-    />
+    <ClaimantGate onOpenAttendance={openAttendance}>
+      <WaitingScreen
+        onMarkAttendance={openAttendance}
+        onSendAgain={() => navigation.navigate(ShellRoute.ACTIVAR)}
+      />
+    </ClaimantGate>
   );
 }
 
-function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
+/**
+ * Klima's home opens only for the profile that holds the account, when it is a phone's own account; and leaving
+ * such an account asks first (it cannot be undone from the phone). The office's sessions pass through both.
+ */
+function KlimaRoute(props: ShellProps<ShellRoute.KLIMA>) {
   const { state, signOut } = useSession();
+  const leaving = useDeviceSignOut(
+    signOut,
+    state.status === SessionStatus.SIGNED_IN &&
+      sessionKind(state.profile) === SessionKind.DEVICE,
+  );
+  return (
+    <ClaimantGate
+      onOpenAttendance={() =>
+        props.navigation.navigate(ShellRoute.ASISTENCIA, {
+          origin: AttendanceOrigin.MINE,
+        })
+      }
+    >
+      <KlimaContent {...props} signOut={leaving.request} />
+      {leaving.sheet}
+    </ClaimantGate>
+  );
+}
+
+function KlimaContent({
+  navigation,
+  signOut,
+}: ShellProps<ShellRoute.KLIMA> & { signOut: () => Promise<void> }) {
+  const { state } = useSession();
   const attendance = useAttendance();
   const presence = usePresenceIntro();
   // The home's hold, passed on to the farm-entry record: while a capture is under way
@@ -421,6 +456,7 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
           }),
         signIn: email =>
           navigation.navigate(ShellRoute.ENTRAR, email ? { email } : undefined),
+        activate: () => navigation.navigate(ShellRoute.ACTIVAR),
         signOut,
         openDiagnostics: __DEV__
           ? () => navigation.navigate(ShellRoute.DIAGNOSTICO)

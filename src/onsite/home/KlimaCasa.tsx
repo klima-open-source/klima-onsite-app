@@ -62,6 +62,11 @@ export interface KlimaActions {
   ): void;
   /** `email`: whose session ended, when known. */
   signIn(email: string | null): void;
+  /**
+   * «Activar mi cuenta»: the way back in for a field person whose session ended with no profile saved (nothing says
+   * whose it was, so the email form alone would be a dead end for her).
+   */
+  activate?: () => void;
   signOut(): Promise<void>;
   /** Development builds only: the engine checks. */
   openDiagnostics?: () => void;
@@ -173,6 +178,14 @@ function ExpiredRoom(props: {
         size={ButtonSize.XL}
         onPress={() => props.actions.signIn(props.email)}
       />
+      {props.email === null && props.actions.activate ? (
+        <BigActionButton
+          label={SESSION_TEXTS.activate}
+          variant={ButtonVariant.QUIET}
+          size={ButtonSize.L}
+          onPress={props.actions.activate}
+        />
+      ) : null}
       <View style={styles.gap} />
       <MarkAttendanceButton
         onPress={() => props.actions.openAttendance(MenuEntry.MY_ATTENDANCE)}

@@ -38,7 +38,9 @@ import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import { WaitingKind } from '../account/account-phase';
+import { ClaimantLock } from '../account/claimant-lock';
 import { ClaimView } from '../account/ClaimView';
+import { LockedView } from '../account/LockedView';
 import {
   ClaimStage,
   EMPTY_CLAIM_FORM,
@@ -120,6 +122,19 @@ function claim(
       onBack={noop}
       onOpenAttendance={noop}
       onOffice={noop}
+    />
+  );
+}
+
+function locked(
+  lock: Exclude<ClaimantLock, ClaimantLock.OPEN | ClaimantLock.CHECKING>,
+): React.JSX.Element {
+  return (
+    <LockedView
+      lock={lock}
+      ownerName={SAMPLE_CLAIM.profile.name}
+      onOpenAttendance={noop}
+      onLeave={noop}
     />
   );
 }
@@ -766,6 +781,18 @@ const STATES: ReadonlyArray<{
   {
     title: 'Tu cuenta está desactivada',
     render: () => waiting(WaitingKind.DEACTIVATED),
+  },
+  {
+    title: 'Cuenta de otra persona (otro perfil tiene el teléfono)',
+    render: () => locked(ClaimantLock.OTHER),
+  },
+  {
+    title: 'Cuenta de otra persona · sin poder comprobar quién eres',
+    render: () => locked(ClaimantLock.UNREADABLE),
+  },
+  {
+    title: 'Cuenta de otra persona · su perfil ya no está en el teléfono',
+    render: () => locked(ClaimantLock.GONE),
   },
   {
     title: 'Mi cuenta',

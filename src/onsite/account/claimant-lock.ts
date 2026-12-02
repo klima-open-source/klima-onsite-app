@@ -1,0 +1,69 @@
+import { SessionStatus } from '../auth/auth-service';
+import type { AuthState } from '../auth/auth-service';
+import { SessionKind, sessionKind } from '../auth/session-kind';
+
+/** What Klima's side may show to whoever has the phone in her hand. */
+export enum ClaimantLock {
+  /** Nothing binds this session to a profile, or the profile holding the phone is the one it belongs to. */
+  OPEN = 'open',
+  /** The attendance read is not in yet: nothing of the account is drawn until it is. */
+  CHECKING = 'checking',
+  /** The current attendance profile is another person's. */
+  OTHER = 'other',
+  /** Attendance could not be read: nothing of the account is shown (it fails closed). */
+  UNREADABLE = 'unreadable',
+  /** The profile that activated the account is no longer on this phone. */
+  GONE = 'gone',
+}
+
+/** The part of the attendance snapshot the lock reads. */
+export interface ProfilesOnPhone {
+  profiles: ReadonlyArray<{ personaId: number; name: string }>;
+  currentPersonaId: number | null;
+}
+
+export interface LockState {
+  lock: ClaimantLock;
+  /** The name of the profile that activated the account, for `OTHER`. */
+  ownerName: string | null;
+}
+
+const OPEN: LockState = { lock: ClaimantLock.OPEN, ownerName: null };
+
+/**
+ * A phone's own account belongs to the attendance profile that sent its claim
+ * (the only «biometric» there is: its face). Whoever holds the phone with
+ * another profile as the current one sees this instead of the account — its
+ * home, its waiting, its claim — and attendance, which never locks, is the way
+ * to change it. The office's email sessions are not bound: they are open.
+ */
+export function claimantLockOf(input: {
+  auth: AuthState;
+  /** The first attendance read finished (whatever it said). */
+  settled: boolean;
+  /** Null when attendance could not be read. */
+  snapshot: ProfilesOnPhone | null;
+}): LockState {
+  const { auth } = input;
+  if (
+    (auth.status !== SessionStatus.SIGNED_IN &&
+      auth.status !== SessionStatus.EXPIRED) ||
+    auth.profile === null ||
+    sessionKind(auth.profile) !== SessionKind.DEVICE
+  ) {
+    return OPEN;
+  }
+  const claimant = auth.profile.claimantPersonaId;
+  if (claimant === undefined) return OPEN;
+  if (!input.settled) return { lock: ClaimantLock.CHECKING, ownerName: null };
+  const { snapshot } = input;
+  if (snapshot === null)
+    return { lock: ClaimantLock.UNREADABLE, ownerName: null };
+  if (snapshot.currentPersonaId === claimant) return OPEN;
+  const owner = snapshot.profiles.find(
+    profile => profile.personaId === claimant,
+  );
+  return owner === undefined
+    ? { lock: ClaimantLock.GONE, ownerName: null }
+    : { lock: ClaimantLock.OTHER, ownerName: owner.name };
+}

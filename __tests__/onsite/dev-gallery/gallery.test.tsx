@@ -129,6 +129,15 @@ describe('the development gallery', () => {
       'Tu cuenta está desactivada',
     );
     expect(shown('Tu cuenta fue aprobada')).toContain('Tu cuenta fue aprobada');
+    expect(shown('Cuenta de otra persona (otro perfil tiene el teléfono)')).toContain(
+      'Esta cuenta es de Persona de prueba. Para abrirla, esa persona debe marcar con su cara.',
+    );
+    expect(shown('Cuenta de otra persona · sin poder comprobar quién eres')).toContain(
+      'No pudimos comprobar quién eres. Abre la asistencia e inténtalo de nuevo.',
+    );
+    expect(
+      shown('Cuenta de otra persona · su perfil ya no está en el teléfono'),
+    ).toContain('La persona que activó esta cuenta ya no está en este teléfono.');
     expect(
       shown(
         'Inicio · invitación a activar la cuenta (ya hay perfil de asistencia)',

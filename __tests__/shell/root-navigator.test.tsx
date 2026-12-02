@@ -169,6 +169,24 @@ jest.mock('../../src/onsite/presence/usePresence', () => ({
     turnOff: jest.fn(),
   }),
 }));
+// The outbox, as a store the test can set: the sheet that asks before leaving an account counts it.
+const mockOutbox = {
+  snapshot: {
+    pendingMine: 0,
+    sendingNow: false,
+    lastError: null,
+    othersWaiting: 0,
+    countsKnown: true,
+  },
+  sendNow: jest.fn(async () => undefined),
+};
+jest.mock('../../src/onsite/outbox/useOutbox', () => ({
+  useOutbox: () => ({
+    snapshot: mockOutbox.snapshot,
+    sendNow: mockOutbox.sendNow,
+    afterCapture: jest.fn(),
+  }),
+}));
 const mockSnapshot = jest.fn();
 jest.mock('../../src/facial/bridge', () => ({
   ATTENDANCE_BRIDGE_TIMEOUT_MS: 1_500,
@@ -320,6 +338,11 @@ beforeEach(() => {
   mockListeners.clear();
   backHandlers.length = 0;
   appStateHandlers.length = 0;
+  mockOutbox.snapshot = {
+    ...mockOutbox.snapshot,
+    pendingMine: 0,
+    countsKnown: true,
+  };
   mockSignIn.mockResolvedValue(undefined);
   mockActivateDevice.mockResolvedValue(undefined);
   mockNoteAccount.mockResolvedValue(undefined);
@@ -1444,6 +1467,7 @@ describe('RootNavigator: a field person’s own account', () => {
   function device(
     account: AccountStatus | null,
     role: UserRole | '' = '',
+    claimantPersonaId?: number,
   ): AuthState {
     return {
       status: SessionStatus.SIGNED_IN,
@@ -1451,6 +1475,7 @@ describe('RootNavigator: a field person’s own account', () => {
         user: DEVICE_USER(role),
         client: { reportScreen: false, minVersion: null, account },
         savedAt: '2026-12-04T12:00:00.000Z',
+        ...(claimantPersonaId === undefined ? {} : { claimantPersonaId }),
       },
     };
   }
@@ -1558,6 +1583,11 @@ describe('RootNavigator: a field person’s own account', () => {
     expect(textsOf(renderer)).toContain('Tu cuenta está desactivada');
     press(renderer, 'Salir de esta cuenta');
     await flush();
+    // Never one tap: the sheet asks first.
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(textsOf(renderer)).toContain('No tienes reportes sin enviar.');
+    press(renderer, 'SALIR DE ESTA CUENTA');
+    await flush();
     expect(mockSignOut).toHaveBeenCalledTimes(1);
   });
 
@@ -1618,5 +1648,217 @@ describe('RootNavigator: the invitation to activate an account', () => {
     expect(
       await AsyncStorage.getItem('klima-onsite:account-invite-dismissed'),
     ).toBe('1');
+  });
+});
+
+describe('RootNavigator: a phone shared by two people', () => {
+  const ANA = { personaId: 1, name: 'Ana Gómez' };
+  const LUIS = { personaId: 2, name: 'Luis Rojas' };
+  const bridge = (current: number | null, ...people: (typeof ANA)[]) => ({
+    profiles: people,
+    currentPersonaId: current,
+    waiting: 0,
+  });
+  const device = (
+    account: AccountStatus,
+    role: UserRole | '' = '',
+    claimant = 1,
+  ): AuthState => ({
+    status: SessionStatus.SIGNED_IN,
+    profile: {
+      user: { ...userWith(role, ''), name: null },
+      client: { reportScreen: false, minVersion: null, account },
+      savedAt: '2026-12-04T12:00:00.000Z',
+      claimantPersonaId: claimant,
+    },
+  });
+  const OTHER_LINE =
+    'Esta cuenta es de Ana Gómez. Para abrirla, esa persona debe marcar con su cara.';
+
+  it('the owner’s own profile opens her account as always', async () => {
+    const pending = await open(
+      device(AccountStatus.PENDING),
+      bridge(1, ANA, LUIS),
+    );
+    expect(textsOf(pending)).toContain('Esperando aprobación');
+  });
+
+  it('another profile does not see her home, nor her waiting, nor the way to cancel her claim', async () => {
+    const home = await open(
+      device(AccountStatus.ACTIVE, UserRole.RESIDENT),
+      bridge(2, ANA, LUIS),
+    );
+    expect(textsOf(home)).toContain(OTHER_LINE);
+    expect(textsOf(home)).not.toContain('Por ahora, reporta en la web');
+  });
+
+  it('...a pending claim of another is not asked about, cancelled, or shown', async () => {
+    const renderer = await open(
+      device(AccountStatus.PENDING),
+      bridge(2, ANA, LUIS),
+    );
+    expect(textsOf(renderer)).toContain(OTHER_LINE);
+    expect(textsOf(renderer)).not.toContain('Esperando aprobación');
+    expect(hasButton(renderer, 'Cancelar mi solicitud')).toBe(false);
+    expect(hasButton(renderer, 'PREGUNTAR OTRA VEZ')).toBe(false);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it('...and the form to claim is closed to him while her account is on the phone', async () => {
+    const renderer = await open(
+      device(AccountStatus.REJECTED),
+      bridge(2, ANA, LUIS),
+    );
+    expect(textsOf(renderer)).toContain(OTHER_LINE);
+    expect(hasButton(renderer, 'ENVIAR DE NUEVO')).toBe(false);
+  });
+
+  it('attendance never locks: he marks his own, and the account opens by itself when she is the current profile', async () => {
+    const renderer = await open(
+      device(AccountStatus.PENDING),
+      bridge(2, ANA, LUIS),
+    );
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    // She verifies her face there: the profile read at the return says so.
+    mockSnapshot.mockResolvedValue(bridge(1, ANA, LUIS));
+    act(() => mockFacialNav?.navigate('Dashboard'));
+    expect(pressBack()).toBe(true);
+    await flush();
+    press(renderer, 'Volver a tu cuenta');
+    await flush();
+    await flush();
+    expect(textsOf(renderer)).toContain('Esperando aprobación');
+    expect(textsOf(renderer)).not.toContain(OTHER_LINE);
+  });
+
+  it('fails closed when attendance cannot be read, and says how to try again', async () => {
+    const renderer = await open(device(AccountStatus.PENDING), null);
+    expect(textsOf(renderer)).toContain(
+      'No pudimos comprobar quién eres. Abre la asistencia e inténtalo de nuevo.',
+    );
+    expect(textsOf(renderer)).not.toContain('Esperando aprobación');
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+  });
+
+  it('when her profile is gone from the phone the account can be left, asking first', async () => {
+    const renderer = await open(device(AccountStatus.PENDING), bridge(2, LUIS));
+    expect(textsOf(renderer)).toContain(
+      'La persona que activó esta cuenta ya no está en este teléfono.',
+    );
+    press(renderer, 'Salir de esta cuenta');
+    await flush();
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(textsOf(renderer)).toContain('Salir de esta cuenta');
+    press(renderer, 'SALIR DE ESTA CUENTA');
+    await flush();
+    expect(mockSignOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('an email session is bound to no profile: it opens for whoever is current, as before', async () => {
+    const renderer = await open(
+      signedIn(UserRole.RESIDENT),
+      bridge(2, ANA, LUIS),
+    );
+    expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
+  });
+});
+
+describe('RootNavigator: leaving a phone’s own account', () => {
+  const approved = (): AuthState => ({
+    status: SessionStatus.SIGNED_IN,
+    profile: {
+      user: {
+        ...userWith(UserRole.OM_TECHNICIAN, ''),
+        name: null,
+      },
+      client: {
+        reportScreen: false,
+        minVersion: null,
+        account: AccountStatus.ACTIVE,
+      },
+      savedAt: '2026-12-04T12:00:00.000Z',
+      claimantPersonaId: 1,
+    },
+  });
+  const mine = snapshotWith(1, 'Juan');
+
+  it('asks first, says it cannot be undone from the phone and how many reports are waiting, and is never one tap', async () => {
+    mockOutbox.snapshot = { ...mockOutbox.snapshot, pendingMine: 3 };
+    const renderer = await open(approved(), mine);
+    press(renderer, 'Cerrar sesión');
+    await flush();
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'No se puede deshacer desde este teléfono: para volver tendrías que activar tu cuenta otra vez y esperar otra aprobación.',
+        'Tienes 3 reportes sin enviar. Si sales, no saldrán desde este teléfono.',
+      ]),
+    );
+    expect(hasButton(renderer, 'ENVIAR PRIMERO')).toBe(true);
+    press(renderer, 'ENVIAR PRIMERO');
+    await flush();
+    expect(mockOutbox.sendNow).toHaveBeenCalledTimes(1);
+    expect(mockSignOut).not.toHaveBeenCalled();
+    press(renderer, 'No salir');
+    await flush();
+    expect(mockSignOut).not.toHaveBeenCalled();
+  });
+
+  it('with nothing waiting it says so, offers no sending, and leaving takes the confirmation', async () => {
+    const renderer = await open(approved(), mine);
+    press(renderer, 'Cerrar sesión');
+    await flush();
+    expect(textsOf(renderer)).toContain('No tienes reportes sin enviar.');
+    expect(hasButton(renderer, 'ENVIAR PRIMERO')).toBe(false);
+    press(renderer, 'SALIR DE ESTA CUENTA');
+    await flush();
+    expect(mockSignOut).toHaveBeenCalledTimes(1);
+  });
+
+  it('without signal it says how many are waiting but cannot send them first', async () => {
+    const netInfo = require('@react-native-community/netinfo');
+    mockOutbox.snapshot = { ...mockOutbox.snapshot, pendingMine: 1 };
+    netInfo.__setConnected(false);
+    try {
+      const renderer = await open(approved(), mine);
+      press(renderer, 'Cerrar sesión');
+      await flush();
+      await flush();
+      expect(textsOf(renderer)).toContain(
+        'Tienes 1 reporte sin enviar. Si sales, no saldrá desde este teléfono.',
+      );
+      expect(hasButton(renderer, 'ENVIAR PRIMERO')).toBe(false);
+    } finally {
+      netInfo.__setConnected(true);
+    }
+  });
+
+  it('counts not read yet are not «none»', async () => {
+    mockOutbox.snapshot = { ...mockOutbox.snapshot, countsKnown: false };
+    const renderer = await open(approved(), mine);
+    press(renderer, 'Cerrar sesión');
+    await flush();
+    expect(textsOf(renderer)).toContain(
+      'No pudimos contar tus reportes sin enviar.',
+    );
+  });
+
+  it('the office’s email session signs out with one tap, as it always did', async () => {
+    const renderer = await open(signedIn(UserRole.OM_TECHNICIAN), mine);
+    press(renderer, 'Cerrar sesión');
+    await flush();
+    expect(mockSignOut).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('RootNavigator: a device session the server ended, with no profile saved', () => {
+  it('can be re-entered as a field person, not only with an email', async () => {
+    const renderer = await open(EXPIRED_NO_PROFILE);
+    expect(hasButton(renderer, 'ENTRAR')).toBe(true);
+    press(renderer, 'Soy de campo: activar mi cuenta');
+    await flush();
+    expect(textsOf(renderer)).toContain('Se abre pronto');
   });
 });
