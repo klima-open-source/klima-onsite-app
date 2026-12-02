@@ -11,6 +11,10 @@
  *   `SESSION_CHECK_EVERY_MS`, no further call is made, and every call checks
  *   its own token's `sub` (`sentAs`) before it goes out.
  *
+ * - **Another account.** A batch answered `cuenta_distinta` keeps those facts
+ *   under their owner, and no further fact goes out in this session (token
+ *   epoch) of this runtime: one batch per session at most, never a loop.
+ *
  * No lease: unlike a report, a fact goes out whole in one idempotent call, so
  * two runtimes sending the same batch cost a repeated answer, never a copy.
  * Within a runtime passes go one at a time (`createCoalescingRunner`).
@@ -52,6 +56,7 @@ export interface PresenceSyncOutcome {
   noTerms: boolean;
 }
 
+
 export interface PresenceSyncDeps {
   /** `onsite.db`'s presence store; throws when it cannot be opened. Called only by a pass that needs it. */
   open: () => PresenceStore;
@@ -73,6 +78,8 @@ export interface PresenceSync {
 
 export function createPresenceSync(deps: PresenceSyncDeps): PresenceSync {
   const now = deps.now ?? Date.now;
+  /** The session (token epoch) in which the server said `cuenta_distinta`: nothing more is sent in it. */
+  let otherAccountEpoch: number | null = null;
 
   const skipped = (
     skip: PresenceSyncSkip,
@@ -134,7 +141,17 @@ export function createPresenceSync(deps: PresenceSyncDeps): PresenceSync {
           outcome.retryLater = true;
         }
       }
+      if (otherAccountEpoch === epoch) return outcome;
       const upload = await uploadPresence({ store, gateway, stillOn });
+      if (upload.stoppedBy === UploadStop.OTHER_ACCOUNT) {
+        otherAccountEpoch = epoch;
+      }
+      if (upload.unknownFarm && stillOn()) {
+        // A farm the server no longer has: the catalog is asked for again now.
+        await refreshCatalog(store, gateway, now()).catch(err =>
+          logger.error(LOG_SCOPE, err),
+        );
+      }
       return {
         ...outcome,
         upload,

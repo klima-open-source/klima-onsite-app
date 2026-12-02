@@ -96,6 +96,7 @@ function queueFor(store: PresenceStore, owner: string, count: number): void {
         elapsedMs: null,
         bootCount: null,
         autoTime: null,
+        exitObserved: null,
       })),
     }),
     () => `${owner}-${(n += 1)}`,
@@ -166,7 +167,13 @@ describe('a pass of the farm-entry record', () => {
     expect(outcome).toEqual({
       ownerId: 'ana',
       skipped: null,
-      upload: { sent: 2, dropped: 0, stoppedBy: null, noTerms: false },
+      upload: {
+        sent: 2,
+        dropped: 0,
+        stoppedBy: null,
+        noTerms: false,
+        unknownFarm: false,
+      },
       forbidden: false,
       retryLater: false,
       noTerms: false,
@@ -278,6 +285,50 @@ describe('a pass of the farm-entry record', () => {
     expect(store.forOwner('ana').pending(10)).toEqual([]);
     expect(calls).toEqual([]);
     expect(PRESENCE_EVENT_MAX_AGE_MS).toBe(15 * 24 * 60 * 60_000);
+  });
+
+  it('«cuenta_distinta»: the facts stay, and nothing more goes out in that session — one batch per session, never a loop (I-R4)', async () => {
+    let epoch = 0;
+    const { api, calls } = server({
+      events: async ({ init }) => {
+        const body = init.body as { events: Array<{ id: string }> };
+        return answer(200, {
+          results: body.events.map(event => ({ id: event.id, outcome: 'cuenta_distinta' })),
+        });
+      },
+    });
+    const { store, sync: s } = sync({ api, tokens: { epoch: () => epoch } });
+    store.forOwner('ana').replaceCatalog([], null, T0 + 60_000);
+    queueFor(store, 'ana', 3);
+    await s.run();
+    await s.run();
+    await s.run();
+    expect(calls.filter(call => call.path.endsWith('/events'))).toHaveLength(1);
+    expect(store.forOwner('ana').pending(10)).toHaveLength(3);
+    // A new session tries once more.
+    epoch = 1;
+    await s.run();
+    await s.run();
+    expect(calls.filter(call => call.path.endsWith('/events'))).toHaveLength(2);
+  });
+
+  it('a farm the server no longer has asks for the catalog again in the same pass (M-e)', async () => {
+    const { api, calls } = server({
+      events: async ({ init }) => {
+        const body = init.body as { events: Array<{ id: string }> };
+        return answer(200, {
+          results: body.events.map(event => ({ id: event.id, outcome: 'granja_desconocida' })),
+        });
+      },
+    });
+    const { store, sync: s } = sync({ api });
+    store.forOwner('ana').replaceCatalog([], '"v1"', T0 + 60_000);
+    queueFor(store, 'ana', 1);
+    await s.run();
+    expect(calls.map(call => call.path)).toEqual([
+      '/api/presence/events',
+      '/api/presence/farms',
+    ]);
   });
 
   it('the person changing mid-call stops the call in flight', async () => {

@@ -38,10 +38,11 @@ jest.mock('~/core/logger', () => ({
 }));
 
 const mockClearGeofences = jest.fn(async () => true);
-const mockReplaceGeofences = jest.fn(async () => true);
+const mockReplaceGeofences = jest.fn(async (): Promise<number | null> => 1);
 jest.mock('../../../src/platform/geofences', () => ({
   ...jest.requireActual('../../../src/platform/geofences'),
   geofencesAvailable: () => true,
+  currentWatchEpoch: async () => 1,
   clearGeofences: () => mockClearGeofences(),
   replaceGeofences: (...args: unknown[]) => mockReplaceGeofences(...args),
 }));
@@ -95,7 +96,7 @@ function harness(options: { consent?: PresenceConsent | null; catalog?: boolean 
   let now = T0 + 60_000;
   const owner = jest.fn(async () => 'tec');
   const opened = jest.fn(() => store);
-  const replace = jest.fn(async () => true);
+  const replace = jest.fn(async (): Promise<number | null> => 1);
   const clear = jest.fn(async () => true);
   const sync = jest.fn(async (): Promise<PresenceSyncOutcome> => QUIET);
   let n = 0;
@@ -131,11 +132,12 @@ describe('a transition with the app closed', () => {
   it('an arrival and the system’s dwell two minutes later make an entry, and the farm is then watched for the departure', async () => {
     const h = harness();
     await h.handle(reading(T0 + 60_000));
-    expect(h.store.forOwner('tec').tracker().farms).toEqual({
-      a: { phase: FarmPhase.ARRIVING, since: T0 + 60_000, lastSeenAt: T0 + 60_000 },
+    expect(h.store.forOwner('tec').tracker().farms.a).toMatchObject({
+      phase: FarmPhase.ARRIVING,
+      since: { at: T0 + 60_000 },
     });
     expect(h.replace).toHaveBeenLastCalledWith([
-      expect.objectContaining({ farmId: 'a', watch: GeofenceWatch.ARRIVAL, radiusM: 300 }),
+      expect.objectContaining({ id: 'arrival:a', watch: GeofenceWatch.ARRIVAL, radiusM: 300 }),
     ]);
 
     h.setNow(T0 + 60_000 + ARRIVAL_DWELL_MS);
@@ -148,35 +150,49 @@ describe('a transition with the app closed', () => {
         .map(event => [event.kind, event.occurredAt]),
     ).toEqual([[PresenceKind.ARRIVAL, new Date(T0 + 60_000).toISOString()]]);
     expect(h.replace).toHaveBeenLastCalledWith([
-      expect.objectContaining({ farmId: 'a', watch: GeofenceWatch.DEPARTURE, radiusM: 1050 }),
+      expect.objectContaining({ id: 'inner:a', watch: GeofenceWatch.INNER, radiusM: 300 }),
+      expect.objectContaining({ id: 'outer:a', watch: GeofenceWatch.OUTER, radiusM: 1050 }),
     ]);
+    // Seen by that reading and registered: the farm is watched under the epoch the plan answered.
+    expect(h.store.forOwner('tec').tracker().farms.a?.watchEpoch).toBe(1);
     expect(h.sync).toHaveBeenCalledWith('tec');
   });
 
-  it('the system’s exit dates the departure when it happened, and its signals go with the fact', async () => {
+  it('the inner circle’s exit under the unbroken watch is the departure, dated then, with that reading’s signals', async () => {
     const h = harness();
-    await h.handle({ ...reading(T0 + 60_000), transition: 'enter', farmIds: ['a'] });
+    await h.handle({ ...reading(T0 + 60_000), transition: 'enter', circleIds: ['arrival:a'], watchEpoch: 1 });
     h.setNow(T0 + 60_000 + ARRIVAL_DWELL_MS);
     await h.handle({
       ...reading(T0 + 60_000 + ARRIVAL_DWELL_MS),
       transition: 'dwell',
-      farmIds: ['a'],
+      circleIds: ['arrival:a'],
+      watchEpoch: 1,
     });
     const exitAt = T0 + 5 * 60 * 60_000;
     h.setNow(exitAt);
     await h.handle({
-      ...reading(exitAt, { latitude: 9.3, longitude: -74.75 }),
+      ...reading(exitAt, { latitude: 9.2428, longitude: -74.75 }),
       transition: 'exit',
-      farmIds: ['a'],
+      circleIds: ['inner:a'],
+      watchEpoch: 1,
       mocked: true,
       elapsedMs: 9_000_000,
       bootCount: 4,
       autoTime: false,
     });
+    // Waiting out the flap window: nothing is queued (nothing to send) until it is settled.
+    expect(h.store.forOwner('tec').pending(10).map(fact => fact.kind)).toEqual([PresenceKind.ARRIVAL]);
+    h.setNow(exitAt + 20 * 60_000);
+    await h.handle({
+      ...reading(exitAt + 20 * 60_000, { latitude: 9.3, longitude: -74.75 }),
+      transition: 'exit',
+      circleIds: ['outer:a'],
+      watchEpoch: 1,
+    });
     const facts = h.store.forOwner('tec').pending(10);
-    expect(facts.map(fact => [fact.kind, fact.occurredAt])).toEqual([
-      [PresenceKind.ARRIVAL, new Date(T0 + 60_000).toISOString()],
-      [PresenceKind.DEPARTURE, new Date(exitAt).toISOString()],
+    expect(facts.map(fact => [fact.kind, fact.occurredAt, fact.exitObserved])).toEqual([
+      [PresenceKind.ARRIVAL, new Date(T0 + 60_000).toISOString(), null],
+      [PresenceKind.DEPARTURE, new Date(exitAt).toISOString(), true],
     ]);
     expect(facts[1]).toMatchObject({
       radiusM: 300,
@@ -187,26 +203,48 @@ describe('a transition with the app closed', () => {
     });
   });
 
+  it('the initial EXIT of a re-registration (a new epoch) is no departure time: the stay ends when last seen', async () => {
+    const h = harness();
+    await h.handle({ ...reading(T0 + 60_000), watchEpoch: 1 });
+    h.setNow(T0 + 60_000 + ARRIVAL_DWELL_MS);
+    await h.handle({ ...reading(T0 + 60_000 + ARRIVAL_DWELL_MS), watchEpoch: 1 });
+    const bootedAt = T0 + 13 * 60 * 60_000;
+    h.setNow(bootedAt);
+    await h.handle({
+      ...reading(bootedAt, { latitude: 9.3, longitude: -74.75 }),
+      transition: 'exit',
+      circleIds: ['outer:a'],
+      watchEpoch: 2,
+    });
+    expect(
+      h.store.forOwner('tec').pending(10).map(fact => [fact.kind, fact.occurredAt, fact.exitObserved]),
+    ).toEqual([
+      [PresenceKind.ARRIVAL, new Date(T0 + 60_000).toISOString(), null],
+      [PresenceKind.DEPARTURE, new Date(T0 + 60_000 + ARRIVAL_DWELL_MS).toISOString(), false],
+    ]);
+  });
+
   it('the system’s exit of an arrival circle cancels the arrival', async () => {
     const h = harness();
-    await h.handle({ ...reading(T0 + 60_000), transition: 'enter', farmIds: ['a'] });
+    await h.handle({ ...reading(T0 + 60_000), transition: 'enter', circleIds: ['arrival:a'], watchEpoch: 1 });
     h.setNow(T0 + 2 * 60_000);
     await h.handle({
       ...reading(T0 + 2 * 60_000),
       transition: 'exit',
-      farmIds: ['a'],
+      circleIds: ['arrival:a'],
+      watchEpoch: 1,
     });
     expect(h.store.forOwner('tec').tracker().farms).toEqual({});
   });
 
   it('with the system watching, hours of silence inside are still inside', async () => {
     const h = harness();
-    await h.handle(reading(T0 + 60_000));
+    await h.handle({ ...reading(T0 + 60_000), watchEpoch: 1 });
     h.setNow(T0 + 60_000 + ARRIVAL_DWELL_MS);
-    await h.handle(reading(T0 + 60_000 + ARRIVAL_DWELL_MS));
+    await h.handle({ ...reading(T0 + 60_000 + ARRIVAL_DWELL_MS), watchEpoch: 1 });
     const later = T0 + 8 * 60 * 60_000;
     h.setNow(later);
-    await h.handle({ ...reading(later), transition: 'enter', farmIds: ['a'] });
+    await h.handle({ ...reading(later), transition: 'enter', circleIds: ['inner:a'], watchEpoch: 1 });
     expect(
       h.store.forOwner('tec').pending(10).map(fact => fact.kind),
     ).toEqual([PresenceKind.ARRIVAL]);

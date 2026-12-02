@@ -20,9 +20,16 @@
  *   `SERVER_FAILURES_BEFORE_STOP` failures in a row the run stops.
  * - **401, no answer, no network**: the run stops; the next one tries again.
  *
- * `tope_diario`, `sin_terminos` and `cuenta_distinta` are answers like any
- * other: final, logged by count, never sent again. The run says when the
- * terms were missing (`noTerms`), so the caller can pause the record quietly.
+ * `tope_diario` and `sin_terminos` are answers like any other: final, logged
+ * by count, never sent again. The run says when the terms were missing
+ * (`noTerms`), so the caller can pause the record quietly, and when a farm was
+ * unknown (`unknownFarm`), so the catalog is asked for again.
+ *
+ * `cuenta_distinta` (the session is not the account the facts were recorded
+ * for — it cannot happen while the phone's invariants hold) is the one answer
+ * that is not taken out: those facts stay under their owner, the run stops
+ * (`OTHER_ACCOUNT`), and the caller sends nothing more with this session — so
+ * one broken invariant never drains the queue.
  * `stillOn` is asked before every call: the person changed, the run stops.
  * What is logged is how many and why, never which farm or when.
  */
@@ -47,6 +54,8 @@ export enum UploadStop {
   RETRY_LATER = 'retry_later',
   /** The account does not record entries (until its role changes). */
   FORBIDDEN = 'forbidden',
+  /** The server says the session is not the facts' account: nothing more with this session. */
+  OTHER_ACCOUNT = 'other_account',
 }
 
 export interface UploadResult {
@@ -57,6 +66,8 @@ export interface UploadResult {
   stoppedBy: UploadStop | null;
   /** The server answered at least one fact `sin_terminos`: the person has no terms that cover it. */
   noTerms: boolean;
+  /** The server answered at least one fact `granja_desconocida`: the catalog is out of date. */
+  unknownFarm: boolean;
 }
 
 export interface UploadDeps {
@@ -120,6 +131,10 @@ const MESSAGE_UNREADABLE_DROPPED =
 const MESSAGE_NOT_REMOVED =
   'Un ingreso enviado sigue en la bandeja; se intenta en la próxima corrida.';
 
+function otherAccountMessage(count: number): string {
+  return `El servidor dice que ${count} ingresos son de otra cuenta: se guardan a nombre de su dueño y no se envían con esta sesión.`;
+}
+
 /** «El servidor no guardó 3 ingresos: sin_terminos 2, desconocido 1.», or null when it kept them all. */
 function notKeptMessage(outcomes: readonly BatchOutcome[]): string | null {
   const counts = new Map<string, number>();
@@ -140,6 +155,7 @@ export async function uploadPresence(deps: UploadDeps): Promise<UploadResult> {
   let sent = 0;
   let dropped = 0;
   let noTerms = false;
+  let unknownFarm = false;
   /** One at a time after a batch failed, so that one fact never holds back the rest. */
   let size = PRESENCE_MAX_EVENTS_PER_REQUEST;
   /** Facts that failed on their own in this run: left in the queue, not sent again now. */
@@ -152,6 +168,7 @@ export async function uploadPresence(deps: UploadDeps): Promise<UploadResult> {
     dropped,
     stoppedBy,
     noTerms,
+    unknownFarm,
   });
 
   const take = (events: readonly QueuedPresenceEvent[]) => {
@@ -173,12 +190,28 @@ export async function uploadPresence(deps: UploadDeps): Promise<UploadResult> {
     }
     try {
       const outcomes = await gateway.sendEvents(batch);
-      take(batch);
-      sent += batch.length;
+      const otherAccount = batch.filter(
+        (_, i) => outcomes[i] === PresenceOutcome.OTHER_ACCOUNT,
+      );
+      take(batch.filter((_, i) => outcomes[i] !== PresenceOutcome.OTHER_ACCOUNT));
+      sent += batch.length - otherAccount.length;
       serverFailures = 0;
+      // After a fact that failed on its own, back to whole batches: the skip set keeps it out.
+      size = PRESENCE_MAX_EVENTS_PER_REQUEST;
       noTerms = noTerms || outcomes.includes(PresenceOutcome.NO_TERMS);
-      const message = notKeptMessage(outcomes);
+      unknownFarm =
+        unknownFarm || outcomes.includes(PresenceOutcome.UNKNOWN_FARM);
+      const message = notKeptMessage(
+        outcomes.filter(outcome => outcome !== PresenceOutcome.OTHER_ACCOUNT),
+      );
       if (message) logger.error(LOG_SCOPE, new AppError('UNKNOWN', message));
+      if (otherAccount.length > 0) {
+        logger.error(
+          LOG_SCOPE,
+          new AppError('UNKNOWN', otherAccountMessage(otherAccount.length)),
+        );
+        return result(UploadStop.OTHER_ACCOUNT);
+      }
     } catch (err) {
       const failure = failureOf(err);
       if (failure === Failure.FORBIDDEN) return result(UploadStop.FORBIDDEN);

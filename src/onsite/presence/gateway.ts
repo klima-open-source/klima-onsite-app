@@ -17,7 +17,7 @@
 import { z } from 'zod';
 import { AppError } from '~/core/errors';
 import { PRESENCE_MAX_EVENTS_PER_REQUEST } from '~/features/presence/rules';
-import { PresenceOutcome } from '~/features/presence/types';
+import { PresenceKind, PresenceOutcome } from '~/features/presence/types';
 import type { PresenceFarm } from '~/features/visits/presence';
 import { SUBMIT_REQUEST_TIMEOUT_MS } from '~/features/reports/outbox-timeouts';
 import { HttpMethod } from '../net/api';
@@ -176,6 +176,10 @@ export function createPresenceGateway(
             elapsedMs: event.elapsedMs,
             bootCount: event.bootCount,
             autoTime: event.autoTime,
+            // Departures only (contract v3): exactly `true` when the exit was seen.
+            ...(event.kind === PresenceKind.DEPARTURE
+              ? { exitObserved: event.exitObserved === true }
+              : {}),
           })),
         },
         timeoutMs: EVENTS_REQUEST_TIMEOUT_MS,

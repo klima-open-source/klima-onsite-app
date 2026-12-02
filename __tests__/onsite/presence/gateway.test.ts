@@ -76,6 +76,7 @@ function event(
     elapsedMs: 120_000,
     bootCount: 7,
     autoTime: true,
+    exitObserved: null,
     ...overrides,
   };
 }
@@ -206,6 +207,7 @@ describe('the facts', () => {
         elapsedMs: null,
         bootCount: null,
         autoTime: null,
+        exitObserved: false,
       }),
     ]);
 
@@ -246,9 +248,14 @@ describe('the facts', () => {
           elapsedMs: null,
           bootCount: null,
           autoTime: null,
+          exitObserved: false,
         },
       ],
     });
+    // Never on an arrival (contract v3).
+    expect(
+      (calls[0].init.body as { events: Array<Record<string, unknown>> }).events[0],
+    ).not.toHaveProperty('exitObserved');
     expect(JSON.stringify(calls[0].init.body)).not.toMatch(
       /latitude|longitude|accuracy|distance/,
     );
@@ -308,6 +315,23 @@ describe('the facts', () => {
         ]),
       ).rejects.toMatchObject({ code: 'SERVER_ERROR' });
     }
+  });
+
+  it('a departure says exactly true only when its exit was seen; otherwise false', async () => {
+    const { api, calls } = fakeApi(
+      ok({
+        results: [
+          { id: 'e1', outcome: 'guardado' },
+          { id: 'e2', outcome: 'guardado' },
+        ],
+      }),
+    );
+    await gatewayOver(api).sendEvents([
+      event({ id: 'e1', kind: PresenceKind.DEPARTURE, exitObserved: true }),
+      event({ id: 'e2', kind: PresenceKind.DEPARTURE, exitObserved: null }),
+    ]);
+    const sent = (calls[0].init.body as { events: Array<Record<string, unknown>> }).events;
+    expect(sent.map(item => item.exitObserved)).toEqual([true, false]);
   });
 
   it('a fact whose id the server could not read is matched by its place', async () => {

@@ -50,6 +50,7 @@ function queue(store: PresenceOwnerStore, count: number, from = T0): void {
         elapsedMs: 1000 + i,
         bootCount: 7,
         autoTime: true,
+        exitObserved: i % 2 === 0 ? null : true,
       })),
     }),
     () => `e${(n += 1)}`,
@@ -103,6 +104,7 @@ const done = (sent: number, dropped = 0) => ({
   dropped,
   stoppedBy: null,
   noTerms: false,
+  unknownFarm: false,
 });
 
 beforeEach(() => mockLogError.mockClear());
@@ -127,7 +129,9 @@ describe('uploading the farm-entry facts', () => {
       elapsedMs: 1000,
       bootCount: 7,
       autoTime: true,
+      exitObserved: null,
     });
+    expect(batches[0][1].exitObserved).toBe(true);
     expect(store.pending(100)).toEqual([]);
   });
 
@@ -137,31 +141,56 @@ describe('uploading the farm-entry facts', () => {
     expect(batches).toEqual([]);
   });
 
-  it('every outcome is final — a daily cap, missing terms, another account; those not kept are logged by count, never by content', async () => {
+  it('every outcome is final — a daily cap, missing terms, an unknown farm; those not kept are logged by count, never by content', async () => {
     const store = ownerStore();
     queue(store, 5);
     const { gateway, batches } = gatewayAnswering(async () => [
       PresenceOutcome.STORED,
       PresenceOutcome.NO_TERMS,
       PresenceOutcome.DAILY_CAP,
-      PresenceOutcome.OTHER_ACCOUNT,
+      PresenceOutcome.UNKNOWN_FARM,
       null,
     ]);
 
     expect(await upload(store, gateway)).toEqual({
       ...done(5),
       noTerms: true,
+      unknownFarm: true,
     });
 
-    // Never sent again: a capped, refused or misattributed fact is not retried.
+    // Never sent again: a capped or refused fact is not retried.
     expect(batches).toHaveLength(1);
     expect(store.pending(10)).toEqual([]);
     expect(mockLogError).toHaveBeenCalledTimes(1);
     const [scope, error] = mockLogError.mock.calls[0] as [string, Error];
     expect(scope).toBe('presence');
     expect(error.message).toBe(
-      'El servidor no guardó 4 ingresos: sin_terminos 1, tope_diario 1, cuenta_distinta 1, desconocido 1.',
+      'El servidor no guardó 4 ingresos: sin_terminos 1, tope_diario 1, granja_desconocida 1, desconocido 1.',
     );
+  });
+
+  it('«cuenta_distinta» keeps those facts under their owner, takes out the rest, stops the run and says so once (I-R4)', async () => {
+    const store = ownerStore();
+    queue(store, PRESENCE_MAX_EVENTS_PER_REQUEST + 5);
+    const { gateway, batches } = gatewayAnswering(async batch =>
+      batch.map((event, i) =>
+        i < 2 ? PresenceOutcome.STORED : PresenceOutcome.OTHER_ACCOUNT,
+      ),
+    );
+
+    expect(await upload(store, gateway)).toEqual({
+      ...done(2),
+      stoppedBy: UploadStop.OTHER_ACCOUNT,
+    });
+
+    // One batch, then nothing more: the queue is never drained.
+    expect(batches).toHaveLength(1);
+    expect(store.pending(100)).toHaveLength(PRESENCE_MAX_EVENTS_PER_REQUEST + 3);
+    expect(
+      mockLogError.mock.calls.map(([, error]) => (error as Error).message),
+    ).toEqual([
+      'El servidor dice que 48 ingresos son de otra cuenta: se guardan a nombre de su dueño y no se envían con esta sesión.',
+    ]);
   });
 
   it('a 403 stops at once and keeps the facts', async () => {
@@ -220,6 +249,7 @@ describe('uploading the farm-entry facts', () => {
     expect(batches.map(batch => batch.map(event => event.id))).toEqual([
       ['e1', 'e2', 'e3'],
       ['e1'],
+      ['e2', 'e3'],
       ['e2'],
       ['e3'],
     ]);
@@ -227,6 +257,19 @@ describe('uploading the farm-entry facts', () => {
     expect(
       mockLogError.mock.calls.map(([, error]) => (error as Error).message),
     ).toEqual(['El servidor no pudo leer un ingreso; se descarta.']);
+  });
+
+  it('after a fact that failed alone, whole batches again: one bad fact never means a request per fact (M-a)', async () => {
+    const store = ownerStore();
+    queue(store, PRESENCE_MAX_EVENTS_PER_REQUEST + 10);
+    const { gateway, batches } = gatewayAnswering(async batch => {
+      if (batch.some(event => event.id === 'e1')) throw httpError(500);
+      return batch.map(() => PresenceOutcome.STORED);
+    });
+    await upload(store, gateway);
+    // The batch with e1, e1 alone (skipped), then e2 alone and back to whole batches.
+    expect(batches.map(batch => batch.length)).toEqual([50, 1, 1, 50, 8]);
+    expect(store.pending(100).map(event => event.id)).toEqual(['e1']);
   });
 
   it('a fact that makes the server fail (5xx) never holds back the rest: split, skipped, kept for later', async () => {
@@ -242,6 +285,7 @@ describe('uploading the farm-entry facts', () => {
     expect(batches.map(batch => batch.map(event => event.id))).toEqual([
       ['e1', 'e2', 'e3', 'e4'],
       ['e1'],
+      ['e2', 'e3', 'e4'],
       ['e2'],
       ['e3'],
       ['e4'],

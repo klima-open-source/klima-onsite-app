@@ -1,17 +1,19 @@
 /**
- * The system's geofences through the app's own module: farms' circles in,
- * never a throw out.
+ * The system's geofences through the app's own module: farms' circles in, the
+ * watch epoch back, never a throw out.
  */
 import { NativeModules } from 'react-native';
 import {
+  circleId,
   clearGeofences,
+  currentWatchEpoch,
   geofencesAvailable,
   GeofenceWatch,
   replaceGeofences,
 } from '../../src/platform/geofences';
 
 const CIRCLE = {
-  farmId: 'a',
+  id: circleId(GeofenceWatch.ARRIVAL, 'a'),
   latitude: 9.24,
   longitude: -74.75,
   radiusM: 300,
@@ -22,31 +24,33 @@ afterEach(() => {
   delete (NativeModules as Record<string, unknown>).KlimaGeofence;
 });
 
-describe('without the module (iOS today)', () => {
+function install(module: Record<string, unknown>) {
+  (NativeModules as Record<string, unknown>).KlimaGeofence = module;
+}
+
+describe('without the module (iOS today, Android without the background build)', () => {
   it('is not available, and nothing is attempted', async () => {
     expect(geofencesAvailable()).toBe(false);
-    expect(await replaceGeofences([CIRCLE], 120_000)).toBe(false);
+    expect(await replaceGeofences([CIRCLE], 120_000)).toBeNull();
     expect(await clearGeofences()).toBe(false);
+    expect(await currentWatchEpoch()).toBeNull();
   });
 });
 
 describe('with the module (Android)', () => {
-  function install(module: Record<string, unknown>) {
-    (NativeModules as Record<string, unknown>).KlimaGeofence = module;
-  }
-
-  it('hands the circles and the dwell over, and removes them all', async () => {
-    const replace = jest.fn(async () => null);
+  it('hands the circles and the dwell over, answers with the watch epoch, and removes them all', async () => {
+    const replace = jest.fn(async () => 7);
     const clear = jest.fn(async () => null);
-    install({ replace, clear });
+    install({ replace, clear, watchEpoch: async () => 7 });
     expect(geofencesAvailable()).toBe(true);
-    expect(await replaceGeofences([CIRCLE], 120_000)).toBe(true);
+    expect(await replaceGeofences([CIRCLE], 120_000)).toBe(7);
     expect(replace).toHaveBeenCalledWith([CIRCLE], 120_000);
+    expect(await currentWatchEpoch()).toBe(7);
     expect(await clearGeofences()).toBe(true);
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
-  it('a refusal of the system (no permission, no Play services) is false, never a throw', async () => {
+  it('a refusal of the system (no permission, no Play services) is no epoch, never a throw', async () => {
     install({
       replace: async () => {
         throw new Error('GEOFENCE_SYSTEM');
@@ -54,9 +58,11 @@ describe('with the module (Android)', () => {
       clear: async () => {
         throw new Error('GEOFENCE_SYSTEM');
       },
+      watchEpoch: async () => 'x',
     });
-    expect(await replaceGeofences([CIRCLE], 120_000)).toBe(false);
+    expect(await replaceGeofences([CIRCLE], 120_000)).toBeNull();
     expect(await clearGeofences()).toBe(false);
+    expect(await currentWatchEpoch()).toBeNull();
   });
 
   it('calls reach the module one after another, never overlapping', async () => {
@@ -64,30 +70,30 @@ describe('with the module (Android)', () => {
     let release: (() => void) | undefined;
     install({
       replace: () =>
-        new Promise<null>(resolve => {
+        new Promise<number>(resolve => {
           order.push('replace starts');
           release = () => {
             order.push('replace ends');
-            resolve(null);
+            resolve(1);
           };
         }),
       clear: async () => {
         order.push('clear');
         return null;
       },
+      watchEpoch: async () => 1,
     });
     const first = replaceGeofences([CIRCLE], 120_000);
     const second = clearGeofences();
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
     expect(order).toEqual(['replace starts']);
     release?.();
     await Promise.all([first, second]);
     expect(order).toEqual(['replace starts', 'replace ends', 'clear']);
   });
 
-  it('a module without both calls is no module', () => {
-    install({ replace: async () => null });
+  it('a module without all three calls is no module', () => {
+    install({ replace: async () => 1, clear: async () => null });
     expect(geofencesAvailable()).toBe(false);
   });
 });

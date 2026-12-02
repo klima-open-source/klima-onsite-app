@@ -13,6 +13,7 @@ import {
 import {
   EMPTY_TRACKER,
   FarmPhase,
+  UNKNOWN_SIGNALS,
 } from '../../../src/onsite/presence/tracker';
 import type {
   PresenceEvent,
@@ -55,8 +56,22 @@ const left = (farmId: string, occurredAt: number): PresenceEvent => ({
   occurredAt,
 });
 
+/** What the tracker remembers of a farm, seen at `at` (no signals known). */
+function memoryAt(phase: FarmPhase, at: number) {
+  const moment = { at, signals: UNKNOWN_SIGNALS };
+  return {
+    phase,
+    since: moment,
+    lastSeen: moment,
+    mockedAny: false,
+    watchEpoch: null,
+    exited: null,
+  };
+}
+
 const UNKNOWN_EVIDENCE = {
   radiusM: null,
+  exitObserved: null,
   mocked: null,
   elapsedMs: null,
   bootCount: null,
@@ -110,6 +125,7 @@ describe('the presence tables', () => {
       'elapsed_ms',
       'boot_count',
       'auto_time',
+      'exit_observed',
     ]);
     expect(columnsOf(db, 'presence_events').join(' ')).not.toMatch(
       /lat|lon|lng|accura|distan|position|coord/i,
@@ -156,7 +172,7 @@ describe('the presence store: tracking and the queue', () => {
     const store = createPresenceStore(freshDb()).forOwner(ANA);
     const next: TrackerState = {
       lastFixAt: T0 + 120_000,
-      farms: { a: { phase: FarmPhase.INSIDE, since: T0, lastSeenAt: T0 } },
+      farms: { a: memoryAt(FarmPhase.INSIDE, T0) },
     };
 
     store.track(recording([entered('a', T0)], next), counter());
@@ -187,7 +203,7 @@ describe('the presence store: tracking and the queue', () => {
       store.track(
         recording([entered('a', T0), entered('b', T0)], {
           lastFixAt: T0,
-          farms: { a: { phase: FarmPhase.INSIDE, since: T0, lastSeenAt: T0 } },
+          farms: { a: memoryAt(FarmPhase.INSIDE, T0) },
         }),
         failingId,
       ),
@@ -276,6 +292,35 @@ describe('the presence store: tracking and the queue', () => {
   });
 });
 
+describe('the presence store: exitObserved is fixed when a departure is queued', () => {
+  it('a departure keeps exactly the claim it was queued with; an arrival has none', () => {
+    const store = createPresenceStore(freshDb()).forOwner(ANA);
+    let n = 0;
+    store.track(
+      () => ({
+        state: EMPTY_TRACKER,
+        facts: [
+          fact(entered('a', T0), { ...UNKNOWN_EVIDENCE, exitObserved: true }),
+          fact(left('a', T0 + 1), { ...UNKNOWN_EVIDENCE, exitObserved: true }),
+          fact(left('b', T0 + 2), { ...UNKNOWN_EVIDENCE, exitObserved: null }),
+        ],
+      }),
+      () => `e${(n += 1)}`,
+    );
+    expect(store.pending(10).map(event => [event.kind, event.exitObserved])).toEqual([
+      [PresenceKind.ARRIVAL, null],
+      [PresenceKind.DEPARTURE, true],
+      [PresenceKind.DEPARTURE, false],
+    ]);
+  });
+
+  it('the store has no way to change a queued fact: the first claim is the one that goes out', () => {
+    const store = createPresenceStore(freshDb()).forOwner(ANA);
+    const changers = Object.keys(store).filter(name => /update|set|patch|rewrite|correct/i.test(name));
+    expect(changers).toEqual([]);
+  });
+});
+
 describe('the presence store: old facts, anyone’s', () => {
   it('facts older than the cutoff are dropped for every person, counted and logged without their content', () => {
     const phone = createPresenceStore(freshDb());
@@ -309,7 +354,7 @@ describe('the presence store: one person never sees another’s', () => {
     ana.track(
       recording([entered('a', T0)], {
         lastFixAt: T0,
-        farms: { a: { phase: FarmPhase.INSIDE, since: T0, lastSeenAt: T0 } },
+        farms: { a: memoryAt(FarmPhase.INSIDE, T0) },
       }),
       counter('ana'),
     );
@@ -330,7 +375,7 @@ describe('the presence store: one person never sees another’s', () => {
     const phone = createPresenceStore(freshDb());
     const inside: TrackerState = {
       lastFixAt: T0,
-      farms: { a: { phase: FarmPhase.INSIDE, since: T0, lastSeenAt: T0 } },
+      farms: { a: memoryAt(FarmPhase.INSIDE, T0) },
     };
     phone.forOwner(ANA).track(recording([entered('a', T0)], inside), counter());
     phone.forOwner(BETO).track(recording([], inside), counter('b'));
@@ -383,7 +428,7 @@ describe('the presence store: what survives', () => {
     const first = createPresenceStore(freshDb(file)).forOwner(ANA);
     const state: TrackerState = {
       lastFixAt: T0,
-      farms: { a: { phase: FarmPhase.ARRIVING, since: T0, lastSeenAt: T0 } },
+      farms: { a: memoryAt(FarmPhase.ARRIVING, T0) },
     };
     first.track(recording([entered('b', T0)], state), counter());
     first.replaceCatalog([FARM_A], '"v1"', T0);
@@ -404,6 +449,8 @@ describe('the presence store: what survives', () => {
       '{"lastFixAt":null,"farms":{"a":{"phase":"volando","since":1}}}',
       '{"lastFixAt":null,"farms":{"a":{"phase":"inside","since":"x","lastSeenAt":1}}}',
       '{"lastFixAt":null,"farms":{"a":{"phase":"inside","since":1}}}',
+      // A memory whose signals are not readable is not one either.
+      '{"lastFixAt":null,"farms":{"a":{"phase":"inside","since":{"at":1,"signals":{"mocked":"sí"}},"lastSeen":{"at":1,"signals":{"mocked":null,"elapsedMs":null,"bootCount":null,"autoTime":null}},"mockedAny":false,"watchEpoch":null,"exited":null}}}',
     ]) {
       db.execute(
         `INSERT INTO onsite_kv (key, value) VALUES (?, ?)

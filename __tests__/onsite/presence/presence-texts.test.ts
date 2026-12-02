@@ -16,8 +16,29 @@ const plist = fs.readFileSync(
   'utf8',
 );
 
-const FORBIDDEN =
-  /noche|nocturn|madrugada|alerta|alarma|\brob(o|os|ar|aron|ado|ados|ada|adas)\b|\bhurt|\bladr[oó]n|monitor|rastre|rastro|vigila|seguimiento|revis|sospech|riesgo|auditor/i;
+/** Words start and end where no Spanish letter is (JS `\b` stops at «ó», «é»…). */
+const FORBIDDEN = new RegExp(
+  [
+    'noche',
+    'nocturn',
+    'madrugada',
+    'alerta',
+    'alarma',
+    '(?<![a-záéíóúüñ])rob(o|os|ó|é|ar|aron|ado|ados|ada|adas)(?![a-záéíóúüñ])',
+    '(?<![a-záéíóúüñ])hurt',
+    '(?<![a-záéíóúüñ])ladr[oó]n',
+    'monitor',
+    'rastre',
+    'rastro',
+    'vigila',
+    'seguimiento',
+    'revis',
+    'sospech',
+    'riesgo',
+    'auditor',
+  ].join('|'),
+  'i',
+);
 
 function plistString(key: string): string {
   const match = new RegExp(
@@ -62,6 +83,8 @@ describe('what a person reads about the farm-entry record', () => {
       'Lo revisa auditoría',
       'Ingreso sospechoso',
       'Un robo en la granja',
+      'Se robó un panel',
+      'Robé',
     ]) {
       expect([bad, FORBIDDEN.test(bad)]).toEqual([bad, true]);
     }

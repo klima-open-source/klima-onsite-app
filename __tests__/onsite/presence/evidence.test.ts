@@ -8,21 +8,24 @@ const FARM = { id: 'a', code: '0054', site: { latitude: 9, longitude: -74 }, rad
 const T0 = Date.parse('2026-12-02T14:00:00.000Z');
 
 describe('what goes with a fact', () => {
-  it('the radius judged by, the reading’s signals, and the monotonic clock at the fact’s own time', () => {
+  it('the radius judged by, whether the exit was seen, and the signals the tracker kept with the reading that set the time', () => {
     const [fact] = factsOf(
-      [{ farmId: 'a', kind: PresenceKind.ARRIVAL, occurredAt: T0 }],
+      [
+        {
+          farmId: 'a',
+          kind: PresenceKind.DEPARTURE,
+          occurredAt: T0,
+          exitObserved: true,
+          signals: { mocked: false, elapsedMs: 880_000.4, bootCount: 7, autoTime: true },
+        },
+      ],
       [FARM],
-      {
-        mocked: false,
-        anchor: { wallMs: T0 + 120_000, elapsedMs: 1_000_000 },
-        bootCount: 7,
-        autoTime: true,
-      },
     );
     expect(fact).toEqual({
       farmId: 'a',
-      kind: PresenceKind.ARRIVAL,
+      kind: PresenceKind.DEPARTURE,
       occurredAt: T0,
+      exitObserved: true,
       radiusM: 450,
       mocked: false,
       elapsedMs: 880_000,
@@ -31,19 +34,22 @@ describe('what goes with a fact', () => {
     });
   });
 
-  it('what cannot be known is null: a fact from before the last boot, a farm no longer in the catalog, a negative counter', () => {
+  it('what cannot be known is null: a farm no longer in the catalog, a negative clock or counter', () => {
     const [fact] = factsOf(
-      [{ farmId: 'gone', kind: PresenceKind.DEPARTURE, occurredAt: T0 }],
+      [
+        {
+          farmId: 'gone',
+          kind: PresenceKind.ARRIVAL,
+          occurredAt: T0,
+          exitObserved: null,
+          signals: { mocked: null, elapsedMs: -5, bootCount: -1, autoTime: null },
+        },
+      ],
       [FARM],
-      {
-        mocked: null,
-        anchor: { wallMs: T0 + 10_000_000, elapsedMs: 5_000 },
-        bootCount: -1,
-        autoTime: null,
-      },
     );
     expect(fact).toMatchObject({
       radiusM: null,
+      exitObserved: null,
       mocked: null,
       elapsedMs: null,
       bootCount: null,
@@ -53,9 +59,16 @@ describe('what goes with a fact', () => {
 
   it('a radius out of bounds is the one presenceOf judged by', () => {
     const [fact] = factsOf(
-      [{ farmId: 'a', kind: PresenceKind.ARRIVAL, occurredAt: T0 }],
+      [
+        {
+          farmId: 'a',
+          kind: PresenceKind.ARRIVAL,
+          occurredAt: T0,
+          exitObserved: null,
+          signals: { mocked: null, elapsedMs: null, bootCount: null, autoTime: null },
+        },
+      ],
       [{ ...FARM, radiusM: 5 }],
-      { mocked: null, anchor: null, bootCount: null, autoTime: null },
     );
     expect(fact.radiusM).toBe(300);
   });

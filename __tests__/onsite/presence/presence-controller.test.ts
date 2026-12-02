@@ -178,8 +178,9 @@ describe('«Antes de empezar»', () => {
 
     expect(order).toEqual(['ask (consent accepted, step none)']);
     expect(h.location.fix).toHaveBeenCalledTimes(1);
-    expect(h.store.forOwner('ana').tracker().farms).toEqual({
-      a: { phase: FarmPhase.ARRIVING, since: T0 + 60_000, lastSeenAt: T0 + 60_000 },
+    expect(h.store.forOwner('ana').tracker().farms.a).toMatchObject({
+      phase: FarmPhase.ARRIVING,
+      since: { at: T0 + 60_000 },
     });
   });
 
@@ -479,17 +480,31 @@ describe('terms not accepted', () => {
 });
 
 describe('signing out', () => {
-  it('forgets what the tracker remembered, keeps the queue, and stops the timers', async () => {
+  it('closes the stay at the last sighting under that person, forgets the tracker, keeps the queue, and stops the timers (I-R3)', async () => {
     const h = harness();
     h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    const seen = { at: T0, signals: { mocked: false, elapsedMs: 10, bootCount: 2, autoTime: true } };
     h.store.forOwner('ana').track(
       state => ({
-        state: { ...state, farms: { a: { phase: FarmPhase.INSIDE, since: T0, lastSeenAt: T0 } } },
+        state: {
+          ...state,
+          farms: {
+            a: {
+              phase: FarmPhase.INSIDE,
+              since: seen,
+              lastSeen: seen,
+              mockedAny: false,
+              watchEpoch: null,
+              exited: null,
+            },
+          },
+        },
         facts: [
           {
             farmId: 'a',
             kind: PresenceKind.ARRIVAL,
             occurredAt: T0,
+            exitObserved: null,
             radiusM: 300,
             mocked: null,
             elapsedMs: null,
@@ -509,7 +524,13 @@ describe('signing out', () => {
     await jest.advanceTimersByTimeAsync(PRESENCE_FIX_EVERY_MS * 3);
 
     expect(h.store.forOwner('ana').tracker().farms).toEqual({});
-    expect(h.store.forOwner('ana').pending(10)).toHaveLength(1);
+    const queued = h.store.forOwner('ana').pending(10);
+    expect(queued.map(fact => [fact.kind, fact.ownerId, fact.exitObserved])).toEqual([
+      [PresenceKind.ARRIVAL, 'ana', null],
+      [PresenceKind.DEPARTURE, 'ana', false],
+    ]);
+    // Dated at the last sighting: the reading the app took at start, a minute after.
+    expect(queued[1].occurredAt).toBe(new Date(T0 + 60_000).toISOString());
     expect(h.location.fix.mock.calls.length).toBe(reads);
     expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
   });
@@ -552,8 +573,9 @@ describe('the system’s geofences (the app closed)', () => {
       asksInSettings,
       askBackground: jest.fn(async () => true),
       canWatch: jest.fn(async () => true),
-      replace: jest.fn(async () => true),
+      replace: jest.fn(async (): Promise<number | null> => 1),
       clear: jest.fn(async () => true),
+      epoch: jest.fn(async (): Promise<number | null> => 1),
     };
   }
 
@@ -589,6 +611,7 @@ describe('the system’s geofences (the app closed)', () => {
     await h.settle();
     expect(geofences.replace).toHaveBeenCalledWith([
       {
+        id: 'arrival:a',
         farmId: 'a',
         latitude: FARM_POINT.latitude,
         longitude: FARM_POINT.longitude,
@@ -670,8 +693,9 @@ describe('the system’s geofences: what the review asked for', () => {
       asksInSettings,
       askBackground: jest.fn(async () => true),
       canWatch: jest.fn(async () => true),
-      replace: jest.fn(async () => true),
+      replace: jest.fn(async (): Promise<number | null> => 1),
       clear: jest.fn(async () => true),
+      epoch: jest.fn(async (): Promise<number | null> => 1),
     };
   }
 

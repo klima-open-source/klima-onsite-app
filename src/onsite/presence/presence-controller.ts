@@ -41,14 +41,19 @@ import { createCoalescingRunner } from '~/features/reports/sync-lock';
 import { retryWaitMs, RETRY_MAX_TRIES } from '../outbox/outbox-controller';
 import { usableFarms } from './catalog';
 import { factsOf } from './evidence';
-import type { ReadingEvidence } from './evidence';
-import { geofencePlan } from './geofence-plan';
+import { geofencePlan, watchedFarmIds } from './geofence-plan';
 import type { GeofenceRegion } from './geofence-plan';
 import { PresenceConsent } from './presence-store';
 import type { PresenceOwnerStore, PresenceStore } from './presence-store';
 import type { PresenceSyncOutcome } from './presence-sync';
-import { trackFix } from './tracker';
-import type { Fix } from './tracker';
+import {
+  closeStays,
+  confirmWatch,
+  EMPTY_TRACKER,
+  settleTracker,
+  trackFix,
+} from './tracker';
+import type { Fix, ReadingSignals, TrackerState } from './tracker';
 
 const LOG_SCOPE = 'presence';
 
@@ -86,12 +91,37 @@ export interface PresenceGeofences {
   askBackground(): Promise<boolean>;
   /** Whether the system can watch them now (precise position and «all the time»). Never asks. */
   canWatch(): Promise<boolean>;
-  replace(regions: readonly GeofenceRegion[]): Promise<boolean>;
+  /** Resolves with the watch epoch the circles are registered under; null when it could not. */
+  replace(regions: readonly GeofenceRegion[]): Promise<number | null>;
   clear(): Promise<boolean>;
+  /** The watch epoch now; null when unknown. */
+  epoch(): Promise<number | null>;
 }
 
-/** The phone's clock signals read with each reading (`src/platform/clock.ts`). */
-export type PresenceClock = () => Promise<Omit<ReadingEvidence, 'mocked'>>;
+/** The phone's clock signals, read right after each reading (`src/platform/clock.ts`). */
+export type PresenceClock = () => Promise<{
+  anchor: { wallMs: number; elapsedMs: number } | null;
+  bootCount: number | null;
+  autoTime: boolean | null;
+}>;
+
+/**
+ * The signals of one reading, taken at it: the monotonic clock at the
+ * reading's own time (the snapshot is taken seconds after it), the boot
+ * counter, the automatic time and whether the position was simulated.
+ */
+async function signalsAt(
+  reading: PresenceReading,
+  clock: PresenceClock,
+): Promise<ReadingSignals> {
+  const { anchor, bootCount, autoTime } = await clock();
+  return {
+    mocked: reading.mocked,
+    elapsedMs: anchor ? anchor.elapsedMs - (anchor.wallMs - reading.at) : null,
+    bootCount,
+    autoTime,
+  };
+}
 
 /** Whether a pause kept at `pausedAt` (terms not accepted) still holds at `now`. */
 export function termsPauseHolds(pausedAt: number | null, now: number): boolean {
@@ -296,34 +326,64 @@ export function createPresenceController(
     }
   }
 
+  /** Keeps what a step of the tracker gives (its state and its facts) in one transaction. */
+  function keep(
+    store: PresenceOwnerStore,
+    farms: ReturnType<typeof usableFarms>,
+    step: (state: TrackerState) => {
+      state: TrackerState;
+      events: Parameters<typeof factsOf>[0];
+    },
+  ): void {
+    try {
+      store.track(state => {
+        const result = step(state);
+        return { state: result.state, facts: factsOf(result.events, farms) };
+      }, deps.newId);
+    } catch (err) {
+      logger.error(LOG_SCOPE, err);
+    }
+  }
+
   /** Judges one reading and keeps its facts; then the geofences follow the new state. */
   async function judge(
     store: PresenceOwnerStore,
     reading: PresenceReading,
     farms: ReturnType<typeof usableFarms>,
   ): Promise<void> {
-    const [clock, watching] = await Promise.all([deps.clock(), canWatch()]);
-    const evidence: ReadingEvidence = { ...clock, mocked: reading.mocked };
-    const fix: Fix = { ...reading, watched: watching };
-    try {
-      store.track(state => {
-        const result = trackFix(state, fix, farms);
-        return { state: result.state, facts: factsOf(result.events, farms, evidence) };
-      }, deps.newId);
-    } catch (err) {
-      logger.error(LOG_SCOPE, err);
-      return;
-    }
+    const [signals, watching] = await Promise.all([
+      signalsAt(reading, deps.clock),
+      canWatch(),
+    ]);
     const geofences = deps.geofences;
+    const epoch = watching && geofences ? await geofences.epoch() : null;
+    const fix: Fix = {
+      latitude: reading.latitude,
+      longitude: reading.longitude,
+      accuracyM: reading.accuracyM,
+      at: reading.at,
+      signals,
+      ...(epoch === null ? {} : { watchEpoch: epoch }),
+    };
+    keep(store, farms, state => trackFix(state, fix, farms));
     if (!geofences?.available) return;
     if (!watching) {
       // Without the precise position or «all the time», a geofence fails or fires on screen only.
       clearFences();
       return;
     }
-    // The reading chooses the farms here, and is dropped with this call.
+    // The reading chooses the farms here (rounded), and is dropped with this call.
     const plan = geofencePlan(farms, store.tracker(), fix, geofences.slots);
-    geofences.replace(plan).catch(err => logger.error(LOG_SCOPE, err));
+    const registered = await geofences.replace(plan).catch(err => {
+      logger.error(LOG_SCOPE, err);
+      return null;
+    });
+    if (registered === null) return;
+    // The farms this reading saw are watched from now on, under that epoch.
+    keep(store, farms, state => ({
+      state: confirmWatch(state, watchedFarmIds(plan), registered, fix.at),
+      events: [],
+    }));
   }
 
   /** One reading, if the person said yes and the system allows it; judged at once and dropped. Then a pass. */
@@ -333,6 +393,8 @@ export function createPresenceController(
     const asked = generation;
     const store = storeOf(ownerId);
     if (!store) return;
+    // What time alone settles: an inner exit past its flap window, memories no longer worth keeping.
+    keep(store, usableFarms(store, now()), state => settleTracker(state, now()));
     const accepted = consent === PresenceConsent.ACCEPTED;
     const recording =
       accepted && !paused(store) && (await deps.location.granted());
@@ -392,9 +454,15 @@ export function createPresenceController(
     sessionChanged() {
       const next = deps.ownerId();
       if (owner !== null && owner !== next && openedForOwner) {
-        // What the tracker remembered is about a session that is over.
+        // A session that is over: its stays are closed at what is known (queued under
+        // that person, never anyone else), then what the tracker remembered is forgotten.
         try {
-          deps.open().forOwner(owner).forgetTracker();
+          const store = deps.open().forOwner(owner);
+          keep(store, usableFarms(store, now()), state => ({
+            state: EMPTY_TRACKER,
+            events: closeStays(state),
+          }));
+          store.forgetTracker();
         } catch (err) {
           logger.error(LOG_SCOPE, err);
         }

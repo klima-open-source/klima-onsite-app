@@ -79,7 +79,9 @@ const MIGRATIONS: readonly Migration[] = [
   {
     // The farm-entry record (`src/onsite/presence/`). The queue keeps the fact
     // and what goes with it: who, which farm, which way, when, the radius the
-    // phone judged by and the clock and simulation signals — never a position,
+    // phone judged by, whether a departure was seen (`exit_observed`, settled
+    // before the fact is queued and never changed: the server keeps the first
+    // claim) and the clock and simulation signals — never a position,
     // an accuracy or a distance (`presence-store.test.ts` pins its columns).
     // The kinds are the shared `PresenceKind`'s values (the server's), frozen
     // here. The catalog keeps each farm's own point (company data, not a
@@ -96,7 +98,8 @@ const MIGRATIONS: readonly Migration[] = [
         mocked      INTEGER CHECK (mocked IN (0, 1)),
         elapsed_ms  INTEGER CHECK (elapsed_ms >= 0),
         boot_count  INTEGER CHECK (boot_count >= 0),
-        auto_time   INTEGER CHECK (auto_time IN (0, 1))
+        auto_time   INTEGER CHECK (auto_time IN (0, 1)),
+        exit_observed INTEGER CHECK (exit_observed IN (0, 1))
       )`,
       'CREATE INDEX IF NOT EXISTS presence_events_owner_occurred_idx ON presence_events (owner_id, occurred_at)',
       `CREATE TABLE IF NOT EXISTS presence_farms (

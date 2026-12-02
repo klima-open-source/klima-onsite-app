@@ -8,18 +8,47 @@
  * What crosses the bridge are farms' points and radii, never a person's
  * position. Never throws: a geofence that could not be set is a record that
  * works on screen only, never a reason to break the app.
+ *
+ * The module keeps a **watch epoch**: a counter that moves whenever the
+ * system's geofences may have stopped watching (a registration from nothing,
+ * a reboot, a location toggle, a clear, a lost transition job). A transition
+ * carries it; a plan answers with it. An exit or a silence is only trusted
+ * under the epoch the farm's circles were registered in.
  */
 import { NativeModules } from 'react-native';
 
 /** What a circle waits for. The native module reads these values (`KlimaGeofences.kt`). */
 export enum GeofenceWatch {
+  /** A farm not entered: its radius, waiting for the arrival (enter, dwell, exit). */
   ARRIVAL = 'arrival',
-  DEPARTURE = 'departure',
+  /** An entered farm's radius: its exit is the observed crossing (enter, exit). */
+  INNER = 'inner',
+  /** An entered farm's radius plus the band and the accuracy cap: a far exit (exit). */
+  OUTER = 'outer',
 }
 
-/** One circle: a farm's point and radius, and what it waits for. */
+/** The id of a circle: what it waits for and its farm (`arrival:<farm id>`). Company data, not a position. */
+export function circleId(watch: GeofenceWatch, farmId: string): string {
+  return `${watch}:${farmId}`;
+}
+
+const WATCHES: ReadonlySet<string> = new Set(Object.values(GeofenceWatch));
+
+/** The farm and the watch of a circle id, or null when it is not one of the record's. */
+export function circleOf(
+  id: string,
+): { farmId: string; watch: GeofenceWatch } | null {
+  const separator = id.indexOf(':');
+  if (separator < 0) return null;
+  const watch = id.slice(0, separator);
+  const farmId = id.slice(separator + 1);
+  if (!WATCHES.has(watch) || farmId === '') return null;
+  return { farmId, watch: watch as GeofenceWatch };
+}
+
+/** One circle: its id, a farm's point and radius, and what it waits for. */
 export interface GeofenceCircle {
-  farmId: string;
+  id: string;
   latitude: number;
   longitude: number;
   radiusM: number;
@@ -27,8 +56,10 @@ export interface GeofenceCircle {
 }
 
 interface KlimaGeofenceModule {
-  replace(regions: readonly GeofenceCircle[], dwellMs: number): Promise<null>;
+  /** Resolves with the watch epoch the circles are now registered under. */
+  replace(regions: readonly GeofenceCircle[], dwellMs: number): Promise<number>;
   clear(): Promise<null>;
+  watchEpoch(): Promise<number>;
 }
 
 function nativeModule(): KlimaGeofenceModule | null {
@@ -38,8 +69,10 @@ function nativeModule(): KlimaGeofenceModule | null {
     candidate !== null &&
     'replace' in candidate &&
     'clear' in candidate &&
+    'watchEpoch' in candidate &&
     typeof candidate.replace === 'function' &&
-    typeof candidate.clear === 'function'
+    typeof candidate.clear === 'function' &&
+    typeof candidate.watchEpoch === 'function'
   ) {
     return candidate as KlimaGeofenceModule;
   }
@@ -55,23 +88,26 @@ function inOrder<T>(call: () => Promise<T>): Promise<T> {
   return next;
 }
 
+function epochOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) ? value : null;
+}
+
 /** Whether this build can watch farms with the app closed. */
 export function geofencesAvailable(): boolean {
   return nativeModule() !== null;
 }
 
-/** Makes the system's geofences these (the module sends only what changed). False when it could not. */
+/** Makes the system's geofences these (the module sends only what changed). The watch epoch, or null when it could not. */
 export async function replaceGeofences(
   circles: readonly GeofenceCircle[],
   dwellMs: number,
-): Promise<boolean> {
+): Promise<number | null> {
   const module = nativeModule();
-  if (!module) return false;
+  if (!module) return null;
   try {
-    await inOrder(() => module.replace(circles, dwellMs));
-    return true;
+    return epochOf(await inOrder(() => module.replace(circles, dwellMs)));
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -84,5 +120,16 @@ export async function clearGeofences(): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/** The watch epoch now; null without the module or when it cannot be read. */
+export async function currentWatchEpoch(): Promise<number | null> {
+  const module = nativeModule();
+  if (!module) return null;
+  try {
+    return epochOf(await inOrder(() => module.watchEpoch()));
+  } catch {
+    return null;
   }
 }

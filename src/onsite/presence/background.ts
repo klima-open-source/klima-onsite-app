@@ -16,6 +16,7 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { logger } from '~/core/logger';
+import { circleOf } from '../../platform/geofences';
 import { isConnected } from '../../platform/net-state';
 import { secureRandomUuid } from '../../platform/polyfills';
 import { SessionStatus } from '../auth/auth-service';
@@ -25,7 +26,7 @@ import { ONSITE_API_BASE_URLS, ONSITE_ENVIRONMENT } from '../config/api';
 import { createOnsiteApi } from '../net/api';
 import { jwtClaims } from '../net/jwt';
 import { usableFarms } from './catalog';
-import { geofencePlan } from './geofence-plan';
+import { geofencePlan, watchedFarmIds } from './geofence-plan';
 import { platformGeofences } from './platform-geofences';
 import { termsPauseHolds } from './presence-controller';
 import type { PresenceGeofences } from './presence-controller';
@@ -35,9 +36,13 @@ import type { PresenceStore } from './presence-store';
 import { createPresenceSync } from './presence-sync';
 import type { PresenceSyncOutcome } from './presence-sync';
 import { factsOf } from './evidence';
-import type { ReadingEvidence } from './evidence';
-import { SystemTransition, trackFix } from './tracker';
-import type { Fix } from './tracker';
+import {
+  confirmWatch,
+  settleTracker,
+  SystemTransition,
+  trackFix,
+} from './tracker';
+import type { Fix, PresenceEvent, TrackerState } from './tracker';
 import { presenceOwner } from './usePresence';
 
 const LOG_SCOPE = 'presence';
@@ -74,16 +79,13 @@ function booleanOr(value: unknown): boolean | null {
 }
 
 /**
- * The reading the system handed over (`KlimaGeofenceReceiver.kt`), with its
- * transition and signals, or null when it is not one. The system is watching
- * the departure circles: that is how this reading arrived.
+ * The reading the system handed over (`KlimaGeofenceReceiver.kt`): with its
+ * transition, the circles that fired, the watch epoch it came under and its
+ * own signals; or null when it is not one.
  */
-function transitionOf(
-  payload: unknown,
-  arrivedAt: number,
-): { fix: Fix; evidence: ReadingEvidence } | null {
+function transitionOf(payload: unknown, arrivedAt: number): Fix | null {
   if (!isRecord(payload)) return null;
-  const { latitude, longitude, accuracyM, at, transition, farmIds } = payload;
+  const { latitude, longitude, accuracyM, at, transition, circleIds } = payload;
   if (
     typeof latitude !== 'number' ||
     typeof longitude !== 'number' ||
@@ -91,30 +93,29 @@ function transitionOf(
   ) {
     return null;
   }
+  const circles = Array.isArray(circleIds)
+    ? circleIds.flatMap(id => {
+        const circle = typeof id === 'string' ? circleOf(id) : null;
+        return circle ? [circle] : [];
+      })
+    : [];
   const trigger =
-    typeof transition === 'string' &&
-    TRANSITIONS.has(transition) &&
-    Array.isArray(farmIds)
-      ? {
-          transition: transition as SystemTransition,
-          farmIds: farmIds.filter((id): id is string => typeof id === 'string'),
-        }
+    typeof transition === 'string' && TRANSITIONS.has(transition)
+      ? { transition: transition as SystemTransition, circles }
       : undefined;
-  const elapsedMs = numberOr(payload.elapsedMs);
+  const watchEpoch = numberOr(payload.watchEpoch);
   return {
-    fix: {
-      latitude,
-      longitude,
-      accuracyM: numberOr(accuracyM),
-      // Never later than it arrived: a clock that runs ahead cannot date it later.
-      at: Math.min(at, arrivedAt),
-      trigger,
-      watched: true,
-    },
-    evidence: {
+    latitude,
+    longitude,
+    accuracyM: numberOr(accuracyM),
+    // Never later than it arrived: a clock that runs ahead cannot date it later.
+    at: Math.min(at, arrivedAt),
+    trigger,
+    ...(watchEpoch === null ? {} : { watchEpoch }),
+    // Taken by the system with the reading itself (`elapsedMs`: the fix's own monotonic time).
+    signals: {
       mocked: booleanOr(payload.mocked),
-      // The fix's own pair of clocks: its time and the monotonic time it was taken at.
-      anchor: elapsedMs === null ? null : { wallMs: at, elapsedMs },
+      elapsedMs: numberOr(payload.elapsedMs),
       bootCount: numberOr(payload.bootCount),
       autoTime: booleanOr(payload.autoTime),
     },
@@ -122,9 +123,8 @@ function transitionOf(
 }
 
 async function handle(deps: TransitionDeps, payload: unknown): Promise<void> {
-  const reading = transitionOf(payload, deps.now());
-  if (!reading) return;
-  const { fix, evidence } = reading;
+  const fix = transitionOf(payload, deps.now());
+  if (!fix) return;
   const ownerId = await deps.owner();
   if (ownerId === null) {
     await deps.geofences.clear();
@@ -132,6 +132,14 @@ async function handle(deps: TransitionDeps, payload: unknown): Promise<void> {
   }
   const store = deps.open().forOwner(ownerId);
   const farms = usableFarms(store, deps.now());
+  const keep = (
+    step: (state: TrackerState) => { state: TrackerState; events: PresenceEvent[] },
+  ) =>
+    store.track(state => {
+      const result = step(state);
+      return { state: result.state, facts: factsOf(result.events, farms) };
+    }, deps.newId);
+  keep(state => settleTracker(state, deps.now()));
   if (
     store.consent() !== PresenceConsent.ACCEPTED ||
     termsPauseHolds(store.pausedAt(), deps.now()) ||
@@ -140,13 +148,15 @@ async function handle(deps: TransitionDeps, payload: unknown): Promise<void> {
     await deps.geofences.clear();
     return;
   }
-  store.track(state => {
-    const result = trackFix(state, fix, farms);
-    return { state: result.state, facts: factsOf(result.events, farms, evidence) };
-  }, deps.newId);
-  await deps.geofences.replace(
-    geofencePlan(farms, store.tracker(), fix, deps.geofences.slots),
-  );
+  keep(state => trackFix(state, fix, farms));
+  const plan = geofencePlan(farms, store.tracker(), fix, deps.geofences.slots);
+  const registered = await deps.geofences.replace(plan);
+  if (registered !== null) {
+    keep(state => ({
+      state: confirmWatch(state, watchedFarmIds(plan), registered, fix.at),
+      events: [],
+    }));
+  }
   const outcome = await deps.sync(ownerId);
   if (outcome.forbidden) await deps.geofences.clear();
   if (outcome.noTerms) {

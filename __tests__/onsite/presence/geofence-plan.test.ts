@@ -5,10 +5,18 @@ import type { PresenceFarm } from '~/features/visits/presence';
 import { presenceOf } from '~/features/visits/presence';
 import { OM_MAX_ACCURACY_M } from '~/features/visits/rules';
 import { FixStatus, PlaceStatus } from '~/features/visits/types';
-import { geofencePlan } from '../../../src/onsite/presence/geofence-plan';
-import { GeofenceWatch } from '../../../src/platform/geofences';
-import { EMPTY_TRACKER, FarmPhase } from '../../../src/onsite/presence/tracker';
+import {
+  geofencePlan,
+  RANKING_GRID_DEG,
+  watchedFarmIds,
+} from '../../../src/onsite/presence/geofence-plan';
+import {
+  EMPTY_TRACKER,
+  FarmPhase,
+  UNKNOWN_SIGNALS,
+} from '../../../src/onsite/presence/tracker';
 import type { TrackerState } from '../../../src/onsite/presence/tracker';
+import { circleOf, GeofenceWatch } from '../../../src/platform/geofences';
 
 const EARTH_RADIUS_M = 6_371_000;
 const HERE = { latitude: 9.5, longitude: -74.5 };
@@ -25,48 +33,76 @@ function farm(id: string, metres: number, radiusM = 300): PresenceFarm {
 }
 
 function inside(...ids: string[]): TrackerState {
+  const moment = { at: 0, signals: UNKNOWN_SIGNALS };
   return {
     lastFixAt: 1,
     farms: Object.fromEntries(
-      ids.map(id => [id, { phase: FarmPhase.INSIDE, since: 0, lastSeenAt: 0 }]),
+      ids.map(id => [
+        id,
+        {
+          phase: FarmPhase.INSIDE,
+          since: moment,
+          lastSeen: moment,
+          mockedAny: false,
+          watchEpoch: null,
+          exited: null,
+        },
+      ]),
     ),
   };
 }
 
+const brief = (plan: ReturnType<typeof geofencePlan>) =>
+  plan.map(region => [region.id, region.radiusM]);
+
 describe('the geofence plan', () => {
-  it('watches the nearest farms for an arrival, with their own radius', () => {
-    const farms = [farm('far', 9000), farm('near', 100, 450), farm('mid', 3000)];
-    expect(geofencePlan(farms, EMPTY_TRACKER, HERE, 2)).toEqual([
-      { farmId: 'mid', ...north(3000), radiusM: 300, watch: GeofenceWatch.ARRIVAL },
-      {
-        farmId: 'near',
-        ...north(100),
-        radiusM: 450,
-        watch: GeofenceWatch.ARRIVAL,
-      },
+  it('a farm not entered gets an arrival circle of its radius; the nearest go first', () => {
+    const farms = [farm('far', 90_000), farm('near', 100, 450), farm('mid', 3000)];
+    expect(brief(geofencePlan(farms, EMPTY_TRACKER, HERE, 2))).toEqual([
+      ['arrival:mid', 300],
+      ['arrival:near', 450],
     ]);
   });
 
-  it('an entered farm is watched for a departure, past the band and the accuracy cap, and always keeps its place', () => {
-    const farms = [farm('a', 9000), farm('b', 100), farm('c', 200)];
-    const plan = geofencePlan(farms, inside('a'), HERE, 2);
-    expect(plan.map(region => [region.farmId, region.watch, region.radiusM])).toEqual([
-      ['a', GeofenceWatch.DEPARTURE, 300 + 250 + 500],
-      ['b', GeofenceWatch.ARRIVAL, 300],
+  it('an entered farm gets an inner circle at its radius and an outer one past the band and the cap, and keeps its place', () => {
+    const farms = [farm('a', 90_000), farm('b', 100), farm('c', 200)];
+    const plan = geofencePlan(farms, inside('a'), HERE, 3);
+    expect(brief(plan)).toEqual([
+      ['arrival:b', 300],
+      ['inner:a', 300],
+      ['outer:a', 300 + 250 + 500],
     ]);
+    expect(watchedFarmIds(plan)).toEqual(['a']);
   });
 
-  it('when the system says the phone left a departure circle, any usable reading is far to presenceOf', () => {
+  it('circles, not farms, count against the limit: every farm entered halves how many fit', () => {
+    const farms = Array.from({ length: 10 }, (_, i) => farm(`f${i}`, i * 100));
+    const ids = farms.map(f => f.id);
+    expect(geofencePlan(farms, inside(...ids), HERE, 6)).toHaveLength(6);
+    expect(watchedFarmIds(geofencePlan(farms, inside(...ids), HERE, 6))).toHaveLength(3);
+    expect(geofencePlan(farms, inside(...ids), HERE, 7)).toHaveLength(6);
+    expect(geofencePlan(farms, inside('f0'), HERE, 7)).toHaveLength(7);
+  });
+
+  it('every circle id names its farm and what it waits for', () => {
+    const plan = geofencePlan([farm('a', 0), farm('b', 10)], inside('a'), HERE, 5);
+    for (const region of plan) {
+      expect(circleOf(region.id)).toEqual({ farmId: region.farmId, watch: region.watch });
+    }
+    expect(circleOf('otra cosa')).toBeNull();
+    expect(circleOf('volando:a')).toBeNull();
+    expect(circleOf('arrival:')).toBeNull();
+  });
+
+  it('when the system says the phone left an outer circle, any usable reading is far to presenceOf', () => {
     const target = farm('a', 0);
-    const [region] = geofencePlan([target], inside('a'), HERE, 1);
-    // A reading just past the circle, with every accuracy up to the cap but the cap itself.
+    const outer = geofencePlan([target], inside('a'), HERE, 2).find(
+      region => region.watch === GeofenceWatch.OUTER,
+    );
+    expect(outer).toBeDefined();
     for (const accuracyM of [0, 10, 100, 250, OM_MAX_ACCURACY_M - 0.01]) {
       const fact = presenceOf(
-        {
-          status: FixStatus.OK,
-          ...north(region.radiusM + 0.01),
-          accuracyM,
-        },
+        { status: FixStatus.OK, ...north((outer?.radiusM ?? 0) + 0.01), accuracyM },
         [target],
         'a',
       );
@@ -92,7 +128,26 @@ describe('the geofence plan', () => {
     const fromSouth = geofencePlan(farms, EMPTY_TRACKER, north(-500), 10);
     const fromNorth = geofencePlan(farms, EMPTY_TRACKER, north(3500), 10);
     expect(fromSouth).toEqual(fromNorth);
-    expect(fromSouth.map(region => region.farmId)).toEqual(['a', 'b', 'c', 'd']);
+    expect(fromSouth.map(region => region.id)).toEqual([
+      'arrival:a',
+      'arrival:b',
+      'arrival:c',
+      'arrival:d',
+    ]);
+  });
+
+  it('the farms are chosen from the reading rounded to the grid: anywhere in one cell gives the same set (M-b)', () => {
+    expect(RANKING_GRID_DEG).toBe(0.25);
+    // Twelve farms spread over 110 km north-south; only four fit.
+    const farms = Array.from({ length: 12 }, (_, i) =>
+      farm(`f${String(i).padStart(2, '0')}`, i * 10_000),
+    );
+    // Two spots about 10 km apart in the same 0.25° cell choose exactly the same farms.
+    const cell = { latitude: 9.55, longitude: -74.52 };
+    const nearby = { latitude: 9.62, longitude: -74.45 };
+    expect(geofencePlan(farms, EMPTY_TRACKER, cell, 4)).toEqual(
+      geofencePlan(farms, EMPTY_TRACKER, nearby, 4),
+    );
   });
 
   it('holds no position of the phone: only farms’ points', () => {

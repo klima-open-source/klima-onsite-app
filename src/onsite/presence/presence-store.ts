@@ -20,7 +20,12 @@ import type { PresenceFarm } from '~/features/visits/presence';
 import type { SqlDb, SqlRow } from '../outbox/sql';
 import type { FactEvidence, PresenceFact } from './evidence';
 import { EMPTY_TRACKER, FarmPhase } from './tracker';
-import type { FarmMemory, TrackerState } from './tracker';
+import type {
+  FarmMemory,
+  Moment,
+  ReadingSignals,
+  TrackerState,
+} from './tracker';
 
 const LOG_SCOPE = 'presence';
 
@@ -130,12 +135,59 @@ function isTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+function flagOr(value: unknown): boolean | null | undefined {
+  if (value === null || typeof value === 'boolean') return value;
+  return undefined;
+}
+
+function numberOr(value: unknown): number | null | undefined {
+  if (value === null || isTime(value)) return value;
+  return undefined;
+}
+
+function asSignals(value: unknown): ReadingSignals | null {
+  if (!isRecord(value)) return null;
+  const mocked = flagOr(value.mocked);
+  const elapsedMs = numberOr(value.elapsedMs);
+  const bootCount = numberOr(value.bootCount);
+  const autoTime = flagOr(value.autoTime);
+  if (
+    mocked === undefined ||
+    elapsedMs === undefined ||
+    bootCount === undefined ||
+    autoTime === undefined
+  ) {
+    return null;
+  }
+  return { mocked, elapsedMs, bootCount, autoTime };
+}
+
+function asMoment(value: unknown): Moment | null {
+  if (!isRecord(value) || !isTime(value.at)) return null;
+  const signals = asSignals(value.signals);
+  return signals ? { at: value.at, signals } : null;
+}
+
 function asMemory(value: unknown): FarmMemory | null {
   if (!isRecord(value)) return null;
-  const { phase, since, lastSeenAt } = value;
+  const { phase, mockedAny, watchEpoch } = value;
   if (typeof phase !== 'string' || !PHASES.has(phase)) return null;
-  if (!isTime(since) || !isTime(lastSeenAt)) return null;
-  return { phase: phase as FarmPhase, since, lastSeenAt };
+  const since = asMoment(value.since);
+  const lastSeen = asMoment(value.lastSeen);
+  const exited = value.exited === null ? null : asMoment(value.exited);
+  if (!since || !lastSeen || (value.exited !== null && !exited)) return null;
+  if (typeof mockedAny !== 'boolean') return null;
+  if (watchEpoch !== null && !(typeof watchEpoch === 'number' && Number.isInteger(watchEpoch))) {
+    return null;
+  }
+  return {
+    phase: phase as FarmPhase,
+    since,
+    lastSeen,
+    mockedAny,
+    watchEpoch,
+    exited,
+  };
 }
 
 /** The kept state, or null when it is not one. */
@@ -203,7 +255,7 @@ const RADIUS_MIN_M = 100;
 const RADIUS_MAX_M = 2000;
 
 const EVENT_COLUMNS =
-  'id, owner_id, farm_id, kind, occurred_at, radius_m, mocked, elapsed_ms, boot_count, auto_time';
+  'id, owner_id, farm_id, kind, occurred_at, radius_m, mocked, elapsed_ms, boot_count, auto_time, exit_observed';
 
 function eventOf(row: SqlRow): QueuedPresenceEvent | null {
   const kind = String(row.kind);
@@ -219,6 +271,7 @@ function eventOf(row: SqlRow): QueuedPresenceEvent | null {
     elapsedMs: numberOrNull(row.elapsed_ms),
     bootCount: numberOrNull(row.boot_count),
     autoTime: flagOrNull(row.auto_time),
+    exitObserved: flagOrNull(row.exit_observed),
   };
 }
 
@@ -277,7 +330,7 @@ export function createPresenceStore(db: SqlDb): PresenceStore {
           writeKv(trackerKey, JSON.stringify(result.state));
           result.facts.forEach(fact =>
             db.execute(
-              `INSERT INTO presence_events (${EVENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              `INSERT INTO presence_events (${EVENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 newId(),
                 ownerId,
@@ -289,6 +342,10 @@ export function createPresenceStore(db: SqlDb): PresenceStore {
                 integerIn(fact.elapsedMs, 0, Number.MAX_SAFE_INTEGER),
                 integerIn(fact.bootCount, 0, Number.MAX_SAFE_INTEGER),
                 flagColumn(fact.autoTime),
+                // Departures only, settled now and never rewritten.
+                fact.kind === PresenceKind.DEPARTURE
+                  ? flagColumn(fact.exitObserved === true)
+                  : null,
               ],
             ),
           );

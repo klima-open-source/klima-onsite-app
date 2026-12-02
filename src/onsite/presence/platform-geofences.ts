@@ -5,6 +5,7 @@
 import { Platform } from 'react-native';
 import {
   clearGeofences,
+  currentWatchEpoch,
   geofencesAvailable,
   replaceGeofences,
 } from '../../platform/geofences';
@@ -27,5 +28,6 @@ export function platformGeofences(): PresenceGeofences {
     // The system confirms an arrival after the same dwell the tracker asks for.
     replace: regions => replaceGeofences(regions, ARRIVAL_DWELL_MS),
     clear: clearGeofences,
+    epoch: currentWatchEpoch,
   };
 }
