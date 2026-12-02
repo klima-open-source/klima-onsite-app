@@ -36,7 +36,6 @@ import type { GeoPoint, ReportSubmission } from '~/features/reports/schemas';
 import { entryInProgress, newReport } from '~/features/reports/today';
 import { MediaKind } from '~/features/reports/types';
 import type { OutboxDb } from '../outbox/runner';
-import type { OutboxOwnerView } from '../outbox/sqlite-store';
 
 const LOG_SCOPE = 'capture';
 
@@ -115,6 +114,21 @@ interface Target {
   fileKept: boolean;
 }
 
+/**
+ * The tries in flight, by media id: two keeps of the same capture (a second
+ * tap, a screen and its unmount, two keepers) run one after the other, so the
+ * second finds the first's work and never moves the same file twice. A lock,
+ * not data: media ids are random, an entry lives only while a try runs, and
+ * nothing in it is about a person.
+ */
+const KEEPING = new Map<string, Promise<void>>();
+
+/** What every try of one capture shares: once it is kept or let go, nothing tries again. */
+interface Life {
+  kept: KeptCapture | null;
+  discarded: boolean;
+}
+
 /** A reading the server would refuse is dropped rather than sinking the report. */
 function validPoint(at: GeoPoint | null): GeoPoint | null {
   return at && GeoPointSchema.safeParse(at).success ? at : null;
@@ -159,11 +173,11 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
   }
 
   /** The report in progress for the project, or a new one from the capture's start. */
-  async function targetFor(
-    view: OutboxOwnerView,
+  function targetFor(
+    entries: readonly OutboxEntry[],
     context: CaptureContext,
-  ): Promise<Target> {
-    const report = entryInProgress(await view.list(), context.projectId, now());
+  ): Target {
+    const report = entryInProgress(entries, context.projectId, now());
     if (report) {
       return { reportId: report.submission.id, starts: null, fileKept: false };
     }
@@ -175,16 +189,28 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
     return { reportId: starts.id, starts, fileKept: false };
   }
 
-  async function photosIn(
-    view: OutboxOwnerView,
-    reportId: string,
-  ): Promise<number> {
-    const report = (await view.list()).find(
-      entry => entry.submission.id === reportId,
-    );
+  function photosIn(entries: readonly OutboxEntry[], reportId: string): number {
+    const report = entries.find(entry => entry.submission.id === reportId);
     return (
       report?.media.filter(item => item.kind === MediaKind.PHOTO).length ?? 0
     );
+  }
+
+  /** The report that already lists this media, if one does: a capture is kept once. */
+  function holderOf(
+    entries: readonly OutboxEntry[],
+    mediaId: string,
+  ): OutboxEntry | undefined {
+    return entries.find(entry => entry.media.some(item => item.id === mediaId));
+  }
+
+  /** Tells the outbox, never waits for it: a send may take minutes on a weak signal (the web's `void sync()`). */
+  function tellOutbox(): void {
+    try {
+      deps.afterCapture().catch(err => logger.error(LOG_SCOPE, err));
+    } catch (err) {
+      logger.error(LOG_SCOPE, err);
+    }
   }
 
   /** The file's size, or null when it is not in its temporary place (it may be kept already). */
@@ -225,27 +251,51 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
     capture: CaptureFile,
     context: CaptureContext,
     target: Target | null,
+    life: Life,
   ): PendingCapture {
     let trying: Promise<KeepOutcome> | null = null;
-    return {
+    const self: PendingCapture = {
       status: KeepStatus.PENDING,
       failure,
       message,
       capture,
       retry() {
+        // Settled: kept (by this or another try) or let go. Nothing to try again.
+        if (life.kept) return Promise.resolve(life.kept);
+        if (life.discarded) return Promise.resolve(self);
         trying =
           trying ??
-          attempt(capture, context, target).finally(() => {
+          // A file already kept stays with its report; otherwise the report is
+          // found again, as the web's «Reintentar» does.
+          attempt(
+            capture,
+            context,
+            target?.fileKept ? target : null,
+            life,
+          ).finally(() => {
             trying = null;
           });
         return trying;
       },
       async discard() {
+        if (trying) await trying.catch(() => undefined);
+        if (life.kept || life.discarded) return;
         try {
           const { store, files } = deps.open();
+          const view = store.forOwner(context.ownerId);
+          const holder = holderOf(await view.list(), capture.mediaId);
+          if (holder) {
+            // A report points at it (the same capture was kept again): never deleted.
+            life.kept = {
+              status: KeepStatus.KEPT,
+              reportId: holder.submission.id,
+            };
+            return;
+          }
+          life.discarded = true;
           if (target?.fileKept) {
             // Kept without its entry: the file and its row go together.
-            await store.forOwner(context.ownerId).removeBlob(capture.mediaId);
+            await view.removeBlob(capture.mediaId);
           } else {
             await files.discardTemp(capture.tmpPath);
           }
@@ -254,24 +304,57 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
         }
       },
     };
+    return self;
   }
 
-  async function attempt(
+  /** One try at a time per media, whichever keeper or screen asks (see `KEEPING`). */
+  function attempt(
     capture: CaptureFile,
     context: CaptureContext,
     known: Target | null,
+    life: Life,
   ): Promise<KeepOutcome> {
+    const before = KEEPING.get(capture.mediaId) ?? Promise.resolve();
+    const run = before.then(() => tryOnce(capture, context, known, life));
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    KEEPING.set(capture.mediaId, settled);
+    settled.then(() => {
+      if (KEEPING.get(capture.mediaId) === settled) {
+        KEEPING.delete(capture.mediaId);
+      }
+    });
+    return run;
+  }
+
+  async function tryOnce(
+    capture: CaptureFile,
+    context: CaptureContext,
+    known: Target | null,
+    life: Life,
+  ): Promise<KeepOutcome> {
+    if (life.kept) return life.kept;
     let target = known;
     try {
       const { store, files } = deps.open();
       const view = store.forOwner(context.ownerId);
-      target = target ?? (await targetFor(view, context));
+      const entries = await view.list();
+      const holder = holderOf(entries, capture.mediaId);
+      if (holder) {
+        // Kept already (a second keep of the same capture, a stale retry):
+        // no second file, no second media in the report.
+        life.kept = { status: KeepStatus.KEPT, reportId: holder.submission.id };
+        return life.kept;
+      }
+      target = target ?? targetFor(entries, context);
       if (!target.fileKept) {
         const size = await sizeOf(files, capture.tmpPath);
         const problem = captureProblem(
           // Not in its temporary place: `saveFile` finds it where a cut save left it, or says so.
           { kind: capture.kind, mime: capture.mime, size: size ?? 1 },
-          target.starts ? 0 : await photosIn(view, target.reportId),
+          target.starts ? 0 : photosIn(entries, target.reportId),
         );
         if (problem) {
           return pending(
@@ -280,6 +363,7 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
             capture,
             context,
             target,
+            life,
           );
         }
         await view.saveFile(
@@ -297,6 +381,8 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
         let found = false;
         await view.update(target.reportId, entry => {
           found = true;
+          // Checked again inside the transaction: a media is listed once.
+          if (entry.media.some(item => item.id === media.id)) return;
           entry.media.push(media);
           noteCapture(entry, now());
         });
@@ -328,18 +414,16 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
         capture,
         context,
         target,
+        life,
       );
     }
-    try {
-      await deps.afterCapture();
-    } catch (err) {
-      // Kept is kept: the next trigger sends it.
-      logger.error(LOG_SCOPE, err);
-    }
-    return { status: KeepStatus.KEPT, reportId: target.reportId };
+    life.kept = { status: KeepStatus.KEPT, reportId: target.reportId };
+    tellOutbox();
+    return life.kept;
   }
 
   return {
-    keep: (capture, context) => attempt(capture, context, null),
+    keep: (capture, context) =>
+      attempt(capture, context, null, { kept: null, discarded: false }),
   };
 }

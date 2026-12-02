@@ -28,6 +28,7 @@ import type {
   KeepOutcome,
   PendingCapture,
 } from '../../../src/onsite/report/capture-keeper';
+import { logger } from '~/core/logger';
 import { entry, OWNER } from '../../../test-support/outbox-rules';
 import { newPhone, pathOf } from '../../../test-support/sqlite-phone';
 import type { Phone } from '../../../test-support/sqlite-phone';
@@ -128,9 +129,9 @@ function asPending(outcome: KeepOutcome): PendingCapture {
   return outcome;
 }
 
-/** Makes the next statement matching `pattern` fail as SQLite does when the phone is full. */
-function fullAt(pattern: RegExp) {
-  const state = { armed: true };
+/** Makes the next `times` statements matching `pattern` fail as SQLite does when the phone is full. */
+function fullAt(pattern: RegExp, times = 1) {
+  const state = { armed: true, left: times };
   return {
     state,
     run:
@@ -142,7 +143,8 @@ function fullAt(pattern: RegExp) {
       ) =>
       (sql: string, params: readonly (string | number | null)[]) => {
         if (state.armed && pattern.test(sql)) {
-          state.armed = false;
+          state.left -= 1;
+          state.armed = state.left > 0;
           throw new Error('database or disk is full');
         }
         return inner(sql, params);
@@ -188,6 +190,7 @@ describe('keeping a capture', () => {
     ]);
     expect(fs.existsSync(audio.tmpPath)).toBe(false);
     expect((await phone.as(OWNER).readBlob('m1'))?.size).toBe(3);
+    await new Promise(resolve => setImmediate(resolve));
     expect(told).toEqual([['m1']]);
   });
 
@@ -220,6 +223,7 @@ describe('keeping a capture', () => {
       'm1',
       'm2',
     ]);
+    await new Promise(resolve => setImmediate(resolve));
     expect(told).toEqual([['m1'], ['m1', 'm2']]);
   });
 
@@ -301,14 +305,41 @@ describe('a capture the phone could not keep stays on screen with «Reintentar»
 
     expect(second.status).toBe(KeepStatus.KEPT);
     expect(saved).toHaveLength(2);
-    expect(saved[1]).toEqual(saved[0]);
+    // The same media id, temporary file and type; the report is found again
+    // (nothing was kept for the first one), as the web's «Reintentar» does.
+    const same = ({ mediaId, tmpPath, mime }: SavedFileCall) => ({
+      mediaId,
+      tmpPath,
+      mime,
+    });
+    expect(same(saved[1])).toEqual(same(saved[0]));
     expect(saved[1].tmpPath).toBe(
       phone.files.tmpPathFor('m1', CaptureExtension.M4A),
     );
     const reports = await phone.as(OWNER).list();
     expect(reports).toHaveLength(1);
-    expect(reports[0].submission.id).toBe(saved[0].reportId);
+    expect(reports[0].submission.id).toBe(saved[1].reportId);
+    expect(reports[0].submission.capturedAt).toBe(TAP.toISOString());
     expect(afterCapture).toHaveBeenCalledTimes(1);
+  });
+
+  it('a retry whose file was never kept joins the report in progress now, never starting a second one', async () => {
+    const full = fullAt(/INSERT INTO outbox_files/);
+    const phone = newPhone({ run: full.run });
+    const { keep } = keeper(phone);
+    const first = asPending(await keep.keep(voiceNote(phone, 'm1'), context()));
+    // Meanwhile a photo started the report.
+    const photoKept = await keep.keep(photo(phone, 'p1'), context());
+
+    const retried = await first.retry();
+
+    const reports = await phone.as(OWNER).list();
+    expect(reports).toHaveLength(1);
+    expect(retried).toEqual(photoKept);
+    expect(reports[0].media.map((item: OutboxMedia) => item.id)).toEqual([
+      'p1',
+      'm1',
+    ]);
   });
 
   it('the file kept but not its entry: the retry writes the entry only, the file stays the one kept', async () => {
@@ -454,6 +485,149 @@ describe('what the rules refuse', () => {
 
     expect(refused.failure).toBe(CaptureFailure.REFUSED);
     expect(refused.message).toBe('La foto salió vacía. Toma otra.');
+    expect(await phone.as(OWNER).list()).toEqual([]);
+  });
+});
+
+describe('the outbox is told, never waited for', () => {
+  it('keep answers KEPT once the file and the entry are kept, while the send it asked for is still going', async () => {
+    const phone = newPhone();
+    // A send that takes minutes: a 180 s note uploading on a weak signal.
+    const { keep, afterCapture } = keeper(phone, {
+      afterCapture: () => new Promise<void>(() => undefined),
+    });
+
+    const outcome = await keep.keep(voiceNote(phone, 'm1'), context());
+
+    expect(outcome.status).toBe(KeepStatus.KEPT);
+    expect(afterCapture).toHaveBeenCalledTimes(1);
+    expect((await phone.as(OWNER).list())[0].media[0].id).toBe('m1');
+  });
+
+  it('a send that fails after the capture was kept goes to the log, never back to the screen', async () => {
+    const phone = newPhone();
+    const { keep } = keeper(phone, {
+      afterCapture: async () => {
+        throw new Error('the outbox could not run');
+      },
+    });
+
+    expect((await keep.keep(voiceNote(phone, 'm1'), context())).status).toBe(
+      KeepStatus.KEPT,
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    expect(jest.mocked(logger.error)).toHaveBeenCalledWith(
+      'capture',
+      expect.objectContaining({ message: 'the outbox could not run' }),
+    );
+  });
+});
+
+describe('a capture is kept once, and what is kept is never deleted', () => {
+  it('keeping the same capture twice keeps it once: one file, one media in the report', async () => {
+    const phone = newPhone();
+    const { keep, saved } = keeper(phone);
+    const audio = voiceNote(phone, 'm1');
+
+    const one = await keep.keep(audio, context());
+    const two = await keep.keep(audio, context());
+
+    expect(two).toEqual(one);
+    expect(saved).toHaveLength(1);
+    const [report] = await phone.as(OWNER).list();
+    expect(report.media.map((item: OutboxMedia) => item.id)).toEqual(['m1']);
+  });
+
+  it('two keeps of the same capture at once (a report in progress) still list it once', async () => {
+    const phone = newPhone();
+    await phone.store.save(
+      entry('r1', TAP.toISOString(), {
+        capturing: true,
+        lastCaptureAt: TAP.toISOString(),
+      }),
+    );
+    const { keep } = keeper(phone);
+    const audio = voiceNote(phone, 'm1');
+
+    const [a, b] = await Promise.all([
+      keep.keep(audio, context()),
+      keep.keep(audio, context()),
+    ]);
+
+    expect([a.status, b.status]).toEqual([KeepStatus.KEPT, KeepStatus.KEPT]);
+    const [report] = await phone.as(OWNER).list();
+    expect(report.media.map((item: OutboxMedia) => item.id)).toEqual(['m1']);
+  });
+
+  it('two keepers keeping the same capture at once never move its file twice: it stays readable for its report', async () => {
+    const phone = newPhone();
+    const audio = voiceNote(phone, 'm1', 'lo que dije');
+
+    const [a, b] = await Promise.all([
+      keeper(phone).keep.keep(audio, context()),
+      keeper(phone).keep.keep(audio, context()),
+    ]);
+
+    expect(b).toEqual(a);
+    const reports = await phone.as(OWNER).list();
+    expect(reports).toHaveLength(1);
+    expect(reports[0].media.map((item: OutboxMedia) => item.id)).toEqual([
+      'm1',
+    ]);
+    const blob = await phone.as(OWNER).readBlob('m1');
+    expect(fs.readFileSync(pathOf(blob?.uri ?? ''), 'utf8')).toBe(
+      'lo que dije',
+    );
+  });
+
+  it('a pending capture kept by its retry is inert: a later «Reintentar» answers KEPT, a later «Descartar» deletes nothing', async () => {
+    const phone = newPhone({ run: fullAt(/INSERT INTO outbox_entries/).run });
+    const { keep } = keeper(phone);
+    const first = asPending(await keep.keep(voiceNote(phone, 'm1'), context()));
+    const ok = await first.retry();
+
+    const again = await first.retry();
+    await first.discard();
+
+    expect(ok.status).toBe(KeepStatus.KEPT);
+    expect(again).toEqual(ok);
+    const [report] = await phone.as(OWNER).list();
+    expect(report.media.map((item: OutboxMedia) => item.id)).toEqual(['m1']);
+    expect(await phone.as(OWNER).readBlob('m1')).not.toBeNull();
+  });
+
+  it('«Descartar» never deletes a file a stored report points at, whoever kept it', async () => {
+    const phone = newPhone({ run: fullAt(/UPDATE outbox_entries/, 2).run });
+    const { keep } = keeper(phone);
+    await phone.store.save(
+      entry('r1', TAP.toISOString(), {
+        capturing: true,
+        lastCaptureAt: TAP.toISOString(),
+      }),
+    );
+    const audio = voiceNote(phone, 'm1');
+    // The screen kept the same capture twice (it should have retried); both
+    // stored the file for r1 and failed to write the entry.
+    const first = asPending(await keep.keep(audio, context()));
+    const stale = asPending(await keep.keep(audio, context()));
+    expect((await first.retry()).status).toBe(KeepStatus.KEPT);
+
+    await stale.discard();
+
+    expect(await phone.as(OWNER).readBlob('m1')).not.toBeNull();
+    expect((await phone.as(OWNER).list())[0].media[0].id).toBe('m1');
+  });
+
+  it('a discarded capture is inert too: a later «Reintentar» does nothing', async () => {
+    const phone = newPhone({ run: fullAt(/INSERT INTO outbox_files/).run });
+    const { keep, saved } = keeper(phone);
+    const first = asPending(await keep.keep(voiceNote(phone, 'm1'), context()));
+    await first.discard();
+
+    const after = await first.retry();
+
+    expect(after.status).toBe(KeepStatus.PENDING);
+    expect(saved).toHaveLength(1);
     expect(await phone.as(OWNER).list()).toEqual([]);
   });
 });
