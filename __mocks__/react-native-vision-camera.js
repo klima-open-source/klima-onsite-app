@@ -12,7 +12,8 @@
 //   (`__cacheDir()`), whatever `path` asked — what the app must move it out of.
 //
 // The rendered <Camera> is a host element named `Camera` carrying its props,
-// so a test can read `isActive`, `device` or `enableLocation`.
+// so a test can read `isActive`, `device` or `enableLocation`; it reports
+// `onInitialized` when made active, and counts how many are mounted.
 // Plain functions, not `jest.fn` (see the react-native-fs mock).
 const fs = require('fs');
 const os = require('os');
@@ -29,6 +30,7 @@ let ignorePath;
 let cacheDir;
 let shots;
 let photos;
+let mountedCameras = 0;
 
 function reset() {
   permissions = {
@@ -79,6 +81,17 @@ async function takePhoto(options) {
 
 const Camera = React.forwardRef(function Camera(props, ref) {
   React.useImperativeHandle(ref, () => ({ takePhoto }), []);
+  React.useEffect(() => {
+    mountedCameras += 1;
+    return () => {
+      mountedCameras -= 1;
+    };
+  }, []);
+  const { isActive, onInitialized } = props;
+  // The session starts when the camera is made active, as on a phone.
+  React.useEffect(() => {
+    if (isActive && onInitialized) onInitialized();
+  }, [isActive, onInitialized]);
   return React.createElement('Camera', props);
 });
 Camera.getCameraPermissionStatus = () => permissions.camera.status;
@@ -104,5 +117,7 @@ module.exports = {
   },
   __cacheDir: cache,
   __photos: () => photos,
+  /** How many <Camera> are mounted: 0 once the screen let the camera go. */
+  __mountedCameras: () => mountedCameras,
   __reset: reset,
 };
