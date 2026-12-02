@@ -109,9 +109,6 @@ describe('«Registro de ingreso a las minigranjas» on «Qué registra la app»'
     const [row] = view.renderer.root.findAllByType(MenuRow);
     // The switch's row gives its whole width to the words: nothing beside them but its box.
     expect(row.props.action).toBeUndefined();
-    expect(row.props.detail).toBe(
-      'Activado, sin permiso de ubicación. Puedes darlo en los ajustes del teléfono.',
-    );
     const settings = findButton(view.renderer, 'Abrir ajustes');
     expect(row.findAll(node => node === settings)).toHaveLength(0);
     // A real button, as tall as the others of the field screens, that reads as one.
@@ -129,6 +126,31 @@ describe('«Registro de ingreso a las minigranjas» on «Qué registra la app»'
     });
     expect(view.onOpenSettings).toHaveBeenCalledTimes(1);
     expect(view.onTurnOff).not.toHaveBeenCalled();
+  });
+
+  it('without the permission, the long sentence goes on its own lines under the switch’s row: the row keeps to its title and its 56 dp (emulator runs 8 and 9)', () => {
+    const view = screen(PresenceChoice.ON_WITHOUT_LOCATION);
+    const [row] = view.renderer.root.findAllByType(MenuRow);
+    expect(row.props.label).toBe(PRESENCE_CHOICE_TEXTS.label);
+    expect(row.props.detail).toBeUndefined();
+    expect(flatStyle(view.switches[0]).minHeight).toBeGreaterThanOrEqual(56);
+    const sentence = view.renderer.root.find(
+      node =>
+        typeof node.type === 'string' &&
+        node.type === 'Text' &&
+        node.props.children === PRESENCE_CHOICE_TEXTS.onWithoutLocation,
+    );
+    // Not beside the switch: outside its row.
+    expect(row.findAll(node => node === sentence)).toHaveLength(0);
+    // Read in this order: the switch, the sentence, then «Abrir ajustes».
+    const texts = textsOf(view.renderer);
+    const at = (text: string) => texts.indexOf(text);
+    expect(at(PRESENCE_CHOICE_TEXTS.label)).toBeLessThan(
+      at(PRESENCE_CHOICE_TEXTS.onWithoutLocation),
+    );
+    expect(at(PRESENCE_CHOICE_TEXTS.onWithoutLocation)).toBeLessThan(
+      at('Abrir ajustes'),
+    );
   });
 
   it('only that state offers the settings', () => {
