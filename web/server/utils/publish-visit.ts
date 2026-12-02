@@ -32,13 +32,16 @@
  * visit still has its thread, and the visit goes there.
  */
 import type { H3Event } from 'h3'
+import type { DiscordFile } from '~~/server/utils/discord'
 import type { VisitMessage } from '~/features/visits/discord-message'
 import type { VisitForReview, VisitMediaItem } from '~/features/visits/types'
 import type { Robot } from '~~/server/utils/robot-session'
 import { createHash } from 'node:crypto'
+import { FetchError } from 'ofetch'
 import { AppError, normalizeError } from '~/core/errors'
 import { logger } from '~/core/logger'
 import { MEDIA_KIND_LABELS } from '~/features/reports/labels'
+import { baseMime, mediaExtension, mediaMime, PHOTO_MIME } from '~/features/reports/media'
 import { MediaKind } from '~/features/reports/types'
 import { formatVisitFilesCaption, formatVisitMessage } from '~/features/visits/discord-message'
 import { storedVisitExtraction } from '~/features/visits/extraction'
@@ -51,7 +54,6 @@ import {
   threadRefusal,
 } from '~~/server/utils/discord'
 import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
-import { createDownloader } from '~~/server/utils/report-media'
 import { withRobot } from '~~/server/utils/robot-session'
 import { ensureVisitReviewed } from '~~/server/utils/visit-review'
 import {
@@ -72,6 +74,11 @@ export enum VisitPublishOutcome {
 
 /** What the phone is told when the post must be tried again: the visit itself is saved. */
 const NOT_POSTED_YET = 'La visita se guardó, pero aún no se pudo publicar.'
+
+/** The most files of one visit that are ever posted; the rest are left out and logged. */
+const MAX_FILES_PER_VISIT_POST = 40
+/** The most bytes a message of files carries: well inside what Discord takes, whatever the count. */
+const MAX_BYTES_PER_MESSAGE = 8 * 1024 * 1024
 
 /** The keys of the messages: same key, same message. Namespaced by what is posted. */
 const visitKey = (visitId: string) => `visit:${visitId}`
@@ -114,21 +121,42 @@ function logLeftOut(visitId: string, media: VisitMediaItem, size: number, why: s
   )
 }
 
+/** What a file is posted as, by the server's own table: never by what its row says it is. */
+interface FileToPost {
+  bytes: Uint8Array<ArrayBuffer>
+  extension: string
+  mime: string
+}
+
 /**
- * The bytes to post for a file, or null when it must not go out. The file is read from Storage and
- * checked against what the server recorded: its SHA-256 must be the row's; a photo must also come out
- * of the strip exactly as it went in (and it is the stripped bytes that are posted). A technician who
- * wrote the file past the server fails one of the two. A file that is gone is left out as well; any
+ * The file to post, or null when it must not go out. First what it says it is: the kind, the type
+ * and the extension of its path must agree by the server's own table (a photo is a JPEG), or a photo
+ * could be recorded as a voice note and walk past the clean-up. Then the bytes, read from Storage:
+ * their SHA-256 must be the row's; a photo must come out of the strip exactly as it went in (and
+ * it is the stripped bytes that are posted); anything else must not be a JPEG at all. A technician
+ * who wrote a file past the server fails one of these. A file that is gone is left out as well; any
  * other failure to read it is thrown, to be tried again.
  */
-async function verifiedBytes(
+async function verifiedFile(
   visitId: string,
   media: VisitMediaItem,
-  download: (media: VisitMediaItem) => Promise<Blob>,
-): Promise<Uint8Array<ArrayBuffer> | null> {
+  download: (path: string) => Promise<Blob>,
+): Promise<FileToPost | null> {
+  const isPhoto = media.kind === MediaKind.PHOTO
+  const extension = extensionOf(media.storagePath)
+  const mime = mediaMime(media.kind, extension)
+  if (
+    mime === null ||
+    mediaExtension(media.kind, media.mime) !== extension ||
+    (isPhoto && baseMime(media.mime) !== PHOTO_MIME)
+  ) {
+    logLeftOut(visitId, media, media.byteSize, 'its kind, type and extension do not agree')
+    return null
+  }
+
   let bytes: Uint8Array<ArrayBuffer>
   try {
-    bytes = new Uint8Array(await (await download(media)).arrayBuffer())
+    bytes = new Uint8Array(await (await download(media.storagePath)).arrayBuffer())
   } catch (err) {
     if (normalizeError(err).code !== 'NOT_FOUND') throw err
     logLeftOut(visitId, media, 0, 'the file is not in Storage')
@@ -139,9 +167,15 @@ async function verifiedBytes(
     logLeftOut(visitId, media, bytes.length, 'its hash is not the one the server recorded')
     return null
   }
-  if (media.kind !== MediaKind.PHOTO) return bytes
-
   const clean = stripPhotoMetadata(bytes)
+  if (!isPhoto) {
+    // Whatever it is called, a JPEG is a photo and goes through the clean-up as one: not as this.
+    if (clean !== null) {
+      logLeftOut(visitId, media, bytes.length, 'it is declared as a voice note but it is a photo')
+      return null
+    }
+    return { bytes, extension, mime }
+  }
   if (clean === null) {
     logLeftOut(visitId, media, bytes.length, 'it cannot be read as a photo')
     return null
@@ -150,7 +184,13 @@ async function verifiedBytes(
     logLeftOut(visitId, media, bytes.length, 'it still carries metadata')
     return null
   }
-  return clean
+  return { bytes: clean, extension, mime }
+}
+
+/** Discord answering that the files of a post are too large: final for that batch. */
+function isTooLarge(err: unknown): boolean {
+  const cause = err instanceof Error ? err.cause : undefined
+  return cause instanceof FetchError && cause.response?.status === 413
 }
 
 /** Logged when Discord says the bot can never post in the farm's thread: which, and why — never what the visit says. */
@@ -166,7 +206,11 @@ function logUnreachable(visit: VisitForReview, threadId: string, why: string): v
  * The author only (the database says so with his token).
  */
 export async function publishVisit(event: H3Event, visitId: string): Promise<VisitPublishOutcome> {
-  const visit = await findVisitForReview(event, visitId)
+  const visit = await findVisitForReview(event, visitId).catch((err: unknown) => {
+    // The database's refusal is worded for the review: this is about publishing.
+    if (normalizeError(err).code === 'FORBIDDEN') throw apiError('FORBIDDEN', 'Solo quien abrió la visita puede publicarla.')
+    throw err
+  })
 
   if (visit.closing === null) throw apiError('CONFLICT', 'Cierra la visita antes de publicarla.')
   if (isComplete(visit)) return VisitPublishOutcome.ALREADY_PUBLISHED
@@ -190,12 +234,20 @@ async function publishWith(event: H3Event, visitId: string, robot: Robot): Promi
   const threadId = visit.farm.discordThreadId
   if (!isDiscordConfigured(event) || threadId === null) return VisitPublishOutcome.NO_CHANNEL
 
-  /** The robot, signed in before anything is posted: what could not be recorded would be posted again. */
-  const token = async (): Promise<string> => {
-    const session = await robot.token()
-    if (session === null) throw apiError('SERVER_ERROR', NOT_POSTED_YET)
-    return session
-  }
+  /**
+   * The robot, signed in and proven BEFORE anything is posted: a robot that signs in but whose
+   * writes are refused would post on every retry, past Discord's window, and record nothing. An
+   * empty list of files is the probe: the database checks the session is the robot's first and
+   * records nothing. A refusal is a `RobotRefusedError` (logged where it is raised): nothing is posted.
+   */
+  let proven: Promise<string> | undefined
+  const token = (): Promise<string> =>
+    (proven ??= (async () => {
+      const session = await robot.token()
+      if (session === null) throw apiError('SERVER_ERROR', NOT_POSTED_YET)
+      await recordVisitMediaPosts(event, session, [], '0')
+      return session
+    })())
 
   const alreadyPosted = visit.postedMessageId !== null
   try {
@@ -210,7 +262,9 @@ async function publishWith(event: H3Event, visitId: string, robot: Robot): Promi
   } catch (err) {
     const refusal = threadRefusal(err)
     if (refusal === null) throw err
-    // Discord says the bot can never post there: nothing more to try, and the visit stays saved.
+    // Discord says the bot can never post there: nothing more to try, and the visit stays saved. (A
+    // resident's report FAILS its publish when its own thread refuses, and the phone tries again; a
+    // visit answers no_channel instead, so that a thread nobody can fix never keeps the phone retrying.)
     logUnreachable(visit, threadId, `Discord respondió ${refusal.status}, código ${refusal.code}`)
     return VisitPublishOutcome.NO_CHANNEL
   }
@@ -219,9 +273,12 @@ async function publishWith(event: H3Event, visitId: string, robot: Robot): Promi
 }
 
 /**
- * The visit's files not yet out, ten to a message, each message recorded as it goes. A file that
- * cannot be verified is left out and logged, and the rest go; one that cannot be read right now is
- * tried again later: everything else is posted first, and then the first such failure is thrown.
+ * The visit's files not yet out, in messages of at most ten files and `MAX_BYTES_PER_MESSAGE`, each
+ * recorded as it goes. Each file is read when its turn comes and let go once its message is posted,
+ * so a long visit never holds all of its files at once. A file that cannot be verified is left out
+ * and logged, and the rest go; one that cannot be read right now is tried again later: everything
+ * else is posted first, and then the first such failure is thrown. A batch Discord says is too large
+ * is left out and logged: it is not tried again. Files beyond `MAX_FILES_PER_VISIT_POST` are never posted.
  */
 async function postFiles(
   event: H3Event,
@@ -230,42 +287,61 @@ async function postFiles(
   token: () => Promise<string>,
 ): Promise<void> {
   const visitId = visit.visit.id
-  const pending = visit.media
-    .map((media, index) => ({ media, index }))
+  const numbered = visit.media.map((media, index) => ({ media, index }))
+  const beyond = numbered.filter(({ media, index }) => index >= MAX_FILES_PER_VISIT_POST && media.postedMessageId === null)
+  if (beyond.length > 0) {
+    logger.error('visits', new Error(`Files of a visit left out of its post (visit ${visitId}): ${beyond.length} beyond the first ${MAX_FILES_PER_VISIT_POST}`))
+  }
+  const pending = numbered
+    .slice(0, MAX_FILES_PER_VISIT_POST)
     .filter(({ media }) => media.postedMessageId === null)
   if (pending.length === 0) return
 
-  const download = createDownloader({ download: (path) => downloadVisitMedia(event, path) })
   const caption = formatVisitFilesCaption(visit.visit.openedAt, visit.visit.technicianName)
+  const download = (path: string) => downloadVisitMedia(event, path)
   let unreadable: unknown
+  let batch: Array<{ id: string; file: DiscordFile }> = []
+  let batchBytes = 0
 
-  for (let from = 0; from < pending.length; from += MAX_FILES_PER_MESSAGE) {
-    const slice = pending.slice(from, from + MAX_FILES_PER_MESSAGE)
-    const checked = await Promise.all(
-      slice.map(async ({ media, index }) => {
-        try {
-          const data = await verifiedBytes(visitId, media, download)
-          if (data === null) return null
-          const name = MEDIA_KIND_LABELS[media.kind].toLowerCase().replaceAll(' ', '-')
-          return {
-            id: media.id,
-            file: { filename: `${name}-${index + 1}.${extensionOf(media.storagePath)}`, data: new Blob([data], { type: media.mime }) },
-          }
-        } catch (err) {
-          unreadable ??= err
-          return null
-        }
-      }),
-    )
-    const ready = checked.filter((item) => item !== null)
-    if (ready.length === 0) continue
-
+  const flush = async (): Promise<void> => {
+    const ready = batch
+    batch = []
+    batchBytes = 0
+    if (ready.length === 0) return
     const ids = ready.map((item) => item.id)
     const session = await token()
-    // Same files, same message: a retry gets back the one Discord already has.
-    const sent = await postToThread(event, threadId, caption, ready.map((item) => item.file), filesKey(ids))
-    await recordVisitMediaPosts(event, session, ids, sent.id)
+    try {
+      // Same files, same message: a retry gets back the one Discord already has.
+      const sent = await postToThread(event, threadId, caption, ready.map((item) => item.file), filesKey(ids))
+      await recordVisitMediaPosts(event, session, ids, sent.id)
+    } catch (err) {
+      if (!isTooLarge(err)) throw err
+      logger.error('visits', new Error(`Files of a visit left out of its post (visit ${visitId}): Discord refused ${ids.length} files as too large`))
+    }
   }
+
+  for (const { media, index } of pending) {
+    let posted: FileToPost | null
+    try {
+      posted = await verifiedFile(visitId, media, download)
+    } catch (err) {
+      unreadable ??= err
+      continue
+    }
+    if (posted === null) continue
+    if (posted.bytes.length > MAX_BYTES_PER_MESSAGE) {
+      logLeftOut(visitId, media, posted.bytes.length, 'it is larger than a message of files may carry')
+      continue
+    }
+    if (batch.length >= MAX_FILES_PER_MESSAGE || batchBytes + posted.bytes.length > MAX_BYTES_PER_MESSAGE) await flush()
+    const name = MEDIA_KIND_LABELS[media.kind].toLowerCase().replaceAll(' ', '-')
+    batch.push({
+      id: media.id,
+      file: { filename: `${name}-${index + 1}.${posted.extension}`, data: new Blob([posted.bytes], { type: posted.mime }) },
+    })
+    batchBytes += posted.bytes.length
+  }
+  await flush()
 
   if (unreadable !== undefined) throw unreadable
 }

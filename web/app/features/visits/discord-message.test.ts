@@ -55,7 +55,7 @@ describe('formatVisitMessage', () => {
         '**Equipos y materiales**',
         '• ↘️ Retiró: 2 × módulo de 550 W → bodega Sincelejo',
         '• ↗️ Instaló: 1 × fusible de 15 A',
-        '**Quién más estaba:** Pedro (vigilante, Seguridad Atlas)',
+        '**Quién más estaba:** 1 persona: vigilante de Seguridad Atlas',
       ].join('\n'),
     )
   })
@@ -180,7 +180,7 @@ describe('formatVisitMessage', () => {
     expect(text).toContain('• ✅ Trabajo número 1 con')
     expect(text).not.toContain('Trabajo número 30 con')
     expect(text).toContain('• ↘️ Retiró: 2 × módulo de 550 W → bodega Sincelejo')
-    expect(text).toContain('**Quién más estaba:** Pedro (vigilante, Seguridad Atlas)')
+    expect(text).toContain('**Quién más estaba:** 1 persona: vigilante de Seguridad Atlas')
     expect(text).toContain('• ⚠️ Faltante: 12 metros de cable de 6 mm (bandeja norte)')
   })
 
@@ -215,21 +215,23 @@ describe('formatVisitMessage', () => {
     expect(text).not.toContain('→')
   })
 
-  it('people without a name are said by what is known of them, and nobody is invented', () => {
+  it('others on the farm are said by role and company, never by name', () => {
     const text = formatVisitMessage(
       message({
         extraction: {
           ...NOTHING,
           people: [
-            { name: null, company: 'Seguridad Atlas', role: 'vigilante' },
-            { name: 'Luis', company: null, role: null },
+            { name: 'Pedro Gómez', company: 'Acme', role: 'electricista' },
+            { name: 'Ana Ruiz', company: null, role: 'vigilante' },
             { name: null, company: 'Electrosur', role: null },
+            { name: 'Luis Mora', company: null, role: null },
           ],
         },
       }),
     )
 
-    expect(text).toContain('**Quién más estaba:** vigilante (Seguridad Atlas) · Luis · Electrosur')
+    expect(text).toContain('**Quién más estaba:** 4 personas: electricista de Acme; vigilante; personal de Electrosur; una persona')
+    expect(text).not.toMatch(/Pedro|Gómez|Ana|Ruiz|Luis|Mora/)
   })
 })
 

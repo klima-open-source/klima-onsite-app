@@ -105,12 +105,15 @@ function listOf(title: string, rows: string[]): Trimmable {
   }
 }
 
-/** `Pedro (vigilante, Seguridad Atlas)`; without a name, what is known leads: `vigilante (Seguridad Atlas)`. */
+/**
+ * How somebody else on the farm is said: by role and company, never by name. The thread is read by
+ * many, and a name here would put a third party in front of all of them; names stay in the stored
+ * review for the office. `electricista de Acme`, `vigilante`, `personal de Acme`, `una persona`.
+ */
 function personLabel(person: VisitExtraction['people'][number]): string {
-  const lead = person.name ?? person.role ?? person.company ?? ''
-  const rest = person.name !== null ? [person.role, person.company] : person.role !== null ? [person.company] : []
-  const details = rest.filter((part) => part !== null)
-  return details.length > 0 ? `${plain(lead)} (${details.map(plain).join(', ')})` : plain(lead)
+  const company = person.company === null ? null : plain(person.company)
+  if (person.role !== null) return company === null ? plain(person.role) : `${plain(person.role)} de ${company}`
+  return company === null ? 'una persona' : `personal de ${company}`
 }
 
 function hasContent(extraction: VisitExtraction | null): extraction is VisitExtraction {
@@ -202,7 +205,7 @@ export function formatVisitMessage(message: VisitMessage, limit = DISCORD_CONTEN
     {
       rows: extraction.people.map(personLabel),
       render: (shown, cut) => [
-        `**Quién más estaba:** ${[...shown, ...(cut ? [COMPLETE_IN_KLIMA] : [])].join(' · ')}`,
+        `**Quién más estaba:** ${extraction.people.length} ${extraction.people.length === 1 ? 'persona' : 'personas'}: ${[...shown, ...(cut ? [COMPLETE_IN_KLIMA] : [])].join('; ')}`,
       ],
     },
   ]

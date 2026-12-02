@@ -221,7 +221,7 @@ async function reviewReadVisit(event: H3Event, visit: VisitForReview, robot: Rob
   // Noise, or what Whisper invented over it: answered as nothing heard. It is recorded as a failure
   // (the cause only here: the table has no column for it) so that the dedupe above caps the calls.
   if (reply === 'sin_reporte') {
-    logger.error('visit-review', new Error('The visit was judged as noise (sin_reporte): recorded as a failed review'))
+    logger.error('visit-review', new Error(`The visit ${visit.visit.id} was judged as noise (sin_reporte): recorded as a failed review`))
     await recordVisitReviewFailure(event, token, visitId, elapsedMs())
     return outcome(reply)
   }

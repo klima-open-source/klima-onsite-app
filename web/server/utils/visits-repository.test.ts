@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { logger } from '~/core/logger'
 import {
   canWriteVisit,
+  downloadVisitMedia,
+  findVisitForReview,
   recordVisitMediaPosts,
   recordVisitPost,
   recordVisitReviewFailure,
@@ -143,5 +145,48 @@ describe('what the server derives is written with the robot\'s token', () => {
 
     expect(isError(refused) && refused.statusCode).toBe(403)
     expect(logger.error).not.toHaveBeenCalled()
+  })
+})
+
+describe('files that are gone, and closings nobody named', () => {
+  it('a missing object is gone however Storage says it: a 404, or a 400 whose body says 404', async () => {
+    for (const fault of [{ response: { status: 404 } }, { response: { status: 400 }, data: { statusCode: '404', error: 'not_found' } }]) {
+      supabase.supabaseRequest.mockImplementation(async (_event, _api, _path, request) => {
+        const err = Object.assign(new FetchError('missing'), fault)
+        if (request?.tolerate?.(err)) return null
+        throw err
+      })
+
+      await expect(downloadVisitMedia(event, `${VISIT}/${NOTE}.webm`)).rejects.toMatchObject({ statusCode: 404 })
+    }
+  })
+
+  it('a failure that is not a missing object is still a try again', async () => {
+    supabase.supabaseRequest.mockImplementation(async (_event, _api, _path, request) => {
+      const err = Object.assign(new FetchError('down'), { response: { status: 503 } })
+      if (request?.tolerate?.(err)) return null
+      throw err
+    })
+
+    await expect(downloadVisitMedia(event, `${VISIT}/${NOTE}.webm`)).rejects.toBeInstanceOf(FetchError)
+  })
+
+  it('a close reason the code does not know is read as the neutral, inferred one', async () => {
+    const row = (reason: string) => ({
+      visit: { id: VISIT, projectId: VISIT, openedAt: '2026-12-01T13:00:00Z', technicianName: 'Juan' },
+      closing: { closedAt: '2026-12-01T15:00:00Z', reason },
+      farm: { id: VISIT, code: '0054', name: 'Granja', discordThreadId: null },
+      review: null,
+      goodReview: null,
+      text: null,
+      textsReceivedAt: null,
+      media: [],
+      postedMessageId: null,
+    })
+
+    supabase.supabaseRequest.mockResolvedValue(row('algo_nuevo'))
+    expect((await findVisitForReview(event, VISIT)).closing?.reason).toBe('siguiente_visita')
+    supabase.supabaseRequest.mockResolvedValue(row('tecnico'))
+    expect((await findVisitForReview(event, VISIT)).closing?.reason).toBe('tecnico')
   })
 })

@@ -7670,7 +7670,7 @@ create function test.media(p_id uuid, p_visit uuid, p_kind text, p_ext text, p_e
 returns jsonb language sql as $$
   select jsonb_build_object(
     'id', p_id, 'visitId', p_visit, 'kind', p_kind, 'storagePath', p_visit::text || '/' || p_id::text || '.' || p_ext,
-    'mime', case p_kind when 'audio' then 'audio/webm' else 'image/jpeg' end, 'capturedAt', '2031-06-10T10:05:00Z',
+    'mime', case when p_kind = 'foto' then 'image/jpeg' else case p_ext when 'm4a' then 'audio/mp4' when 'ogg' then 'audio/ogg' when 'mp3' then 'audio/mpeg' else 'audio/webm' end end, 'capturedAt', '2031-06-10T10:05:00Z',
     -- What the server measured of the bytes it stored.
     'contentSha256', repeat('a', 64), 'byteSize', 1234) || p_extra
 $$;
@@ -7760,6 +7760,15 @@ select test.refuses('olivo', $$select public.record_visit_media(test.media('6100
   '{"storagePath":"60000000-0000-0000-0000-000000011001/sub/61000000-0000-0000-0000-000000011003.webm"}'))$$, '22023');
 select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'video', 'webm', '{"kind":"video"}'))$$, '22023');
 select test.refuses('olivo', $$select public.record_visit_media('[]'::jsonb)$$, '22023');
+-- A file whose kind, type and extension disagree is refused: a photo declared as a voice note would walk past the photo clean-up.
+select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'jpg', '{"mime":"image/jpeg"}'))$$, '22023');
+select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'jpg'))$$, '22023');
+select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'webm', '{"mime":"image/jpeg"}'))$$, '22023');
+select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'm4a', '{"mime":"audio/webm"}'))$$, '22023');
+select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'foto', 'webm', '{"mime":"audio/webm"}'))$$, '22023');
+select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'foto', 'png', '{"mime":"image/png"}'))$$, '22023');
+select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'foto', 'jpg', '{"mime":"audio/webm"}'))$$, '22023');
+select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'wav', '{"mime":"audio/wav"}'))$$, '22023');
 -- What the server measured is required and well formed: 64 lowercase hex digits and a whole size above zero.
 select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'webm', '{"contentSha256":null}'))$$, '22023');
 select test.refuses('olivo', $$select public.record_visit_media(test.media('61000000-0000-0000-0000-000000011003', '60000000-0000-0000-0000-000000011001', 'audio', 'webm', '{"contentSha256":"abc"}'))$$, '22023');
@@ -7792,6 +7801,20 @@ reset role;
 do $$
 begin
   assert (select count(*) from public.om_visit_media where id = '61000000-0000-0000-0000-000000011001') = 1, 'one row for that id';
+end $$;
+-- Even straight into the table (the owner, past the function), an inconsistent file is not a row.
+do $$
+declare
+  v_message text := 'no error';
+begin
+  begin
+    insert into public.om_visit_media (id, visit_id, kind, storage_path, mime, content_sha256, byte_size, captured_at)
+    values ('61000000-0000-0000-0000-0000000110f1', '60000000-0000-0000-0000-000000011001', 'audio',
+            '60000000-0000-0000-0000-000000011001/61000000-0000-0000-0000-0000000110f1.jpg', 'image/jpeg', repeat('a', 64), 10, now());
+  exception when check_violation then
+    v_message := 'check';
+  end;
+  assert v_message = 'check', 'the table itself refuses a photo recorded as a voice note';
 end $$;
 -- What he says about himself is optional and never refuses: a time that is not one, a duration out of range.
 select test.sign_in_as('olivo');
@@ -8072,6 +8095,15 @@ select public.record_visit_media_posts(array['61000000-0000-0000-0000-0000000110
 select public.record_visit_media_posts(array['61000000-0000-0000-0000-000000011001', gen_random_uuid()]::uuid[], '1400000000000000004');
 select test.expect_error($$select public.record_visit_post('60000000-0000-0000-0000-000000011001', 'no-es-un-id')$$, '22023');
 select test.expect_error($$select public.record_visit_media_posts('{}', 'x')$$, '22023');
+-- An empty list is a probe that the session is the robot's: it records nothing, and says no to anyone else.
+select public.record_visit_media_posts('{}', '0');
+reset role;
+do $$
+begin
+  assert (select count(*) from public.om_visit_media_posts) = 2, 'the probe recorded nothing';
+end $$;
+select test.refuses('olivo', $$select public.record_visit_media_posts('{}', '0')$$, '42501');
+select test.sign_in_as('robot');
 reset role;
 select test.sign_in_as('olivo');
 do $$

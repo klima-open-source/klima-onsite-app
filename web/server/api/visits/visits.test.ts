@@ -13,6 +13,7 @@ import { logger } from '~/core/logger'
 import { hasPermission } from '~/core/permissions'
 import { UserRole } from '~/types/user'
 import { SupabaseApi } from '~~/server/utils/supabase'
+import { VisitPublishOutcome } from '~~/server/utils/publish-visit'
 import { PHOTO_WITH_GPS } from '~~/server/utils/fixtures/photo-with-gps'
 import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
 import close from './[id]/close.post'
@@ -1096,20 +1097,19 @@ describe('POST /api/visits/[id]/review', () => {
   })
 })
 
-
 describe('POST /api/visits/[id]/publish', () => {
   it('answers what the publication answers, for the visit of the route', async () => {
-    publishVisit.publishVisit.mockResolvedValue('already_published' as PublishVisit.VisitPublishOutcome)
+    publishVisit.publishVisit.mockResolvedValue(VisitPublishOutcome.ALREADY_PUBLISHED)
 
     const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
-    await expect(publish(event)).resolves.toEqual({ outcome: 'already_published' })
+    await expect(publish(event)).resolves.toEqual({ outcome: VisitPublishOutcome.ALREADY_PUBLISHED })
 
     expect(event.context.requirePermission).toHaveBeenCalledWith('visits:create')
     expect(publishVisit.publishVisit).toHaveBeenCalledWith(event, VISIT)
   })
 
   it('nowhere to post is an answer, not an error: the phone has nothing left to do', async () => {
-    publishVisit.publishVisit.mockResolvedValue('no_channel' as PublishVisit.VisitPublishOutcome)
+    publishVisit.publishVisit.mockResolvedValue(VisitPublishOutcome.NO_CHANNEL)
 
     expect(await statusOf(publish(eventAs(UserRole.OM_TECHNICIAN, VISIT)))).toBe(200)
   })

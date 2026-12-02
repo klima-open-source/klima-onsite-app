@@ -626,6 +626,11 @@ inmutabilidad y cadena; `record_visit_media`, `save_visit_transcript`, `save_vis
 - [ ] `scripts/verify-all.sh --db` en verde.
 - [ ] Commit: `feat(oym): reporte de la visita por voz, fotos y texto, revisado por Claude en cinco puntos`
 
+> Pendiente de TOyM.5 (seguimiento): tope **en el servidor al subir** de archivos por visita (hoy solo el de
+> `publishVisit`, que publica los primeros 40 y deja el resto fuera, registrado): `POST …/media` debe rechazar el
+> archivo 41 de una visita con un 400 neutral. Se hace en `saveVisitMedia` con una cuenta (una consulta) o en
+> `record_visit_media`.
+
 ## TOyM.6 — Publicar la visita en el hilo de la granja
 
 **Archivos**
@@ -685,8 +690,8 @@ antes de publicarla.»); `ensureVisitReviewed`; armar el texto; publicar con la 
 > bot no puede escribir responde `NO_CHANNEL` sin reintentos y la oficina la ve «no publicada» (TOyM.8, sin columna
 > nueva). `VisitMessage` lleva `transcripts`, `typedText` y `voiceNotes` en lugar de `fallbackText`, para publicar lo dicho
 > como los residentes (🎙️ y 📝, «(solo audio)»). Lo publicado se escribe con una sola sesión del robot, que `publishVisit`
-> abre antes de publicar y comparte con `ensureVisitReviewed` (`server/utils/robot-session.ts`). Sin barrido de servidor:
-> si el técnico nunca publica, la visita queda «no publicada» para la oficina.
+> abre antes de publicar y comparte con `ensureVisitReviewed` (`server/utils/robot-session.ts`). La visita que el técnico
+> nunca publica la publica el barrido del robot (TOyM.7, «Publicar lo no publicado»), solo el texto.
 
 ## TOyM.7 — Alertas: reglas en la base, robot, canal privado y barrido diario
 
@@ -744,6 +749,29 @@ Base (diseño §8.6, §10): tipos `om_alert_rule`, `om_alert_severity`, `om_aler
 `om_alert_posts`, `om_alert_reviews` con RLS de auditoría, inmutabilidad y cadena; `evaluate_visit_alerts`,
 `sweep_om_visits`, `record_om_alert_post`, `om_day_summary`, `om_alerts_between`, `visit_audit`, `review_om_alert`.
 
+**Publicar lo no publicado (decisión de la revisión de TOyM.6).** El barrido diario **también publica**: visitas
+cerradas hace más de una hora de gracia (`OM_PUBLISH_GRACE_HOURS 1`, nombrada en SQL) y sin fila en `om_visit_posts`,
+de granjas con hilo. **Solo el texto**: el robot no puede leer el bucket de archivos de la visita. Si la visita
+tiene archivos, el mensaje lleva al final «(archivos pendientes)»; la siguiente llamada de publicación del propio
+técnico (`ALREADY_PUBLISHED` + archivos que faltan) publica los archivos. Interfaces (por escribir aquí, no en
+TOyM.6):
+
+```ts
+// web/server/utils/publish-visit.ts (añade)
+/** As the robot, with no technician: the text of a closed visit with no post, from `goodReview` or what was said. Never posts files. */
+export async function publishVisitText(event: H3Event, robotToken: string, visit: UnpostedVisit): Promise<VisitPublishOutcome>
+// web/app/features/visits/discord-message.ts (añade al VisitMessage)
+filesPending: boolean   // «(archivos pendientes)» al final
+```
+
+Base: `visits_to_publish(p_limit integer)`, solo del robot (`is_reminder_bot()`), devuelve lo que `visit_for_publish`
+(sin ser autor: texto, revisión `goodReview`, transcripciones, granja con hilo, `hasFiles`) para las visitas
+cerradas, sin fila en `om_visit_posts`, con granja con hilo y cerradas hace más de `OM_PUBLISH_GRACE_HOURS`,
+paginadas (≤ 50); la fila de lo publicado sigue siendo `record_visit_post` (la primera queda). Prueba de acceso (bloque
+117): el robot la lee, Olivo, Inés y `anon` → `42501`; una visita con fila no sale; una sin hilo no sale; una cerrada
+hace menos de la gracia no sale. Pruebas: `publish-visit.test.ts`: `a swept visit is posted as text with the files pending
+and the technician's publish posts only the files`.
+
 **Pruebas**
 
 - `access.sql`:
@@ -770,7 +798,9 @@ Base (diseño §8.6, §10): tipos `om_alert_rule`, `om_alert_severity`, `om_aler
 - `visit-alerts.test.ts`: `the technician's request never waits for or fails on the alerts`; `only alta and media
   are posted, each once`; `visits to test farms are never posted`; `without a security channel nothing is posted and nothing fails`; `the robot session is
   always closed`.
-- `sweep-visits.test.ts`: `closes what was left open, evaluates, and posts the summary with the ledger head`.
+- `sweep-visits.test.ts`: `closes what was left open, evaluates, and posts the summary with the ledger head`;
+  `publishes closed visits with no post, text only, marked with the files pending`; `a visit with a post is not
+  posted again`; `a farm without a thread is skipped without error`.
 - `cron.guard.test.ts`: `/cron/oym-sweep` sin secreto → 401. La prueba de `vercel.json` incluye `30 10 * * *`.
 
 **Pasos**
@@ -876,6 +906,12 @@ export function orderFarms(farms: readonly VisitableFarm[], reading: GeoPoint | 
 export function searchFarms(farms: readonly VisitableFarm[], query: string): VisitableFarm[]   // sobre matchProjects
 ```
 
+Visitas que cerró el **servidor** (`automatico`, `siguiente_visita`): al enterarse del cierre (la lectura de la
+bandeja de la visita trae su `closing`), el teléfono las publica como cualquier otra cerrada. Una publicación que
+respondió `no_channel` se reintenta **una vez al día durante 7 días** (la granja puede recibir su hilo); pasados
+los 7 días la entrada queda enviada. Pruebas: `outbox.test.ts`: `a visit the server closed is published once the phone
+learns of it`; `no_channel is tried again once a day for 7 days and then left`.
+
 Orden por entrada: `open` → lecturas pendientes → archivos → texto → revisión (si `needsReview`) → `close` (si
 hay cierre) → `publish` (cerrada y revisada, o con la revisión fallida) → `DONE`. `FORBIDDEN` deja la entrada en
 su sitio con `accessRefused` y la corrida sigue; `BAD_REQUEST` al abrir → `REJECTED` (con «Reintentar»); red caída
@@ -900,10 +936,11 @@ detiene la corrida. Las reglas son las de `~/features/reports/outbox.ts` (mismos
 
 ## TOyM.10 — Documentación, versión publicada de los términos y despliegue (controlador)
 
-> Antes de OyM 1 (junto con TOyM.6): en el servidor, neutralizar en `audio/mp4` las cajas de ubicación `©xyz` y `loci`
+> **Casilla obligatoria, antes de OyM 1** (junto con TOyM.6, ya no opcional): en el servidor, neutralizar en `audio/mp4` las cajas de ubicación `©xyz` y `loci`
 > (renombrar la caja a `free`, con el mismo tamaño, sin mover ningún otro byte), igual que `photo-privacy.ts` lo hace
 > con las fotos. Hoy el audio no se inspecciona: la grabadora de la app no escribe ubicación, pero el servidor no debe
-> confiar en eso. No se implementa en TOyM.5.
+> confiar en eso. No se implementa en TOyM.5. Está como paso de esta tarea: «- [ ] Neutralizar `©xyz` y `loci` del
+> `audio/mp4` al subirlo y al publicarlo, con prueba (antes de OyM 1)».
 
 **Archivos**
 
@@ -927,6 +964,8 @@ una visita con sus lecturas, verificación de la cadena), sin imprimir correos.
 
 **Pasos**
 
+- [ ] **Antes de OyM 1:** neutralizar las cajas de ubicación `©xyz` y `loci` de `audio/mp4` (renombrar a `free`, mismo
+  tamaño) al subir y al publicar un audio, con prueba: un `m4a` con `©xyz` sale sin ella y con el mismo hash recalculado.
 - [ ] Escribir el ADR y la documentación contra el código, no contra este plan.
 - [ ] Cuando jurídica entregue el texto: llenarlo, fijar `TERMS_VERSION`, escribir la migración con su hash y sus
   pruebas.
@@ -1176,7 +1215,7 @@ export function useDuringFixes(visitId: string | null): void
 permiso en segundo plano (no hace falta la declaración de Play), sin pantallas de oficina: la oficina lee los
 hilos de Discord y auditoría el canal privado y las consultas de `operacion.md`.
 
-**Pruebas:** Apéndice OyM-B, O1–O10, en un Android de gama baja y, si hay técnicos con iPhone, en un iPhone.
+**Pruebas:** Apéndice OyM-B, O1–O10 y O18 (el `m4a` de iPhone no trae `©xyz` ni `loci`), en un Android de gama baja y, si hay técnicos con iPhone, en un iPhone.
 
 **Pasos**
 
@@ -1184,7 +1223,7 @@ hilos de Discord y auditoría el canal privado y las consultas de `operacion.md`
   términos (TOyM.10), el equipo fue informado en persona y recibió la política (diseño §18).
 - [ ] Distribución: prueba interna de Google Play (correos de los técnicos) o Firebase App Distribution; TestFlight
   para iPhone.
-- [ ] Apéndice OyM-B completo; corregir lo que falle.
+- [ ] Apéndice OyM-B completo (O1–O10 y O18 para OyM 1); corregir lo que falle.
 - [ ] Una semana con los técnicos: cada visita del grupo de WhatsApp de O&M **[I]** debe aparecer en
   `om_visits`; ninguna visita perdida (cada una de «Visitas de este teléfono» está en el servidor con su id).
 - [ ] Commit: `chore(release): OyM 1 para los técnicos de O&M`

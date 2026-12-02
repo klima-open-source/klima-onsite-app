@@ -5,12 +5,13 @@ import type * as VisitReview from '~~/server/utils/visit-review'
 import type * as Repository from '~~/server/utils/visits-repository'
 import type { VisitForReview, VisitMediaItem, VisitReviewRecord } from '~/features/visits/types'
 import { createHash } from 'node:crypto'
-import { createFetch } from 'ofetch'
+import { createFetch, FetchError } from 'ofetch'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { logger } from '~/core/logger'
 import { MediaKind } from '~/features/reports/types'
 import { extractionJson, VisitMotive, WorkState } from '~/features/visits/extraction'
 import { VisitCloseReason } from '~/features/visits/types'
+import { apiError } from '~~/server/utils/api-error'
 import { messageNonce } from '~~/server/utils/discord'
 import { PHOTO_WITH_GPS } from '~~/server/utils/fixtures/photo-with-gps'
 import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
@@ -176,7 +177,7 @@ beforeEach(() => {
   recordedElsewhere = null
 
   repository.findVisitForReview.mockImplementation(async () => {
-    if (!isAuthor) throw Object.assign(new Error('forbidden'), { statusCode: 403 })
+    if (!isAuthor) throw apiError('FORBIDDEN', 'Solo quien abrió la visita puede revisarla.')
     return structuredClone(held)
   })
   repository.downloadVisitMedia.mockImplementation(async (_event, path) => {
@@ -218,6 +219,8 @@ beforeEach(() => {
     const failure = failures.shift() ?? null
     if (failure === 'before') throw new Error('Discord is down')
 
+    const contents = await Promise.all(files.map((item) => item.data.text()))
+    // From here to the end of the lookup nothing waits: Discord decides on a nonce in one step.
     const nonce = messageNonce(key)
     const seen = dedupe ? thread.find((message) => message.id === seenNonces.get(nonce)) : undefined
     let message = seen
@@ -227,7 +230,7 @@ beforeEach(() => {
         threadId,
         key,
         content,
-        files: await Promise.all(files.map((item) => item.data.text())),
+        files: contents,
         deleted: false,
       }
       thread.push(message)
@@ -457,7 +460,11 @@ describe('publishVisit', () => {
   it('only its author publishes it: nothing is read from Claude, posted or signed in for anyone else', async () => {
     isAuthor = false
 
-    await expect(publishVisit(event, VISIT)).rejects.toMatchObject({ statusCode: 403 })
+    // In words of publishing, not of the review the database's refusal is worded for.
+    await expect(publishVisit(event, VISIT)).rejects.toMatchObject({
+      statusCode: 403,
+      data: { message: 'Solo quien abrió la visita puede publicarla.' },
+    })
 
     expect(review.ensureVisitReviewed).not.toHaveBeenCalled()
     expect(discord.postToThread).not.toHaveBeenCalled()
@@ -533,6 +540,109 @@ describe('publishVisit', () => {
       expect(discord.postToThread.mock.calls.at(-1)?.[3].map((item) => item.filename)).toEqual(['foto-2.jpg'])
       expect(held.media.every((item) => item.postedMessageId !== null)).toBe(true)
     })
+
+    it('a JPEG recorded as a voice note is not posted, however its row says it is one', async () => {
+      const asAudio = (id: number, bytes: Uint8Array, changes: Partial<VisitMediaItem> = {}): VisitMediaItem => ({
+        ...file(id, MediaKind.AUDIO, bytes),
+        ...changes,
+      })
+      held = visit({
+        media: [
+          // Kind audio, but a JPEG type and extension: the row is inconsistent.
+          asAudio(1, PHOTO_WITH_GPS, { mime: 'image/jpeg', storagePath: `${VISIT}/${mediaId(1)}.jpg` }),
+          // Everything says audio, and the bytes are a JPEG with its metadata.
+          asAudio(2, PHOTO_WITH_GPS),
+          // The same, with a JPEG that is already clean.
+          asAudio(3, CLEAN),
+          // A type that is not its extension's.
+          asAudio(4, VOICE, { mime: 'audio/ogg' }),
+          // A photo whose row says png.
+          { ...photo(5), mime: 'image/png', storagePath: `${VISIT}/${mediaId(5)}.png` },
+          note(6),
+        ],
+      })
+
+      await publishVisit(event, VISIT)
+
+      expect(discord.postToThread.mock.calls.at(-1)?.[3].map((item) => item.filename)).toEqual(['nota-de-voz-6.webm'])
+      expect(held.media.map((item) => item.postedMessageId !== null)).toEqual([false, false, false, false, false, true])
+      const reasons = vi.mocked(logger.error).mock.calls.map(([, err]) => String((err as Error).message))
+      expect(reasons[0]).toContain('do not agree')
+      expect(reasons[1]).toContain('declared as a voice note but it is a photo')
+      expect(reasons[2]).toContain('declared as a voice note but it is a photo')
+      expect(reasons[3]).toContain('do not agree')
+      expect(reasons[4]).toContain('do not agree')
+    })
+
+    it('what is posted is named and typed by the server\'s own table, not by the row', async () => {
+      held = visit({ media: [{ ...note(1), mime: 'audio/webm;codecs=opus' }, photo(2)] })
+
+      await publishVisit(event, VISIT)
+
+      const posted = discord.postToThread.mock.calls.at(-1)?.[3] ?? []
+      expect(posted.map((item) => [item.filename, item.data.type])).toEqual([
+        ['nota-de-voz-1.webm', 'audio/webm'],
+        ['foto-2.jpg', 'image/jpeg'],
+      ])
+    })
+
+    it('a message of files carries at most 8 MiB: bigger ones are split by size, not only by count', async () => {
+      const big = (id: number) => file(id, MediaKind.AUDIO, new Uint8Array(5 * 1024 * 1024))
+      held = visit({ media: [big(1), big(2), big(3)] })
+
+      await publishVisit(event, VISIT)
+
+      expect(withFiles().map((message) => message.files.length)).toEqual([1, 1, 1])
+    })
+
+    it('only the first 40 files of a visit are posted; the rest are left out and logged', async () => {
+      held = visit({ media: Array.from({ length: 45 }, (_, index) => photo(index + 1)) })
+
+      await publishVisit(event, VISIT)
+
+      expect(withFiles().map((message) => message.files.length)).toEqual([10, 10, 10, 10])
+      expect(held.media.filter((item) => item.postedMessageId !== null)).toHaveLength(40)
+      expect(String((vi.mocked(logger.error).mock.calls[0]?.[1] as Error).message)).toContain('5 beyond the first 40')
+      // Asked again: the same 40, nothing more.
+      await publishVisit(event, VISIT)
+      expect(withFiles()).toHaveLength(4)
+    })
+
+    it('a batch Discord refuses as too large is left out and logged, never tried for ever', async () => {
+      held = visit({ media: [photo(1), photo(2)] })
+      const original = discord.postToThread.getMockImplementation()
+      discord.postToThread.mockImplementation(async (...args) => {
+        if (args[3].length > 0) {
+          throw apiError('SERVER_ERROR', 'x', Object.assign(new FetchError('too large'), { response: { status: 413 }, options: { method: 'POST' } }))
+        }
+        return original!(...args)
+      })
+
+      await expect(publishVisit(event, VISIT)).resolves.toBe(VisitPublishOutcome.PUBLISHED)
+
+      expect(held.postedMessageId).not.toBeNull()
+      expect(held.media.every((item) => item.postedMessageId === null)).toBe(true)
+      expect(String((vi.mocked(logger.error).mock.calls[0]?.[1] as Error).message)).toContain('too large')
+    })
+
+    it('files are read when their message comes, not all at once', async () => {
+      held = visit({ media: Array.from({ length: 23 }, (_, index) => photo(index + 1)) })
+      const order: string[] = []
+      repository.downloadVisitMedia.mockImplementation(async () => {
+        order.push('read')
+        return new Blob([CLEAN])
+      })
+      const original = discord.postToThread.getMockImplementation()
+      discord.postToThread.mockImplementation(async (...args) => {
+        order.push(args[3].length > 0 ? 'post' : 'text')
+        return original!(...args)
+      })
+
+      await publishVisit(event, VISIT)
+
+      expect(order.slice(0, 12)).toEqual(['text', ...Array(10).fill('read'), 'read', 'post'].slice(0, 12))
+      expect(order.filter((step) => step === 'post')).toHaveLength(3)
+    })
   })
 
   describe('what the server derives', () => {
@@ -576,6 +686,28 @@ describe('publishVisit', () => {
       expect(refused).toMatchObject({ statusCode: 500, data: { message: 'La visita se guardó, pero aún no se pudo publicar.' } })
       expect(JSON.stringify(refused)).not.toMatch(/Solo quien abrió/)
       expect(robot.endBotSession).toHaveBeenCalledWith(event, ROBOT)
+    })
+
+    it('a robot the database refuses posts nothing: it is proven before the first post', async () => {
+      const { RobotRefusedError } = await vi.importActual<typeof Repository>('~~/server/utils/visits-repository')
+      repository.recordVisitMediaPosts.mockRejectedValue(new RobotRefusedError('/rpc/record_visit_media_posts'))
+      held = visit({ media: [photo(1)] })
+
+      const refused = await publishVisit(event, VISIT).catch((err: unknown) => err)
+
+      expect(refused).toMatchObject({ statusCode: 500, data: { message: 'La visita se guardó, pero aún no se pudo publicar.' } })
+      expect(discord.postToThread).not.toHaveBeenCalled()
+      expect(repository.recordVisitMediaPosts).toHaveBeenCalledWith(event, ROBOT, [], '0')
+      expect(robot.endBotSession).toHaveBeenCalledWith(event, ROBOT)
+    })
+
+    it('two publishes within the nonce window record one message', async () => {
+      const results = await Promise.all([publishVisit(event, VISIT), publishVisit(event, VISIT)])
+
+      expect(results).toEqual([VisitPublishOutcome.PUBLISHED, VisitPublishOutcome.PUBLISHED])
+      expect(live()).toHaveLength(1)
+      expect(held.postedMessageId).toBe(thread[0]?.id)
+      expect(discord.deleteMessage).not.toHaveBeenCalled()
     })
 
     it('a recording that fails after the post fails the publish, and the retry finds the same message', async () => {

@@ -29,7 +29,7 @@ import { VisitPoint } from '~/features/visits/points'
 import { VisitCloseReason } from '~/features/visits/types'
 import { apiError } from '~~/server/utils/api-error'
 import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
-import { isStorageDuplicate, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
+import { isStorageDuplicate, isStorageMissing, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
 
 /** The private bucket of the files of visits: `<visit_id>/<media_id>.<ext>`. */
 const VISIT_MEDIA_BUCKET = 'visit-media'
@@ -524,9 +524,11 @@ export async function downloadVisitMedia(event: H3Event, storagePath: string): P
     event,
     SupabaseApi.STORAGE,
     `/object/authenticated/${VISIT_MEDIA_BUCKET}/${storagePath}`,
-    { responseType: 'blob' },
+    { responseType: 'blob', tolerate: isStorageMissing },
   )
 
+  // A file that is not there is the same answer whatever way Storage says it: gone, not "try again".
+  if (file === null) throw apiError('NOT_FOUND', 'No encontramos lo que buscabas.')
   if (!(file instanceof Blob)) throw apiError('SERVER_ERROR', 'No pudimos leer un archivo adjunto.')
   return file
 }
@@ -593,8 +595,8 @@ const VisitForReviewSchema = z.object({
     openedAt: z.string(),
     technicianName: z.string(),
   }),
-  // A reason the code does not know is read as the inferred one: the visit still posts, with no time claimed.
-  closing: z.object({ closedAt: z.string(), reason: z.enum(VisitCloseReason).catch(VisitCloseReason.AUTOMATIC) }).nullable(),
+  // A reason the code does not know is read as an inferred time (the neutral wording): the visit still posts.
+  closing: z.object({ closedAt: z.string(), reason: z.enum(VisitCloseReason).catch(VisitCloseReason.NEXT_VISIT) }).nullable(),
   farm: z.object({
     id: z.guid(),
     code: z.string(),

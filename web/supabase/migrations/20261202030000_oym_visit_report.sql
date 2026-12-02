@@ -45,6 +45,25 @@
 -- Adding a label is safe; renaming or removing one breaks the chain (a test pins the labels).
 create type public.om_visit_point as enum ('motivo', 'trabajo', 'novedades', 'equipos', 'personas');
 
+-- ─── What a file may be ──────────────────────────────────────────────────────
+
+-- Whether a file's kind, type and extension say the same thing. The same table as the code's
+-- (`EXTENSIONS` in `features/reports/media.ts`, with the one photo type a visit takes): a photo is
+-- image/jpeg and .jpg; a voice note is webm, mp4, ogg or mpeg audio, with the extension of its type.
+-- Nothing else is a file of a visit. A photo recorded as a voice note, or a type that is not its
+-- extension's, is how a file would get past the photo clean-up before it is posted, so neither the
+-- function that records a file nor the table accepts one. A constraint is not a column.
+create function public.om_media_consistent(p_kind public.media_kind, p_mime text, p_path text) returns boolean
+language sql immutable
+set search_path = ''
+as $$
+  select case p_kind
+    when 'foto' then lower(btrim(split_part(p_mime, ';', 1))) = 'image/jpeg' and p_path ~* '\.jpg$'
+    else (lower(btrim(split_part(p_mime, ';', 1))), lower(substring(p_path from '\.([a-z0-9]+)$')))
+         in (('audio/webm', 'webm'), ('audio/mp4', 'm4a'), ('audio/ogg', 'ogg'), ('audio/mpeg', 'mp3'))
+  end
+$$;
+
 -- ─── Tables ──────────────────────────────────────────────────────────────────
 
 -- The id is the phone's, so that a retry saves nothing twice. No position, whatever the kind.
@@ -55,6 +74,7 @@ create table public.om_visit_media (
   storage_path text not null unique
     check (storage_path ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]{2,5}$'),
   mime text not null check (char_length(mime) <= 80),
+  check (public.om_media_consistent(kind, mime, storage_path)),
   -- What the server computed over the exact bytes it stored (a photo: after its metadata was
   -- stripped), so that a file swapped later in Storage is found.
   content_sha256 text not null check (content_sha256 ~ '^[0-9a-f]{64}$'),
@@ -261,6 +281,9 @@ begin
   if v_id is null or v_kind is null or v_mime is null or char_length(v_mime) > 80
      or v_path is null or v_path !~* ('^' || v_visit::text || '/' || v_id::text || '\.[a-z0-9]{2,5}$')
      or v_hash is null or v_hash !~ '^[0-9a-f]{64}$' or v_size is null then
+    raise exception 'Los datos del archivo no son válidos.' using errcode = '22023';
+  end if;
+  if not public.om_media_consistent(v_kind, v_mime, v_path) then
     raise exception 'Los datos del archivo no son válidos.' using errcode = '22023';
   end if;
   -- The same file again is the same file: the record is never overwritten with another content.

@@ -877,14 +877,16 @@ transcripciones, revisiones y publicaciones de O&M:** protégela igual que antes
 más adelante, considera una cuenta robot propia para O&M, con su propio rol.
 
 **Publicar la visita en el hilo de la granja** (`POST /api/visits/[id]/publish`, lo dispara el teléfono al cerrar y
-revisar; no hay barrido del servidor que publique visitas). Un mensaje por visita y sus archivos debajo, de a 10, con
+revisar). Un mensaje por visita y sus archivos debajo, de a 10, con
 llaves propias (`visit:<id>`, `visit-media:<ids>`); lo publicado queda registrado por el robot, y un reintento solo
 publica lo que falta. Cada foto se vuelve a limpiar y se verifica contra su huella antes de publicarse: una que no
 coincide o que ya no se limpia **no se publica** y queda en el registro (ámbito `visits`, solo id y tamaño); el resto sale.
 Una granja sin hilo (o un hilo donde el bot no puede escribir, códigos de Discord 50001, 50013 y 10003) responde
-`no_channel`: no se publica nada, el teléfono no reintenta, la visita queda guardada y se ve en la oficina como «no
-publicada»; al ponerle hilo, la siguiente llamada la publica. Una granja desactivada después de la visita publica en su
-hilo si lo tiene. El mensaje nunca lleva lugar, lecturas, reloj ni alertas.
+`no_channel`: no se publica nada y la visita queda guardada; la oficina la ve «no publicada». **Quién reintenta cuando
+se le pone hilo a la granja:** el barrido diario del robot (TOyM.7, «Publicar lo no publicado», solo el texto) y el teléfono
+(una vez al día durante 7 días, TOyM.9). **Hasta que TOyM.7 exista, nadie:** un admin la vuelve a disparar pidiéndole al técnico
+que abra la visita en la app. Una granja desactivada después de la visita publica en su hilo si lo tiene. El mensaje no
+nombra a terceros (solo rol y empresa). El mensaje nunca lleva lugar, lecturas, reloj ni alertas.
 
 **Después de la primera copia:** entra como admin a `/asignaciones` → Obras y ponle **región** a cada
 granja nueva. Mientras no la tenga, cuenta como «en mis zonas» para todos los técnicos.

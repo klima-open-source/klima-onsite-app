@@ -1063,10 +1063,12 @@ Juan Pérez · lunes 1 de diciembre · 8:12 a. m. – 10:47 a. m. (2 h 35 min)
 **Equipos y materiales**
 • ↘️ Retiró: 2 × módulo de 550 W → bodega Sincelejo
 • ↗️ Instaló: 1 × fusible de 15 A
-**Quién más estaba:** Pedro (vigilante, Seguridad Atlas)
+**Quién más estaba:** 2 personas: electricista de Acme; vigilante
 ```
 
-Glifos: ✅ hecho · 🔜 pendiente · ⚠️ daño o faltante · 🚨 robo o vandalismo · ↘️ retirado · ↗️ instalado · ↔️
+«Quién más estaba» dice **solo rol y empresa, nunca nombres** («2 personas: electricista de Acme; vigilante»; «una
+persona» si no se dijo ni rol ni empresa): el hilo lo leen muchos y un nombre pondría a un tercero delante de todos. Los
+nombres quedan en la revisión guardada, para las vistas de oficina y auditoría. Glifos: ✅ hecho · 🔜 pendiente · ⚠️ daño o faltante · 🚨 robo o vandalismo · ↘️ retirado · ↗️ instalado · ↔️
 trasladado. Sin extracción: la transcripción o «(solo audio)». Sin nada: «Sin reporte.». Cerrada sola: la hora
 de salida dice «(se cerró sola)». Archivos: «📎 Visita · 8:12 a. m. · Juan Pérez». Granja sin hilo: no sale
 (`no_channel`) y la visita queda para la oficina.
@@ -1386,6 +1388,7 @@ porque el reporte es su trabajo y la ubicación no es indispensable para él.
 | Ubicación simulada en un teléfono con root, o en iPhone antes de iOS 15 | `mocked` no se entera | Se dice; las otras reglas (cuadrilla, reloj, sin reporte) siguen |
 | Precisión mala dentro de una granja (cielo tapado, teléfono barato) | Lectura de 300–800 m | El teléfono suma la precisión al radio; > 500 m es `sin_ubicacion`, nunca `fuera` |
 | Punto de Solarverso mal puesto | Todas las visitas salen «lejos» | `punto_dudoso`, la nota en cada alerta y la corrección con motivo |
+| Terceros en un hilo que leen muchos | El mensaje de la visita no lleva nombres de terceros (solo rol y empresa) | **Límite:** si Claude no pudo revisar la visita, el hilo lleva la transcripción tal cual, como en los reportes de los residentes (necesidad operativa), y ahí puede haber nombres dichos en voz alta |
 | Geocerca: latencia de 1–5 min y salidas falsas por saltos del GPS | Llegadas tardías, salidas cortas | Permanencia mínima de 2 min para avisar y de 10 min para la alerta |
 
 ---
