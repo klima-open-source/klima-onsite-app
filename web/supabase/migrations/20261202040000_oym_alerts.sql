@@ -45,8 +45,11 @@
 -- migration that brings their consumer; `om_alerts.visitor_report_id` is here from the first apply for them.
 --
 -- LOCK ORDER (the visits migration's): the per-technician lock first (`om_visits:<uid>`), then every read, then
--- the inserts. Only the sweep takes per-technician locks, all of them, in one order, before its one insert;
--- the evaluation takes none (its first chained insert takes the ledger lock, held to the end).
+-- the inserts. Only the sweep takes per-technician locks, all of them, in one order, before its one insert. The
+-- functions that RAISE alerts (`evaluate_visit_alerts`, `evaluate_farm_alerts`) take one lock of their own
+-- (`om_alerts`) before anything else and no other after it: two evaluations never run at once, so neither can
+-- wait on the other's uncommitted alert (same rule, subject and severity) while holding the ledger lock it needs.
+-- Nothing that holds the ledger lock ever asks for `om_alerts`, so the two locks never cross.
 --
 -- Additive only: no existing function changes its signature or its body, no existing table is altered.
 -- Locks on existing tables, held UNTIL THE MIGRATION COMMITS (run it in its own short transaction:
@@ -846,6 +849,8 @@ begin
   if p_visit_id is null then
     return;
   end if;
+  -- One evaluation at a time, before any read or insert (see LOCK ORDER in the header).
+  perform pg_advisory_xact_lock(hashtextextended('om_alerts', 0));
   perform public.om_evaluate_visit(p_visit_id);
   return query select * from public.om_unposted_alerts(p_visit_id, 100);
 end;
@@ -957,6 +962,8 @@ begin
   if not public.is_reminder_bot() then
     raise exception 'Solo el robot evalúa las alertas.' using errcode = '42501';
   end if;
+  -- One evaluation at a time, before any read or insert (see LOCK ORDER in the header).
+  perform pg_advisory_xact_lock(hashtextextended('om_alerts', 0));
 
   for v_point in
     select f.id, f.project_id, f.radius_m, f.set_by_name, f.reason

@@ -10815,6 +10815,18 @@ begin
     and not exists (select 1 from pg_trigger tg where tg.tgfoid = 'public.om_forbid_change()'::regprocedure
           and tg.tgrelid = 'public.om_post_claims'::regclass),
     'four tables append-only (row and truncate); the claims are the one thing that changes';
+  -- Whatever raises alerts takes their lock before anything else: two evaluations never wait on each other's alert
+  -- while holding the ledger's lock.
+  assert (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace
+          and p.proname in ('evaluate_visit_alerts', 'evaluate_farm_alerts')
+          and position('pg_advisory_xact_lock(hashtextextended(''om_alerts'', 0))' in p.prosrc) > 0
+          and position('pg_advisory_xact_lock(hashtextextended(''om_alerts'', 0))' in p.prosrc)
+              < coalesce(nullif(position('om_raise_alert' in p.prosrc), 0), nullif(position('om_evaluate_visit' in p.prosrc), 0), 1000000)) = 2,
+    'both functions that raise alerts take the alerts'' lock first';
+  assert not exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace
+                     and p.proname in ('open_visit', 'close_visit', 'record_visit_fixes', 'sweep_om_visits', 'review_om_alert')
+                     and position('''om_alerts''' in p.prosrc) > 0),
+    'and nothing that writes the record otherwise ever asks for it';
 end $$;
 rollback;
 
