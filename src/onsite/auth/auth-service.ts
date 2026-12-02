@@ -2,6 +2,7 @@ import { createFetch } from 'ofetch';
 import { AppError } from '~/core/errors';
 import { logger } from '~/core/logger';
 import type { NativeClientConfig } from '~/features/auth/types';
+import type { AccountStatus } from '~/features/people/types';
 import { SUBMIT_REQUEST_TIMEOUT_MS } from '~/features/reports/outbox-timeouts';
 import type { User } from '~/types/user';
 import { scrubError, withDeadline } from '../net/api';
@@ -13,6 +14,7 @@ import type {
   KeyValueStore,
   ProfileCache,
 } from './profile-cache';
+import { readAccount, SessionKind, sessionKind } from './session-kind';
 import type { StoredTokens, TokenVault } from './session-store';
 
 export enum SessionStatus {
@@ -33,6 +35,16 @@ export type AuthState =
 
 export interface AuthService extends TokenSource {
   signIn(email: string, password: string): Promise<CachedProfile>;
+  /**
+   * The phone's own account, for a person who has not said who she is yet: the
+   * same session as an email one (Keychain, renewals, sign-out marker), only
+   * created by `/device`. Only ever asked for by the person; never at start.
+   * Idempotent: a live device session is returned as it is. It never replaces
+   * an email session that is open or being restored.
+   */
+  activateDevice(captchaToken?: string): Promise<CachedProfile>;
+  /** Writes down where the account stands (a claim sent, an answer read) without spending the refresh token. */
+  noteAccount(account: AccountStatus | null): Promise<void>;
   /** What the app opens with: the cached profile, with or without signal. Never waits for the network. */
   restore(): Promise<AuthState>;
   /** Tries again to bring the profile back while RESTORING; the shell calls it on foreground and when the signal returns. */
@@ -44,6 +56,7 @@ enum AuthEndpoint {
   LOGIN = '/api/auth/native/login',
   REFRESH = '/api/auth/native/refresh',
   LOGOUT = '/api/auth/native/logout',
+  DEVICE = '/api/auth/native/device',
 }
 
 /**
@@ -83,6 +96,8 @@ const MESSAGE_STORAGE_FAILED =
   'No pudimos leer la sesión guardada en este teléfono. Intenta de nuevo.';
 /** An access token this close to expiring counts as expired. */
 const EXPIRY_SKEW_MS = 30_000;
+/** What a person may read when an email session is open and she asks for the phone's own account. */
+const MESSAGE_SESSION_OPEN = 'Ya hay una sesión abierta en este teléfono.';
 /** The only HTTP status that ends a session. */
 const HTTP_UNAUTHORIZED = 401;
 
@@ -129,7 +144,11 @@ function parseProfile(raw: unknown): Pick<CachedProfile, 'user' | 'client'> {
   }
   return {
     user: user as unknown as User,
-    client: client as unknown as NativeClientConfig,
+    // An older server sends none, a newer one a state this version may not know: both read as «no account flow».
+    client: {
+      ...(client as unknown as NativeClientConfig),
+      account: readAccount(client.account),
+    },
   };
 }
 
@@ -711,14 +730,15 @@ export function createAuthService(deps: {
     return next;
   }
 
-  async function performSignIn(
-    email: string,
-    password: string,
+  /** Any sign-in: a call that answers with a session (email login, the phone's own account) and what is kept of it. */
+  async function establish(
+    endpoint: AuthEndpoint,
+    body: Record<string, unknown>,
   ): Promise<CachedProfile> {
     // A sign-out still finishing must not clear what this sign-in is about to write.
     if (signingOut) await signingOut.catch(() => undefined);
-    const raw = await post(AuthEndpoint.LOGIN, {
-      body: { email, password },
+    const raw = await post(endpoint, {
+      body,
       timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
     });
     // Everything is checked before anything is touched: an invalid answer changes nothing.
@@ -761,6 +781,40 @@ export function createAuthService(deps: {
       .catch(err => logger.error('auth', err));
     emit(signedIn(profile));
     return profile;
+  }
+
+  async function performActivateDevice(
+    captchaToken?: string,
+  ): Promise<CachedProfile> {
+    if (state.status === SessionStatus.SIGNED_IN) {
+      if (sessionKind(state.profile) === SessionKind.DEVICE) {
+        return state.profile;
+      }
+      throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
+    }
+    if (state.status === SessionStatus.RESTORING) {
+      throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
+    }
+    return establish(AuthEndpoint.DEVICE, captchaToken ? { captchaToken } : {});
+  }
+
+  async function performNoteAccount(
+    account: AccountStatus | null,
+  ): Promise<void> {
+    if (state.status !== SessionStatus.SIGNED_IN) return;
+    const current = state.profile;
+    if (readAccount(current.client.account) === account) return;
+    const asked = generation;
+    const profile: CachedProfile = {
+      ...current,
+      client: { ...current.client, account },
+      savedAt: new Date().toISOString(),
+    };
+    profileTruth = profile;
+    await profiles
+      .write(profile, asked)
+      .catch(err => logger.error('auth', err));
+    if (asked === generation) emit(signedIn(profile));
   }
 
   async function performSignOut(): Promise<void> {
@@ -814,7 +868,12 @@ export function createAuthService(deps: {
 
     refresh,
 
-    signIn: performSignIn,
+    signIn: (email, password) =>
+      establish(AuthEndpoint.LOGIN, { email, password }),
+
+    activateDevice: performActivateDevice,
+
+    noteAccount: performNoteAccount,
 
     restore: () => restoreNow(),
 
