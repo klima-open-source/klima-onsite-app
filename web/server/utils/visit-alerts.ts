@@ -10,12 +10,12 @@
  * that went out and could not be recorded keeps its claim and its message, and the next run records it instead of
  * posting it again. `baja` ones wait for the day's summary. Test farms are evaluated and never handed back.
  *
- * NEVER IN THE WAY, AND NEVER TELLING. The technician's request (opening or publishing a visit) awaits
- * `checkVisitAlerts`, which never throws and always takes exactly `ALERTS_REQUEST_BUDGET_MS`: as long when there is
- * nothing to post as when there is, so that neither the answer, its errors nor its time says an alert exists. Work
- * that outlasts the budget goes on unawaited (the platform may stop it) and the daily sweep evaluates and posts
- * again; nothing relies on `event.waitUntil`. Without a private channel configured, the alerts are still stored and
- * nothing is posted.
+ * NEVER IN THE WAY, AND NEVER TELLING. The technician's request (opening or publishing a visit) answers first and
+ * hands `checkVisitAlerts` to the platform (`afterResponse`: on Vercel its own `waitUntil`, through
+ * `server/plugins/vercel-wait-until.ts`), so neither the answer, its errors nor its time depends on the alerts. It
+ * never throws. If the platform stops it anyway, the daily sweep evaluates and posts again (seven days back), and
+ * the claims keep the two from posting twice. Without a private channel configured, the alerts are still stored
+ * and nothing is posted.
  */
 import type { H3Event } from 'h3'
 import type { RaisedAlert } from '~/features/visits/alerts'
@@ -34,12 +34,6 @@ import { withRobot } from '~~/server/utils/robot-session'
 
 /** The logger's scope for the alerts: what failed, never what a visit says. */
 const ALERTS_SCOPE = 'oym-alerts'
-
-/**
- * How long a technician's request waits for its alerts: always this long, alerts or not (its time says nothing),
- * and never longer (what is left, the sweep finishes). A robot sign-in, an evaluation and a post fit in it.
- */
-const ALERTS_REQUEST_BUDGET_MS = 1_500
 
 /** The key of an alert's message: its claim and its nonce. Namespaced, like `visit:<id>`. */
 const alertKey = (alertId: string) => `om-alert:${alertId}`
@@ -136,8 +130,11 @@ export async function deliverAlerts(
   return posted
 }
 
-/** As the robot: evaluates the visit, and posts its new `alta` and `media` alerts. Never throws; the session is always closed. */
-async function evaluateAndPost(event: H3Event, visitId: string): Promise<void> {
+/**
+ * As the robot: evaluates the visit and posts its new `alta` and `media` alerts. Run after the technician's request
+ * answered (when the visit opens and when it is published). Never throws; the session is always closed.
+ */
+export async function checkVisitAlerts(event: H3Event, visitId: string): Promise<void> {
   try {
     await withRobot(event, ALERTS_SCOPE, async (robot) => {
       const token = await robot.token()
@@ -159,25 +156,5 @@ async function evaluateAndPost(event: H3Event, visitId: string): Promise<void> {
     })
   } catch (err) {
     logger.error(ALERTS_SCOPE, err)
-  }
-}
-
-/**
- * The alerts of a visit, inside the technician's request (when it opens and when it is published): evaluated and
- * posted within `ALERTS_REQUEST_BUDGET_MS`, and the request always waits exactly that long. Never throws.
- */
-export async function checkVisitAlerts(event: H3Event, visitId: string): Promise<void> {
-  let finished = false
-  void evaluateAndPost(event, visitId).finally(() => {
-    finished = true
-  })
-  await new Promise<void>((resolve) => setTimeout(resolve, ALERTS_REQUEST_BUDGET_MS))
-  if (!finished) {
-    logger.error(
-      ALERTS_SCOPE,
-      new Error(
-        `The alerts of a visit took longer than ${ALERTS_REQUEST_BUDGET_MS} ms: the sweep will finish them`,
-      ),
-    )
   }
 }

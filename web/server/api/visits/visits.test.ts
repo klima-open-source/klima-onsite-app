@@ -110,7 +110,12 @@ function eventAs(role: UserRole, id?: string) {
       accessToken: 'token',
       params: id === undefined ? {} : { id },
     },
-  } as unknown as H3Event & { context: { requirePermission: typeof requirePermission } }
+    // What runs after the answer (the alerts): handed to the platform, never awaited by the handler.
+    waitUntil: vi.fn(),
+  } as unknown as H3Event & {
+    context: { requirePermission: typeof requirePermission }
+    waitUntil: ReturnType<typeof vi.fn<(promise: Promise<unknown>) => void>>
+  }
 }
 
 async function statusOf(promise: Promise<unknown>): Promise<number> {
@@ -155,7 +160,7 @@ beforeEach(() => {
   parts = []
   visitReview.reviewVisit.mockReset()
   publishVisit.publishVisit.mockReset()
-  visitAlerts.checkVisitAlerts.mockReset()
+  visitAlerts.checkVisitAlerts.mockReset().mockResolvedValue()
   headers.sent = {}
   headers.asked = {}
   setResponseStatus.mockClear()
@@ -249,30 +254,30 @@ describe('POST /api/visits', () => {
     for (const spy of Object.values(logs)) expect(spy).not.toHaveBeenCalled()
   })
 
-  it('the technician\'s request awaits its alerts (a fixed budget that never fails), after the visit is saved', async () => {
+  it('the technician\'s request answers at once: the alerts are handed to the platform, after the visit is saved', async () => {
     supabase.supabaseRequest.mockResolvedValue(null)
-    let release = (): void => undefined
-    visitAlerts.checkVisitAlerts.mockReturnValue(
-      new Promise<void>((resolve) => {
-        release = resolve
-      }),
-    )
+    // Alerts that never finish: the answer does not wait for them.
+    const pending = new Promise<void>(() => undefined)
+    visitAlerts.checkVisitAlerts.mockReturnValue(pending)
     body = OPEN
 
     const event = eventAs(UserRole.OM_TECHNICIAN)
-    let answered = false
-    const request = open(event).then(() => {
-      answered = true
-    })
-    await vi.advanceTimersByTimeAsync(0)
+    await expect(open(event)).resolves.toBeNull()
 
     expect(sent().path).toBe('/rpc/open_visit')
     expect(visitAlerts.checkVisitAlerts).toHaveBeenCalledWith(event, VISIT)
-    expect(answered).toBe(false)
-    release()
-    await request
-    expect(answered).toBe(true)
+    expect(event.waitUntil).toHaveBeenCalledTimes(1)
     expect(setResponseStatus).toHaveBeenCalledWith(event, 204)
+  })
+
+  it('evaluation errors never fail the request', async () => {
+    supabase.supabaseRequest.mockResolvedValue(null)
+    visitAlerts.checkVisitAlerts.mockRejectedValue(new Error('base caída'))
+    body = OPEN
+
+    const event = eventAs(UserRole.OM_TECHNICIAN)
+    await expect(open(event)).resolves.toBeNull()
+    await expect(event.waitUntil.mock.calls[0]?.[0]).resolves.toBeUndefined()
   })
 
   it('a refused opening evaluates nothing', async () => {
@@ -1201,17 +1206,27 @@ describe('POST /api/visits/[id]/publish', () => {
     expect(publishVisit.publishVisit).toHaveBeenCalledWith(event, VISIT)
   })
 
-  it('the technician\'s request awaits its alerts (a fixed budget that never fails), after the visit is posted', async () => {
+  it('the technician\'s request answers at once: the alerts are handed to the platform, after the visit is posted', async () => {
     publishVisit.publishVisit.mockResolvedValue(VisitPublishOutcome.PUBLISHED)
-    visitAlerts.checkVisitAlerts.mockResolvedValue()
+    visitAlerts.checkVisitAlerts.mockReturnValue(new Promise<void>(() => undefined))
 
     const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
     await expect(publish(event)).resolves.toEqual({ outcome: VisitPublishOutcome.PUBLISHED })
 
     expect(visitAlerts.checkVisitAlerts).toHaveBeenCalledWith(event, VISIT)
+    expect(event.waitUntil).toHaveBeenCalledTimes(1)
     expect(publishVisit.publishVisit.mock.invocationCallOrder[0]).toBeLessThan(
       visitAlerts.checkVisitAlerts.mock.invocationCallOrder[0] ?? 0,
     )
+  })
+
+  it('evaluation errors never fail the publish', async () => {
+    publishVisit.publishVisit.mockResolvedValue(VisitPublishOutcome.PUBLISHED)
+    visitAlerts.checkVisitAlerts.mockRejectedValue(new Error('base caída'))
+
+    const event = eventAs(UserRole.OM_TECHNICIAN, VISIT)
+    await expect(publish(event)).resolves.toEqual({ outcome: VisitPublishOutcome.PUBLISHED })
+    await expect(event.waitUntil.mock.calls[0]?.[0]).resolves.toBeUndefined()
   })
 
   it('a publish that fails evaluates nothing now: the daily sweep will', async () => {

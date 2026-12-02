@@ -74,7 +74,7 @@ const SAMPLES: Record<AlertRule, Record<string, unknown>> = {
   [AlertRule.OFF_HOURS]: {
     nightMinutes: 40,
     openedAtNight: true,
-    emergency: null,
+    urgentMotive: null,
     inferredEnd: true,
     endUnproven: true,
     boundNightMinutes: 300,
@@ -297,7 +297,7 @@ describe('formatAlertMessage', () => {
       say(AlertRule.OFF_HOURS, {
         nightMinutes: 40,
         openedAtNight: true,
-        emergency: false,
+        urgentMotive: false,
         inferredEnd: false,
         endUnproven: false,
         boundNightMinutes: 40,
@@ -307,7 +307,7 @@ describe('formatAlertMessage', () => {
       say(AlertRule.OFF_HOURS, {
         nightMinutes: 45,
         openedAtNight: false,
-        emergency: true,
+        urgentMotive: true,
         inferredEnd: true,
         endUnproven: true,
         boundNightMinutes: 300,
@@ -319,7 +319,7 @@ describe('formatAlertMessage', () => {
       say(AlertRule.OFF_HOURS, {
         nightMinutes: 95,
         openedAtNight: false,
-        emergency: false,
+        urgentMotive: false,
         inferredEnd: false,
         endUnproven: true,
         boundNightMinutes: 95,
@@ -331,7 +331,7 @@ describe('formatAlertMessage', () => {
       say(AlertRule.OFF_HOURS, {
         nightMinutes: 0,
         openedAtNight: true,
-        emergency: null,
+        urgentMotive: null,
         inferredEnd: false,
         endUnproven: false,
         boundNightMinutes: 0,
@@ -343,7 +343,7 @@ describe('formatAlertMessage', () => {
       say(AlertRule.OFF_HOURS, {
         nightMinutes: 0,
         openedAtNight: false,
-        emergency: false,
+        urgentMotive: false,
         inferredEnd: false,
         endUnproven: false,
         boundNightMinutes: 0,

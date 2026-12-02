@@ -143,7 +143,7 @@ beforeEach(() => {
   repository.closeStaleVisits.mockResolvedValue({ closed: 2, capped: false })
   repository.visitsToEvaluate.mockResolvedValue(visitIds)
   repository.evaluateVisitAlerts.mockResolvedValue([])
-  repository.evaluateFarmAlerts.mockResolvedValue(0)
+  repository.evaluateFarmAlerts.mockResolvedValue({ raised: 0, skipped: 0 })
   repository.unpostedAlerts.mockResolvedValue([raised('a1a1a1a1-0000-4000-8000-000000000001')])
   repository.claimPosts.mockImplementation(async (_event, _token, keys) =>
     keys.map((key) => ({ key, messageId: null })),
@@ -357,6 +357,17 @@ describe('sweepVisits', () => {
     expect(
       vi.mocked(logger.error).mock.calls.filter(([scope]) => scope === 'oym-sweep'),
     ).toHaveLength(3)
+  })
+
+  it('a point or a farm the farm pass had to leave out is logged', async () => {
+    repository.evaluateFarmAlerts.mockResolvedValue({ raised: 3, skipped: 1 })
+
+    await sweepVisits(event, NOW)
+
+    expect(logger.error).toHaveBeenCalledWith(
+      'oym-sweep',
+      expect.objectContaining({ message: expect.stringContaining('left out 1') }),
+    )
   })
 
   it('one visit that cannot be evaluated leaves the others, and the farms, to be', async () => {

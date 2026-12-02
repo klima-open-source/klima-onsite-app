@@ -5,6 +5,7 @@ import { logger } from '~/core/logger'
 import { AlertRule, AlertSeverity } from '~/features/visits/alerts'
 import {
   claimPosts,
+  evaluateFarmAlerts,
   notePost,
   recordThreadRefusal,
   unpostedAlerts,
@@ -153,5 +154,13 @@ describe('recordThreadRefusal', () => {
       p_status: 403,
       p_code: 50001,
     })
+  })
+})
+
+describe('evaluateFarmAlerts', () => {
+  it('says how many alerts the farm pass raised and how many points or farms it had to leave out', async () => {
+    supabase.supabaseRequest.mockResolvedValue([{ raised: 2, skipped: 1 }])
+
+    await expect(evaluateFarmAlerts(event, 'bot-token')).resolves.toEqual({ raised: 2, skipped: 1 })
   })
 })

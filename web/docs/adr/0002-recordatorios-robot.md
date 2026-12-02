@@ -146,10 +146,9 @@ nadie más. Sigue el mismo patrón: funciones `security definer` con `set search
 por exigir `is_reminder_bot()` (si no, `42501`, con las mismas palabras para todos):
 
 - `evaluate_visit_alerts(visita)`: evalúa una visita y devuelve sus alertas `alta`/`media` sin publicar.
-  La llaman `POST /api/visits` y `POST /api/visits/[id]/publish` **dentro de la petición, con un tiempo fijo**
-  (`ALERTS_REQUEST_BUDGET_MS`, 1,5 s: la petición espera siempre eso, haya alertas o no, y nunca falla por
-  ellas; lo que no alcance lo termina el barrido; nada depende de `event.waitUntil`, que Nitro no conecta en
-  Vercel), y el barrido. Lee las revisiones de Claude **dentro de la base** (si
+  La llaman `POST /api/visits` y `POST /api/visits/[id]/publish` **después de responder** (`afterResponse` →
+  `event.waitUntil`, que en Vercel es su propio `waitUntil`: ver «Dependencia» abajo; la respuesta, sus errores y
+  su tiempo no dependen de las alertas, así que nada en ellos le dice al técnico que existe una), y el barrido. Lee las revisiones de Claude **dentro de la base** (si
   hubo retiro o robo, si fue emergencia): el robot no recibe transcripciones ni textos por esta vía.
 - `sweep_om_visits()`: cierra (`automatico`) lo abierto 12 h, a `least(12 h, la siguiente visita)`,
   tomando antes los candados por técnico; `om_visits_to_evaluate(límite)`; `evaluate_farm_alerts()`
@@ -187,6 +186,20 @@ registro (se salta eslabones); también puede anotar hilos como inalcanzables y 
 una granja unos días. Por eso auditoría debe tener el `verify_om_ledger()` completo (TOyM.8) y la cabeza
 publicada en Discord es la copia que manda. No puede leer las bajas, las ya publicadas ni las revisiones de
 auditoría, ni cambiar ni borrar nada del registro.
+
+**Dependencia: `@vercel/functions` (3.11.3, fijada exacta).** Nitro, en su preset de Vercel para Node, nunca conecta
+`event.context.waitUntil`: sin eso, `event.waitUntil` solo guarda la promesa, la respuesta sale y Vercel puede congelar
+la función con la evaluación de las alertas a medias. La alternativa sin dependencia es leer el contexto de petición
+que Vercel deja en un símbolo global (`@vercel/request-context`), que no está documentado y puede cambiar sin aviso;
+la otra, esperar las alertas dentro de la petición (la corrección 1 lo hizo, 1,5 s fijos en cada apertura y cada
+publicación), le cobra la espera al teléfono y no garantiza nada. Se usa la función oficial y documentada,
+`waitUntil` de `@vercel/functions` (paquete de Vercel, pequeño: trae `@vercel/oidc` y `jose`), desde un plugin de
+Nitro de diez líneas (`server/plugins/vercel-wait-until.ts`) que pone `event.context.waitUntil` en cada petición,
+sin pisar uno que la plataforma ya haya dado. Según su propio código, fuera de una función de Vercel no encuentra
+contexto y no hace nada (el trabajo, ya empezado, sigue sin esperarse); con una promesa extiende la vida de la función
+hasta que se resuelve, dentro de su `maxDuration` (300 s, `nuxt.config.ts`). Se eligió la 3.11.3 (13 de noviembre de
+2026) y no la última, de días antes de añadirla. La pidió el controlador de la tarea para esta necesidad; queda para
+que el dueño la confirme: el plugin es lo único que la usa, y quitarla es borrar el plugin (el barrido sigue de respaldo).
 
 `/cron/oym-sweep`, `30 10 * * *` (5:30 a. m. en Colombia): lejos de Solarverso (9:00 UTC) y de los
 recordatorios (13:30, 17:30, 20:00 y 22:00 UTC) aun con la hora de desfase de Hobby.

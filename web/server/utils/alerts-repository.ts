@@ -147,12 +147,15 @@ export async function visitsToEvaluate(
   return rows.map((row) => row.visit_id)
 }
 
-/** The farm's rules (a changed point, a doubtful one); how many alerts were added. */
-export async function evaluateFarmAlerts(event: H3Event, token: string): Promise<number> {
-  return z
-    .number()
-    .int()
+/** The farm's rules (a changed point, a doubtful one): how many alerts were added, and how many points or farms were left out. */
+export async function evaluateFarmAlerts(
+  event: H3Event,
+  token: string,
+): Promise<{ raised: number; skipped: number }> {
+  const [row] = z
+    .tuple([z.object({ raised: z.number().int(), skipped: z.number().int() })])
     .parse(await call(event, token, Rpc.EVALUATE_FARM_ALERTS))
+  return row
 }
 
 /**

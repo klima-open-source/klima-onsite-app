@@ -182,7 +182,15 @@ export async function sweepVisits(event: H3Event, now: Date): Promise<SweepOutco
           logger.error(SCOPE, err)
         }
       }
-      await evaluateFarmAlerts(event, token)
+      const { skipped } = await evaluateFarmAlerts(event, token)
+      if (skipped > 0) {
+        logger.error(
+          SCOPE,
+          new Error(
+            `The farm pass left out ${skipped} point(s) or farm(s): see the database's warnings`,
+          ),
+        )
+      }
     })
 
     await step(async () => {

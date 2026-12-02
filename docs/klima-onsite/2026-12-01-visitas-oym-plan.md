@@ -733,6 +733,7 @@ export enum AlertVerdict { JUSTIFIED = 'justificada', SUSPICIOUS = 'sospechosa',
 export const ALERT_RULE_LABELS: Record<AlertRule, string>          // diseño §10, textos exactos
 export const ALERT_SEVERITY_LABELS: Record<AlertSeverity, string>  // «Alta», «Media», «Baja»
 export interface RaisedAlert { alertId: string; rule: AlertRule; severity: AlertSeverity; technicianName: string; farmLabel: string; openedAt: string; detail: AlertDetail }
+// (Como se construyó: personName: string | null; reporterName: string | null; farmLabel: string | null; openedAt: string | null; detail: AlertDetail | null)
 export function formatAlertMessage(alert: RaisedAlert, appName: string): string   // diseño §9.4, sin coordenadas
 export function formatDaySummary(day: string, counts: OmDayCounts, lows: readonly AlertRule[], head: LedgerHead | null): string
 

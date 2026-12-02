@@ -9,8 +9,7 @@ import { alertDetailOf, AlertRule, AlertSeverity } from '~/features/visits/alert
 import { checkVisitAlerts, deliverAlerts } from '~~/server/utils/visit-alerts'
 
 // How the alerts of a visit reach the auditors' private channel. The database, Discord and the robot's sign-in
-// are stand-ins; the claiming, the order, what is given back, what is never posted twice and how long a technician's
-// request waits are real.
+// are stand-ins; the claiming, the order, what is given back and what is never posted twice are real.
 
 const repository = vi.hoisted(() => ({
   evaluateVisitAlerts: vi.fn<typeof Repository.evaluateVisitAlerts>(),
@@ -42,8 +41,6 @@ vi.mock('~/core/logger', () => ({ logger: { error: vi.fn(() => 'logged') } }))
 
 /** Matches `discordSecurityChannelId` in vitest.setup.ts. */
 const CHANNEL = '1500000000000000001'
-/** `ALERTS_REQUEST_BUDGET_MS`: how long a technician's request waits for its alerts, always. */
-const BUDGET_MS = 1_500
 const VISIT = '6a3c2d1e-0f9a-4b8c-9d7e-6f5a4b3c2d1e'
 const HIGH = '1b2c3d4e-5f60-4718-8a9b-0c1d2e3f4a5b'
 const MEDIUM = '2c3d4e5f-6071-4829-9bac-1d2e3f4a5b6c'
@@ -63,11 +60,9 @@ function raised(alertId: string, severity: AlertSeverity, rule = AlertRule.MOCKE
   }
 }
 
-/** A technician's request: it waits for its alerts the budget, never more, never less. */
+/** The alerts of a visit, as the platform runs them after the technician's request answered. */
 async function check(): Promise<void> {
-  const answered = checkVisitAlerts(event, VISIT)
-  await vi.advanceTimersByTimeAsync(BUDGET_MS)
-  await answered
+  await checkVisitAlerts(event, VISIT)
 }
 
 const realRuntimeConfig = useRuntimeConfig
@@ -237,30 +232,19 @@ describe('checkVisitAlerts', () => {
     expect(robot.endBotSession).toHaveBeenCalledTimes(1)
   })
 
-  it('the request waits its budget whether there are alerts or not: its time says nothing', async () => {
-    for (const alerts of [[], [raised(HIGH, AlertSeverity.HIGH)]]) {
-      repository.evaluateVisitAlerts.mockResolvedValue(alerts)
-      let answered = false
-      const request = checkVisitAlerts(event, VISIT).then(() => {
-        answered = true
-      })
-      await vi.advanceTimersByTimeAsync(BUDGET_MS - 1)
-      expect(answered).toBe(false)
-      await vi.advanceTimersByTimeAsync(1)
-      await request
-      expect(answered).toBe(true)
-    }
-  })
-
-  it('alerts that outlast the budget never hold the request: it answers at the budget and the sweep finishes them', async () => {
-    repository.evaluateVisitAlerts.mockReturnValue(new Promise(() => undefined))
-
-    await expect(check()).resolves.toBeUndefined()
-
-    expect(logger.error).toHaveBeenCalledWith(
-      'oym-alerts',
-      expect.objectContaining({ message: expect.stringContaining('the sweep') }),
+  it('runs to the end with no clock of its own: the request has already answered (the platform keeps it alive)', async () => {
+    repository.evaluateVisitAlerts.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve([raised(HIGH, AlertSeverity.HIGH)]), 5_000),
+        ),
     )
+
+    const done = checkVisitAlerts(event, VISIT)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await done
+
+    expect(repository.recordAlertPost).toHaveBeenCalledWith(event, 'bot-token', HIGH, '901')
   })
 })
 

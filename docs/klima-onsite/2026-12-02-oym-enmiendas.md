@@ -330,7 +330,7 @@ una prueba**. Las reglas viven en la base (`evaluate_visit_alerts`, `sweep_om_vi
 | `enviada_tarde` | «Llegó tarde al servidor» | Visita | `received_at − opened_at > 24 h` | baja | Sin señal en zona rural |
 | `visita_larga` | «Visita muy larga» | Visita | `closed_at − opened_at > 8 h`, cierre no `automatico` | baja | — |
 | `material_retirado` | «Material retirado» | Visita · revisión | Última revisión con `removed_items > 0` | media | Cambiar un módulo es trabajo: es para cruzarlo con lo que falta |
-| `robo_reportado` | «Robo o faltante reportado» | Visita · revisión | Última revisión con `reported_theft` | alta | No acusa a quien lo reporta (`technician_id` va nulo: es un hecho de la granja) |
+| `robo_reportado` | «Robo o faltante reportado» | Visita · revisión | Última revisión con `reported_theft` | alta | No acusa a quien lo reporta (`technician_id` —hoy `person_id`— va nulo: es un hecho de la granja) |
 | `fuera_de_su_zona` | «Fuera de su zona» | Visita | `in_my_regions = false` | baja | Reemplazos |
 | `punto_cambiado` | «Punto de granja cambiado» | Punto | Cada fila nueva de `om_farm_points` | media | Mira al admin que lo cambió, con su motivo escrito |
 | `punto_dudoso` | «¿Punto de la granja equivocado?» | Punto efectivo (o la granja, si es el de Solarverso) | En 30 días, ≥ 3 visitas de ≥ 2 técnicos a esa granja, cada una con ≥ 1 lectura usable `fuera` o `cerca` y ninguna `en_granja` | media | No mira personas. Mientras esté abierta, las alertas de lugar de esa granja son media como máximo y llevan «Ojo: el punto de esta granja puede estar mal.» |
@@ -371,7 +371,7 @@ create table public.om_alerts (
   subject_id uuid not null,            -- visita, punto, granja, llegada o reporte de visitantes
   visit_id uuid references public.om_visits (id),
   project_id uuid references public.projects (id),
-  technician_id uuid references auth.users (id),   -- solo si la regla mira la conducta de un técnico
+  technician_id uuid references auth.users (id),   -- solo si la regla mira la conducta de un técnico (construido como person_id, con occurred_at: «Como se construyó» 16)
   visitor_report_id uuid references public.om_visitor_reports (id),   -- NUEVA (B)
   detail jsonb not null default '{}' check (jsonb_typeof(detail) = 'object' and pg_column_size(detail) <= 4096),
   raised_at timestamptz not null default now(),
@@ -490,10 +490,13 @@ acusar»).**
     rechace, y el pase de granjas aísla cada punto y cada granja.
 20. **Quien reporta** solo se nombra en `robo_reportado`; `punto_dudoso` y los demás hechos de una granja no nombran a
     nadie.
-21. **Las alertas al abrir y al publicar se esperan dentro de la petición**, un tiempo fijo (`ALERTS_REQUEST_BUDGET_MS`,
-    1,5 s): igual con alertas que sin ellas (su tiempo no dice nada), nunca un error, y lo que no alcance lo termina el
-    barrido; nada depende de `event.waitUntil`. El reclamo guarda el mensaje una vez publicado y solo se devuelve si el
-    envío falló: la petición y el barrido nunca publican dos veces.
+21. **Las alertas al abrir y al publicar corren después de responder** (corrección 2; la 1 las esperaba 1,5 s fijos, y
+    se quitó): la petición responde de inmediato y entrega la evaluación a la plataforma (`afterResponse` →
+    `event.waitUntil`), que en Vercel es su propio `waitUntil` de `@vercel/functions` (plugin
+    `server/plugins/vercel-wait-until.ts`; Nitro no lo conecta solo). La respuesta, sus errores y su tiempo no dependen
+    de las alertas; fuera de Vercel corre sin esperar, con sus errores registrados; el barrido sigue de respaldo. El
+    reclamo guarda el mensaje una vez publicado y solo se devuelve si el envío falló: la petición y el barrido nunca
+    publican dos veces.
 22. **Un hilo que rechaza al bot no frena la cola:** se anota (`om_thread_refusals`, de solo agregar, la leen los
     auditores), sus visitas esperan 1, 2, 4 y luego cada 8 días, un hilo nuevo se intenta de una vez, y el barrido pasa
     de página (hasta 3).
@@ -508,6 +511,19 @@ acusar»).**
     una visita de día es media, no alta (17); un correctivo de noche cuenta como urgente, igual que una emergencia
     (media); el olvido habitual de cerrar sube a media una vez cada 14 días, no en cada visita; los minutos de noche que
     daría la cota van en el detalle sin subir la severidad.
+
+**Corrección 2 de TOyM.7 (segunda revisión; migración `040000` corregida en su sitio).**
+
+26. **La espera del hilo que rechaza al bot no desborda:** 1, 2, 4 y luego 8 días salen de una tabla acotada
+    (`(array[1, 2, 4, 8])[least(rechazos, 4)]`), nunca de una potencia convertida a entero (a los 32 rechazos
+    desbordaba y detenía toda la publicación del robot). Y cuenta rechazos **seguidos**: los anteriores a la última
+    publicación en esa granja no cuentan.
+27. **El resumen del día cuenta las alertas sin granja.**
+28. **El motivo de un punto solo se recorta de espacios:** uno de más de 300 caracteres se sigue rechazando, como antes
+    (no se corta en silencio). El recorte de espacios basta para lo que pedía la corrección 1.
+29. **La llave `emergency` del detalle de `fuera_de_horario` se llama `urgentMotive`** (emergencia o correctivo).
+30. **El pase de granjas devuelve cuántos puntos o granjas dejó fuera** (`raised`, `skipped`), y el barrido lo registra.
+
 
 ## A.4 Qué ven la oficina y auditoría
 
@@ -1231,7 +1247,8 @@ Revísala en Klima Onsite → Integridad.
 `20261202045000_oym_visitor_alerts.sql` (TOyM.V4): `evaluate_visitor_alerts(p_report_id uuid) returns table (alert_id
 uuid, rule public.om_alert_rule, severity public.om_alert_severity, reporter_name text, project_code text,
 project_name text, reported_at timestamptz, detail jsonb)` (robot; inserta con `visitor_report_id`,
-`technician_id` nulo, y devuelve las `alta`/`media` sin publicar) y `sweep_visitor_reports(p_now timestamptz)
+`person_id` nulo —la columna se llamaba `technician_id`: ver A.3 «Como se construyó» 16— y `occurred_at = reported_at`,
+y devuelve las `alta`/`media` sin publicar) y `sweep_visitor_reports(p_now timestamptz)
 returns table (report_id uuid)` (robot; los del día anterior, para los cruces). `sweepVisits` las llama.
 
 ## B.5 Pantallas nativas y textos
@@ -1693,7 +1710,7 @@ después de TOyM.7.
   publicar; 20:00 → `visitantes_de_noche` alta si no esperados y media si esperados, 19:59 → nada; `material_sale`
   alta sin esperar y media esperados; `visitantes_sin_tecnico` en `Q802` (en operación) sin visita ± 2 h → media, con
   una visita de Olivo a 1 h 59 min → nada, en `Q801` (en obra) → nada; `placa_repetida` con la placa en otra granja
-  hace 29 días → media, hace 31 → nada, si eran esperados → nada; toda alerta de visitantes lleva `technician_id`
+  hace 29 días → media, hace 31 → nada, si eran esperados → nada; toda alerta de visitantes lleva `person_id`
   nulo y su `visitor_report_id`; dos evaluaciones → una alerta; Olivo, Ana, Inés, Gina y `anon` → `42501`.
 - `alerts.test.ts`: `a visitor alert carries the plate and never a name`.
 - `visitor-alerts.test.ts`: `the reporter's request never waits for or fails on the alerts`; `only high ones carry

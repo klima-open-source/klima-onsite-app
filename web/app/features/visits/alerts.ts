@@ -119,7 +119,7 @@ const DETAIL_SCHEMAS = {
     nightMinutes: Count,
     openedAtNight: z.boolean(),
     /** Whether the report gives an urgent motive (an emergency or a corrective call-out); null while unread. */
-    emergency: z.boolean().nullable(),
+    urgentMotive: z.boolean().nullable(),
     /** The closing was a bound (his next visit, or by itself): the end is his last reading. */
     inferredEnd: z.boolean(),
     /** The end is not proven on the farm (inferred, or his closing reading was not there): never above `media`. */
@@ -307,9 +307,9 @@ function factsOf(detail: AlertDetail): string[] {
       else if (facts.nightMinutes > 0)
         lines.push(`${facts.nightMinutes} min de la visita cayeron de noche ${NIGHT}.`)
       else lines.push('Fuera de la jornada (lunes a sábado, de 6 a. m. a 6 p. m.).')
-      if (facts.emergency === true)
+      if (facts.urgentMotive === true)
         lines.push('El reporte da un motivo urgente (emergencia o correctivo).')
-      if (facts.emergency === null && (facts.openedAtNight || facts.nightMinutes > 0)) {
+      if (facts.urgentMotive === null && (facts.openedAtNight || facts.nightMinutes > 0)) {
         lines.push('Aún no se sabe si fue una emergencia.')
       }
       if (facts.inferredEnd) lines.push('La hora de salida es inferida de su última lectura.')
