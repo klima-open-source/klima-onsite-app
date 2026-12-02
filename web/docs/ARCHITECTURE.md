@@ -415,6 +415,15 @@ Funciones (las `security definer` empiezan por comprobar quién llama):
 
 ## Roles y RLS
 
+**Acceso por cédula (`20261203000000`).** Además del rol del token, una persona aprobada por cédula tiene su rol en
+`people.role` (tipo `claimable_role`: `residente`, `sst`, `almacenista`; ningún rol de oficina cabe ahí). `jwt_role()` es
+el único lugar donde se lee: primero el del token, y si no hay, el aprobado para `auth.uid()` (`approved_role()`). La
+cuenta del teléfono es anónima y no tiene rol: no lee ni escribe nada (`record_location_pings`, `record_usage_events` y
+las suscripciones push piden rol por un disparador). La cédula solo existe como HMAC calculado por el servidor
+(`people.cedula_hmac`, `account_claims.cedula_hmac`): ningún rol de la API lee esa columna, ni la oficina. Quien aprueba
+lo hace con `approve_claim` (la oficina, los tres roles; el residente, almacenista en su obra); `claim_decisions` solo
+se agrega. Retirar o mover a una persona termina su asignación en la misma sentencia (`people_end_assignments`).
+
 El rol vive en `app_metadata.role` del usuario de Supabase Auth, que solo la `service_role` puede
 escribir. Una cuenta nueva no tiene rol y no puede hacer nada. Un solo rol por cuenta, y cuatro
 **capacidades** que se suman en la base:

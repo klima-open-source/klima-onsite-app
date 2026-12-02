@@ -621,6 +621,25 @@ código de antes del rediseño, que necesita lo que borra.
   - la decisión del dueño sobre el tope de 12 h;
   - una compilación con `-PklimaPresenceBackground=true`.
 
+### 10. Acceso por cédula (`20261203000000_cedula_accounts`)
+
+Va **después** del paso 5 y **antes** del paso 7 (depende de `has_app_role`, `terms_versions` y `project_assignments`
+de esa tanda), sola, en su propia transacción, como las demás. Solo agrega; reemplaza `jwt_role`, `author_display_name`
+y `can_report_in` conservando su firma y su respuesta para quien tiene rol en el token.
+
+1. **Antes de encender «Allow anonymous sign-ins»** (tarea S2): aplicar `20261130130000_drop_legacy`, o dejar que esta
+   migración retire el permiso de `reporting_ranking` (lo hace sola si la función sigue ahí). Hasta entonces esa función
+   le entregaba el nombre y los conteos de todos los residentes a cualquier sesión.
+2. **El rol de una persona aprobada vive en `people.role`**, no en `auth.users`: `jwt_role()` lee primero el rol del
+   token (el del operador) y, si no hay, el aprobado. Una persona aprobada tiene su rol al instante, sin esperar un
+   token nuevo. Lo que lee `auth.users` directamente (la lista de `/asignaciones`, los recordatorios, el ranking y la
+   tabla de la semana) **todavía no ve** a una persona aprobada por cédula; eso se cambia en S4/S5, no aquí.
+3. **No hay ningún texto de consentimiento publicado:** sin una fila en `account_consent_versions`, todo reclamo
+   responde `consentimiento_no_publicado` y no se guarda. Se publica en su propia migración cuando jurídica lo apruebe.
+4. **Prueba de la tarea (en el proyecto de pruebas, no en producción):** que una persona aprobada tenga rol sin
+   token nuevo y que quien pasó a otro teléfono quede sin rol y sin obra al instante. No hace falta que `postgres`
+   pueda escribir `auth.users`: esta ruta no lo hace.
+
 ### Lo que no se puede cambiar después de aplicar por primera vez
 
 - **Las tablas encadenadas.** Cada fila entra a `om_ledger` con el hash de `to_jsonb(fila)`. Agregar, quitar,
