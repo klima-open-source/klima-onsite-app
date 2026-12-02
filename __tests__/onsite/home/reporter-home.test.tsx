@@ -3,7 +3,7 @@
  */
 import fs from 'fs';
 import React from 'react';
-import { BackHandler, StyleSheet } from 'react-native';
+import { BackHandler, ScrollView, StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import type TestRenderer from 'react-test-renderer';
 import { SyncStage } from '~/features/reports/outbox';
@@ -47,6 +47,7 @@ import {
   buttonLabels,
   findButton,
   hasButton,
+  PHONE,
   press,
   render,
   rerender,
@@ -1189,6 +1190,19 @@ describe('ReporterHome: what fits on a small phone (emulator run 6)', () => {
         node.props.children === text,
     ).props;
   }
+
+  it('the last card can be scrolled clear of the gesture bar', async () => {
+    const { renderer } = home();
+    await settle();
+    const scroll = renderer.root.findByType(ScrollView);
+    const style = Object.assign(
+      {},
+      ...[scroll.props.contentContainerStyle].flat(Infinity).filter(Boolean),
+    );
+    expect(style.paddingBottom).toBeGreaterThanOrEqual(
+      PHONE.insets.bottom + 16,
+    );
+  });
 
   it('FOTO and ENVIAR keep to one line each, shrinking rather than breaking a word, and carry no second line', async () => {
     const { renderer } = home();
