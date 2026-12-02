@@ -151,15 +151,20 @@ function incompletePoints(answer: z.output<typeof ReplySchema>): SafetyPoint[] {
 const NOTE_SENTENCE = /[^.;\n]*[.;\n]*/g
 
 /**
- * The notes without a quiet-day sentence («Sin incidentes…») when they also
- * carry an incident or a near miss («Seguridad:»): a reassuring line never
- * sits on top of one.
+ * A sentence that says only the quiet day: «Sin incidentes», or «Sin incidentes en el resto de la obra» and
+ * the like, with nothing after a comma. One that says more («…, pero la grúa rozó la línea») is not this.
+ */
+const ONLY_A_QUIET_DAY = new RegExp(`^${NoteMarker.NO_INCIDENTS}(\\s+en el resto\\b[^,:]*)?[\\s.;!]*$`, 'i')
+
+/**
+ * The notes without a sentence that only says a quiet day («Sin incidentes.») when they also carry an
+ * incident or a near miss («Seguridad:»): a reassuring line never sits on top of one. A sentence with more
+ * in it is kept whole, so nothing said is lost.
  */
 function withoutQuietDayOverIncident(notes: string | null): string | null {
   if (notes === null || !notesSay(notes, NoteMarker.SAFETY)) return notes
-  const quiet = NoteMarker.NO_INCIDENTS.toLowerCase()
   return (notes.match(NOTE_SENTENCE) ?? [])
-    .filter((sentence) => !sentence.trim().toLowerCase().startsWith(quiet))
+    .filter((sentence) => !ONLY_A_QUIET_DAY.test(sentence.trim()))
     .join('')
     .trim()
 }

@@ -214,6 +214,12 @@ describe('what Claude is told of a safety report', () => {
     expect(
       parse({ notas: 'Charla dada.\nSin incidentes.\nSeguridad: casi accidente con la grúa.' })?.extraction.notes,
     ).toBe('Charla dada. Seguridad: casi accidente con la grúa.')
+    // A sentence that says more than the quiet day is kept whole: its detail is never lost (P-2).
+    expect(
+      parse({
+        notas: 'Seguridad: casi accidente con la grúa. Sin incidentes con lesión, pero la grúa rozó la línea.',
+      })?.extraction.notes,
+    ).toBe('Seguridad: casi accidente con la grúa. Sin incidentes con lesión, pero la grúa rozó la línea.')
     // Without the marker, the quiet day stays as said; a sentence that only mentions days without incidents too.
     expect(parse({ notas: 'Llevamos 30 días sin incidentes. Sin incidentes.' })?.extraction.notes).toBe(
       'Llevamos 30 días sin incidentes. Sin incidentes.',
