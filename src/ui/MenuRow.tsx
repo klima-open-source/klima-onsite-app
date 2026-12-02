@@ -25,7 +25,6 @@ export interface MenuRowProps {
   badge?: number;
   checked?: boolean;
   role: MenuRowRole;
-  action?: { label: string; onPress: () => void };
   onPress: () => void;
   disabled?: boolean;
 }
@@ -64,11 +63,6 @@ const styles = StyleSheet.create({
   },
   texts: { flex: 1 },
   trailing: { marginLeft: JORNADA_SPACE.md },
-  action: {
-    minHeight: ROW_HEIGHT,
-    justifyContent: 'center',
-    paddingHorizontal: JORNADA_SPACE.md,
-  },
 });
 
 /** One line of the menu: at least 56 dp (64 with a detail), a switch announces its state in words. */
@@ -126,16 +120,6 @@ export function MenuRow(props: MenuRowProps): React.JSX.Element {
           />
         ) : null}
       </Pressable>
-      {props.action ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={props.action.label}
-          onPress={props.action.onPress}
-          style={styles.action}
-        >
-          <JText role={TextRole.LABEL}>{props.action.label}</JText>
-        </Pressable>
-      ) : null}
     </View>
   );
 }

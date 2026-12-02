@@ -81,25 +81,6 @@ describe('MenuRow', () => {
     expect(row.props.accessibilityState).toMatchObject({ disabled: true });
     expect(row.props.disabled).toBe(true);
   });
-
-  it('its own action is a separate 56 dp button', () => {
-    const action = jest.fn();
-    const renderer = render(
-      <MenuRow
-        icon="log-in"
-        label="Mi asistencia"
-        role={MenuRowRole.BUTTON}
-        action={{ label: 'Cambiar', onPress: action }}
-        onPress={jest.fn()}
-      />,
-    );
-    expect(buttonLabels(renderer)).toEqual(
-      expect.arrayContaining(['Mi asistencia', 'Cambiar']),
-    );
-    press(renderer, 'Cambiar');
-    expect(action).toHaveBeenCalledTimes(1);
-    expect(style(findButton(renderer, 'Cambiar')).minHeight).toBe(56);
-  });
 });
 
 describe('StatusBand', () => {

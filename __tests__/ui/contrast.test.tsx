@@ -171,7 +171,6 @@ const PIECES: ReadonlyArray<[string, React.ReactElement]> = [
       trailing="Ana"
       badge={2}
       role={MenuRowRole.BUTTON}
-      action={{ label: 'Cambiar', onPress: noop }}
       onPress={noop}
     />,
   ],

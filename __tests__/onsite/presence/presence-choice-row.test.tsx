@@ -9,7 +9,11 @@ import { act } from 'react-test-renderer';
 import { WhatWeRecordScreen } from '../../../src/onsite/home/WhatWeRecordScreen';
 import { PresenceChoice } from '../../../src/onsite/presence/presence-controller';
 import { PRESENCE_CHOICE_TEXTS } from '../../../src/onsite/presence/texts';
+import { StyleSheet } from 'react-native';
+import type { ReactTestInstance } from 'react-test-renderer';
+import { MenuRow } from '../../../src/ui/MenuRow';
 import {
+  findButton,
   hasButton,
   press,
   render,
@@ -17,6 +21,13 @@ import {
 } from '../../../test-support/screen';
 
 jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
+
+function flatStyle(node: ReactTestInstance): Record<string, unknown> {
+  const { style } = node.props;
+  return (StyleSheet.flatten(
+    typeof style === 'function' ? style({ pressed: false }) : style,
+  ) ?? {}) as Record<string, unknown>;
+}
 
 function screen(choice: PresenceChoice) {
   const onTurnOn = jest.fn();
@@ -91,6 +102,33 @@ describe('«Registro de ingreso a las minigranjas» on «Qué registra la app»'
     view.toggle();
     expect(view.onTurnOff).toHaveBeenCalledTimes(1);
     expect(view.onTurnOn).not.toHaveBeenCalled();
+  });
+
+  it('without the permission, «Abrir ajustes» is a button of its own under the switch — not a second tap target beside it squeezing the words', () => {
+    const view = screen(PresenceChoice.ON_WITHOUT_LOCATION);
+    const [row] = view.renderer.root.findAllByType(MenuRow);
+    // The switch's row gives its whole width to the words: nothing beside them but its box.
+    expect(row.props.action).toBeUndefined();
+    expect(row.props.detail).toBe(
+      'Activado, sin permiso de ubicación. Puedes darlo en los ajustes del teléfono.',
+    );
+    const settings = findButton(view.renderer, 'Abrir ajustes');
+    expect(row.findAll(node => node === settings)).toHaveLength(0);
+    // A real button, as tall as the others of the field screens, that reads as one.
+    expect(
+      settings.findAll(
+        node =>
+          typeof node.type === 'string' &&
+          node.type === 'Text' &&
+          node.props.children === 'Abrir ajustes',
+      ),
+    ).toHaveLength(1);
+    expect(flatStyle(settings).minHeight).toBeGreaterThanOrEqual(56);
+    act(() => {
+      settings.props.onPress();
+    });
+    expect(view.onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(view.onTurnOff).not.toHaveBeenCalled();
   });
 
   it('only that state offers the settings', () => {
