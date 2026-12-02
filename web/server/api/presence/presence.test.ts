@@ -607,6 +607,18 @@ describe('GET /api/presence/farms', () => {
     await expect(farms(eventAs(UserRole.OM_TECHNICIAN))).resolves.toEqual([])
   })
 
+  it('a person the record is not for (no terms that cover it: an SST, a storekeeper, a resident) gets an empty list with its version, never an error', async () => {
+    for (const role of [UserRole.SAFETY_OFFICER, UserRole.STOREKEEPER, UserRole.RESIDENT]) {
+      // The database answers nothing to whoever the record is not for (`presence_farms()`).
+      supabase.supabaseRequest.mockResolvedValue([])
+      const event = eventAs(role)
+      await expect(farms(event)).resolves.toEqual([])
+      expect(setResponseStatus).not.toHaveBeenCalled()
+      expect(headers.sent.ETag).toMatch(/^"[0-9a-f]{64}"$/)
+    }
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
   it('every role of the app passes the guard; an unknown role or none does not', async () => {
     supabase.supabaseRequest.mockResolvedValue([])
     for (const role of KNOWN_ROLES) {

@@ -181,7 +181,8 @@ const FarmRowSchema = z.object({
 
 /**
  * Every active farm with a point, in works or in operation, with its radius and, where the caller has a link
- * to it, its name; and the version of that list (a hash of exactly what is served).
+ * to it, its name — none for a caller the farm-entry record is not for (`presence_farms()`); and the version
+ * of that list (a hash of exactly what is served).
  */
 export async function listPresenceFarms(event: H3Event): Promise<WatchedFarmCatalog> {
   const answer = await call(event, Rpc.PRESENCE_FARMS, {}, LOAD_RETRY)

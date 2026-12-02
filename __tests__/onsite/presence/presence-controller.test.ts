@@ -11,10 +11,7 @@ import { PresenceKind } from '~/features/presence/types';
 import path from 'path';
 import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
 import { RETRY_FIRST_MS } from '../../../src/onsite/outbox/outbox-controller';
-import {
-  CATALOG_MAX_AGE_MS,
-  CATALOG_REFRESH_AFTER_MS,
-} from '../../../src/onsite/presence/catalog';
+import { CATALOG_MAX_AGE_MS } from '../../../src/onsite/presence/catalog';
 import {
   createPresenceController,
   PRESENCE_FIX_EVERY_MS,
@@ -34,7 +31,13 @@ import {
   PresenceConsent,
 } from '../../../src/onsite/presence/presence-store';
 import type { PresenceStore } from '../../../src/onsite/presence/presence-store';
-import type { PresenceSyncOutcome } from '../../../src/onsite/presence/presence-sync';
+import { createPresenceSync } from '../../../src/onsite/presence/presence-sync';
+import type {
+  PresenceSync,
+  PresenceSyncOutcome,
+} from '../../../src/onsite/presence/presence-sync';
+import type { OnsiteApi, OnsiteResponse } from '../../../src/onsite/net/api';
+import { CATALOG_REFRESH_AFTER_MS } from '../../../src/onsite/presence/catalog';
 import {
   ARRIVAL_DWELL_MS,
   FarmPhase,
@@ -1386,5 +1389,65 @@ describe('a capture under way on a home holds the record (M6 / L1: no dialog ove
     h.controller.setActive(true);
     await h.settle();
     expect(h.location.fix).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a person the record is not for gets an empty catalog (I-2): quiet', () => {
+  it('no reading, nothing on screen, nothing logged, and the catalog is asked again only when due — never a storm', async () => {
+    const asked: string[] = [];
+    // The server answers no farm to whoever the record is not for (`presence_farms()`), with its version.
+    const api: OnsiteApi = {
+      async request<T>(): Promise<T> {
+        throw new Error('the catalog and the facts go through requestRaw');
+      },
+      async requestRaw<T>(route: string): Promise<OnsiteResponse<T>> {
+        asked.push(route);
+        return {
+          status: 200,
+          headers: new Headers({ etag: '"vacio"' }),
+          body: [] as T,
+        };
+      },
+    };
+    let real: PresenceSync | null = null;
+    const h = harness(
+      { sync: async () => (real ? real.run() : QUIET) },
+      { catalog: false },
+    );
+    real = createPresenceSync({
+      open: () => h.store,
+      api,
+      tokens: { epoch: () => 0 },
+      ownerId: () => 'ana',
+      isConnected: async () => true,
+      newId: () => 'device-1',
+    });
+    h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
+    h.controller.sessionChanged();
+    await h.settle();
+    const shownAtStart = h.controller.snapshot();
+
+    // An hour of checks on screen, and a resume.
+    await jest.advanceTimersByTimeAsync(6 * PRESENCE_FIX_EVERY_MS);
+    h.controller.setActive(false);
+    await jest.advanceTimersByTimeAsync(PRESENCE_RESUME_GAP_MS);
+    h.controller.setActive(true);
+    await h.settle();
+
+    expect(asked).toEqual(['/api/presence/farms']);
+    expect(h.location.fix).not.toHaveBeenCalled();
+    expect(h.store.forOwner('ana').pending(10)).toEqual([]);
+    expect(mockLogError).not.toHaveBeenCalled();
+    expect(h.controller.snapshot()).toBe(shownAtStart);
+    expect(h.controller.snapshot()).toMatchObject({
+      step: PresenceIntroStep.NONE,
+      choice: PresenceChoice.ON,
+    });
+
+    // Asked again once it is due, as any catalog is: then, if it is still empty, quiet again.
+    await jest.advanceTimersByTimeAsync(CATALOG_REFRESH_AFTER_MS);
+    expect(asked).toEqual(['/api/presence/farms', '/api/presence/farms']);
+    expect(h.location.fix).not.toHaveBeenCalled();
+    expect(mockLogError).not.toHaveBeenCalled();
   });
 });

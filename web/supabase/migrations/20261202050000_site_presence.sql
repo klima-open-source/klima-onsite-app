@@ -17,7 +17,8 @@
 -- TERMS, FAIL CLOSED. A technician's entries rest on any terms he accepted (his clause covers them, OyM-enm.
 -- §A.5; `has_accepted_terms`); anyone else's only on a text that covers the farm entry record of every
 -- account (`terms_versions.covers_site_presence`, the clause of §R.6.4; `has_accepted_presence_terms`).
--- Until legal publishes such a text, every non-technician entry is `sin_terminos`.
+-- Until legal publishes such a text, every non-technician entry is `sin_terminos`. The farm catalog follows
+-- the same rule: whoever the record is not for gets no farm point (`presence_farms()`).
 -- WHO READS. Each person her own entries (her right of access, for «Mis ingresos») and the auditors all of
 -- them (`is_auditor()`); the office without the flag, the leaders, the residents, the robot and anon
 -- nothing of anyone else's. Nobody changes or deletes an entry: no grant, no policy, and a trigger for the
@@ -339,14 +340,18 @@ grant execute on function public.record_presence_events(jsonb) to authenticated;
 
 -- ─── The farms the phone watches ─────────────────────────────────────────────
 
--- Every active farm in works or in operation that has a point (the last correction; without one,
--- Solarverso's site with the default radius, 300: `om_effective_point`), by code, at most
+-- Only for a person the record is for now, by the writer's own rule (TERMS above): a technician who
+-- accepted his terms, anyone else who accepted a text that covers everyone's record. To every other role
+-- of the app it answers no farm at all — an empty list, not a refusal: the points of the company's farms
+-- (operating ones too, often unattended) are never handed to an account that records nothing.
+-- For that person: every active farm in works or in operation that has a point (the last correction;
+-- without one, Solarverso's site with the default radius, 300: `om_effective_point`), by code, at most
 -- PRESENCE_MAX_FARMS. A normal account never sees a test farm and a demo account sees only those. Only
 -- what the phone needs to tell when it enters one: id, code, point and radius; nothing says which farms
 -- are in operation or unattended. The name only of the farms the person has a link to: the ones she
 -- already reads (`projects_select`: the office every farm; her work, its terrain and a work left under 15
 -- days ago; a leader her regions) and, for a technician, those of his zones and those with no region.
--- For any role of the app; anyone else is refused.
+-- No role of the app (none, an unknown one, the robot) or anon: refused.
 create function public.presence_farms()
 returns table (id uuid, code text, name text, latitude double precision, longitude double precision, radius_m integer)
 language plpgsql stable
@@ -357,6 +362,11 @@ as $$
 begin
   if auth.uid() is null or not public.has_app_role() then
     raise exception 'Esta cuenta no registra ingresos.' using errcode = '42501';
+  end if;
+  -- The record is not for this person (yet): no farm.
+  if not (case when public.is_om_technician() then public.has_accepted_terms(public.report_clock())
+               else public.has_accepted_presence_terms(public.report_clock()) end) then
+    return;
   end if;
 
   return query

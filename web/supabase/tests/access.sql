@@ -11546,7 +11546,7 @@ begin
 end $$;
 rollback;
 
-\echo '118f. the farm catalog for entries: active farms with a point, in works or in operation; names only where one has a link; known roles only'
+\echo '118f. the farm catalog for entries: only for a person the record is for (a technician with his terms; anyone else with a covering text); active farms with a point, in works or in operation; names only where one has a link; known roles only'
 begin;
 insert into public.projects (id, code, name, region, active, is_test, under_construction, in_operation, site_latitude, site_longitude) values
   ('10000000-0000-0000-0000-000000011861', 'P861', 'En obra, en Santander', 'santander', true, false, true, false, 9.5, -74.5),
@@ -11572,6 +11572,74 @@ insert into public.region_leaders (user_id, region, assigned_by) values
   on conflict do nothing;
 insert into public.om_regions (user_id, region, assigned_by) values
   ('00000000-0000-0000-0000-000000001001', 'santander', '00000000-0000-0000-0000-00000000000d');
+-- A contractor's SST and storekeeper, with roles of the app and no terms of their own.
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000011871', 'sst.contratista@x.test', '{"role":"sst"}'),
+  ('00000000-0000-0000-0000-000000011872', 'almacen.contratista@x.test', '{"role":"almacenista"}');
+insert into test.people (name, id, role, meta) values
+  ('sofia', '00000000-0000-0000-0000-000000011871', 'sst', '{}'),
+  ('leo', '00000000-0000-0000-0000-000000011872', 'almacenista', '{}');
+-- The farms are for whoever the record is for, and nobody else: before any terms, nobody gets one. An empty
+-- answer, never a refusal: a role of the app that does not record (yet) is not an error.
+do $$
+declare
+  v_codes text[] := array['P861', 'P862', 'P863', 'P864', 'P865', 'P866', 'P867', 'P868', '0054', '0063'];
+  v_who text;
+begin
+  foreach v_who in array array['dario', 'carla', 'gina', 'ines', 'ana', 'lina', 'olivo', 'otto', 'sofia', 'leo'] loop
+    assert test.presence_farms_as(v_who, v_codes) = '{}'::jsonb,
+      v_who || ': the record is not for her yet, so not a single farm point';
+  end loop;
+end $$;
+
+-- The technicians accept their terms (their clause covers their own entries): from then on, the catalog.
+select test.decide('olivo', true);
+select test.decide('otto', true);
+-- The decisions are stamped with the real clock: the catalog is asked after them.
+select set_config('klima.test_now', clock_timestamp()::text, true);
+do $$
+declare
+  v_codes text[] := array['P861', 'P862', 'P863', 'P864', 'P865', 'P866', 'P867', 'P868', '0054', '0063'];
+  v_farms jsonb;
+  v_who text;
+begin
+  -- Olivo: active farms with a point, in works or in operation; the names of his zones and of farms with no
+  -- region. Otto, only those with no region.
+  v_farms := test.presence_farms_as('olivo', v_codes);
+  assert (select array_agg(k order by k) from jsonb_object_keys(v_farms) k) = array['0054', 'P861', 'P862', 'P867'],
+    'active farms with a point, in works or in operation; not off, not idle, not a test, not without a point, not (0, 0): '
+      || v_farms::text;
+  assert v_farms -> 'P861' = '{"name":"En obra, en Santander","latitude":9.5,"longitude":-74.5,"radius":300}'::jsonb,
+    'Solarverso''s point with the default radius';
+  assert v_farms -> 'P867' = '{"name":"Punto corregido","latitude":10.1,"longitude":-75.1,"radius":450}'::jsonb,
+    'or the point an admin corrected, with its radius';
+  assert v_farms #>> '{P861,name}' is not null and v_farms #>> '{P867,name}' is not null
+    and v_farms #>> '{P862,name}' is not null and v_farms -> '0054' -> 'name' = 'null'::jsonb,
+    'a technician gets the names of his zones and of farms with no region: ' || v_farms::text;
+  v_farms := test.presence_farms_as('otto', v_codes);
+  assert v_farms -> 'P861' -> 'name' = 'null'::jsonb and v_farms #>> '{P862,name}' is not null,
+    'one without zones only those with no region: ' || v_farms::text;
+
+  -- Their terms do not cover anyone else's record: the office, a resident, a leader, the SST and the storekeeper
+  -- still get nothing.
+  foreach v_who in array array['dario', 'carla', 'gina', 'ines', 'ana', 'lina', 'sofia', 'leo'] loop
+    assert test.presence_farms_as(v_who, v_codes) = '{}'::jsonb, v_who || ': a technician''s terms are not hers';
+  end loop;
+end $$;
+
+-- Otto withdraws: no more farms for him.
+select test.decide('otto', false);
+select set_config('klima.test_now', clock_timestamp()::text, true);
+do $$
+begin
+  assert test.presence_farms_as('otto', array['P861', 'P862', '0054']) = '{}'::jsonb, 'withdrawn, no catalog';
+end $$;
+
+-- Legal publishes the text that covers everyone's record; whoever accepts it gets the catalog, and the names
+-- where she has a link, as before.
+select test.publish_presence_terms();
+select test.accept_current(v_who) from unnest(array['dario', 'carla', 'gina', 'ines', 'ana', 'lina', 'sofia']) v_who;
+select set_config('klima.test_now', clock_timestamp()::text, true);
 do $$
 declare
   v_codes text[] := array['P861', 'P862', 'P863', 'P864', 'P865', 'P866', 'P867', 'P868', '0054', '0063'];
@@ -11580,12 +11648,7 @@ declare
 begin
   v_farms := test.presence_farms_as('dario', v_codes);
   assert (select array_agg(k order by k) from jsonb_object_keys(v_farms) k) = array['0054', 'P861', 'P862', 'P867'],
-    'active farms with a point, in works or in operation; not off, not idle, not a test, not without a point, not (0, 0): '
-      || v_farms::text;
-  assert v_farms -> 'P861' = '{"name":"En obra, en Santander","latitude":9.5,"longitude":-74.5,"radius":300}'::jsonb,
-    'Solarverso''s point with the default radius';
-  assert v_farms -> 'P867' = '{"name":"Punto corregido","latitude":10.1,"longitude":-75.1,"radius":450}'::jsonb,
-    'or the point an admin corrected, with its radius';
+    'the same farms for everyone the record is for: ' || v_farms::text;
   foreach v_who in array array['carla', 'gina', 'ines'] loop
     assert (select bool_and(f.value ->> 'name' is not null) from jsonb_each(test.presence_farms_as(v_who, v_codes)) f)
       and (select count(*) from jsonb_object_keys(test.presence_farms_as(v_who, v_codes))) = 4,
@@ -11594,7 +11657,7 @@ begin
 
   -- Ana: her work and its terrain by name; the rest by code only.
   v_farms := test.presence_farms_as('ana', v_codes);
-  assert (select count(*) from jsonb_object_keys(v_farms)) = 4, 'a resident gets every farm, to know when she enters it';
+  assert (select count(*) from jsonb_object_keys(v_farms)) = 4, 'a resident who accepted gets every farm, to know when she enters it';
   assert v_farms #>> '{0054,name}' = 'Magangué Occidente' and v_farms #>> '{P862,name}' = 'En operación, terreno de Magangué'
     and v_farms -> 'P861' -> 'name' = 'null'::jsonb and v_farms -> 'P867' -> 'name' = 'null'::jsonb,
     'and the names of her work and its terrain only: ' || v_farms::text;
@@ -11602,14 +11665,20 @@ begin
   v_farms := test.presence_farms_as('lina', v_codes);
   assert v_farms #>> '{0054,name}' = 'Magangué Occidente' and v_farms -> 'P861' -> 'name' = 'null'::jsonb
     and v_farms -> 'P862' -> 'name' = 'null'::jsonb, 'a leader gets the names of her region: ' || v_farms::text;
-  -- Olivo: his zones and the farms with no region; Otto, only those with no region.
-  v_farms := test.presence_farms_as('olivo', v_codes);
-  assert v_farms #>> '{P861,name}' is not null and v_farms #>> '{P867,name}' is not null
-    and v_farms #>> '{P862,name}' is not null and v_farms -> '0054' -> 'name' = 'null'::jsonb,
-    'a technician gets the names of his zones and of farms with no region: ' || v_farms::text;
-  v_farms := test.presence_farms_as('otto', v_codes);
-  assert v_farms -> 'P861' -> 'name' = 'null'::jsonb and v_farms #>> '{P862,name}' is not null,
-    'one without zones only those with no region: ' || v_farms::text;
+  -- The contractor's SST who accepted gets the points (no names: no link); the storekeeper who did not, nothing.
+  v_farms := test.presence_farms_as('sofia', v_codes);
+  assert (select count(*) from jsonb_object_keys(v_farms)) = 4
+    and (select bool_and(f.value -> 'name' = 'null'::jsonb) from jsonb_each(v_farms) f),
+    'an SST who accepted a covering text gets the points, and no name without a link: ' || v_farms::text;
+  assert test.presence_farms_as('leo', v_codes) = '{}'::jsonb, 'a storekeeper who did not accept it gets nothing';
+end $$;
+
+-- A covering text accepted, then withdrawn: nothing again.
+select test.accept_current('ana', false);
+select set_config('klima.test_now', clock_timestamp()::text, true);
+do $$
+begin
+  assert test.presence_farms_as('ana', array['P861', 'P862', '0054']) = '{}'::jsonb, 'withdrawn, no catalog';
 end $$;
 
 -- A demo account sees the test farms alone.
