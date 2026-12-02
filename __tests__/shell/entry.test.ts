@@ -219,17 +219,21 @@ describe('decideEntry over the whole state grid', () => {
     }
   });
 
-  it('a resident lands on «Usa la web» while the report is not native: pilot on or off, project or not', () => {
+  it('a resident with the pilot on and a project lands on the reporter home; without either, on «Usa la web»', () => {
     const residents = grid.filter(
       ({ auth }) =>
         auth.status === SessionStatus.SIGNED_IN &&
         auth.profile.user.role === UserRole.RESIDENT,
     );
     expect(residents.length).toBeGreaterThan(0);
-    for (const { decision } of residents) {
+    for (const { auth, hasProject, decision } of residents) {
+      const pilot =
+        auth.status === SessionStatus.SIGNED_IN &&
+        auth.profile.client.reportScreen;
       expect(decision.klima).toEqual({
         kind: LandingKind.SCREEN,
-        screen: OnsiteScreen.USA_LA_WEB,
+        screen:
+          pilot && hasProject ? OnsiteScreen.HOY : OnsiteScreen.USA_LA_WEB,
       });
     }
   });

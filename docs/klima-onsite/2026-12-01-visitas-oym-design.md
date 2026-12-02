@@ -31,7 +31,7 @@ ejecutó ninguna app.
 | Dónde | **Solo en la app nativa** Klima Onsite. El servidor y la base son los de `web/` (Nitro + Supabase), sin pantallas web |
 | Rol | `tecnico_oym` («Técnico de O&M»), un rol por cuenta. Cubre **zonas** (las regionales que ya existen); puede abrir visita en **cualquier** granja activa |
 | Granjas | Las de `projects`. Las que ya operan entran desde Solarverso (`in_operation`). Punto de Solarverso, corregible por un admin con motivo, en una tabla que no se borra |
-| Radio | 300 m por defecto (100–2.000 por granja). «Lejos» solo más allá de radio + precisión + 250 m |
+| Radio | 300 m por defecto (100–2.000 por granja). El teléfono dice `en_granja` hasta radio + precisión, `cerca` hasta +250 m y `fuera` solo más allá; `cerca` nunca alerta |
 | Ubicación | Solo al abrir y al cerrar, cada 10 min con la visita abierta y la app en pantalla, y (OyM 2) al entrar o salir de una granja por geocerca. **Nunca un recorrido** |
 | Términos | Un documento para todos los roles, con cláusula de ubicación por rol, **versionado y aceptado una vez**. Obligatorio para `tecnico_oym`; si no acepta, no usa la app como O&M |
 | Pantalla | Después de aceptar, **nada en la app menciona la ubicación**. Lo único que deriva de ella: el orden callado de la lista de granjas y, en OyM 2, «Llegaste a… Abre tu visita.» |
@@ -57,8 +57,8 @@ materiales. La empresa necesita responder, con datos que sirvan ante un juez o e
 
 1. Cada visita de O&M es un registro con llegada, salida, granja, persona y un reporte por voz y fotos, que
    llega a la oficina y al hilo de la granja.
-2. La presencia queda verificada: ubicación con precisión al abrir y cerrar (y durante), distancia a la
-   granja, ubicación simulada, reloj del teléfono contra el del servidor; con la app instalada, la llegada y
+2. La presencia queda registrada como hecho (el teléfono dice si está dentro del radio de la granja) al abrir y
+   cerrar (y durante), con ubicación simulada, reloj del teléfono contra el del servidor; con la app instalada, la llegada y
    la salida de cada granja aunque la app esté cerrada.
 3. La oficina de auditoría ve lo que no cuadra (visita sin reporte, lejos de la granja, de noche, sin
    ubicación, material retirado, presencia sin visita) y lo revisa con un registro que nadie puede cambiar.
@@ -411,7 +411,15 @@ se graba y se envía; el hueco se guarda y le llega a auditoría.
 | Al entrar, quedarse o salir de una granja | Geocerca del sistema (sección 5.4) | `om_presence_events` | OyM 2 |
 | Cambio de permiso o GPS apagado | Al abrir la app y al registrar geocercas | `om_presence_events` `permiso` | OyM 2 |
 
-Cada lectura lleva: latitud, longitud, precisión, `mocked` (Android: proveedor simulado; iOS 15+:
+**Enmienda (decisión del dueño, TOyM.3): ninguna coordenada de una persona llega al servidor ni se guarda.** El
+teléfono compara dónde está con el punto y el radio de cada granja (`visitable_farms`; los puntos de las granjas
+no son datos personales) y manda **solo el hecho**: dentro del radio de la granja de la visita, de otra granja,
+de ninguna, o sin posición utilizable. Lo que sigue de esta sección sobre latitud, longitud, precisión y
+distancia describe lo que el teléfono lee y calcula; nada de eso viaja. **Límite honesto:** la presencia se
+calcula en el teléfono, así que un teléfono manipulado puede mentir; `mocked` y las señales de reloj
+(`elapsedMs`, `bootCount`, `autoTime`) son las únicas pistas de integridad.
+
+Cada lectura lleva (en el teléfono): latitud, longitud, precisión, `mocked` (Android: proveedor simulado; iOS 15+:
 `isSimulatedBySoftware`, ya leído por `react-native-geolocation-service` parchado), hora del teléfono corregida
 y original, y, en nativo, el ancla de reloj (`elapsedMs`, `bootCount`, `autoTime`) del módulo `TimeIntegrity`
 que ya existe (`android/…/TimeIntegrityModule.kt`, `ios/Facial/TimeIntegrity.swift`), leído desde
@@ -423,22 +431,25 @@ que ya existe (`android/…/TimeIntegrityModule.kt`, `ios/Facial/TimeIntegrity.s
 **Los técnicos no mandan puntos al abrir la app** (`location_pings`): el permiso `reports:create`, que los
 dispara, no es suyo. Fuera de una visita y de las geocercas, la app no lee nada.
 
-### 5.2 El veredicto de lugar (`om_place_of`, en la base, al guardar cada lectura)
+### 5.2 El lugar de una lectura (lo calcula el teléfono; el servidor solo lo guarda)
 
-Contra el **punto efectivo** de la granja de la visita (5.3) y su radio `r`; `d` = distancia del círculo
-máximo; `a` = precisión de la lectura.
+El teléfono usa el **punto efectivo** de la granja de la visita (5.3) y su radio `r`; `d` = distancia del círculo
+máximo; `a` = precisión de la lectura. (El orden de la tabla es el de evaluación: `otra_granja` se mira antes que `cerca`.) Es una función pura del dominio compartido, con las mismas constantes y
+bordes de siempre (500 m de precisión máxima, margen de 250 m):
 
-| Resultado | Condición, en este orden |
+| Lugar enviado | Condición, en este orden (el de evaluación: la granja de la visita, otra granja, `cerca`, `fuera`) |
 | --- | --- |
-| `sin_ubicacion` | Sin lectura, o `a > OM_MAX_ACCURACY_M` (500 m) |
-| `granja_sin_punto` | La granja no tiene punto |
+| `sin_ubicacion` | Sin lectura, o `a > OM_MAX_ACCURACY_M` (500 m) (o `status` distinto de `ok`) |
+| `granja_sin_punto` | La granja de la visita no tiene punto |
 | `en_granja` | `d ≤ r + a` |
-| `otra_granja` | Está a `≤ r' + a` del punto de **otra** granja activa (`other_project_id` = la más cercana) |
-| `cerca` | `d ≤ r + a + OM_FAR_MARGIN_M` (250 m) — dudoso, nunca alerta sola |
-| `lejos` | Todo lo demás |
+| `otra_granja` | Está a `≤ r' + a` del punto de **otra** granja (la más cercana; empate: código menor, luego id menor); se envía su id (`other_project_id`) y su radio |
+| `cerca` | `d ≤ r + a + OM_FAR_MARGIN_M` (250 m) de la granja de la visita: la banda dudosa, nunca alerta sola; guarda su radio. Si no, y está a `≤ r' + a + 250 m` de otra granja, `cerca` **con el id y el radio de esa** (la más cercana, mismo desempate); la propia gana si está en el margen de ambas |
+| `fuera` | Todo lo demás (con el radio de la granja de la visita) |
 
-El veredicto se guarda con la lectura y **no se recalcula** si después cambia el punto (el registro es lo que
-se supo en su momento; el cambio de punto queda como alerta propia).
+El servidor guarda lo que dice el teléfono, nunca recalcula nada y solo comprueba que sea coherente: un `status`
+que no es `ok` es `sin_ubicacion`; otra granja que es la de la visita es `en_granja`; una granja que no existe, no
+está activa o es de otra clase (prueba o real) se guarda como `otra_granja` sin id y se cuenta, nunca se rechaza;
+un radio fuera de 100–2.000 se guarda vacío. El cambio de punto de una granja queda como alerta propia.
 
 ### 5.3 De dónde sale el punto de cada granja
 
@@ -571,7 +582,7 @@ create type public.om_close_reason as enum ('tecnico', 'siguiente_visita', 'auto
 create type public.om_fix_kind as enum ('apertura', 'durante', 'cierre');
 create type public.om_fix_status as enum ('ok', 'sin_permiso', 'gps_apagado', 'sin_lectura');
 create type public.om_place_status as enum
-  ('en_granja', 'cerca', 'lejos', 'otra_granja', 'sin_ubicacion', 'granja_sin_punto');
+  ('en_granja', 'cerca', 'otra_granja', 'fuera', 'sin_ubicacion', 'granja_sin_punto');
 create type public.om_visit_point as enum ('motivo', 'trabajo', 'novedades', 'equipos', 'personas');
 create type public.om_alert_rule as enum (
   'sin_reporte', 'sin_cerrar', 'lejos_de_la_granja', 'en_otra_granja', 'sin_ubicacion', 'visita_larga',
@@ -656,9 +667,8 @@ Funciones (`security definer` salvo las dos primeras de 8.2, que son de quien ll
 | `set_om_regions(p_user_id uuid, p_regions public.region[]) returns void` | admin | La persona debe ser `tecnico_oym` (`22023`); reemplaza sus filas |
 | `set_farm_point(p_project_id uuid, p_latitude double precision, p_longitude double precision, p_radius_m integer, p_reason text) returns uuid` | admin | Inserta en `om_farm_points` con el nombre de quien llama; proyecto activo (`22023`) |
 | `om_effective_point(p_project_id uuid) returns table (latitude double precision, longitude double precision, radius_m integer, point_id uuid)` | interna (`revoke … from authenticated`) | Último `om_farm_points`; si no, `projects.site_*` (nunca (0, 0)) con 300 y `point_id` nulo |
-| `om_distance_m(p_lat1 double precision, p_lon1 double precision, p_lat2 double precision, p_lon2 double precision) returns double precision` | `immutable`, interna | Haversine, radio 6.371.000 m, con el `least(1, …)` de `site_status_of`. Se crea en `20261202020000_oym_visits`, con su primer consumidor |
-| `om_place_of(p_project_id uuid, p_latitude double precision, p_longitude double precision, p_accuracy_m real) returns table (place public.om_place_status, distance_m integer, other_project_id uuid)` | interna | Las reglas de 5.2. Se crea en `20261202020000_oym_visits` |
 | `visitable_farms() returns table (id uuid, code text, name text, region public.region, in_operation boolean, under_construction boolean, latitude double precision, longitude double precision, radius_m integer, in_my_regions boolean)` | `is_om_technician()`; a los demás, cero filas | Activas, por código, máximo 500; `is_test = is_demo_account()` (una cuenta normal nunca ve granjas de prueba y una de demostración solo ve esas). Nada de la foto de Solarverso, hilo ni personas |
+| `fetch_visitable_farms() returns table (catalog_hash text, farms jsonb)` | `is_om_technician()` (si no, `42501`) | El catálogo de `visitable_farms()` en orden de código y su hash (sha-256 de ese jsonb), y **en la misma sentencia** una fila en `om_catalog_fetches` (técnico, hora, hash, número de granjas; solo agregar, sin cadena, sin posición ni IP; una fila por técnico y hash cada 10 min, `OM_CATALOG_LOG_MINUTES`). Lo lee el técnico lo suyo y auditoría todo. Sirve para explicar un `fuera` que venía de un catálogo viejo |
 | `om_technicians(p_limit integer, p_offset integer) returns table (user_id uuid, name text, regions public.region[], terms_version text, terms_accepted boolean, terms_decided_at timestamptz, last_visit_at timestamptz)` | admin | Cuentas con rol `tecnico_oym`, primero las sin zonas; límite 1–200. Se crea en `20261202020000_oym_visits`, porque lee las visitas |
 | `managed_farm_points(p_limit integer, p_offset integer) returns table (project_id uuid, code text, name text, in_operation boolean, region public.region, latitude double precision, longitude double precision, radius_m integer, corrected_by text, corrected_at timestamptz)` | admin | Primero las sin punto; límite 1–200 |
 
@@ -675,8 +685,8 @@ fase `OPERATING_PHASE`) vive junto a `isSiteWork` en `web/app/features/schedule/
 - El **tablero web** (que la oficina usa hasta la F5) mostraría las granjas nuevas sin gente: `board.get.ts`
   descarta las filas de granjas `in_operation and not under_construction` sin gente y sin reportes del día
   (TOyM.2).
-- Un aviso a «Todos» sale también en el hilo de una granja en operación que tenga hilo (costo aceptado,
-  decisión 4).
+- Un aviso a «Todos» **no** sale en el hilo de una granja en operación: «Todos» no crea `notice_projects`, y
+  `/api/notices/audience` deja fuera las granjas en operación sin residentes.
 
 ### 8.3 Términos
 
@@ -737,7 +747,7 @@ create table public.om_visits (
   in_my_regions boolean not null,
   platform public.client_platform not null,
   app_version text not null check (char_length(app_version) between 1 and 40),
-  device_id uuid not null                                -- al azar por instalación (onsite_kv)
+  device_id uuid                                         -- al azar por instalación (onsite_kv)
 );
 create index om_visits_technician_opened_idx on public.om_visits (technician_id, opened_at desc);
 create index om_visits_project_opened_idx on public.om_visits (project_id, opened_at desc);
@@ -762,22 +772,18 @@ create table public.om_visit_fixes (
   technician_id uuid not null references auth.users (id),
   kind public.om_fix_kind not null,
   status public.om_fix_status not null,
-  captured_at timestamptz not null,
+  captured_at timestamptz not null,                      -- corregida: nunca posterior al servidor
   client_captured_at timestamptz,
   received_at timestamptz not null default now(),
-  latitude double precision check (latitude between -90 and 90),
-  longitude double precision check (longitude between -180 and 180),
-  accuracy_m real check (accuracy_m >= 0),
+  place public.om_place_status not null,                 -- lo dice el teléfono; nunca una posición
+  other_project_id uuid references public.projects (id),
+  radius_m integer check (radius_m between 100 and 2000),
   mocked boolean,                                        -- nulo: la plataforma no lo dice
   elapsed_ms bigint check (elapsed_ms >= 0),
   boot_count integer,
   auto_time boolean,
-  place public.om_place_status not null,
-  distance_m integer check (distance_m >= 0),
-  other_project_id uuid references public.projects (id),
-  check ((latitude is null) = (longitude is null)),
-  check ((status = 'ok') = (latitude is not null)),
-  check ((latitude is null) = (accuracy_m is null))
+  check (status = 'ok' or place = 'sin_ubicacion'),
+  check (other_project_id is null or place in ('otra_granja', 'cerca'))
 );
 create index om_visit_fixes_visit_captured_idx on public.om_visit_fixes (visit_id, captured_at);
 create index om_visit_fixes_technician_captured_idx on public.om_visit_fixes (technician_id, captured_at);
@@ -791,13 +797,13 @@ from authenticated, anon`):
 | --- | --- |
 | `om_visits` | `technician_id = auth.uid() or public.is_supervisor()` |
 | `om_visit_closings` | la de su visita: `exists (select 1 from public.om_visits v where v.id = visit_id and (v.technician_id = auth.uid() or public.is_supervisor()))` |
-| `om_visit_fixes` | `technician_id = auth.uid() or public.is_auditor()` (el técnico ve lo suyo: derecho de acceso; la oficina no) |
+| `om_visit_fixes` | `technician_id = auth.uid() or public.is_auditor()` (el técnico ve lo suyo, que es solo lo que dijo su teléfono: derecho de acceso; la oficina no). Los `client_*` y el `device_id` de visitas y cierres no se leen por la tabla (privilegios por columna): los leen el autor y auditoría con `visit_claims`; auditoría lee las lecturas con `audit_visit_fixes` |
 
 | Firma | Quién | Qué hace |
 | --- | --- | --- |
-| `open_visit(p_visit jsonb) returns void` | `is_om_technician()` y `has_accepted_terms(openedAt)`; si no, `42501` «No puedes abrir visitas.» | Llaves `id`, `projectId`, `openedAt`, `clientOpenedAt`, `platform`, `appVersion`, `deviceId`. Si el id existe y es suyo, no hace nada; de otro, `42501`. Granja activa, de prueba si y solo si la cuenta es de demostración (`22023`). `openedAt` posterior a `report_clock() + 10 min` se guarda como `report_clock()` con el original en `client_opened_at`; anterior a 15 días, `22023`. `in_my_regions` según `om_regions` y la regional de la granja (sin regional, `true`). Candado por técnico: si tiene otra abierta **anterior**, le inserta su cierre `siguiente_visita` a esta `opened_at` |
-| `close_visit(p_visit_id uuid, p_closed_at timestamptz, p_client_closed_at timestamptz) returns void` | autor de la visita, abierta hace < 15 días | Una vez (la segunda no hace nada, aunque ya la haya cerrado el sistema); `closed_at = greatest(p_closed_at, opened_at)`, recortado a `report_clock()` |
-| `record_visit_fixes(p_visit_id uuid, p_fixes jsonb) returns integer` | autor, visita de < 15 días | ≤ 50 (`22023`). Cada uno: `id`, `kind`, `status`, `capturedAt`, `clientCapturedAt`, `latitude`, `longitude`, `accuracyM`, `mocked`, `elapsedMs`, `bootCount`, `autoTime`. Descarta (no rechaza) horas imposibles y las de un momento sin términos aceptados. Calcula `place` con `om_place_of`. `on conflict (id) do nothing`. Devuelve cuántas guardó |
+| `open_visit(p_visit jsonb) returns void` | `is_om_technician()` (si no, `42501` «No eres técnico de O&M.») y términos aceptados a la hora de la visita **o ahora** (si no, `42501` «Falta aceptar los términos.») | Llaves `id`, `projectId`, `openedAt`, `clientOpenedAt`, `platform`, `appVersion`, `deviceId`. Si el id existe y es suyo, no hace nada (con otra granja, `22023`); de otro, `42501`. `clientOpenedAt` ilegible queda vacío; `appVersion` solo se guarda con forma de versión (`1.2.3`, `1.2.3-beta.2+45`), si no es `desconocida`; `deviceId` es un uuid o nada (ilegible o ausente se guarda vacío; nunca rechaza). Una granja que existe, de prueba si y solo si la cuenta es de demostración: un id que no es granja o de la otra clase es `22023`; una granja **desactivada** después de que el teléfono guardó su catálogo sí recibe la visita (una visita no se pierde). `openedAt` posterior a `report_clock() + 10 min` se guarda como `report_clock()` con el original en `client_opened_at`; anterior a 15 días, `22023`. `in_my_regions` según `om_regions` y la regional de la granja (sin regional, `true`). Candado por técnico: cada visita suya abierta y **anterior** (por `(opened_at, id)`) se cierra `siguiente_visita` en la apertura de **su sucesora**; una que llega tarde no cierra nada y espera su propio cierre |
+| `close_visit(p_visit_id uuid, p_closed_at timestamptz, p_client_closed_at timestamptz) returns void` | autor de la visita, abierta hace < 15 días | Una vez (la segunda no hace nada, aunque ya la haya cerrado el sistema); `closed_at` = la hora dada, recortada a `report_clock()` y a la apertura de su sucesora, y **nunca antes de `opened_at`**; la afirmación del teléfono queda en `client_closed_at` |
+| `record_visit_fixes(p_visit_id uuid, p_fixes jsonb) returns table (stored integer, dropped integer, unknown_farms integer)` | autor, visita de < 15 días | ≤ 50 (`22023`). Cada uno: `id`, `kind`, `capturedAt`, `status`, `place`, `otherProjectId`, `radiusM`, `mocked`, `elapsedMs`, `bootCount`, `autoTime`, `clientCapturedAt`; **cualquier otra llave (una coordenada, una precisión, una distancia) se ignora y no se guarda**. Una hora más de 10 min adelante del servidor es la del servidor, con la afirmación en `client_captured_at`. Solo descarta lo que no se puede guardar (sin `id`, `kind` ni `capturedAt` válidos) y lo de un momento sin términos aceptados. `on conflict (id) do nothing` |
 
 ### 8.5 El reporte de la visita
 
@@ -812,14 +818,13 @@ create table public.om_visit_media (
   kind public.media_kind not null,
   storage_path text not null unique,
   mime text not null check (char_length(mime) <= 80),
+  -- Lo que el servidor midió sobre los bytes exactos que almacenó (la foto, ya sin metadatos).
+  content_sha256 text not null check (content_sha256 ~ '^[0-9a-f]{64}$'),
+  byte_size integer not null check (byte_size > 0),
   duration_s integer check (duration_s between 0 and 180),
   captured_at timestamptz not null,
   client_captured_at timestamptz,
-  latitude double precision check (latitude between -90 and 90),
-  longitude double precision check (longitude between -180 and 180),
-  accuracy_m real check (accuracy_m >= 0),
-  received_at timestamptz not null default now(),
-  check ((latitude is null) = (longitude is null))
+  received_at timestamptz not null default now()
 );
 create index om_visit_media_visit_idx on public.om_visit_media (visit_id);
 
@@ -874,14 +879,14 @@ RLS: las cinco tablas se leen como su visita (técnico autor o `is_supervisor()`
 
 | Firma | Quién | Qué hace |
 | --- | --- | --- |
-| `record_visit_media(p_media jsonb) returns void` | autor, < 15 días | `id`, `visitId`, `kind`, `storagePath` (en la carpeta de su visita, `22023` si no), `mime`, `durationS`, `capturedAt`, `clientCapturedAt`, `location`; repetible |
-| `save_visit_transcript(p_media_id uuid, p_transcript text) returns void` | autor | Una vez (`on conflict do nothing`) |
+| `record_visit_media(p_media jsonb) returns void` | autor, < 15 días | `id`, `visitId`, `kind`, `storagePath` (en la carpeta de su visita, `22023` si no), `mime`, `contentSha256` y `byteSize` (los calcula el servidor; `22023` si no son 64 hex en minúscula y un entero > 0), `durationS`, `capturedAt`, `clientCapturedAt`; repetible, pero el mismo id con otra huella es `22023`; las fotos suben sin su EXIF de GPS |
+| `save_visit_transcript(p_media_id uuid, p_transcript text) returns void` | **solo el robot** (`is_reminder_bot()`); el token del técnico, `42501` | Una vez (`on conflict do nothing`); el archivo debe existir |
 | `save_visit_text(p_visit_id uuid, p_text_id uuid, p_body text, p_written_at timestamptz) returns void` | autor, < 15 días | Inserta; el último por `written_at` vale |
-| `apply_visit_review(p_visit_id uuid, p_extraction jsonb, p_covered public.om_visit_point[], p_review_ms integer) returns void` | autor, < 15 días | Inserta una revisión; calcula `removed_items` (filas `equipos` con `retirado`) y `reported_theft` (`novedades` con `robo` o `faltante`) del propio JSON |
-| `record_visit_review_failure(p_visit_id uuid, p_review_ms integer) returns void` | autor | Revisión fallida (`extraction` nula) |
+| `apply_visit_review(p_visit_id uuid, p_extraction jsonb, p_covered public.om_visit_point[], p_review_ms integer) returns void` | **solo el robot**; la visita debe existir y tener < 15 días | Inserta una revisión; calcula `removed_items` (filas `equipos` con `retirado`) y `reported_theft` (`novedades` con `robo` o `faltante`) del propio JSON |
+| `record_visit_review_failure(p_visit_id uuid, p_review_ms integer) returns void` | **solo el robot** | Revisión fallida (`extraction` nula); no agrega fila si la última revisión de la visita ya es un fallo de los últimos 10 minutos |
 | `visit_for_publish(p_visit_id uuid) returns jsonb` | autor | Visita, cierre, granja (código, nombre, hilo), última revisión, último texto, archivos con transcripción y qué archivos ya salieron |
-| `record_visit_post(p_visit_id uuid, p_message_id text) returns text` | autor | Inserta una vez; devuelve el id guardado (el primero gana) |
-| `record_visit_media_posts(p_media_ids uuid[], p_message_id text) returns void` | autor | Una vez por archivo |
+| `record_visit_post(p_visit_id uuid, p_message_id text) returns text` | **solo el robot** | Inserta una vez; devuelve el id guardado (el primero gana) |
+| `record_visit_media_posts(p_media_ids uuid[], p_message_id text) returns void` | **solo el robot** | Una vez por archivo |
 | `visits_between(p_from date, p_to date, p_limit integer, p_offset integer) returns table (id uuid, project_id uuid, code text, name text, technician_name text, opened_at timestamptz, closed_at timestamptz, close_reason public.om_close_reason, has_report boolean, motive text, removed_items integer, reported_theft boolean, synced_late boolean, published boolean)` | de quien llama (RLS: la oficina ve todo, el técnico lo suyo) | Por `opened_at` en Bogotá, más nuevas primero; límite 1–100; `synced_late` = llegó > 1 h después de abrir |
 | `visit_detail(p_visit_id uuid) returns jsonb` | de quien llama | Lo de `visit_for_publish` sin hilo ni ids de Discord, más `has_report` y `published` |
 
@@ -997,13 +1002,13 @@ app nativa). `Guid = z.guid()`, `IsoDateTime = z.iso.datetime({ offset: true })`
 | --- | --- | --- | --- |
 | `GET /api/terms` | `terms:accept` | — | `TermsStatus = { version: string; required: boolean; text: string; decision: { version: string; accepted: boolean; decidedAt: string } \| null }` |
 | `POST /api/terms` | `terms:accept` | `TermsDecisionSchema = z.object({ version: z.literal(TERMS_VERSION), accepted: z.boolean(), platform: z.enum(ClientPlatform), appVersion: z.string().min(1).max(40), clientDecidedAt: IsoDateTime })` | 204. El servidor calcula el hash del texto de esa versión |
-| `GET /api/visits/farms` | `visits:create` | — | `VisitableFarm[]` (≤ 500; catálogo para guardar en el teléfono) |
-| `POST /api/visits` | `visits:create` | `VisitOpenRequestSchema = z.object({ id: Guid, projectId: Guid, openedAt: IsoDateTime, clientNow: IsoDateTime, platform: z.enum(ClientPlatform), appVersion: z.string().min(1).max(40), deviceId: Guid })` | 204. Corrige `openedAt` con `correctedCapturedAt`; después, sin esperar, `checkVisitAlerts` |
-| `POST /api/visits/[id]/fixes` | `visits:create` | `z.object({ fixes: z.array(VisitFixSchema).min(1).max(50), clientNow: IsoDateTime })`; `VisitFixSchema = z.object({ id: Guid, kind: z.enum(FixKind), status: z.enum(FixStatus), capturedAt: IsoDateTime, latitude: z.number().min(-90).max(90).nullable(), longitude: z.number().min(-180).max(180).nullable(), accuracyM: z.number().min(0).max(100_000).nullable(), mocked: z.boolean().nullable(), elapsedMs: z.number().int().min(0).nullable(), bootCount: z.number().int().nullable(), autoTime: z.boolean().nullable() })` | `{ saved: number }` |
-| `POST /api/visits/[id]/media` | `visits:create` | multipart: `id`, `kind`, `capturedAt`, `clientNow`, `location` (JSON, opcional), `durationS` (opcional), `file` (mismos tipos y tope que el reporte, `MAX_MEDIA_BYTES`) | 204 |
-| `PUT /api/visits/[id]/text` | `visits:create` | `z.object({ id: Guid, body: z.string().max(4000), writtenAt: IsoDateTime, clientNow: IsoDateTime })` | 204 |
+| `GET /api/visits/farms` | `visits:create` | `If-None-Match` opcional | `VisitableFarm[]` (≤ 500; catálogo para guardar en el teléfono) con `ETag` (hash del catálogo servido) y `Vary: Authorization, Cookie`; con la misma versión, 304 sin cuerpo. La base registra la descarga (`fetch_visitable_farms()`, §8.2: una fila por técnico y versión cada 10 min) |
+| `POST /api/visits` | `visits:create` | `VisitOpenRequestSchema = z.object({ id: Guid, projectId: Guid, openedAt: IsoDateTime, clientNow: IsoDateTime.optional().catch(undefined), platform: z.enum(ClientPlatform), appVersion: z.string().max(40).regex(<la forma de versión de la base>).optional().catch(undefined), deviceId: Guid.optional().catch(undefined) })`: una versión o un id del teléfono ilegibles se guardan vacíos (`desconocida` / nulo), nunca rechazan la visita | 204. Corrige `openedAt` con `correctedCapturedAt`; después, sin esperar, `checkVisitAlerts` |
+| `POST /api/visits/[id]/fixes` | `visits:create` | `z.object({ fixes: z.array(z.unknown()).min(1).max(50), clientNow: IsoDateTime.optional().catch(undefined) })`; el handler lee cada elemento con `VisitFixSchema = z.object({ id: Guid, kind: z.enum(FixKind), status: z.enum(FixStatus).catch(NO_READING), capturedAt: IsoDateTime, place: z.enum(PlaceStatus).catch(UNKNOWN), otherProjectId, radiusM (100–2000), mocked, elapsedMs, bootCount, autoTime })`: las afirmaciones del teléfono ilegibles quedan vacías; un elemento sin `id`, `kind` o `capturedAt` legibles se descarta y se cuenta en `dropped`, nunca rechaza el lote | `{ stored: number; dropped: number; unknownFarms: number }` |
+| `POST /api/visits/[id]/media` | `visits:create` | multipart: `id`, `kind`, `capturedAt`, `clientNow`, `durationS` (opcional), `file` (mismos tipos y tope que el reporte, `MAX_MEDIA_BYTES`) | 204 |
+| `PUT /api/visits/[id]/text` | `visits:create` | `z.object({ id: Guid, text: z.string().max(4000), writtenAt: IsoDateTime.optional(), clientNow: IsoDateTime.optional() })` (el campo del cuerpo es `text`; la columna sigue siendo `body`; `writtenAt` y `clientNow` son opcionales y tolerantes: uno que no se puede leer es la hora del servidor) | 204 |
 | `POST /api/visits/[id]/review` | `visits:create` | — | `VisitReviewOutcome = { status: ReviewStatus; covered: VisitPoint[]; missing: VisitPoint[]; inaudible: boolean }` |
-| `POST /api/visits/[id]/close` | `visits:create` | `z.object({ closedAt: IsoDateTime, clientNow: IsoDateTime })` | 204 |
+| `POST /api/visits/[id]/close` | `visits:create` | `z.object({ closedAt: IsoDateTime.optional().catch(undefined), clientNow: IsoDateTime.optional().catch(undefined) })` (sin `closedAt` legible, la base cierra a su `now`) | 204 |
 | `POST /api/visits/[id]/publish` | `visits:create` | — | `{ outcome: VisitPublishOutcome }` (`published`, `already_published`, `no_channel`); después, sin esperar, `checkVisitAlerts` |
 | `GET /api/visits` | `visits:read` | `from`, `to` (`CalendarDateSchema`, ≤ 31 días), `page` | `Page<VisitRow>` (`{ items; hasMore }`, 50 por página) |
 | `GET /api/visits/[id]` | `visits:read` | — | `VisitDetail` |
@@ -1058,10 +1063,12 @@ Juan Pérez · lunes 1 de diciembre · 8:12 a. m. – 10:47 a. m. (2 h 35 min)
 **Equipos y materiales**
 • ↘️ Retiró: 2 × módulo de 550 W → bodega Sincelejo
 • ↗️ Instaló: 1 × fusible de 15 A
-**Quién más estaba:** Pedro (vigilante, Seguridad Atlas)
+**Quién más estaba:** 2 personas: electricista de Acme; vigilante
 ```
 
-Glifos: ✅ hecho · 🔜 pendiente · ⚠️ daño o faltante · 🚨 robo o vandalismo · ↘️ retirado · ↗️ instalado · ↔️
+«Quién más estaba» dice **solo rol y empresa, nunca nombres** («2 personas: electricista de Acme; vigilante»; «una
+persona» si no se dijo ni rol ni empresa): el hilo lo leen muchos y un nombre pondría a un tercero delante de todos. Los
+nombres quedan en la revisión guardada, para las vistas de oficina y auditoría. Glifos: ✅ hecho · 🔜 pendiente · ⚠️ daño o faltante · 🚨 robo o vandalismo · ↘️ retirado · ↗️ instalado · ↔️
 trasladado. Sin extracción: la transcripción o «(solo audio)». Sin nada: «Sin reporte.». Cerrada sola: la hora
 de salida dice «(se cerró sola)». Archivos: «📎 Visita · 8:12 a. m. · Juan Pérez». Granja sin hilo: no sale
 (`no_channel`) y la visita queda para la oficina.
@@ -1072,7 +1079,7 @@ privado; vacío = no se publica y nada falla):
 ```
 🚨 **Alerta O&M · alta** — Lejos de la granja
 Juan Pérez · 0054 · Magangué Occidente · visita del lunes 1 de diciembre, 8:12 a. m.
-Abrió a 3,4 km de la granja (precisión 12 m).
+Abrió fuera del radio de la granja.
 Revísala en Klima Onsite → Integridad.
 ```
 
@@ -1112,9 +1119,9 @@ las pruebas de acceso en sus bordes:
 | --- | --- | --- | --- |
 | `sin_reporte` | «Visita sin reporte» | Cerrada, `closed_at + 2 h < now`, sin audio, foto ni texto | alta |
 | `sin_cerrar` | «Visita sin cerrar (se cerró sola)» | Cierre `automatico` | media |
-| `lejos_de_la_granja` | «Lejos de la granja» | Alguna lectura `apertura` o `cierre` en `lejos`. **Alta** si ninguna lectura de la visita fue `en_granja`; **media** si alguna lo fue | alta / media |
+| `lejos_de_la_granja` | «Lejos de la granja» (pendiente de enmienda: ahora, `fuera`) | Alguna lectura `apertura` o `cierre` en `fuera`. **Alta** si ninguna lectura de la visita fue `en_granja`; **media** si alguna lo fue | alta / media |
 | `en_otra_granja` | «En otra granja» | Lectura `apertura` o `cierre` en `otra_granja` y ninguna `en_granja` | media |
-| `sin_ubicacion` | «Sin ubicación» | Ninguna lectura de la visita con `place` en `en_granja`, `cerca`, `lejos` u `otra_granja` (detalle: `sin_permiso`, `gps_apagado`, `sin_lectura` o precisión mala) | media |
+| `sin_ubicacion` | «Sin ubicación» (pendiente de enmienda) | Ninguna lectura de la visita con `place` en `en_granja`, `cerca`, `fuera` u `otra_granja` (detalle: `sin_permiso`, `gps_apagado`, `sin_lectura` o precisión mala) | media |
 | `visita_larga` | «Visita muy larga» | `closed_at − opened_at > 8 h` (y no `automatico`) | baja |
 | `fuera_de_horario` | «Fuera de horario» | `opened_at`, `closed_at` o una lectura entre las 20:00 y las 5:00 → **alta**; si no, en domingo o entre 5:00–6:00 / 18:00–20:00 → **media** | alta / media |
 | `reloj_corrido` | «Reloj del teléfono corrido» | Algún `client_*` a más de 10 min de su hora corregida, o `auto_time = false` | media |
@@ -1124,7 +1131,7 @@ las pruebas de acceso en sus bordes:
 | `fuera_de_su_zona` | «Fuera de su zona» | `in_my_regions = false` | baja |
 | `ubicacion_simulada` | «Ubicación simulada» | Alguna lectura con `mocked = true` | alta |
 | `punto_cambiado` | «Punto de granja cambiado» | Cada fila nueva de `om_farm_points` (sujeto: el punto) | media |
-| `punto_dudoso` | «¿Punto de la granja equivocado?» | En 30 días, ≥ 3 visitas de ≥ 2 técnicos con `apertura` en `lejos` (precisión ≤ 100 m) a ≤ 300 m entre sí (sujeto: el punto efectivo, o la granja si es el de Solarverso) | media |
+| `punto_dudoso` | «¿Punto de la granja equivocado?» (pendiente de enmienda: sin distancias ni precisión no se puede medir la dispersión; se re-planea en TOyM.7) | En 30 días, ≥ 3 visitas de ≥ 2 técnicos con `apertura` en `fuera` (sujeto: el punto efectivo, o la granja si es el de Solarverso) | media |
 | `granja_sin_punto` | «Granja sin punto» | Visita a una granja sin punto (sujeto: la granja) | baja |
 | `presencia_sin_visita` (OyM 2) | «En la granja sin visita» | `llegada`…`salida` en una granja con ≥ 10 min dentro y ninguna visita suya abierta que se cruce. **Baja** si otro técnico tenía visita abierta en esa granja (cuadrilla o carro compartido); si no, **alta** | alta / baja |
 | `permiso_retirado` (OyM 2) | «Permiso de ubicación retirado» | Evento `permiso` que pasa de `siempre` a otra cosa | media |
@@ -1181,14 +1188,13 @@ fotos y «Oír audio 1 (0:42)». **Ninguna ubicación.**
 
 Detalle de una visita (`VisitAuditScreen`):
 
-- «Abrió 8:12 a. m. · a 3,4 km de la granja (precisión 12 m)» / «Cerró 10:47 a. m. · en la granja (a 40 m,
-  precisión 9 m)» / «Durante: 3 lecturas, todas en la granja» / «Cerró: sin ubicación (sin permiso)».
+- «Abrió 8:12 a. m. · fuera de la granja» / «Cerró 10:47 a. m. · en la granja» / «Durante: 3 lecturas, todas en la
+  granja» / «Cerró: sin ubicación (sin permiso)». (Sin distancias ni precisión: el teléfono dice el lugar.)
 - «Llegó al servidor 9 h después» · «Hora del teléfono: 18 min atrasada» · «Ubicación simulada: sí» (solo si
   lo es) · «Teléfono: Android · app 1.7.0 · equipo 3f2a…» · «Primera visita desde este teléfono» (si el
   `device_id` es nuevo para él) · «Este teléfono también lo usó: Ana R.» (si el `device_id` aparece con otro
   técnico).
-- Las alertas de la visita y su historia de revisiones; «Ver en el mapa» abre el mapa del sistema con la
-  lectura y el punto.
+- Las alertas de la visita y su historia de revisiones (sin mapa: no hay posición que mostrar).
 - Revisar: «¿Qué concluyes?» con «Justificada», «Sospechosa», «Falsa alarma» (56 dp), «Qué encontraste (queda
   en el registro y no se puede borrar)», «GUARDAR». Sin nota no se guarda.
 - Pie: «Registro íntegro hasta el #1.284.» o, si `verify_om_ledger` falla, «El registro no cuadra desde el
@@ -1215,7 +1221,7 @@ auditoría en el canal privado y con las consultas de `web/docs/operacion.md` (T
 
 | Dato | Tiempo | Después |
 | --- | --- | --- |
-| Lecturas de ubicación (`om_visit_fixes`, `om_presence_events`) | 24 meses (`OM_FIX_RETENTION_MONTHS`) | Se borran por una función de purga del robot; la cadena conserva solo hashes |
+| Lecturas (`om_visit_fixes`: solo el hecho del lugar, nunca una posición; `om_presence_events`) y descargas del catálogo de granjas (`om_catalog_fetches`: quién, cuándo y qué versión; sin posición ni cadena) | 24 meses (`OM_FIX_RETENTION_MONTHS`) | Se borran por una función de purga del robot; la cadena conserva solo hashes |
 | Visitas, cierres, textos, archivos, transcripciones, revisiones, publicaciones | 5 años (historia de mantenimiento de cada granja) | Igual |
 | Alertas y revisiones | 24 meses; las que tengan una revisión «sospechosa» sin una posterior, hasta que auditoría la cierre | Igual |
 | Decisiones sobre los términos | Mientras se guarde cualquier dato de esa persona, + 2 años | — |
@@ -1232,6 +1238,8 @@ abstracción sin consumidor.
   una fila. No hay forma de impedirlo dentro de la misma base. Lo que el diseño garantiza es que **se note**:
   `verify_om_ledger` encuentra el eslabón roto, y si alguien reescribe la cadena entera, la cabeza publicada cada
   día en Discord ya no coincide.
+- **Cada lugar es la palabra del propio teléfono** (se calcula allí y no se guarda ninguna posición): prueba débil.
+  Se corrobora con las horas del servidor, la asistencia y fuentes de fuera; un teléfono manipulado puede mentir.
 - Para usarlo como prueba (cadena de custodia), jurídica define el procedimiento de exportación: consulta,
   hash del archivo exportado y acta. El diseño entrega los datos y su verificación, no el procedimiento.
 
@@ -1378,8 +1386,9 @@ porque el reporte es su trabajo y la ubicación no es indispensable para él.
 | Sin señal | Nada llega al servidor | Todo se guarda en `onsite.db` con horas del teléfono y ancla de reloj; llega después con `received_at`; «Enviada después» |
 | Teléfono que mata procesos (Xiaomi, Huawei…) | Geocercas que no disparan | Revisión cada 6 h; guía de ahorro de batería en el Apéndice B; una visita abierta sigue siendo la fuente principal |
 | Ubicación simulada en un teléfono con root, o en iPhone antes de iOS 15 | `mocked` no se entera | Se dice; las otras reglas (cuadrilla, reloj, sin reporte) siguen |
-| Precisión mala dentro de una granja (cielo tapado, teléfono barato) | Lectura de 300–800 m | `cerca` no alerta; > 500 m es `sin_ubicacion`, nunca `lejos` |
+| Precisión mala dentro de una granja (cielo tapado, teléfono barato) | Lectura de 300–800 m | El teléfono suma la precisión al radio; > 500 m es `sin_ubicacion`, nunca `fuera` |
 | Punto de Solarverso mal puesto | Todas las visitas salen «lejos» | `punto_dudoso`, la nota en cada alerta y la corrección con motivo |
+| Terceros en un hilo que leen muchos | El mensaje de la visita no lleva nombres de terceros (solo rol y empresa) | **Límite:** si Claude no pudo revisar la visita, el hilo lleva la transcripción tal cual, como en los reportes de los residentes (necesidad operativa), y ahí puede haber nombres dichos en voz alta |
 | Geocerca: latencia de 1–5 min y salidas falsas por saltos del GPS | Llegadas tardías, salidas cortas | Permanencia mínima de 2 min para avisar y de 10 min para la alerta |
 
 ---
@@ -1430,13 +1439,13 @@ Cada una: decisión · por qué · costo si está equivocada.
    cualquier granja activa.** · Un técnico cubre muchas granjas; bloquear una visita fuera de su lista haría
    perder la visita legítima de un reemplazo. · Una visita fuera de zona solo da una alerta baja; si el dueño
    quiere impedirla, es una condición en `open_visit`.
-3. **Punto de Solarverso, corregible en una tabla que no se borra; radio 300 m; «lejos» solo más allá de radio
-   + precisión + 250 m.** · Pocas falsas alarmas en el borde y cada corrección queda a la vista. · Un robo a
+3. **Punto de Solarverso, corregible en una tabla que no se borra; radio 300 m; «fuera» solo más allá de radio
+   + precisión + 250 m (`cerca` en la banda).** · Pocas falsas alarmas en el borde y cada corrección queda a la vista. · Un robo a
    300–550 m del punto de una granja grande no alerta solo; lo cubren `sin_reporte`, la presencia y la
    cuadrilla.
 4. **Las granjas en operación entran a `projects` por una función nueva, sin tocar `apply_solarverso_sync`.**
    · Las visitas necesitan hilo, punto y zona, que ya viven ahí; tocar la copia arriesgaba «Sigue en obra». ·
-   Un aviso a «Todos» sale también en sus hilos; el tablero web las filtra.
+   Un aviso a «Todos» no llega a sus hilos (no crea `notice_projects`); el tablero web y la lista de destinos de avisos las filtran.
 5. **Ubicación solo al abrir, al cerrar, cada 10 min con la app en pantalla y en las geocercas de granjas.**
    · Proporcional: responde «¿estuvo en la granja?» sin un recorrido. · No se sabe dónde estuvo entre granjas
    ni con la app de fondo durante una visita.
@@ -1447,7 +1456,7 @@ Cada una: decisión · por qué · costo si está equivocada.
 7. **Después de aceptar, nada en la app menciona la ubicación.** · Instrucción del dueño y regla de Klima. · El
    técnico no sabe que una lectura falló; la alerta llega a auditoría, que puede preguntarle.
 8. **Nunca se bloquea una visita ni su reporte.** · Una granja con un inversor caído no puede esperar a un GPS;
-   y un bloqueo enseña a evitar la app. · Hay que leer alertas en vez de confiar en que «no se pudo abrir».
+   y un bloqueo enseña a evitar la app. · Hay que leer alertas en vez de confiar en que «no se pudo abrir». **Se rechaza solo por lo que se lista a continuación**, y nunca por un identificador del teléfono ilegible; la regla de 15 días existe porque una visita más vieja ya no podría reportarse. Las negativas son exactamente: no ser técnico, términos sin aceptar, la regla de 15 días, no ser el autor, ids obligatorios mal formados, una granja desconocida o de la otra clase (prueba/real) y más de 50 lecturas.
 9. **La oficina ve visitas y reportes; solo auditoría (≤ 3, bandera `auditor`) ve ubicaciones y alertas; los
    líderes regionales no ven O&M.** · Minimización y no alertar a quien podría estar involucrado. · Si un líder
    necesita las visitas de su zona, es una política más (`leads_project`).

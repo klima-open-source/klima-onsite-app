@@ -26,7 +26,7 @@ module.exports = {
       rules: {
         'no-restricted-globals': [
           'error',
-          ...['window', 'navigator', 'crypto'].map(name => ({
+          ...['window', 'navigator', 'crypto', 'TextEncoder'].map(name => ({
             name,
             message:
               'No existe en Hermes: usa los adaptadores de src/platform en vez de leerlo directo.',

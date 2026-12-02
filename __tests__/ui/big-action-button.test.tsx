@@ -11,7 +11,11 @@ import {
   ButtonVariant,
 } from '../../src/ui/BigActionButton';
 import type { BigActionButtonProps } from '../../src/ui/BigActionButton';
-import { JORNADA_COLORS, PRESS_SETTLE_MS } from '../../src/ui/tokens';
+import {
+  JORNADA_COLORS,
+  JORNADA_RADIUS,
+  PRESS_SETTLE_MS,
+} from '../../src/ui/tokens';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -126,7 +130,7 @@ describe('BigActionButton', () => {
     expect(Math.min(...sizes)).toBeGreaterThanOrEqual(18);
   });
 
-  it('the variants follow the design: filled in marca, outline and danger with a 2 dp border', () => {
+  it('the variants follow the design: filled in marca, outline in marca and danger with a 2 dp border', () => {
     const filled = styleOf(
       render({ variant: ButtonVariant.FILLED }).pressable(),
     );
@@ -136,7 +140,7 @@ describe('BigActionButton', () => {
     );
     expect([outline.borderWidth, outline.borderColor]).toEqual([
       2,
-      JORNADA_COLORS.tinta,
+      JORNADA_COLORS.marca,
     ]);
     const danger = styleOf(
       render({ variant: ButtonVariant.DANGER }).pressable(),
@@ -148,6 +152,27 @@ describe('BigActionButton', () => {
     expect(
       styleOf(render({ variant: ButtonVariant.QUIET }).pressable()).borderColor,
     ).toBe('transparent');
+  });
+
+  it('every variant is a pill, as the buttons of the attendance', () => {
+    for (const variant of Object.values(ButtonVariant)) {
+      expect(styleOf(render({ variant }).pressable()).borderRadius).toBe(
+        JORNADA_RADIUS.control,
+      );
+    }
+  });
+
+  it('the quiet variant reads as a link: underlined, never filled', () => {
+    const t = render({ variant: ButtonVariant.QUIET, label: 'Entrar' });
+    const label = t.renderer.root.find(
+      node =>
+        typeof node.type === 'string' &&
+        node.type === 'Text' &&
+        node.props.children === 'Entrar',
+    );
+    expect(StyleSheet.flatten(label.props.style).textDecorationLine).toBe(
+      'underline',
+    );
   });
 
   it('focus draws a 3 dp ring in the focus color', () => {

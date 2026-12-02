@@ -520,6 +520,8 @@ const CRON_SCHEDULE_UTC: { path: string; schedule: string; slot?: ReminderSlot }
   { path: '/cron/reminders/mediodia', schedule: '30 17 * * 1-6', slot: ReminderSlot.MIDDAY },
   { path: '/cron/reminders/tarde', schedule: '0 22 * * 1-6', slot: ReminderSlot.AFTERNOON },
   { path: '/cron/office-reminders', schedule: '0 20 * * 1,3,5', slot: ReminderSlot.OFFICE },
+  // The O&M sweep: 5:30 a.m., away from Solarverso's hour and every reminder's, with Hobby's hour of drift.
+  { path: '/cron/oym-sweep', schedule: '30 10 * * *' },
 ]
 
 /** A cron's minute and hour (UTC) as the app writes the hour in Colombia: «8:30 a. m.». */

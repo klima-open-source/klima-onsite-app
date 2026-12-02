@@ -2733,6 +2733,11 @@ supplies replaces the report's supplies`; `another resident cannot read a report
 
 **Commit**: `feat(db): cantidades, materiales, seguridad y cobertura en el reporte — solo agrega`
 
+**Seguimiento de TR.1 (puente W1, N2):** mientras TR.5 no muestre `tomorrow_plan`, el plan de mañana también se escribe
+como actividad «planeada»; esas actividades no tienen `horizon`, así que lo planeado en el periodo W1 puede ser de
+mañana, y la comparación plan contra logrado debe tenerlo en cuenta. Lo de mañana dicho en un reporte de la mañana o
+del mediodía entra como planeado y cubre «Qué harán hasta el mediodía / en la tarde» (así era antes de TR.1).
+
 ## TR.4 — `web/`: extracción v2
 
 **Archivos**: `web/app/features/reports/extraction.ts` (+ `.test.ts`), `web/app/features/reports/review.ts`
@@ -2754,6 +2759,10 @@ tablero nueva en una migración propia (`board_day_signals(p_date date)`), `web/
 the save`; `the board row keeps its shape and the signals come apart`.
 
 **Commit**: `feat(reports): el día en Discord por los cinco puntos y aviso inmediato de accidentes`
+
+**Seguimiento de TR.1 (N3):** al mostrar `tomorrow_plan`, el clima y la charla desde sus columnas (lectura propia en
+`reports-repository.ts`, con comprobación de la RLS de `reports_select` para obras hermanas), quitar del prompt los «va
+también en actividades / en notas» del puente W1, o saldrán dos veces en Discord.
 
 ## TR.6 — Teléfono: los cinco puntos en «Hoy»
 

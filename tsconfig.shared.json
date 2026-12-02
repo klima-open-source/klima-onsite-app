@@ -57,6 +57,7 @@
     "web/app/features/visits/presence.ts",
     "web/app/features/visits/rules.ts",
     "web/app/features/visits/types.ts",
-    "web/app/features/visits/points.ts"
+    "web/app/features/visits/points.ts",
+    "web/app/features/visits/review.ts"
   ]
 }

@@ -9,10 +9,11 @@ import type { ChecklistItem } from '~/features/reports/checklist'
 import type { CaptureTimes, OutboxMedia } from '~/features/reports/outbox'
 import type { ReviewOutcome } from '~/features/reports/review'
 import type { TodayReport } from '~/features/reports/today'
+import type { ReportMoment } from '~/features/reports/types'
 import { normalizeError } from '~/core/errors'
 import { installModeOf } from '~/features/install/install'
 import { InstallMode } from '~/features/install/types'
-import { CHECKLIST } from '~/features/reports/checklist'
+import { CHECKLIST, missingLine } from '~/features/reports/checklist'
 import { MicrophoneProblem, PHOTOS_FULL_LINE } from '~/features/reports/media'
 import { FileStorage, isQuotaExceeded, isReadyToPublish } from '~/features/reports/outbox'
 import { ReviewStatus } from '~/features/reports/review'
@@ -31,7 +32,7 @@ export enum PrimaryAction {
 }
 
 /**
- * What the screen reads of a review: the marks on the four points. Never the
+ * What the screen reads of a review: the marks on the five points. Never the
  * keys kept for the app cached on old phones.
  */
 export type ReviewMarks = Pick<ReviewOutcome, 'status' | 'covered' | 'missing' | 'inaudible'>
@@ -104,6 +105,16 @@ export function pointState(
 /** The points the list shows as missing. */
 function missingPoints(review: ReviewMarks): ChecklistItem[] {
   return CHECKLIST.filter((item) => pointState(item, review) === PointState.MISSING)
+}
+
+/**
+ * The sentence for the status line when the review on screen found something
+ * missing: null when nothing is missing, nothing was heard (that has its own
+ * line) or there is no review.
+ */
+export function missingStatus(review: ReviewMarks | null, moment: ReportMoment): string | null {
+  if (!review || review.status !== ReviewStatus.REVIEWED || nothingHeard(review)) return null
+  return missingLine(missingPoints(review), moment)
 }
 
 /**
@@ -251,6 +262,8 @@ interface StatusState {
   reviewing: boolean
   /** The review on screen heard nothing in the last voice note. */
   inaudible: boolean
+  /** What the review found missing, in one sentence (`missingStatus`). */
+  missing: string | null
   /** The report holds as many photos as it takes: why FOTO is off. */
   photosFull: boolean
 }
@@ -270,6 +283,7 @@ export function screenStatus(state: StatusState): { text: string; spins: boolean
     return { text: 'No te escuché bien. Acércate el teléfono y repítelo.', spins: false }
   }
   if (state.photosFull) return { text: PHOTOS_FULL_LINE, spins: false }
+  if (state.missing) return { text: state.missing, spins: false }
   return { text: '', spins: false }
 }
 

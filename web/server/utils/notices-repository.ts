@@ -20,6 +20,7 @@ import { z } from 'zod'
 import { discordPublication, missingOnDiscord } from '~/features/notices/notices'
 import { NoticeKind } from '~/features/notices/types'
 import { apiError } from '~~/server/utils/api-error'
+import { logIfCapped } from '~~/server/utils/capacity'
 import { isStorageDuplicate, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
 
 const NOTICE_MEDIA_BUCKET = 'notice-media'
@@ -163,9 +164,9 @@ export async function loadNoticeAudience(event: H3Event): Promise<NoticeAudience
     query: { limit: MAX_AUDIENCE },
     body: {},
   })
-  return z
-    .array(AudienceRowSchema)
-    .parse(rows)
+  const parsed = z.array(AudienceRowSchema).parse(rows)
+  logIfCapped(parsed, MAX_AUDIENCE, 'The audience of a notice')
+  return parsed
     .map((row) => ({
       projectId: row.project_id,
       name: row.name,

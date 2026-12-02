@@ -78,6 +78,22 @@ export function isStorageDuplicate(err: unknown): boolean {
   )
 }
 
+/**
+ * Storage answering that an object is not there. Depending on the Storage version this is a real
+ * 404 or a 400 whose body says 404 (as for `isStorageDuplicate`).
+ */
+export function isStorageMissing(err: unknown): boolean {
+  if (!(err instanceof FetchError)) return false
+  if (err.response?.status === 404) return true
+
+  const data: unknown = err.data
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    String((data as { statusCode?: unknown }).statusCode) === '404'
+  )
+}
+
 export async function supabaseRequest(
   event: H3Event,
   api: SupabaseApi,

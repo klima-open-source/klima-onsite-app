@@ -1,0 +1,210 @@
+/**
+ * @jest-environment node
+ */
+import fs from 'fs';
+import path from 'path';
+import React from 'react';
+import { act } from 'react-test-renderer';
+import { GalleryScreen } from '../../../src/onsite/dev-gallery/GalleryScreen';
+import {
+  buttonLabels,
+  PHONE,
+  press,
+  render,
+  textsOf,
+} from '../../../test-support/screen';
+
+jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
+
+// Nothing of the phone may be touched by the gallery: each of these fails the test if reached.
+const mockTouched = jest.fn();
+jest.mock('../../../src/onsite/outbox/outbox-db', () => ({
+  openOutboxDb: () => {
+    mockTouched('onsite.db');
+    throw new Error('onsite.db');
+  },
+}));
+jest.mock('../../../src/onsite/outbox/useOutbox', () => ({
+  useOutbox: () => {
+    mockTouched('outbox');
+    throw new Error('outbox');
+  },
+}));
+jest.mock('../../../src/onsite/report/useRecorder', () => ({
+  useRecorder: () => {
+    mockTouched('recorder');
+    throw new Error('recorder');
+  },
+}));
+jest.mock('../../../src/onsite/report/PhotoCaptureScreen', () => ({
+  PhotoCaptureScreen: () => {
+    mockTouched('camera');
+    throw new Error('camera');
+  },
+}));
+jest.mock('../../../src/onsite/auth/SessionProvider', () => ({
+  useSession: () => {
+    mockTouched('session');
+    throw new Error('session');
+  },
+}));
+
+const root = path.resolve(__dirname, '..', '..', '..');
+const BANNER = 'DATOS DE PRUEBA — solo desarrollo';
+
+beforeEach(() => {
+  mockTouched.mockClear();
+  global.fetch = jest.fn(() => {
+    mockTouched('network');
+    return Promise.reject(new Error('network'));
+  });
+});
+
+describe('the development gallery', () => {
+  it('lists every state, and each opens under the banner with nothing of the phone touched', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    const states = buttonLabels(renderer).filter(label => label !== 'Volver');
+    expect(states.length).toBeGreaterThanOrEqual(19);
+    for (const state of states) {
+      press(renderer, state);
+      expect([state, textsOf(renderer).includes(BANNER)]).toEqual([
+        state,
+        true,
+      ]);
+      press(renderer, 'Volver a la galería');
+      expect(textsOf(renderer)).toContain('Galería de pantallas');
+    }
+    expect(mockTouched).not.toHaveBeenCalled();
+  });
+
+  it('shows the signed-in screens a reporter sees: the home in its states, the guide, Avisos and the account', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    expect(buttonLabels(renderer)).toEqual(
+      expect.arrayContaining([
+        'Casa · en reposo',
+        'Casa · grabando',
+        'Casa · capturado sin enviar',
+        'Casa · enviado, con lo que oyó la revisión',
+        'Casa · captura pendiente (still_writing)',
+        'Casa · captura pendiente (file_missing)',
+        'Buscando tu obra (sin señal)',
+        'Qué contar · mediodía',
+        'Avisos · por enviar',
+        'Mi registro',
+        'Qué registra la app',
+        'Mi cuenta',
+      ]),
+    );
+    press(renderer, 'Casa · grabando');
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([BANNER, '1:12', 'Toca para parar']),
+    );
+  });
+
+  it('the banner starts below the status bar, never flush under it', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    press(renderer, 'Mi registro');
+    const bannerText = renderer.root.find(
+      node =>
+        typeof node.type === 'string' &&
+        node.type === 'Text' &&
+        node.props.children === BANNER,
+    );
+    let banner = bannerText.parent;
+    while (
+      banner &&
+      !(typeof banner.type === 'string' && banner.type === 'View')
+    ) {
+      banner = banner.parent;
+    }
+    const style = Object.assign(
+      {},
+      ...[banner?.props.style].flat(Infinity).filter(Boolean),
+    );
+    expect(style.paddingTop).toBeGreaterThanOrEqual(PHONE.insets.top + 8);
+  });
+
+  it("the phone's back returns from a sample to the list, then leaves the gallery", () => {
+    const backs: Array<() => boolean | null | undefined> = [];
+    jest
+      .spyOn(require('react-native').BackHandler, 'addEventListener')
+      .mockImplementation((...args: unknown[]) => {
+        const handler = args[1] as () => boolean;
+        backs.push(handler);
+        return { remove: () => backs.splice(backs.indexOf(handler), 1) };
+      });
+    const onBack = jest.fn();
+    const renderer = render(<GalleryScreen onBack={onBack} />);
+    press(renderer, 'Mi registro');
+    let handled: boolean | null | undefined = false;
+    act(() => {
+      handled = backs[backs.length - 1]();
+    });
+    expect(handled).toBe(true);
+    expect(textsOf(renderer)).toContain('Galería de pantallas');
+    press(renderer, 'Volver');
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('its sample data lives only in its folder: no other source file names it', () => {
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (full !== path.join(root, 'src', 'onsite', 'dev-gallery')) {
+            walk(full);
+          }
+        } else if (/\.(ts|tsx)$/.test(entry.name)) {
+          const source = fs.readFileSync(full, 'utf8');
+          if (
+            /dev-gallery\/samples|\bSAMPLE_(USER|PROJECT|ATTENDANCE|REPORTS)\b|Obra de prueba/.test(
+              source,
+            )
+          ) {
+            offenders.push(path.relative(root, full));
+          }
+        }
+      }
+    };
+    walk(path.join(root, 'src'));
+    expect(offenders).toEqual([]);
+  });
+
+  it('only the root navigator reaches it, through a require behind __DEV__ (the route list, through a type)', () => {
+    const reachers: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (!full.includes(`${path.sep}dev-gallery`)) walk(full);
+        } else if (/\.(ts|tsx)$/.test(entry.name)) {
+          if (fs.readFileSync(full, 'utf8').includes('dev-gallery/')) {
+            reachers.push(path.relative(root, full));
+          }
+        }
+      }
+    };
+    walk(path.join(root, 'src'));
+    // The navigator requires it behind __DEV__; the route list only names its type (erased).
+    expect(reachers.sort()).toEqual([
+      path.join('src', 'shell', 'RootNavigator.tsx'),
+      path.join('src', 'shell', 'types.ts'),
+    ]);
+    const navigator = fs.readFileSync(
+      path.join(root, 'src', 'shell', 'RootNavigator.tsx'),
+      'utf8',
+    );
+    expect(navigator).not.toMatch(/import[^;]*from\s*'[^']*dev-gallery/);
+    expect(navigator).toMatch(
+      /if \(__DEV__\) \{\s*return require\(\s*'\.\.\/onsite\/dev-gallery\/GalleryScreen',?\s*\)/,
+    );
+    // Its name lives with it: the shell's route list does not carry it.
+    const routes = fs.readFileSync(
+      path.join(root, 'src', 'shell', 'types.ts'),
+      'utf8',
+    );
+    expect(routes).not.toMatch(/'Galeria'/);
+    expect(routes).toMatch(/import type \{ GalleryRoute \}/);
+  });
+});

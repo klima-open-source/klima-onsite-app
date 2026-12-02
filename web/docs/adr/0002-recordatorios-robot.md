@@ -138,6 +138,72 @@ la contraseña del robot, quien la tenga puede además crear obras activas sin h
 Solarverso de cualquier obra. Una cuenta propia para Solarverso, con su secreto, separaría ese
 riesgo del de los recordatorios; no se ha creado.
 
+## La misma cuenta evalúa las alertas de O&M y barre las visitas (TOyM.7)
+
+Desde `20261202040000_oym_alerts.sql` el robot hace también el trabajo de las alertas de las visitas
+de O&M: una alerta es **una pregunta para auditoría (≤ 3 personas), nunca una acusación**, y no la ve
+nadie más. Sigue el mismo patrón: funciones `security definer` con `set search_path = ''`, que empiezan
+por exigir `is_reminder_bot()` (si no, `42501`, con las mismas palabras para todos):
+
+- `evaluate_visit_alerts(visita)`: evalúa una visita y devuelve sus alertas `alta`/`media` sin publicar.
+  La llaman `POST /api/visits` y `POST /api/visits/[id]/publish` **después de responder** (`afterResponse` →
+  `event.waitUntil`, que en Vercel es su propio `waitUntil`: ver «Dependencia» abajo; la respuesta, sus errores y
+  su tiempo no dependen de las alertas, así que nada en ellos le dice al técnico que existe una), y el barrido. Lee las revisiones de Claude **dentro de la base** (si
+  hubo retiro o robo, si fue emergencia): el robot no recibe transcripciones ni textos por esta vía.
+- `sweep_om_visits()`: cierra (`automatico`) lo abierto 12 h, a `least(12 h, la siguiente visita)`,
+  tomando antes los candados por técnico; `om_visits_to_evaluate(límite)`; `evaluate_farm_alerts()`
+  (punto cambiado, punto dudoso).
+- `unposted_om_alerts(límite)`, `claim_om_posts(llaves, canal)`, `note_om_post(llave, mensaje)`,
+  `release_om_posts(llaves)`, `record_om_alert_post(alerta, mensaje)`: publicar cada alerta una vez,
+  reclamada antes, como los recordatorios. El reclamo guarda el mensaje una vez publicado: una corrida que
+  muere antes de registrarlo le deja a la siguiente un mensaje que registrar, nunca uno que repetir; solo se
+  devuelve un reclamo cuyo envío falló. `claim_om_posts` rechaza un canal que sea el hilo de una granja.
+- `visits_to_publish(límite)`: las visitas cerradas que nadie publicó (más de 1 h, menos de 15 días, en
+  granja con hilo), con la forma de `visit_for_publish` — aquí sí van el texto y las transcripciones,
+  porque el robot publica **solo el texto** (no puede leer el bucket de archivos); la fila de lo
+  publicado sigue siendo `record_visit_post`. `record_om_thread_refusal(granja, hilo, estado, código)`:
+  un hilo que rechaza al bot queda anotado (`om_thread_refusals`, lo leen los auditores) y las visitas de
+  esa granja esperan 1, 2, 4 y luego cada 8 días; un hilo nuevo se intenta de una vez.
+- `om_last_published_head()`, `verify_om_ledger_since(seq, hash, límite)`, `om_day_summary(día)` y
+  `record_om_daily_post(...)`: comprobar el registro desde la última cabeza publicada y publicar la de
+  hoy y el resumen de ayer en el canal privado (`NUXT_DISCORD_SECURITY_CHANNEL_ID`).
+
+Tabla nueva sin políticas ni permisos para nadie, como `reminder_claims`: `om_post_claims`. Las alertas,
+sus revisiones y lo publicado los leen solo los auditores; el robot no lee ninguna tabla de alertas: solo
+recibe, de `evaluate_visit_alerts` y `unposted_om_alerts`, las `alta` y `media` de la última semana que aún
+tiene que publicar.
+
+**Costo:** dos inicios de sesión del robot por visita (al abrir y al publicar) más uno por barrido; cada
+uno es una llamada a Supabase Auth. Con decenas de visitas al día no se acerca a sus límites. **Si se
+filtra la contraseña del robot**, además de lo de arriba, quien la tenga puede: evaluar visitas (agrega
+alertas reales, nunca inventadas: las reglas son de la base), cerrar visitas abiertas más de 12 h (lo
+que el barrido haría igual), reclamar o soltar publicaciones del canal privado, y leer las alertas altas
+y medias sin publicar de la última semana y el texto de las visitas sin publicar que `visits_to_publish` le
+da. Más grave: con `record_om_alert_post(alerta, '1')` **suprime para siempre** la publicación de esa alerta
+en el canal (la alerta queda en la base y en Integridad, pero el aviso no sale), y con
+`record_om_daily_post` y un eslabón real **adelanta** el punto desde el que el barrido comprueba el
+registro (se salta eslabones); también puede anotar hilos como inalcanzables y frenar la publicación de
+una granja unos días. Por eso auditoría debe tener el `verify_om_ledger()` completo (TOyM.8) y la cabeza
+publicada en Discord es la copia que manda. No puede leer las bajas, las ya publicadas ni las revisiones de
+auditoría, ni cambiar ni borrar nada del registro.
+
+**Dependencia: `@vercel/functions` (3.11.3, fijada exacta).** Nitro, en su preset de Vercel para Node, nunca conecta
+`event.context.waitUntil`: sin eso, `event.waitUntil` solo guarda la promesa, la respuesta sale y Vercel puede congelar
+la función con la evaluación de las alertas a medias. La alternativa sin dependencia es leer el contexto de petición
+que Vercel deja en un símbolo global (`@vercel/request-context`), que no está documentado y puede cambiar sin aviso;
+la otra, esperar las alertas dentro de la petición (la corrección 1 lo hizo, 1,5 s fijos en cada apertura y cada
+publicación), le cobra la espera al teléfono y no garantiza nada. Se usa la función oficial y documentada,
+`waitUntil` de `@vercel/functions` (paquete de Vercel, pequeño: trae `@vercel/oidc` y `jose`), desde un plugin de
+Nitro de diez líneas (`server/plugins/vercel-wait-until.ts`) que pone `event.context.waitUntil` en cada petición,
+sin pisar uno que la plataforma ya haya dado. Según su propio código, fuera de una función de Vercel no encuentra
+contexto y no hace nada (el trabajo, ya empezado, sigue sin esperarse); con una promesa extiende la vida de la función
+hasta que se resuelve, dentro de su `maxDuration` (300 s, `nuxt.config.ts`). Se eligió la 3.11.3 (13 de noviembre de
+2026) y no la última, de días antes de añadirla. La pidió el controlador de la tarea para esta necesidad; queda para
+que el dueño la confirme: el plugin es lo único que la usa, y quitarla es borrar el plugin (el barrido sigue de respaldo).
+
+`/cron/oym-sweep`, `30 10 * * *` (5:30 a. m. en Colombia): lejos de Solarverso (9:00 UTC) y de los
+recordatorios (13:30, 17:30, 20:00 y 22:00 UTC) aun con la hora de desfase de Hobby.
+
 ## Por qué en Nuxt y Vercel, y no en Django
 
 El estándar de Unergy pone los procesos programados en Django. Aquí son unas pocas ejecuciones al
@@ -181,6 +247,7 @@ secreto.
 | `NUXT_VAPID_PRIVATE_KEY`                                | Vercel y `.env`              | Firma cada notificación. Privada.                      |
 | `NUXT_PUBLIC_VAPID_PUBLIC_KEY`                          | Vercel y `.env`              | Con ella se suscribe el navegador. Pública por diseño. |
 | `NUXT_REMINDER_BOT_EMAIL`, `NUXT_REMINDER_BOT_PASSWORD` | Vercel y `.env`              | La cuenta robot. Privadas.                             |
+| `NUXT_DISCORD_SECURITY_CHANNEL_ID`                      | Vercel y `.env`              | El canal privado de auditoría O&M. Privada.            |
 
 `runtimeConfig.vapidSubject` (`https://klima-onsite.vercel.app`) no es secreto y no cambia por
 entorno. Si falta cualquiera de los valores privados, no sale ningún recordatorio y la tarea
@@ -194,13 +261,28 @@ responde con error; el resto de la app funciona igual.
   _Cron Jobs → View Logs_ que la primera corrida responda 200 y no 401.
 - **Contraseña del robot**: cambiarla en Supabase (Authentication → Users), actualizar
   `NUXT_REMINDER_BOT_PASSWORD` y volver a desplegar, fuera de las horas de las tareas (de 4:00 a
-  4:59 a. m., de 8:00 a 8:59 a. m., de 12:00 a 12:59 p. m., de 3:00 a 3:59 p. m. y de 5:00 a
-  5:59 p. m., por el desfase de Hobby): entre el cambio y el despliegue la tarea no puede iniciar sesión y esa corrida
+  4:59 a. m., de 5:00 a 5:59 a. m., de 8:00 a 8:59 a. m., de 12:00 a 12:59 p. m., de 3:00 a 3:59 p. m.
+  y de 5:00 a 5:59 p. m., por el desfase de Hobby): entre el cambio y el despliegue la tarea no puede iniciar sesión y esa corrida
   se pierde.
 - **Llaves VAPID**: solo si se filtra la privada. Invalida todas las suscripciones, que quedan
   atadas a la llave pública con que se crearon: hay que borrar `push_subscriptions` y cada
   residente debe volver a activar los recordatorios. Hoy la app no detecta sola ese cambio (ver
   pendientes).
+
+## Qué más escribe el robot: O&M (revisión y publicación de visitas)
+
+Desde las visitas de O&M, el robot también escribe lo que el **servidor** deriva de una visita: la transcripción de
+un audio, la revisión de Claude (y su fallo) y dónde se publicó cada mensaje (`record_visit_post`,
+`record_visit_media_posts`). La base se lo niega al token del técnico: si no, podría sembrar una transcripción o una
+revisión limpia que esconda una real. El servidor prueba primero quién es el autor con el token del técnico y solo
+entonces inicia la sesión del robot. Consecuencias:
+
+- **Costo:** cada revisión o publicación que deriva filas cuesta un inicio y un cierre de sesión del robot. Hay que
+  comprobar el límite de inicios de sesión de Supabase Auth antes de OyM 1.
+- **Riesgo:** la contraseña del robot puede ahora falsificar transcripciones, revisiones y publicaciones de O&M.
+  Debe estar tan protegida como antes; una cuenta robot propia de O&M (con su rol) reduciría el alcance de una fuga.
+- **Configuración:** `NUXT_REMINDER_BOT_EMAIL`, `NUXT_REMINDER_BOT_PASSWORD` y `app_metadata.role` de la cuenta.
+  Un robot mal configurado nunca le muestra al técnico un 403: se registra y la respuesta es «no disponible».
 
 ## Pendientes
 

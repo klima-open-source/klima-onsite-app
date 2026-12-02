@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  assignableProjects,
   coversLine,
   leftBehindLine,
   siteMatesLine,
@@ -99,5 +100,15 @@ describe('leftBehindLine', () => {
       ]),
     ).toBeNull()
     expect(leftBehindLine([project('0098', ['0098']), project('0099', ['0099'])])).toBeNull()
+  })
+})
+
+describe('assignableProjects', () => {
+  const work = { code: '0054', inOperation: false, underConstruction: true }
+  const farm = { code: '0071', inOperation: true, underConstruction: false }
+  const keptInWorks = { code: '0072', inOperation: true, underConstruction: true }
+
+  it('leaves out the farms that already operate, and keeps the works and the ones kept in works', () => {
+    expect(assignableProjects([work, farm, keptInWorks])).toEqual([work, keptInWorks])
   })
 })

@@ -10,7 +10,9 @@ import {
   ButtonSize,
   ButtonVariant,
 } from '../ui/BigActionButton';
+import { Card, CARD_TEXT, CardVariant } from '../ui/Card';
 import { JText } from '../ui/JText';
+import { ScreenHeader } from '../ui/ScreenHeader';
 import {
   JORNADA_COLORS,
   JORNADA_SPACE,
@@ -20,8 +22,8 @@ import {
 } from '../ui/tokens';
 import { ENTRY_TEXTS } from './texts';
 
-const LOGO_SIZE = 96;
-const LOGO_SIZE_LANDSCAPE = 48;
+const LOGO_BADGE = 48;
+const LOGO_SIZE = 28;
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
@@ -29,14 +31,19 @@ const styles = StyleSheet.create({
   content: {
     flexGrow: 1,
     paddingHorizontal: SCREEN_GUTTER,
+    paddingTop: JORNADA_SPACE.lg,
     justifyContent: 'space-between',
   },
-  brand: { alignItems: 'center', marginTop: JORNADA_SPACE.xxl },
-  brandCompact: { alignItems: 'center', marginTop: JORNADA_SPACE.sm },
-  title: { marginTop: JORNADA_SPACE.lg },
-  tagline: { marginTop: JORNADA_SPACE.sm, alignItems: 'center' },
-  doors: { alignSelf: 'stretch' },
-  doorsSideBySide: { flexDirection: 'row' },
+  badge: {
+    width: LOGO_BADGE,
+    height: LOGO_BADGE,
+    borderRadius: LOGO_BADGE / 2,
+    backgroundColor: JORNADA_COLORS.acento,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  doors: { alignSelf: 'stretch', marginTop: JORNADA_SPACE.lg },
+  doorsSideBySide: { flexDirection: 'row', alignItems: 'center' },
   door: { flex: 1 },
   gap: { height: JORNADA_SPACE.lg },
   gapSide: { width: JORNADA_SPACE.lg },
@@ -53,9 +60,12 @@ const DECORATIVE = {
 } as const;
 
 /**
- * Inicio: only on a phone with no face profile and no session. Two doors,
- * attendance first and filled; nothing loads here, so nothing can fail.
- * In development, a long press on the logo opens the diagnostics.
+ * Inicio: the home of a phone with no face profile and no session — the
+ * worker's home of the prototype. Attendance is the main area, with its one
+ * filled button; signing in to report is a quiet link below it. There is no
+ * attendance time to show (no profile, no marks), so none is drawn. Nothing
+ * loads here, so nothing can fail. In development, a long press on the logo
+ * opens the diagnostics.
  */
 export function EntryScreen(props: {
   onAttendance: () => void;
@@ -64,80 +74,84 @@ export function EntryScreen(props: {
 }): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const frame = useSafeAreaFrame();
-  // Landscape: the doors side by side and a smaller logo, so both are in view without scrolling.
+  // Landscape: the two ways side by side, so both are in view without scrolling.
   const landscape = frame.width > frame.height;
   const logo = (
-    <Feather
-      name="sun"
-      size={landscape ? LOGO_SIZE_LANDSCAPE : LOGO_SIZE}
-      color={JORNADA_COLORS.marca}
-    />
+    <View style={styles.badge}>
+      <Feather name="sun" size={LOGO_SIZE} color={JORNADA_COLORS.marca} />
+    </View>
   );
   return (
-    <ScrollView
-      style={styles.screen}
-      persistentScrollbar
-      contentContainerStyle={[
-        styles.content,
-        { paddingTop: insets.top, paddingBottom: insets.bottom },
-      ]}
-    >
-      <View style={landscape ? styles.brandCompact : styles.brand}>
-        {props.onLogoLongPress ? (
-          // Not a control: out of the focus order, or Android paints its grey
-          // focus square on it once the phone leaves touch mode (a key, then a rotation).
-          <Pressable
-            testID={LOGO_TEST_ID}
-            {...DECORATIVE}
-            focusable={false}
-            onLongPress={props.onLogoLongPress}
+    <View style={styles.screen}>
+      <ScreenHeader
+        title={ENTRY_TEXTS.title}
+        subtitle={ENTRY_TEXTS.tagline}
+        trailing={
+          props.onLogoLongPress ? (
+            // Not a control: out of the focus order, or Android paints its grey
+            // focus square on it once the phone leaves touch mode (a key, then a rotation).
+            <Pressable
+              testID={LOGO_TEST_ID}
+              {...DECORATIVE}
+              focusable={false}
+              onLongPress={props.onLogoLongPress}
+            >
+              {logo}
+            </Pressable>
+          ) : (
+            <View testID={LOGO_TEST_ID} {...DECORATIVE}>
+              {logo}
+            </View>
+          )
+        }
+      />
+      <ScrollView
+        style={styles.screen}
+        persistentScrollbar
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom },
+        ]}
+      >
+        <View>
+          <Card
+            variant={CardVariant.SKY}
+            title={ENTRY_TEXTS.attendanceCardTitle}
           >
-            {logo}
-          </Pressable>
-        ) : (
-          <View testID={LOGO_TEST_ID} {...DECORATIVE}>
-            {logo}
+            <JText role={TextRole.BODY} tone={CARD_TEXT[CardVariant.SKY].body}>
+              {ENTRY_TEXTS.attendanceCardBody}
+            </JText>
+          </Card>
+          <View
+            style={[styles.doors, landscape ? styles.doorsSideBySide : null]}
+          >
+            <View style={landscape ? styles.door : null}>
+              <BigActionButton
+                label={ENTRY_TEXTS.attendanceTitle}
+                sublabel={ENTRY_TEXTS.attendanceSubtitle}
+                icon="log-in"
+                variant={ButtonVariant.FILLED}
+                size={ButtonSize.DOOR}
+                onPress={props.onAttendance}
+              />
+            </View>
+            <View style={landscape ? styles.gapSide : styles.gap} />
+            <View style={landscape ? styles.door : null}>
+              <BigActionButton
+                label={ENTRY_TEXTS.accountTitle}
+                variant={ButtonVariant.QUIET}
+                size={ButtonSize.L}
+                onPress={props.onAccount}
+              />
+            </View>
           </View>
-        )}
-        <View style={styles.title}>
-          <JText role={TextRole.TITLE_XL} accessibilityRole="header">
-            {ENTRY_TEXTS.title}
-          </JText>
         </View>
-        <View style={styles.tagline}>
+        <View style={styles.maker}>
           <JText role={TextRole.BODY} tone={TextTone.SOFT}>
-            {ENTRY_TEXTS.tagline}
+            {ENTRY_TEXTS.maker}
           </JText>
         </View>
-      </View>
-      <View style={[styles.doors, landscape ? styles.doorsSideBySide : null]}>
-        <View style={landscape ? styles.door : null}>
-          <BigActionButton
-            label={ENTRY_TEXTS.attendanceTitle}
-            sublabel={ENTRY_TEXTS.attendanceSubtitle}
-            icon="log-in"
-            variant={ButtonVariant.FILLED}
-            size={ButtonSize.DOOR}
-            onPress={props.onAttendance}
-          />
-        </View>
-        <View style={landscape ? styles.gapSide : styles.gap} />
-        <View style={landscape ? styles.door : null}>
-          <BigActionButton
-            label={ENTRY_TEXTS.accountTitle}
-            sublabel={ENTRY_TEXTS.accountSubtitle}
-            icon="mail"
-            variant={ButtonVariant.OUTLINE}
-            size={ButtonSize.DOOR}
-            onPress={props.onAccount}
-          />
-        </View>
-      </View>
-      <View style={styles.maker}>
-        <JText role={TextRole.BODY} tone={TextTone.SOFT}>
-          {ENTRY_TEXTS.maker}
-        </JText>
-      </View>
-    </ScrollView>
+      </ScrollView>
+    </View>
   );
 }

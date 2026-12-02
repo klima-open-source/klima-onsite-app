@@ -30,6 +30,15 @@ as $$
     and coalesce((auth.jwt() -> 'app_metadata' -> 'auditor') = 'true'::jsonb, false)
 $$;
 
+-- Whether the session carries one of the app's roles. The one list: any other role, or none, is not one
+-- (deny by default), and a role added to the app is added here.
+create function public.has_app_role() returns boolean
+language sql stable
+set search_path = ''
+as $$
+  select public.jwt_role() in ('admin', 'coordinador', 'calidad', 'lider_regional', 'residente', 'tecnico_oym')
+$$;
+
 -- A demo account (store review, tests on phones) sees test farms only.
 create function public.is_demo_account() returns boolean
 language sql stable
@@ -43,7 +52,11 @@ $$;
 create table public.terms_versions (
   version text primary key check (version ~ '^\d{4}-\d{2}-\d{2}$'),
   text_sha256 text not null check (text_sha256 ~ '^[0-9a-f]{64}$'),
-  published_at timestamptz not null default now()
+  published_at timestamptz not null default now(),
+  -- Whether the text authorizes the farm entry record for EVERY account (the clause of identidad-cuentas-reporte
+  -- §R.6.4). A technician's entries rest on any text he accepted (his clause covers them); anyone else's only on
+  -- one that says so here. Set when legal approves the text, in the migration that publishes it.
+  covers_site_presence boolean not null default false
 );
 
 alter table public.terms_versions enable row level security;
@@ -139,9 +152,7 @@ as $$
 declare
   v_inserted integer;
 begin
-  if auth.uid() is null
-    or public.jwt_role() not in ('admin', 'coordinador', 'calidad', 'lider_regional', 'residente', 'tecnico_oym')
-  then
+  if auth.uid() is null or not public.has_app_role() then
     raise exception 'Solo las personas de la app deciden sobre los términos.' using errcode = '42501';
   end if;
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
@@ -15,6 +15,7 @@ import {
   ButtonVariant,
 } from '../../ui/BigActionButton';
 import { JText } from '../../ui/JText';
+import { ScreenHeader } from '../../ui/ScreenHeader';
 import { Sheet } from '../../ui/Sheet';
 import { BandTone, StatusBand } from '../../ui/StatusBand';
 import {
@@ -27,30 +28,29 @@ import {
 import { LandingKind } from '../auth/access';
 import { STORE_URL } from '../config/store';
 import { menuItems, MenuDestination, MenuEntry } from '../menu/menu';
-import type { MenuItem } from '../menu/menu';
+import { useMenuSelect } from '../menu/use-menu-select';
 import { MenuScreen } from '../menu/MenuScreen';
 import { MENU_TEXTS } from '../menu/texts';
 import { NATIVE_SCREENS } from '../navigation/native-screens';
 import { OnsiteScreen } from '../navigation/screens';
 import type { KlimaStart } from '../navigation/types';
-import { openWebFor } from '../web-fallback';
 import {
   COPIED_TEXTS,
   SESSION_TEXTS,
   UPDATE_TEXTS,
   USE_WEB_TEXTS,
 } from './texts';
+import type { AttendanceSummary } from './casa';
+import type { HomeProject } from './my-project';
+import { ReporterHome } from './ReporterHome';
+import type { HomeNavigation } from './ReporterHome';
 import { UpdateSheet } from './UpdateSheet';
 import { UseWebScreen } from './UseWebScreen';
+import { useSignOutState } from './sign-out';
 import { useUpdateSheet } from './use-update-sheet';
 
 /** «Entrar con otra cuenta» appears by itself after this long on the restoring skeleton (or when asked). */
 export const RESTORE_OTHER_ACCOUNT_AFTER_MS = 6_000;
-/**
- * Sign-out is bounded by the session service (~16 s); this is the screen's own
- * net, so a service that never answers can never leave the button spinning.
- */
-export const SIGN_OUT_SCREEN_DEADLINE_MS = 20_000;
 
 export interface KlimaActions {
   openAttendance(
@@ -59,6 +59,8 @@ export interface KlimaActions {
   /** `email`: whose session ended, when known. */
   signIn(email: string | null): void;
   signOut(): Promise<void>;
+  /** Development builds only: the engine checks. */
+  openDiagnostics?: () => void;
 }
 
 export interface KlimaCasaProps {
@@ -66,19 +68,16 @@ export interface KlimaCasaProps {
   user: User | null;
   outdated: boolean;
   /** What the attendance bridge says; null when it did not answer. */
-  attendance: { profiles: number; ownerName: string | null } | null;
+  attendance: AttendanceSummary | null;
+  /** The signed-in person's one project, when the reporter's home needs it. */
+  project: HomeProject | null;
   actions: KlimaActions;
+  /** Where the reporter's home cards lead (the navigator's pushed screens). */
+  homeNavigation: HomeNavigation;
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: SCREEN_GUTTER,
-    paddingBottom: JORNADA_SPACE.sm,
-  },
   centered: {
     flex: 1,
     paddingHorizontal: SCREEN_GUTTER,
@@ -88,40 +87,6 @@ const styles = StyleSheet.create({
   gap: { height: JORNADA_SPACE.md },
   scroll: { paddingHorizontal: SCREEN_GUTTER },
 });
-
-/** Sign-out with progress: it can take ~16 s, and the screen is never left stuck whatever happens. */
-function useSignOut(signOut: () => Promise<void>) {
-  const [signingOut, setSigningOut] = useState(false);
-  const running = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  const run = async () => {
-    if (running.current) return;
-    running.current = true;
-    setSigningOut(true);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        signOut(),
-        new Promise<void>(resolve => {
-          timer = setTimeout(resolve, SIGN_OUT_SCREEN_DEADLINE_MS);
-        }),
-      ]);
-    } catch (err) {
-      logger.error('sign-out', err);
-    } finally {
-      clearTimeout(timer);
-      running.current = false;
-      if (mounted.current) setSigningOut(false);
-    }
-  };
-  return { signingOut, run };
-}
 
 function MarkAttendanceButton(props: {
   onPress: () => void;
@@ -214,7 +179,7 @@ function ExpiredRoom(props: {
 
 function NoAccessRoom(props: {
   actions: KlimaActions;
-  signOut: ReturnType<typeof useSignOut>;
+  signOut: ReturnType<typeof useSignOutState>;
 }): React.JSX.Element {
   return (
     <View style={styles.centered}>
@@ -248,11 +213,10 @@ function NoAccessRoom(props: {
  * are rooms of their own — never a role screen, never an empty menu.
  */
 export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
-  const { start, user, outdated, attendance, actions } = props;
+  const { start, user, outdated, attendance, project, actions } = props;
   const insets = useSafeAreaInsets();
-  const signOut = useSignOut(actions.signOut);
+  const signOut = useSignOutState(actions.signOut);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [webFailed, setWebFailed] = useState(false);
   const sheet = useUpdateSheet(outdated && start.kind === LandingKind.SCREEN);
 
   const goUpdate = () => {
@@ -260,31 +224,14 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
     Linking.openURL(STORE_URL).catch(err => logger.error('update', err));
   };
 
-  const select = (item: MenuItem) => {
-    if (signOut.signingOut) return;
-    switch (item.destination) {
-      case MenuDestination.ATTENDANCE:
-        setMenuOpen(false);
-        if (
-          item.entry === MenuEntry.MY_ATTENDANCE ||
-          item.entry === MenuEntry.OTHER_ATTENDANCE
-        ) {
-          actions.openAttendance(item.entry);
-        }
-        break;
-      case MenuDestination.WEB:
-        if (item.screen) {
-          setWebFailed(false);
-          openWebFor(item.screen).then(opened => setWebFailed(!opened));
-        }
-        break;
-      case MenuDestination.ACTION:
-        signOut.run();
-        break;
-      case MenuDestination.NATIVE:
-        break;
-    }
-  };
+  const { select, webFailed } = useMenuSelect({
+    signingOut: signOut.signingOut,
+    openAttendance: entry => {
+      setMenuOpen(false);
+      actions.openAttendance(entry);
+    },
+    signOut: signOut.run,
+  });
 
   const items =
     start.kind === LandingKind.SCREEN && user
@@ -346,6 +293,35 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
     );
   }
 
+  const updateSheet = (
+    <UpdateSheet open={sheet.open} onClose={sheet.close} onUpdate={goUpdate} />
+  );
+
+  // The reporter's home is a whole screen of its own, with its own header.
+  if (
+    start.kind === LandingKind.SCREEN &&
+    start.screen === OnsiteScreen.HOY &&
+    user &&
+    project
+  ) {
+    return (
+      <>
+        <ReporterHome
+          user={user}
+          project={project}
+          attendance={attendance}
+          signingOut={signOut.signingOut}
+          onOpenAttendance={() =>
+            actions.openAttendance(MenuEntry.MY_ATTENDANCE)
+          }
+          {...props.homeNavigation}
+          notice={band}
+        />
+        {updateSheet}
+      </>
+    );
+  }
+
   let room: React.JSX.Element;
   switch (start.kind) {
     case LandingKind.RESTORING:
@@ -389,22 +365,22 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
     start.kind === LandingKind.SCREEN && start.screen !== OnsiteScreen.MENU;
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
-      <View style={styles.header}>
-        <JText role={TextRole.HEADING} accessibilityRole="header">
-          {COPIED_TEXTS.appName}
-        </JText>
-        {hasMenuButton ? (
-          <BigActionButton
-            label={SESSION_TEXTS.menu}
-            icon="menu"
-            variant={ButtonVariant.OUTLINE}
-            size={ButtonSize.L}
-            onPress={() => setMenuOpen(true)}
-            accessibilityHint={MENU_TEXTS.title}
-          />
-        ) : null}
-      </View>
+    <View style={[styles.screen, { paddingBottom: insets.bottom }]}>
+      <ScreenHeader
+        title={COPIED_TEXTS.appName}
+        trailing={
+          hasMenuButton ? (
+            <BigActionButton
+              label={SESSION_TEXTS.menu}
+              icon="menu"
+              variant={ButtonVariant.OUTLINE}
+              size={ButtonSize.L}
+              onPress={() => setMenuOpen(true)}
+              accessibilityHint={MENU_TEXTS.title}
+            />
+          ) : undefined
+        }
+      />
       {band}
       {room}
       <Sheet
@@ -414,11 +390,7 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
       >
         {menuList}
       </Sheet>
-      <UpdateSheet
-        open={sheet.open}
-        onClose={sheet.close}
-        onUpdate={goUpdate}
-      />
+      {updateSheet}
     </View>
   );
 }

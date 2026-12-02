@@ -53,6 +53,12 @@ function Probe({ seen }: { seen: string[] }) {
   return null;
 }
 
+function ProvisionalProbe({ seen }: { seen: string[] }) {
+  const { state, provisional } = useSession();
+  seen.push(`${state.status}:${provisional ? 'provisional' : 'service'}`);
+  return null;
+}
+
 const restores: Array<() => void> = [];
 
 /** The given keys (by default the install mark and the signed-out marker) never answer. */
@@ -190,6 +196,54 @@ describe('SessionProvider', () => {
         await jest.advanceTimersByTimeAsync(10_000);
       });
       expect(seen.at(-1)).toBe(`${SessionStatus.SIGNED_IN}:Ana`); // the service's own answer
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('the state shown at the deadline is provisional until the service gives its own', async () => {
+    jest.useFakeTimers();
+    try {
+      await seedSession();
+      await AsyncStorage.setItem(OnsiteStorageKey.INSTALLED, '1');
+      await AsyncStorage.setItem(
+        OnsiteStorageKey.PROFILE,
+        JSON.stringify(PROFILE),
+      );
+      // As above: the service needs 5.5 s, so the deadline's fallback shows first.
+      const getItem = AsyncStorage.getItem as unknown as jest.Mock;
+      const original = getItem.getMockImplementation();
+      restores.push(() => getItem.mockImplementation(original));
+      getItem.mockImplementation(async (key: string) => {
+        if (key === OnsiteStorageKey.INSTALLED) {
+          await new Promise(resolve => setTimeout(resolve, 2_500));
+        }
+        return (await AsyncStorage.multiGet([key]))[0][1];
+      });
+      (
+        Keychain.getGenericPassword as unknown as jest.Mock
+      ).mockImplementationOnce(() => new Promise(() => {}));
+      const seen: string[] = [];
+      let renderer!: TestRenderer.ReactTestRenderer;
+      await act(async () => {
+        renderer = TestRenderer.create(
+          <SessionProvider>
+            <ProvisionalProbe seen={seen} />
+          </SessionProvider>,
+        );
+      });
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3_000);
+      });
+      expect(seen.at(-1)).toBe(`${SessionStatus.SIGNED_IN}:provisional`);
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(10_000);
+      });
+      expect(seen.at(-1)).toBe(`${SessionStatus.SIGNED_IN}:service`);
+      await act(async () => {
+        renderer.unmount();
+      });
     } finally {
       jest.useRealTimers();
     }

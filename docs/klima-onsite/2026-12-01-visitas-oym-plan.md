@@ -156,9 +156,11 @@ las de las reglas de alerta viven **solo en el SQL**, nombradas en comentarios y
 Las formas en que esta fase puede **acusar a alguien sin razón** o **no ver un hecho real**. Cada una tiene
 pruebas con nombre en su tarea.
 
-1. **Deriva del GPS en el borde de la granja.** Una lectura a 320 m con precisión 30 no es «lejos». Pruebas:
-   TOyM.3, bloque 106 → `a reading at radius plus accuracy is on the farm, and far needs 250 m more`; `a
-   reading vaguer than 500 m is unknown, never far`.
+1. **Deriva del GPS en el borde de la granja.** Una lectura a 320 m con precisión 30 no es «fuera». El borde lo
+   juzga el teléfono (función pura del dominio compartido: `en_granja` si `d ≤ r + a`, `cerca` hasta +250 m, `fuera`
+   más allá, `sin_ubicacion` si `a > 500`); sus pruebas con nombre (`a reading at radius plus accuracy is on the farm,
+   and far needs 250 m more`, `a reading vaguer than 500 m is unknown, never far`) viven en TOyM.4/9/15, no en el
+   SQL del bloque 106. La alerta «lejos» no se dispara con `cerca`.
 2. **Carros y cuadrillas compartidas.** Dos técnicos llegan juntos y uno abre la visita. Pruebas: TOyM.18,
    bloque 119 → `presence during a crew mate's open visit is low`; TOyM.5, extracción → «Quién más estaba» se
    guarda.
@@ -418,7 +420,7 @@ err)` y responde lo de la primera (la copia de mañana lo reintenta).
 
 - Tipos `om_close_reason`, `om_fix_kind`, `om_fix_status`, `om_place_status`.
 - Tablas `om_visits`, `om_visit_closings`, `om_visit_fixes`, `om_ledger`, con RLS e índices.
-- Funciones internas `om_distance_m`, `om_place_of`, `can_write_visit`, `om_forbid_change()` y `om_ledger_append()`; de la API,
+- Funciones internas (ya sin `om_distance_m` ni `om_place_of`: el servidor no calcula distancias) `can_write_visit`, `om_forbid_change()` y `om_ledger_append()`; de la API,
   `open_visit`, `close_visit`, `record_visit_fixes`, `om_technicians`, `verify_om_ledger`, `om_ledger_head`.
 - Disparadores de inmutabilidad y de cadena en `terms_acceptances`, `om_farm_points`, `om_visits`,
   `om_visit_closings`, `om_visit_fixes` (y en `om_ledger`, solo inmutabilidad).
@@ -430,23 +432,37 @@ err)` y responde lo de la primera (la copia de mañana lo reintenta).
   `42501`; `openedAt` 3 h adelante → `report_clock()` y `client_opened_at` con el original; de hace 16 días →
   `22023`; granja de prueba con una cuenta normal → `22023`, y con `demo: true` abre (y una granja real con
   `demo: true` → `22023`); Ana, Carla, Darío y `anon` → `42501`.
-- `106. the place of a reading at each threshold`: con radio 300 y precisión 20: a 320 m → `en_granja`; a 321 m →
-  `cerca`; a 570 m → `cerca`; a 571 m → `lejos`; precisión 501 → `sin_ubicacion`; sobre la granja vecina →
-  `otra_granja` con su id, **nunca** `lejos`; granja sin punto → `granja_sin_punto`; después de `set_farm_point`, la
-  lectura nueva usa el punto nuevo y la vieja conserva su veredicto. Nombres: `a reading at radius plus accuracy is
-  on the farm, and far needs 250 m more`, `a reading vaguer than 500 m is unknown, never far`, `a reading on the
-  farm next door is otra_granja, never lejos`, `a corrected point is used from then on and old verdicts stay`.
-- `107. opening another visit closes the one left open; an older visit arriving late does not`: A abierta 8:00, B
-  abierta 10:00 → A cerrada `siguiente_visita` a las 10:00; después llega C abierta 7:00 → B sigue abierta; cerrar
-  A otra vez no cambia nada.
+- `106. a reading is a fact about the place, never a position, and nothing of a person's coordinates is kept`: un
+  lote con un lugar de cada clase (`en_granja`, `cerca`, `otra_granja` con su id, `fuera`, `granja_sin_punto`, un
+  hueco `sin_permiso`) guarda el hecho y el radio; otra granja que es la de la visita es `en_granja`; una granja
+  inactiva, de prueba o con un id malo se guarda sin id y se cuenta (nunca se rechaza); coordenadas, precisión y
+  distancia enviadas no dejan rastro (llaves de la fila, filas y registro, y ninguna columna con ese nombre).
+  Los umbrales de distancia (radio más precisión, +250 m, 500 m, granja vecina) pasan a la función pura del
+  teléfono (TOyM.4/9/15).
+- `107. opening another visit closes the one left open at its successor; an older visit arriving late waits for
+  its own close`: A abierta 8:00, B abierta 10:00 → A cerrada `siguiente_visita` a las 10:00; después llega C
+  abierta 7:00 → nada se cierra, y su cierre llega recortado a las 8:00 (la apertura de su sucesora) con la hora del
+  teléfono en `client_closed_at`. `107b`: una visita de 17:00 a 18:00 que llega después de la de las 7:00 del día
+  siguiente queda de 17:00 a 18:00; dos visitas a la misma hora se ordenan por id; un cierre nunca queda antes de
+  su apertura.
 - `108. readings and closing are the author's own; the office reads neither readings nor anyone else's`: Otto no
-  agrega lecturas ni cierra la visita de Olivo; 51 lecturas → `22023`; una lectura con hora futura se descarta y
-  las demás entran; Gina (sin bandera) lee la visita y su cierre pero 0 lecturas; Inés (auditora) las lee; Olivo
-  lee las suyas.
+  agrega lecturas ni cierra la visita de Olivo; 51 lecturas → `22023`; una lectura con hora futura **se guarda con
+  la hora del servidor** y la del teléfono en `client_captured_at`; Gina (sin bandera) lee la visita y su cierre
+  pero 0 lecturas; Inés (auditora) las lee (y por `audit_visit_fixes`); Olivo lee las suyas; los `client_*` y el
+  `device_id` solo por `visit_claims`.
 - `109. nothing written is changed or deleted, by anyone, and tampering shows in the chain`: `update` y `delete`
   como Olivo y como Darío fallan; como dueño de la tabla, el disparador responde «Este registro no se cambia ni se
   borra.»; `verify_om_ledger()` da `ok`; como dueño, `alter table … disable trigger`, un `update` a una lectura y
   `enable trigger` → `verify_om_ledger()` da `broken_at` = el `seq` de esa fila; `truncate` falla.
+
+**Enmienda (decisión del dueño, ronda de revisión 1):** ninguna coordenada de una persona llega al servidor ni se
+guarda. El teléfono calcula la presencia contra los puntos de `visitable_farms` y manda solo el hecho
+(`en_granja` · `cerca` · `otra_granja` · `fuera` · `sin_ubicacion` · `granja_sin_punto`); `om_visit_fixes` no tiene
+latitud, longitud, precisión ni distancia, y `om_place_of`/`om_distance_m` no existen. Una lectura con hora futura
+**no se descarta**: se guarda con la hora del servidor y la afirmación en `client_captured_at`. Un visita que sigue
+abierta se cierra en la apertura de su sucesora (`(opened_at, id)`); una que llega tarde espera su propio cierre. Las
+pruebas de umbrales del bloque 106 pasan a la función pura del teléfono (TOyM.4/TOyM.9/TOyM.15); el bloque 106 de
+`access.sql` prueba ahora el hecho guardado y que no queda rastro de coordenadas.
 
 **Pasos**
 
@@ -457,6 +473,14 @@ err)` y responde lo de la primera (la copia de mañana lo reintenta).
 - [ ] Commit: `feat(db): visitas de O&M con lectura de lugar, cierre y registro encadenado que no se cambia`
 
 ## TOyM.4 — Endpoints de la visita y catálogo de granjas
+
+> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). Los lugares son `en_granja`, `cerca` (de `r + a` a `r + a + 250 m`: dudoso, nunca alerta), `otra_granja`, `fuera`, `sin_ubicacion`, `granja_sin_punto`. El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
+
+> Para TOyM.4: los esquemas zod no llevan ninguna posición y usan el `strip` por defecto (no `.strict()`: una llave de más
+> se ignora, no rompe); nunca se registra el cuerpo de una petición (solo conteos). La lectura de visitas y cierres
+> usa listas explícitas de columnas (`select=*` falla con 42501 por los privilegios por columna) y los `client_*` y el
+> `device_id` se piden con `visit_claims`. Se registra cada descarga del catálogo de granjas del teléfono (cuándo bajó
+> los puntos) en una tabla nueva de solo agregar, para poder explicar un `fuera` que viene de un catálogo viejo.
 
 **Archivos**
 
@@ -512,6 +536,8 @@ un tipo (`web/CLAUDE.md`). Las horas se corrigen con `correctedCapturedAt` de `~
 - [ ] Commit: `feat(api): abrir, ubicar y cerrar visitas de O&M, y catálogo de granjas`
 
 ## TOyM.5 — El reporte de la visita: archivos, texto y revisión con Claude
+
+> Para TOyM.5: las fotos se suben **sin los datos GPS de su EXIF** (se quitan en el teléfono antes de subir y el servidor no los lee ni guarda); `record_visit_media` y `POST …/media` no llevan `location`.
 
 **Archivos**
 
@@ -600,6 +626,11 @@ inmutabilidad y cadena; `record_visit_media`, `save_visit_transcript`, `save_vis
 - [ ] `scripts/verify-all.sh --db` en verde.
 - [ ] Commit: `feat(oym): reporte de la visita por voz, fotos y texto, revisado por Claude en cinco puntos`
 
+> Pendiente de TOyM.5 (seguimiento): tope **en el servidor al subir** de archivos por visita (hoy solo el de
+> `publishVisit`, que publica los primeros 40 y deja el resto fuera, registrado): `POST …/media` debe rechazar el
+> archivo 41 de una visita con un 400 neutral. Se hace en `saveVisitMedia` con una cuenta (una consulta) o en
+> `record_visit_media`.
+
 ## TOyM.6 — Publicar la visita en el hilo de la granja
 
 **Archivos**
@@ -639,11 +670,46 @@ antes de publicarla.»); `ensureVisitReviewed`; armar el texto; publicar con la 
 
 **Pasos**
 
-- [ ] Pruebas: fallan. Implementar sobre `postToThread`, `messageNonce`, `MAX_FILES_PER_MESSAGE` y `plain()`.
-- [ ] `bun run lint && bun run typecheck && bun run test`.
-- [ ] Commit: `feat(oym): cada visita sale en el hilo de su granja, sin ubicación`
+- [x] Pruebas: fallan. Implementar sobre `postToThread`, `messageNonce`, `MAX_FILES_PER_MESSAGE` y `plain()`.
+- [x] Antes de publicar cada foto: volver a quitarle todos los metadatos (`stripPhotoMetadata`) y verificar su
+  `content_sha256` contra lo guardado en Storage. Una subida directa a Storage con el token del técnico se salta la
+  limpieza del servidor (la política lo permite), y es lo que esta verificación atrapa: una foto cuya huella no
+  coincide, o que ya no se puede limpiar, no se publica.
+- [x] Publicar desde `goodReview` (la última revisión que no falló), nunca desde la última a secas. Las
+  escrituras que se derivan (`record_visit_post`, `record_visit_media_posts`) las hace el robot, una vez probado el
+  autor con el token del técnico (`visit_for_publish` es solo del autor): una sola sesión del robot por petición, como
+  en `reviewVisit`.
+- [x] Decidir (y probar) si una visita a una granja desactivada publica en el hilo de esa granja: hoy una granja
+  desactivada recibe la visita en la base (el teléfono pudo bajar el catálogo antes), pero su hilo puede estar
+  archivado; la decisión es publicar o devolver `NO_CHANNEL`.
+- [x] `bun run lint && bun run typecheck && bun run test`.
+- [x] Commit: `feat(oym): cada visita sale en el hilo de su granja, sin ubicación`
+
+> El audio de una visita es solo lo que graba la app nativa: `audio/mp4` (`.m4a`) y `audio/webm` (`.webm`), cada uno con la firma de su contenedor verificada al subir y al publicar (`features/visits/media.ts`); no cambian los tipos que aceptan los reportes de los residentes.
+
+> Decisiones tomadas al implementar TOyM.6: una granja desactivada después de la visita **publica** en su hilo si lo
+> tiene (`visit_for_publish` no filtra por `active`; bloque 111 de `access.sql`); una granja sin hilo o un hilo donde el
+> bot no puede escribir responde `NO_CHANNEL` sin reintentos y la oficina la ve «no publicada» (TOyM.8, sin columna
+> nueva). `VisitMessage` lleva `transcripts`, `typedText` y `voiceNotes` en lugar de `fallbackText`, para publicar lo dicho
+> como los residentes (🎙️ y 📝, «(solo audio)»). Lo publicado se escribe con una sola sesión del robot, que `publishVisit`
+> abre antes de publicar y comparte con `ensureVisitReviewed` (`server/utils/robot-session.ts`). La visita que el técnico
+> nunca publica la publica el barrido del robot (TOyM.7, «Publicar lo no publicado»), solo el texto.
 
 ## TOyM.7 — Alertas: reglas en la base, robot, canal privado y barrido diario
+
+> Enmiendas de TOyM.3 para esta tarea: (1) el barrido cierra (`automatico`) a `least(opened_at + 12 h, apertura de su sucesora)`, con la sucesora por `(opened_at, id)`, y respeta el orden de candados (por técnico, luego el del registro; ningún candado por técnico después del primer insert encadenado); (2) las reglas basadas en distancia (`lejos_de_la_granja`, `punto_dudoso`) se re-planean sobre los lugares `fuera`/`otra_granja`/`sin_ubicacion` que manda el teléfono (pendiente de enmienda); (3) un hueco en `om_ledger.seq` es una transacción deshecha, no un borrado.
+
+> Regla de lectura para TOyM.7 (revisiones): las alertas de robo y de material (`robo_reportado`,
+> `material_retirado`) leen CUALQUIER revisión de la visita que no haya fallado (`reported_theft` y `removed_items`
+> sobre todas), no solo la última: una nota de voz posterior puede retractar lo dicho antes. `goodReview` (la última
+> que no falló) es solo para mostrar y para publicar. Lo escribe en un comentario junto a cada lector
+> (`om_review_json`, `visits_between`, `visit-review.ts`).
+
+> Más para TOyM.7: `lejos_de_la_granja` solo con `fuera`, nunca con `cerca`. Las horas de cierre `siguiente_visita` y
+> `automatico` son cotas superiores (se excluyen de `visita_larga` y se rotulan «inferida»). La verificación del
+> registro es incremental desde la última cabeza publicada, más una comprobación del lado del robot («hash en el
+> seq N»). Pistas de catálogo viejo o de manipulación: `granja_sin_punto` dicho de una granja que sí tenía punto, y
+> `radius_m` distinto del radio efectivo.
 
 **Archivos**
 
@@ -667,6 +733,7 @@ export enum AlertVerdict { JUSTIFIED = 'justificada', SUSPICIOUS = 'sospechosa',
 export const ALERT_RULE_LABELS: Record<AlertRule, string>          // diseño §10, textos exactos
 export const ALERT_SEVERITY_LABELS: Record<AlertSeverity, string>  // «Alta», «Media», «Baja»
 export interface RaisedAlert { alertId: string; rule: AlertRule; severity: AlertSeverity; technicianName: string; farmLabel: string; openedAt: string; detail: AlertDetail }
+// (Como se construyó: personName: string | null; reporterName: string | null; farmLabel: string | null; openedAt: string | null; detail: AlertDetail | null)
 export function formatAlertMessage(alert: RaisedAlert, appName: string): string   // diseño §9.4, sin coordenadas
 export function formatDaySummary(day: string, counts: OmDayCounts, lows: readonly AlertRule[], head: LedgerHead | null): string
 
@@ -684,6 +751,29 @@ export async function sweepVisits(event: H3Event, now: Date): Promise<{ closed: 
 Base (diseño §8.6, §10): tipos `om_alert_rule`, `om_alert_severity`, `om_alert_verdict`; `om_alerts`,
 `om_alert_posts`, `om_alert_reviews` con RLS de auditoría, inmutabilidad y cadena; `evaluate_visit_alerts`,
 `sweep_om_visits`, `record_om_alert_post`, `om_day_summary`, `om_alerts_between`, `visit_audit`, `review_om_alert`.
+
+**Publicar lo no publicado (decisión de la revisión de TOyM.6).** El barrido diario **también publica**: visitas
+cerradas hace más de una hora de gracia (`OM_PUBLISH_GRACE_HOURS 1`, nombrada en SQL) y sin fila en `om_visit_posts`,
+de granjas con hilo. **Solo el texto**: el robot no puede leer el bucket de archivos de la visita. Si la visita
+tiene archivos, el mensaje lleva al final «(archivos pendientes)»; la siguiente llamada de publicación del propio
+técnico (`ALREADY_PUBLISHED` + archivos que faltan) publica los archivos. Interfaces (por escribir aquí, no en
+TOyM.6):
+
+```ts
+// web/server/utils/publish-visit.ts (añade)
+/** As the robot, with no technician: the text of a closed visit with no post, from `goodReview` or what was said. Never posts files. */
+export async function publishVisitText(event: H3Event, robotToken: string, visit: UnpostedVisit): Promise<VisitPublishOutcome>
+// web/app/features/visits/discord-message.ts (añade al VisitMessage)
+filesPending: boolean   // «(archivos pendientes)» al final
+```
+
+Base: `visits_to_publish(p_limit integer)`, solo del robot (`is_reminder_bot()`), devuelve lo que `visit_for_publish`
+(sin ser autor: texto, revisión `goodReview`, transcripciones, granja con hilo, `hasFiles`) para las visitas
+cerradas, sin fila en `om_visit_posts`, con granja con hilo y cerradas hace más de `OM_PUBLISH_GRACE_HOURS`,
+paginadas (≤ 50); la fila de lo publicado sigue siendo `record_visit_post` (la primera queda). Prueba de acceso (bloque
+117): el robot la lee, Olivo, Inés y `anon` → `42501`; una visita con fila no sale; una sin hilo no sale; una cerrada
+hace menos de la gracia no sale. Pruebas: `publish-visit.test.ts`: `a swept visit is posted as text with the files pending
+and the technician's publish posts only the files`.
 
 **Pruebas**
 
@@ -711,7 +801,9 @@ Base (diseño §8.6, §10): tipos `om_alert_rule`, `om_alert_severity`, `om_aler
 - `visit-alerts.test.ts`: `the technician's request never waits for or fails on the alerts`; `only alta and media
   are posted, each once`; `visits to test farms are never posted`; `without a security channel nothing is posted and nothing fails`; `the robot session is
   always closed`.
-- `sweep-visits.test.ts`: `closes what was left open, evaluates, and posts the summary with the ledger head`.
+- `sweep-visits.test.ts`: `closes what was left open, evaluates, and posts the summary with the ledger head`;
+  `publishes closed visits with no post, text only, marked with the files pending`; `a visit with a post is not
+  posted again`; `a farm without a thread is skipped without error`.
 - `cron.guard.test.ts`: `/cron/oym-sweep` sin secreto → 401. La prueba de `vercel.json` incluye `30 10 * * *`.
 
 **Pasos**
@@ -721,6 +813,15 @@ Base (diseño §8.6, §10): tipos `om_alert_rule`, `om_alert_severity`, `om_aler
 - [ ] Anotar en el ADR 0002 las funciones nuevas del robot y el costo (dos inicios de sesión por visita).
 - [ ] `scripts/verify-all.sh --db` en verde.
 - [ ] Commit: `feat(oym): alertas en la base, evaluadas por el robot y enviadas a un canal privado`
+
+> Decisiones tomadas al implementar TOyM.7 (detalle en A.3 de las enmiendas, «Como se construyó»): la severidad sube
+> agregando una fila (`unique (rule, subject_id, severity)`); `fuera_de_horario` al abrir es a lo sumo media; las
+> funciones del barrido no reciben `p_now` (decide el reloj del servidor); el barrido son cinco pasos aislados
+> (cerrar, evaluar y publicar alertas, publicar el texto de lo no publicado, comprobar y publicar la cabeza del
+> registro, resumen de ayer), cada uno idempotente, con tope por corrida y reclamos antes de publicar; la cabeza y el
+> resumen son dos mensajes (`formatLedgerHead`, `formatDaySummary(day, counts, lows)`), para que uno que falle no
+> se lleve al otro. `AlertVerdict` no se exporta todavía en TypeScript (sin consumidor: lo agrega TOyM.8). Bloques de
+> `access.sql`: 113–117d; TOyM.8 numera el suyo desde 117e.
 
 ## TOyM.8 — Lecturas de oficina, auditoría y administración
 
@@ -760,6 +861,8 @@ rango ≤ 31 días (400 «Elige un rango de hasta 31 días.»). Sin bandera de a
 - [ ] Commit: `feat(api): visitas para la oficina, integridad para auditoría, técnicos y puntos para admin`
 
 ## TOyM.9 — Dominio puro para la app: bandeja de visitas y orden de granjas
+
+> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). Los lugares son `en_granja`, `cerca` (de `r + a` a `r + a + 250 m`: dudoso, nunca alerta), `otra_granja`, `fuera`, `sin_ubicacion`, `granja_sin_punto`. El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
 
 **Depende de:** T2.1 (puertos genéricos `OutboxStore<F>`, `StoredFile`). Si T2.1 no está hecha, se hace primero
 tal como la define el plan.
@@ -815,6 +918,12 @@ export function orderFarms(farms: readonly VisitableFarm[], reading: GeoPoint | 
 export function searchFarms(farms: readonly VisitableFarm[], query: string): VisitableFarm[]   // sobre matchProjects
 ```
 
+Visitas que cerró el **servidor** (`automatico`, `siguiente_visita`): al enterarse del cierre (la lectura de la
+bandeja de la visita trae su `closing`), el teléfono las publica como cualquier otra cerrada. Una publicación que
+respondió `no_channel` se reintenta **una vez al día durante 7 días** (la granja puede recibir su hilo); pasados
+los 7 días la entrada queda enviada. Pruebas: `outbox.test.ts`: `a visit the server closed is published once the phone
+learns of it`; `no_channel is tried again once a day for 7 days and then left`.
+
 Orden por entrada: `open` → lecturas pendientes → archivos → texto → revisión (si `needsReview`) → `close` (si
 hay cierre) → `publish` (cerrada y revisada, o con la revisión fallida) → `DONE`. `FORBIDDEN` deja la entrada en
 su sitio con `accessRefused` y la corrida sigue; `BAD_REQUEST` al abrir → `REJECTED` (con «Reintentar»); red caída
@@ -839,6 +948,17 @@ detiene la corrida. Las reglas son las de `~/features/reports/outbox.ts` (mismos
 
 ## TOyM.10 — Documentación, versión publicada de los términos y despliegue (controlador)
 
+> **Nota de TOyM.7 (fix 1, M13):** el primer barrido después del despliegue levanta `punto_cambiado` (media, al canal)
+> por cada punto corregido en los 15 días anteriores, hasta 50 por corrida: avisar a auditoría antes, y no sembrar
+> puntos en lote justo antes de encender el barrido. Configurar `NUXT_DISCORD_SECURITY_CHANNEL_ID` con el canal
+> privado, nunca con el hilo de una granja (la base lo rechaza).
+
+> **Casilla obligatoria, antes de OyM 1** (junto con TOyM.6, ya no opcional): en el servidor, neutralizar en `audio/mp4` las cajas de ubicación `©xyz` y `loci`
+> (renombrar la caja a `free`, con el mismo tamaño, sin mover ningún otro byte), igual que `photo-privacy.ts` lo hace
+> con las fotos. Hoy el audio no se inspecciona: la grabadora de la app no escribe ubicación, pero el servidor no debe
+> confiar en eso. No se implementa en TOyM.5. Está como paso de esta tarea: «- [ ] Neutralizar `©xyz` y `loci` del
+> `audio/mp4` al subirlo y al publicarlo, con prueba (antes de OyM 1)».
+
 **Archivos**
 
 - Crear: `web/docs/adr/0003-visitas-oym.md` (las decisiones 1, 5, 9, 11, 16 y 17 del diseño, con su costo)
@@ -861,6 +981,10 @@ una visita con sus lecturas, verificación de la cadena), sin imprimir correos.
 
 **Pasos**
 
+- [ ] **Antes de OyM 1:** neutralizar la ubicación de los audios, al subir y al publicar, con prueba. En `audio/mp4`:
+  renombrar **toda** caja `udta` y `meta` a `free` (mismo tamaño, sin mover ningún otro byte): las grabaciones del iPhone
+  pueden guardar la ubicación en `meta`/`keys` (`com.apple.quicktime.location.ISO6709`), no solo en `©xyz`/`loci`. En
+  `audio/webm`: neutralizar los `Tags` de Matroska. Un audio con ubicación sale sin ella y con el hash recalculado.
 - [ ] Escribir el ADR y la documentación contra el código, no contra este plan.
 - [ ] Cuando jurídica entregue el texto: llenarlo, fijar `TERMS_VERSION`, escribir la migración con su hash y sus
   pruebas.
@@ -966,6 +1090,13 @@ autorización» (diseño §4.4).
 
 ## TOyM.13 — Bandeja de visitas en `onsite.db`
 
+> **Requisito de TOyM.7 (fix 1, I2):** la entrada del cierre **no es enviable** hasta que `takeVisitFix(visitId,
+> 'cierre')` resolvió (≤ `MAX_LOCATION_WAIT_MS`, 20 s) y su lectura quedó en la bandeja, delante del cierre: la base
+> no da por completa una visita cerrada por el técnico (reglas de lugar) mientras no tenga su lectura `cierre`, y
+> esa lectura puede ser el `en_granja` que prueba la presencia. Prueba: `the closing is never sent before its closing
+> reading is queued`. Y `clientNow` se estampa en cada intento de envío, nunca al encolar (un `clientNow` viejo
+> corre `opened_at` y finge `reloj_corrido` y minutos de noche).
+
 **Depende de:** T2.2 (`onsite.db`), T2.3 (almacén y archivos), T2.4 (pasarela), T2.5 (corrida), TOyM.9.
 
 **Archivos**
@@ -1008,6 +1139,9 @@ export function deviceId(): string
 ## TOyM.14 — «Hoy» del técnico: abrir, contar y cerrar
 
 **Depende de:** T1.7a, T1.7b, T2.7 (grabadora), T2.8 (fotos), TOyM.12, TOyM.13.
+
+> Regla para la grabadora nativa (T2.7, y su uso aquí): la grabadora nunca fija una ubicación en el archivo. Se
+> comprueba con un `m4a` real grabado por la app: no debe tener las cajas `©xyz` ni `loci` (Apéndice OyM-B, O18).
 
 **Archivos**
 
@@ -1059,6 +1193,12 @@ Textos y estados: diseño §4.2–§4.4 (O1–O5, menú), exactos; los de Klima,
 
 ## TOyM.15 — La ubicación de la visita, sin decir nada
 
+> **Requisito de TOyM.7 (fix 1, I2):** la lectura `cierre` se encola **antes** de que se pueda enviar el cierre
+> (ver TOyM.13); si no hay ubicación en 20 s, se encola igual como `sin_lectura` (un hueco también es un dato): el
+> cierre nunca espera más que eso y nunca se bloquea.
+
+> Enmienda TOyM.3: el teléfono calcula la presencia contra `visitable_farms` y manda solo el hecho (función pura en el dominio compartido, con los bordes que antes vivían en SQL: radio, margen de precisión 500 m y de 250 m; mismas constantes). Los lugares son `en_granja`, `cerca` (de `r + a` a `r + a + 250 m`: dudoso, nunca alerta), `otra_granja`, `fuera`, `sin_ubicacion`, `granja_sin_punto`. El servidor no recibe coordenadas: `VisitFixSchema` lleva `place`, `otherProjectId`, `radiusM`.
+
 **Depende de:** T2.9 (ubicación), TOyM.14.
 
 **Archivos**
@@ -1105,7 +1245,7 @@ export function useDuringFixes(visitId: string | null): void
 permiso en segundo plano (no hace falta la declaración de Play), sin pantallas de oficina: la oficina lee los
 hilos de Discord y auditoría el canal privado y las consultas de `operacion.md`.
 
-**Pruebas:** Apéndice OyM-B, O1–O10, en un Android de gama baja y, si hay técnicos con iPhone, en un iPhone.
+**Pruebas:** Apéndice OyM-B, O1–O10 y O18 (el `m4a` de iPhone y el `webm` de Android no traen ubicación: ni `©xyz`, `loci`, `udta`, `meta`/`keys` ni `Tags`), en un Android de gama baja y, si hay técnicos con iPhone, en un iPhone.
 
 **Pasos**
 
@@ -1113,7 +1253,7 @@ hilos de Discord y auditoría el canal privado y las consultas de `operacion.md`
   términos (TOyM.10), el equipo fue informado en persona y recibió la política (diseño §18).
 - [ ] Distribución: prueba interna de Google Play (correos de los técnicos) o Firebase App Distribution; TestFlight
   para iPhone.
-- [ ] Apéndice OyM-B completo; corregir lo que falle.
+- [ ] Apéndice OyM-B completo (O1–O10 y O18 para OyM 1); corregir lo que falle.
 - [ ] Una semana con los técnicos: cada visita del grupo de WhatsApp de O&M **[I]** debe aparecer en
   `om_visits`; ninguna visita perdida (cada una de «Visitas de este teléfono» está en el servidor con su id).
 - [ ] Commit: `chore(release): OyM 1 para los técnicos de O&M`
@@ -1178,6 +1318,12 @@ El texto de las notificaciones lo pone JS al registrar («Llegaste a {código} �
 
 ## TOyM.18 — Llegadas, salidas y presencia (OyM 2)
 
+> **Regla de TOyM.7 (fix 1, M10):** toda función que levante alertas (`evaluate_presence_alerts`,
+> `evaluate_visitor_presence_alerts`, …) toma `pg_advisory_xact_lock(hashtextextended('om_alerts', 0))` antes de
+> cualquier lectura o inserción, y ningún otro candado después; el bloque 117d de `access.sql` encuentra la que no lo
+> haga. `om_alerts.person_id` (no `technician_id`) es la persona de la alerta, de cualquier rol, y `occurred_at` la
+> hora del hecho (la llegada).
+
 **Depende de:** TOyM.13, TOyM.16, TOyM.17, TOyM.7.
 
 **Archivos**
@@ -1197,7 +1343,7 @@ El texto de las notificaciones lo pone JS al registrar («Llegaste a {código} �
   'presencia_sin_visita'` y `'permiso_retirado'`; tabla `om_presence_events (id uuid primary key, technician_id uuid
   not null references auth.users (id), project_id uuid references public.projects (id), kind
   public.om_presence_kind not null, occurred_at timestamptz not null, client_occurred_at timestamptz, received_at
-  timestamptz not null default now(), latitude, longitude, accuracy_m, mocked, permission
+  timestamptz not null default now(), mocked, permission
   public.om_permission_state, elapsed_ms, boot_count, auto_time, device_id uuid not null, check ((kind =
   'permiso') = (permission is not null)), check ((kind = 'permiso') = (project_id is null)))` con índices
   `(technician_id, occurred_at)`, `(project_id, occurred_at)`, RLS (`select`: el técnico lo suyo, `is_auditor()`),
@@ -1371,3 +1517,10 @@ con el dueño presente.
 | O15 | (OyM 2) Reiniciar el teléfono | Las geocercas vuelven (≤ 6 h en Android, al primer cambio significativo en iOS) |
 | O16 | (OyM 2) Estar 30 min en una granja sin abrir visita | `presencia_sin_visita` en el canal privado |
 | O17 | (OyM 2) Cerrar sesión | Ninguna geocerca queda registrada (comprobado en el registro del sistema) |
+| O18 | Grabar una nota de voz en iPhone y en Android y abrir el `m4a` y el `webm` que sube la app (con `xxd` o `exiftool`) | Ninguno trae ubicación: ni `©xyz`, `loci`, `udta`, `meta`/`keys` (`com.apple.quicktime.location.ISO6709`) en el `m4a`, ni `Tags` en el `webm`: la grabadora nunca fija una ubicación |
+
+## Enmiendas del 2 de diciembre
+
+- La migración de visitantes es `20261202035000_oym_visitors.sql` (después de `20261202030000_oym_visit_report`, antes de `20261202040000_oym_alerts`; no `20261202027000` ni `20261202025000`, que es `oym_catalog_fetches`). `public.om_try_uuid(text)` la crea `20261202029000_oym_visit_storage.sql` y la migración de visitantes la reutiliza, no la vuelve a crear; el documento de enmiendas vive en la rama `unified`, en `docs/klima-onsite/2026-12-02-oym-enmiendas.md` (el controlador fusionará las ramas).
+- Las políticas de `storage.objects` del reporte viven en su propia migración mínima, `20261202029000_oym_visit_storage.sql` (el `create policy` toma ACCESS EXCLUSIVE sobre `storage.objects` y frena todo Storage mientras dure la transacción).
+- Lo que el servidor deriva de una visita (transcripciones, revisiones, fallos de revisión, registros de publicación) lo escribe solo el robot (`is_reminder_bot()`); el token del técnico recibe 42501. Cada archivo guarda `content_sha256` y `byte_size`, calculados por el servidor sobre los bytes exactos que almacenó.

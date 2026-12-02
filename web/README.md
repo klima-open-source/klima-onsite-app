@@ -60,6 +60,7 @@ commitea.
 | `NUXT_SUPABASE_URL`                                                                                                                | Privada | URL del proyecto de Supabase                                                                               |
 | `NUXT_SUPABASE_KEY`                                                                                                                | Privada | Clave publicable (anon). Nunca la `service_role`                                                           |
 | `NUXT_DISCORD_BOT_TOKEN`                                                                                                           | Privada | Token del bot de la empresa (Edubot); sin él los reportes se guardan pero no se publican                   |
+| `NUXT_DISCORD_SECURITY_CHANNEL_ID`                                                                                                 | Privada | Canal privado de auditoría O&M (`#oym-seguridad`, ≤ 3 personas): alertas, resumen diario y cabeza del registro. Vacío: las alertas se guardan y no se publican. Nunca un hilo de granja |
 | `NUXT_SOLARVERSO_USERNAME`, `NUXT_SOLARVERSO_PASSWORD`                                                                             | Privada | Cuenta de solo lectura de Solarverso (cronograma y coordenadas de las obras); opcionales                   |
 | `NUXT_GROQ_API_KEY`                                                                                                                | Privada | Transcribe las notas de voz; sin ella no hay revisión y el audio va a Discord tal cual                     |
 | `NUXT_AI_GATEWAY_API_KEY`                                                                                                          | Privada | Claude por el AI Gateway de Vercel; en Vercel se deja vacía (usa el token OIDC del proyecto)               |
@@ -132,7 +133,8 @@ Requiere HTTPS: sin él el teléfono no da cámara, micrófono, GPS, notificacio
 6. **Revisa las tareas programadas** en el panel de Vercel, _Cron Jobs_: deben aparecer
    `/cron/reminders/manana` (13:30 UTC, 8:30 a. m. Colombia), `/cron/reminders/mediodia` (17:30 UTC,
    12:30 p. m.) y `/cron/reminders/tarde` (22:00 UTC, 5:00 p. m.), de lunes a sábado;
-   `/cron/office-reminders` (20:00 UTC, 3:00 p. m.) los lunes, miércoles y viernes; y
-   `/cron/solarverso` (9:00 UTC, 4:00 a. m.), todos los días. En _View Logs_ la primera corrida
+   `/cron/office-reminders` (20:00 UTC, 3:00 p. m.) los lunes, miércoles y viernes;
+   `/cron/solarverso` (9:00 UTC, 4:00 a. m.) y `/cron/oym-sweep` (10:30 UTC, 5:30 a. m.: el barrido de
+   visitas de O&M), todos los días. En _View Logs_ la primera corrida
    debe responder 200; un 401 es un secreto desigual. Los crons solo corren en producción y, en el
    plan Hobby, con hasta una hora de desfase.

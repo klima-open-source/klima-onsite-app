@@ -62,11 +62,15 @@ const ICON_SIZE = 28;
 const RING = 4;
 const DISABLED_OPACITY = 0.4;
 
-/** vision-camera's codes for a camera another screen or app holds. */
-const CAMERA_IN_USE: ReadonlySet<string> = new Set([
-  'device/camera-already-in-use',
-  'system/max-cameras-in-use',
-]);
+/** vision-camera's codes for a camera another screen or app holds (typed: a rename in the library fails typecheck). */
+const CAMERA_IN_USE: ReadonlySet<CameraRuntimeError['code']> = new Set<
+  CameraRuntimeError['code']
+>(['device/camera-already-in-use', 'system/max-cameras-in-use']);
+
+/** Whether a code read off any error is one of `CAMERA_IN_USE`. */
+function isCameraInUse(code: string): boolean {
+  return (CAMERA_IN_USE as ReadonlySet<string>).has(code);
+}
 
 enum CameraAccess {
   ASKING = 'asking',
@@ -180,6 +184,8 @@ export function PhotoCaptureScreen(
     // The camera runs only with the app on screen; in the background it lets go.
     const subscription = AppState.addEventListener('change', next => {
       setOnScreen(next === 'active');
+      // Back on screen, the session starts again: no shot until it says so.
+      if (next !== 'active') setReady(false);
     });
     return () => subscription.remove();
   }, []);
@@ -203,7 +209,7 @@ export function PhotoCaptureScreen(
     logger.error(LOG_SCOPE, err);
     if (err instanceof PhotoError) return err.message;
     const code = (err as { code?: unknown } | null)?.code;
-    if (typeof code === 'string' && CAMERA_IN_USE.has(code)) {
+    if (typeof code === 'string' && isCameraInUse(code)) {
       return CAPTURE_TEXTS.cameraInUse;
     }
     return CAPTURE_TEXTS.photoNotTaken;

@@ -11,6 +11,7 @@ import { logger } from '~/core/logger'
 import { hasPermission } from '~/core/permissions'
 import { ClientPlatform } from '~/features/terms/types'
 import { UserRole } from '~/types/user'
+import { TERMS_NOT_CURRENT, TERMS_NOT_PUBLISHED } from '~~/server/utils/terms-repository'
 import list from './index.get'
 import record from './index.post'
 
@@ -151,7 +152,7 @@ describe('GET /api/terms', () => {
   })
 
   it('terms are not offered while the text has placeholders or is not published', async () => {
-    const message = 'Los términos aún no están publicados.'
+    const message = TERMS_NOT_PUBLISHED
 
     // Published in the database, but the text still has what legal must fill —
     // found before the database is even asked.
@@ -175,7 +176,7 @@ describe('GET /api/terms', () => {
   })
 
   it('never offers a text the database would refuse: the hash must be the published one', async () => {
-    const message = 'Los términos aún no están publicados.'
+    const message = TERMS_NOT_PUBLISHED
 
     // Same version, other words: the published hash is not this text's.
     supabase.supabaseRequest.mockResolvedValue(published({ current_text_sha256: sha('otro texto') }))
@@ -189,6 +190,25 @@ describe('GET /api/terms', () => {
     // The hash matches: offered.
     supabase.supabaseRequest.mockResolvedValue(published())
     expect(await statusOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(200)
+  })
+
+  it('a published version with other words is logged; a version nobody published is not', async () => {
+    supabase.supabaseRequest.mockResolvedValue(published({ current_text_sha256: sha('otro texto') }))
+    expect(await statusOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(503)
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith(
+      'terms',
+      new Error('TERMS_TEXT differs from the published hash'),
+    )
+
+    vi.mocked(logger.error).mockClear()
+    supabase.supabaseRequest.mockResolvedValue(status({}))
+    expect(await statusOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(503)
+    supabase.supabaseRequest.mockResolvedValue(
+      status({ current_version: '2027-01-01', current_text_sha256: sha(text.current) }),
+    )
+    expect(await statusOf(list(eventAs(UserRole.OM_TECHNICIAN)))).toBe(503)
+    expect(logger.error).not.toHaveBeenCalled()
   })
 
   it('every role of the app may read it, and a role nobody defined may not', async () => {
@@ -285,7 +305,7 @@ describe('POST /api/terms', () => {
 
       const event = eventAs(UserRole.OM_TECHNICIAN)
       expect(await statusOf(record(event))).toBe(400)
-      expect(await messageOf(record(event))).toBe('Esa versión de los términos ya no está vigente.')
+      expect(await messageOf(record(event))).toBe(TERMS_NOT_CURRENT)
       expect(logger.error).toHaveBeenCalledWith('terms', expect.any(FetchError))
     })
 
@@ -322,7 +342,7 @@ describe('POST /api/terms', () => {
 
     const event = eventAs(UserRole.OM_TECHNICIAN)
     expect(await statusOf(record(event))).toBe(400)
-    expect(await messageOf(record(event))).toBe('Esa versión de los términos ya no está vigente.')
+    expect(await messageOf(record(event))).toBe(TERMS_NOT_CURRENT)
     expect(supabase.supabaseRequest).not.toHaveBeenCalled()
   })
 

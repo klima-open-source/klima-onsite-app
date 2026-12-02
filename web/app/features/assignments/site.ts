@@ -78,3 +78,14 @@ export function leftBehindLine(picked: readonly OnTerrain[]): string | null {
     ? `${left[0]} queda en su terreno aparte.`
     : `${joinedWithY(left)} quedan en su terreno aparte.`
 }
+
+/**
+ * The projects a person can be given: those a farm that already operates
+ * (and is not kept in works) is not — nobody reports on it. It stays on the
+ * admin's list of works, where its region is set.
+ */
+export function assignableProjects<T extends { inOperation: boolean; underConstruction: boolean }>(
+  projects: readonly T[],
+): T[] {
+  return projects.filter((project) => !project.inOperation || project.underConstruction)
+}

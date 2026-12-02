@@ -2,7 +2,11 @@ import { TermsDecisionSchema } from '~/features/terms/schemas'
 import { TERMS_TEXT, TERMS_VERSION, unfilledPlaceholders } from '~/features/terms/text'
 import { apiError, unavailableError } from '~~/server/utils/api-error'
 import { parseOrRefuse } from '~~/server/utils/request'
-import { recordTermsDecision } from '~~/server/utils/terms-repository'
+import {
+  recordTermsDecision,
+  TERMS_NOT_CURRENT,
+  TERMS_NOT_PUBLISHED,
+} from '~~/server/utils/terms-repository'
 
 /**
  * Records the caller's decision, acceptance or refusal, on the current version.
@@ -14,9 +18,9 @@ export default defineEventHandler(async (event) => {
 
   const decision = parseOrRefuse(TermsDecisionSchema, await readBody(event))
   if (decision.version !== TERMS_VERSION) {
-    throw apiError('BAD_REQUEST', 'Esa versión de los términos ya no está vigente.')
+    throw apiError('BAD_REQUEST', TERMS_NOT_CURRENT)
   }
-  if (unfilledPlaceholders(TERMS_TEXT).length > 0) throw unavailableError('Los términos aún no están publicados.')
+  if (unfilledPlaceholders(TERMS_TEXT).length > 0) throw unavailableError(TERMS_NOT_PUBLISHED)
 
   await recordTermsDecision(event, decision)
 

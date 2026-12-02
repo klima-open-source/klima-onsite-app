@@ -9,6 +9,8 @@ export enum OnsiteStorageKey {
   SIGNED_OUT = 'klima-onsite:signed-out',
   /** The Bogotá day the update sheet was last shown: it shows at most once a day. */
   UPDATE_SHEET_DAY = 'klima-onsite:update-sheet-day',
+  /** The signed-in person's one project, with whose it is: the reporter's home opens with it without signal. */
+  MY_PROJECT = 'klima-onsite:my-project',
 }
 
 /** Not a secret: who signed in and what the server told the app, kept to open and record without signal. */
