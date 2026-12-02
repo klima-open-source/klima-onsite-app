@@ -58,7 +58,14 @@ export async function withAccountRole(
   if (user.role) return user
 
   event.context.accountRole ??= (await ask(event, Rpc.MY_ROLE, accessToken, z.string())) ?? ''
-  return { ...user, role: event.context.accountRole as UserRole }
+  const role = event.context.accountRole
+  return {
+    ...user,
+    role: role as UserRole,
+    // A person approved by claim has no web account to fall back on: the role the database gives is what lets her use
+    // the native report (the global switch still decides). An e-mail account keeps its own flag, set by an admin.
+    ...(APP_ROLES.includes(role) ? { nativeReport: true } : {}),
+  }
 }
 
 /**

@@ -10,11 +10,13 @@ import {
   nativeClientConfig,
   noStore,
 } from '~~/server/utils/native-client'
+import { loadClaimAvailability } from '~~/server/utils/people-repository'
 import { parseOrRefuse, requireJson } from '~~/server/utils/request'
 
 const MESSAGE_CAPTCHA_REQUIRED = 'Falta la verificación de seguridad.'
 const MESSAGE_CAPTCHA_INVALID = 'La verificación de seguridad no es válida. Intenta con una nueva.'
 const MESSAGE_RATE_LIMITED = 'Hay muchos teléfonos activándose. Intenta en unos minutos.'
+const MESSAGE_CLAIMS_CLOSED = 'Todavía no se reciben solicitudes. Intenta más adelante.'
 const MESSAGE_DISABLED = 'La activación de cuentas no está disponible por ahora. Intenta más tarde.'
 
 /**
@@ -31,6 +33,9 @@ const MESSAGE_DISABLED = 'La activación de cuentas no está disponible por ahor
  * is a 400 (solve another, do not retry this), a limit a 429 with the wait, anonymous sign-ins turned off a 503 whose
  * log line names the setting (so the owner can tell it from an outage), and anything else a 503 «sin conexión».
  * Never a 401 or a 403: the phone reads those as «no permission».
+ *
+ * While the claims are closed no account is made (503, the claim's own words): it would be an orphan, and the
+ * phone can ask `GET /api/auth/native/config` first.
  */
 export default defineEventHandler(async (event): Promise<NativeSessionResponse> => {
   const config = useRuntimeConfig(event)
@@ -43,6 +48,17 @@ export default defineEventHandler(async (event): Promise<NativeSessionResponse> 
   if (captchaRequired !== false && !captchaToken) {
     throw apiError('BAD_REQUEST', MESSAGE_CAPTCHA_REQUIRED)
   }
+
+  // While claims are closed an account could do nothing and would wait for nothing: none is made, and the phone
+  // is told so with the same words the claim itself uses.
+  let claimsOpen: boolean
+  try {
+    claimsOpen = (await loadClaimAvailability(event)).claimsOpen
+  } catch (err) {
+    logger.error('auth', err)
+    throw apiError('NETWORK', MESSAGE_SERVER_UNREACHABLE)
+  }
+  if (!claimsOpen) throw unavailableError(MESSAGE_CLAIMS_CLOSED)
 
   try {
     const { user, session } = await signUpAnonymous(event, captchaToken)

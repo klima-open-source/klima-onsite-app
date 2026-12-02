@@ -98,7 +98,7 @@ describe('who is let through each door', () => {
       claims,
       undefined,
       RESIDENT_AND_OFFICE,
-      () => repository.listPendingClaims.mockResolvedValue({ items: [], hasMore: false }),
+      () => repository.listPendingClaims.mockResolvedValue({ items: [], hasMore: false, total: 0 }),
     ],
     ['POST approve', approve, CLAIM, RESIDENT_AND_OFFICE, () => (body = { role: 'almacenista' })],
     ['POST reject', reject, CLAIM, RESIDENT_AND_OFFICE, () => (body = { reason: 'no_es_de_aqui' })],
@@ -173,10 +173,10 @@ const LIMITS = {
 
 describe('GET /api/people/claims', () => {
   it('reads the first page when none is named, and the page asked for', async () => {
-    repository.listPendingClaims.mockResolvedValue({ items: [], hasMore: false })
+    repository.listPendingClaims.mockResolvedValue({ items: [], hasMore: false, total: 0 })
     const event = eventFor(UserRole.RESIDENT)
 
-    await expect(claims(event)).resolves.toEqual({ items: [], hasMore: false })
+    await expect(claims(event)).resolves.toEqual({ items: [], hasMore: false, total: 0 })
     expect(repository.listPendingClaims).toHaveBeenLastCalledWith(event, 1)
     query = { page: '3' }
     await claims(event)
@@ -350,7 +350,14 @@ describe('the join code', () => {
 
 describe('the settings and the limits', () => {
   it('reads them for the office', async () => {
-    const settings = { claimsOpen: false, claimRequiresCode: true, limits: LIMITS }
+    const settings = {
+      claimsOpen: false,
+      claimRequiresCode: true,
+      limits: LIMITS,
+      ranges: Object.fromEntries(Object.keys(LIMITS).map((name) => [name, { min: 1, max: 9 }])) as never,
+      updatedBy: 'Darío Admin',
+      updatedAt: '2026-12-04T09:00:00.000Z',
+    }
     repository.loadClaimSettings.mockResolvedValue(settings)
 
     await expect(getSettings(eventFor(UserRole.ADMIN))).resolves.toEqual(settings)
