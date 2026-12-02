@@ -2,11 +2,18 @@
  * @jest-environment node
  */
 import { SyncStage } from '~/features/reports/outbox';
-import { MediaKind, ReportMoment } from '~/features/reports/types';
+import { MediaKind, ReportMoment, ReportType } from '~/features/reports/types';
 import { PendingReason } from '../../../src/onsite/report/capture-keeper';
 import { ROUND_LINE_CHARS } from '../../../src/ui/RecordButton';
 import { CASA_COPIED_TEXTS, CASA_TEXTS } from '../../../src/onsite/home/texts';
-import { ChecklistItem } from '~/features/reports/checklist';
+import {
+  CHECKLIST_TITLES,
+  checklistFor,
+  checklistHelp,
+  ChecklistItem,
+  checklistLabel,
+  SafetyPoint,
+} from '~/features/reports/checklist';
 import { audioHint, PrimaryAction } from '~/features/reports/report-screen';
 import { ReviewStatus } from '~/features/reports/review';
 import {
@@ -14,7 +21,9 @@ import {
   capturedLine,
   pendingChoices,
   guideFor,
+  guideLine,
   heardOf,
+  homeTitle,
   jornadaLine,
   momentOnScreen,
   projectLabel,
@@ -49,14 +58,18 @@ describe('the header of the reporter home', () => {
   });
 
   it('says the report of the moment as a line', () => {
-    expect(reportWindowLine(ReportMoment.MIDDAY)).toBe('Reporte del mediodía');
-    expect(reportWindowLine(ReportMoment.MORNING)).toBe('Reporte de la mañana');
+    expect(reportWindowLine(ReportType.SITE, ReportMoment.MIDDAY)).toBe(
+      'Reporte del mediodía',
+    );
+    expect(reportWindowLine(ReportType.SITE, ReportMoment.MORNING)).toBe(
+      'Reporte de la mañana',
+    );
   });
 });
 
 describe('the five points', () => {
   it('have the shared titles, in order, with the words of the moment', () => {
-    expect(guideFor(ReportMoment.MIDDAY)).toEqual([
+    expect(guideFor(ReportType.SITE, ReportMoment.MIDDAY)).toEqual([
       {
         title: 'Qué se logró',
         label: 'Qué lograron en la mañana',
@@ -86,13 +99,143 @@ describe('the five points', () => {
   });
 
   it('in the closing report of the day, «Qué sigue» is tomorrow', () => {
-    expect(guideFor(ReportMoment.AFTERNOON)[1]).toMatchObject({
+    expect(guideFor(ReportType.SITE, ReportMoment.AFTERNOON)[1]).toMatchObject({
       title: 'Qué sigue',
       label: 'Qué harán mañana',
     });
-    expect(guideFor(ReportMoment.MORNING)[0].label).toBe(
+    expect(guideFor(ReportType.SITE, ReportMoment.MORNING)[0].label).toBe(
       'Cómo encontraron la obra',
     );
+  });
+});
+
+describe('the SST’s and the storekeeper’s points', () => {
+  it('the SST home says whose report it is, and its moment', () => {
+    const project = { id: 'p1', code: '0054', name: 'Magangué Occidente' };
+    expect(homeTitle(ReportType.SAFETY, project)).toBe(
+      'SST · 0054 · Magangué Occidente',
+    );
+    expect(homeTitle(ReportType.SITE, project)).toBe(
+      '0054 · Magangué Occidente',
+    );
+    expect(reportWindowLine(ReportType.SAFETY, ReportMoment.MORNING)).toBe(
+      'Reporte de seguridad de la mañana',
+    );
+    expect(reportWindowLine(ReportType.SAFETY, ReportMoment.AFTERNOON)).toBe(
+      'Reporte de seguridad de la tarde',
+    );
+    expect(reportWindowLine(ReportType.STORE, ReportMoment.MIDDAY)).toBe(
+      'Reporte del almacén',
+    );
+  });
+
+  it('the guide lists each report’s own points with the shared words of the moment, never typed again here', () => {
+    for (const type of Object.values(ReportType)) {
+      for (const moment of Object.values(ReportMoment)) {
+        expect(guideFor(type, moment)).toEqual(
+          checklistFor(type).map(point => ({
+            title: CHECKLIST_TITLES[point],
+            label: checklistLabel(point, moment),
+            help: checklistHelp(point, moment),
+          })),
+        );
+      }
+    }
+    expect(guideFor(ReportType.SAFETY, ReportMoment.MORNING)).toHaveLength(5);
+    expect(guideFor(ReportType.SAFETY, ReportMoment.AFTERNOON)[4]).toEqual({
+      title: 'Pendientes',
+      label: 'Qué quedó por corregir y quién',
+      help: 'Quién lo corrige y para cuándo; lo ya corregido, también.',
+    });
+    expect(guideFor(ReportType.STORE, ReportMoment.MIDDAY)).toHaveLength(4);
+  });
+
+  it('the card of the guide names the points: the resident’s approved words, the others’ shared titles', () => {
+    expect(guideLine(ReportType.SITE)).toBe(CASA_TEXTS.guideLine);
+    expect(guideLine(ReportType.SAFETY)).toBe(
+      'Charla · Protección y permisos · Riesgos · Incidentes · Pendientes',
+    );
+    expect(guideLine(ReportType.STORE)).toBe(
+      'Movimientos · Por agotarse · Lo que llega · Novedades',
+    );
+  });
+
+  it('after sending, an SST review is read with the SST’s titles', () => {
+    expect(
+      heardOf(
+        entry('r', '2026-12-01T12:00:00.000Z', {
+          needsReview: false,
+          review: {
+            status: ReviewStatus.REVIEWED,
+            covered: [SafetyPoint.TALK, SafetyPoint.INCIDENTS],
+            missing: [SafetyPoint.PENDING],
+            inaudible: false,
+            prompt: null,
+            summary: [],
+            plan: [],
+            tomorrowPlan: [],
+            unusablePhotoIds: [],
+          },
+        }),
+      ),
+    ).toEqual({
+      told: ['Charla', 'Incidentes'],
+      missing: ['Pendientes'],
+      complete: false,
+      type: ReportType.SAFETY,
+    });
+  });
+
+  it('a store review with its four points told is complete, and says four', () => {
+    const heard = heardOf(
+      entry('r', '2026-12-01T17:00:00.000Z', {
+        needsReview: false,
+        review: {
+          status: ReviewStatus.REVIEWED,
+          covered: [...checklistFor(ReportType.STORE)],
+          missing: [],
+          inaudible: false,
+          prompt: null,
+          summary: [],
+          plan: [],
+          tomorrowPlan: [],
+          unusablePhotoIds: [],
+        },
+      }),
+    );
+    expect(heard).toEqual({
+      told: ['Movimientos', 'Por agotarse', 'Lo que llega', 'Novedades'],
+      missing: [],
+      complete: true,
+      type: ReportType.STORE,
+    });
+    expect(CASA_TEXTS.toldAll[ReportType.STORE]).toBe(
+      'Contaste los cuatro puntos.',
+    );
+    expect(CASA_TEXTS.toldAll[ReportType.SAFETY]).toBe(
+      'Contaste los cinco puntos.',
+    );
+  });
+
+  it('a stored review whose points are of no single list shows nothing', () => {
+    expect(
+      heardOf(
+        entry('r', '2026-12-01T17:00:00.000Z', {
+          needsReview: false,
+          review: {
+            status: ReviewStatus.REVIEWED,
+            covered: [ChecklistItem.DONE, SafetyPoint.TALK],
+            missing: [],
+            inaudible: false,
+            prompt: null,
+            summary: [],
+            plan: [],
+            tomorrowPlan: [],
+            unusablePhotoIds: [],
+          },
+        }),
+      ),
+    ).toBeNull();
   });
 });
 
@@ -115,6 +258,7 @@ describe('what the review heard, after sending', () => {
       told: ['Qué se logró', 'Personal'],
       missing: ['Materiales y equipos'],
       complete: false,
+      type: ReportType.SITE,
     });
     const many = heardOf(
       entry('r', at, {
@@ -156,6 +300,7 @@ describe('what the review heard, after sending', () => {
       ],
       missing: [],
       complete: true,
+      type: ReportType.SITE,
     });
   });
 

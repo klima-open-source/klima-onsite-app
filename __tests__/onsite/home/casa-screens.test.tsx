@@ -5,7 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import React from 'react';
 import { act } from 'react-test-renderer';
-import { ReportMoment } from '~/features/reports/types';
+import { ReportMoment, ReportType } from '~/features/reports/types';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
 import { AvisosScreen } from '../../../src/onsite/home/AvisosScreen';
@@ -82,7 +82,11 @@ describe('«Qué contar»', () => {
   it('shows the five points, numbered, with the shared titles and the words of the moment, and goes back', () => {
     const onBack = jest.fn();
     const renderer = render(
-      <GuideScreen moment={ReportMoment.MIDDAY} onBack={onBack} />,
+      <GuideScreen
+        moment={ReportMoment.MIDDAY}
+        type={ReportType.SITE}
+        onBack={onBack}
+      />,
     );
     expect(textsOf(renderer)).toEqual([
       'Qué contar',
@@ -109,12 +113,66 @@ describe('«Qué contar»', () => {
 
   it('in the closing report, «Qué sigue» is tomorrow', () => {
     const renderer = render(
-      <GuideScreen moment={ReportMoment.AFTERNOON} onBack={jest.fn()} />,
+      <GuideScreen
+        moment={ReportMoment.AFTERNOON}
+        type={ReportType.SITE}
+        onBack={jest.fn()}
+      />,
     );
     expect(textsOf(renderer)).toEqual(
       expect.arrayContaining(['2 · Qué sigue', 'Qué harán mañana']),
     );
     expect(textsOf(renderer)).not.toContain('Qué harán en la tarde');
+  });
+
+  it('an SST home shows the five safety points, numbered, in the shared words of the moment', () => {
+    const renderer = render(
+      <GuideScreen
+        moment={ReportMoment.MORNING}
+        type={ReportType.SAFETY}
+        onBack={jest.fn()}
+      />,
+    );
+    expect(textsOf(renderer)).toEqual([
+      'Qué contar',
+      'Reporte de seguridad de la mañana',
+      '1 · Charla',
+      'La charla de hoy',
+      'Si se dio, el tema y cuántos asistieron.',
+      '2 · Protección y permisos',
+      'Personal, protección y permisos',
+      'Si todos tienen sus elementos y los permisos de trabajo al día: alturas, eléctrico, excavación.',
+      '3 · Riesgos',
+      'Riesgos que viste',
+      'Condiciones o actos inseguros, y dónde.',
+      '4 · Incidentes',
+      'Incidentes o casi accidentes',
+      'Qué pasó y a quién, o que no hubo.',
+      '5 · Pendientes',
+      'Qué falta corregir y quién',
+      'Quién lo corrige y para cuándo.',
+    ]);
+  });
+
+  it('the store’s guide shows its four points', () => {
+    const renderer = render(
+      <GuideScreen
+        moment={ReportMoment.MIDDAY}
+        type={ReportType.STORE}
+        onBack={jest.fn()}
+      />,
+    );
+    expect(textsOf(renderer).slice(0, 3)).toEqual([
+      'Qué contar',
+      'Reporte del almacén',
+      '1 · Movimientos',
+    ]);
+    expect(textsOf(renderer).filter(text => /^\d · /.test(text))).toEqual([
+      '1 · Movimientos',
+      '2 · Por agotarse',
+      '3 · Lo que llega',
+      '4 · Novedades',
+    ]);
   });
 });
 
@@ -301,6 +359,7 @@ describe('the words of the new screens', () => {
       /noche|nocturn|alerta|robo|hurto|vigil|monitor|rastre|sospech|revisi[oó]n/i;
     const offenders = [
       'src/onsite/home/texts.ts',
+      'src/onsite/store/texts.ts',
       'src/shell/texts.ts',
     ].flatMap(file =>
       [

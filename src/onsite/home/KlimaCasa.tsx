@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { logger } from '~/core/logger';
+import { ReportType } from '~/features/reports/types';
 import type { User } from '~/types/user';
 import {
   BigActionButton,
@@ -40,13 +41,16 @@ import {
   UPDATE_TEXTS,
   USE_WEB_TEXTS,
 } from './texts';
+import { StoreHome } from '../store/StoreHome';
 import type { AttendanceSummary } from './casa';
+import { homeReportOf } from './homes';
 import type { HomeProject } from './my-project';
 import { ReporterHome } from './ReporterHome';
 import type { HomeNavigation } from './ReporterHome';
 import { UpdateSheet } from './UpdateSheet';
 import { UseWebScreen } from './UseWebScreen';
 import { useSignOutState } from './sign-out';
+import { useHeldWhileReporting } from './use-my-project';
 import { useUpdateSheet } from './use-update-sheet';
 
 /** «Entrar con otra cuenta» appears by itself after this long on the restoring skeleton (or when asked). */
@@ -218,6 +222,8 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
   const signOut = useSignOutState(actions.signOut);
   const [menuOpen, setMenuOpen] = useState(false);
   const sheet = useUpdateSheet(outdated && start.kind === LandingKind.SCREEN);
+  // A role changed at a session refresh switches the home only once nothing is held on it.
+  const homeReport = useHeldWhileReporting(homeReportOf(user?.role));
 
   const goUpdate = () => {
     if (STORE_URL === null) return;
@@ -297,26 +303,31 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
     <UpdateSheet open={sheet.open} onClose={sheet.close} onUpdate={goUpdate} />
   );
 
-  // The reporter's home is a whole screen of its own, with its own header.
+  // The reporter's home (the resident's, the SST's) or the store's is a whole screen of its own,
+  // with its own header — by role (`homeReportOf`); a role without one keeps the room below.
   if (
     start.kind === LandingKind.SCREEN &&
     start.screen === OnsiteScreen.HOY &&
     user &&
-    project
+    project &&
+    homeReport !== null
   ) {
+    const home = {
+      user,
+      project,
+      attendance,
+      signingOut: signOut.signingOut,
+      onOpenAttendance: () => actions.openAttendance(MenuEntry.MY_ATTENDANCE),
+      ...props.homeNavigation,
+      notice: band,
+    };
     return (
       <>
-        <ReporterHome
-          user={user}
-          project={project}
-          attendance={attendance}
-          signingOut={signOut.signingOut}
-          onOpenAttendance={() =>
-            actions.openAttendance(MenuEntry.MY_ATTENDANCE)
-          }
-          {...props.homeNavigation}
-          notice={band}
-        />
+        {homeReport === ReportType.STORE ? (
+          <StoreHome {...home} />
+        ) : (
+          <ReporterHome type={homeReport} {...home} />
+        )}
         {updateSheet}
       </>
     );

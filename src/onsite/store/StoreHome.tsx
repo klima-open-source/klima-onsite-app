@@ -1,0 +1,82 @@
+/**
+ * The storekeeper's home, wired: the outbox, the store's report on the phone,
+ * the camera and the phone's back (`useReportHome`), as on the resident's
+ * home. «REPORTE DE AUDIO» opens the report's screen in place, over the home
+ * — the same report, recorder and captures whether it is open or not, so
+ * nothing in progress is lost by going back and forth. ENVIAR there goes back
+ * home, which says how the report stands; back (the arrow or the phone's)
+ * goes home too, except while the microphone is open or the audio is being
+ * saved: then it says why and stays. Nothing here is sample data.
+ */
+import React, { useCallback, useEffect, useState } from 'react';
+import { BackHandler } from 'react-native';
+import type { ReporterHomeProps } from '../home/ReporterHome';
+import { ReportCamera, useReportHome } from '../home/use-report-home';
+import { StoreHomeView } from './StoreHomeView';
+import { StoreReportScreen } from './StoreReportScreen';
+
+export type StoreHomeProps = Omit<ReporterHomeProps, 'type'>;
+
+export function StoreHome(props: StoreHomeProps): React.JSX.Element {
+  const [reportOpen, setReportOpen] = useState(false);
+  const home = useReportHome({
+    user: props.user,
+    project: props.project,
+    deps: props.deps,
+    onSent: () => setReportOpen(false),
+  });
+  const { report, leaveLine } = home;
+  const { tell } = report;
+
+  const leaveReport = useCallback(() => {
+    if (leaveLine) tell(leaveLine);
+    else setReportOpen(false);
+  }, [leaveLine, tell]);
+
+  // Android's back on the report's screen: home, unless the recording comes first.
+  useEffect(() => {
+    if (!reportOpen) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      leaveReport();
+      return true;
+    });
+    return () => sub.remove();
+  }, [reportOpen, leaveReport]);
+
+  if (home.cameraOpen) {
+    return <ReportCamera report={report} onDone={home.closeCamera} />;
+  }
+
+  if (reportOpen) {
+    return (
+      <StoreReportScreen
+        project={props.project}
+        snapshot={home.snapshot}
+        report={report}
+        signingOut={props.signingOut}
+        notice={props.notice}
+        onBack={leaveReport}
+        onOpenCamera={home.openCamera}
+        onSendNow={home.sendNow}
+        onOpenAvisos={props.onOpenAvisos}
+        onOpenGuide={props.onOpenGuide}
+      />
+    );
+  }
+
+  return (
+    <StoreHomeView
+      project={props.project}
+      attendance={props.attendance}
+      snapshot={home.snapshot}
+      report={report}
+      signingOut={props.signingOut}
+      notice={props.notice}
+      onOpenReport={() => setReportOpen(true)}
+      onSendNow={home.sendNow}
+      onOpenAttendance={props.onOpenAttendance}
+      onOpenAvisos={props.onOpenAvisos}
+      onOpenRecord={props.onOpenRecord}
+    />
+  );
+}

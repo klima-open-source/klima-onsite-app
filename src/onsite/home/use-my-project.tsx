@@ -14,6 +14,9 @@
  *   in, then signed out — never the provisional signed-out of a slow cold
  *   start, nor the restore's own «try later»), and a copy of someone else is
  *   removed when it is read.
+ * - **A role changed at a session refresh** (the home it opens: the
+ *   resident's, the SST's, the storekeeper's) waits for the same safe moment
+ *   (`useHeldWhileReporting`).
  *
  * Nothing is read or asked for anyone else.
  */
@@ -71,6 +74,8 @@ interface MyProjectView {
 
 interface MyProjectShared extends MyProjectView {
   hold(held: boolean): void;
+  /** The home holds a report on screen: what the home is built from waits. */
+  held: boolean;
 }
 
 const NOT_NEEDED: MyProjectShared = {
@@ -78,6 +83,7 @@ const NOT_NEEDED: MyProjectShared = {
   status: ProjectStatus.NOT_NEEDED,
   problem: null,
   hold: () => undefined,
+  held: false,
 };
 
 const MyProjectContext = createContext<MyProjectShared>(NOT_NEEDED);
@@ -272,12 +278,14 @@ export function MyProjectProvider(props: {
           status: view.status,
           problem: view.problem,
           hold,
+          held,
         }
       : {
           ...NOT_NEEDED,
           status:
             userId === null ? ProjectStatus.NOT_NEEDED : ProjectStatus.READING,
           hold,
+          held,
         };
   return (
     <MyProjectContext.Provider value={value}>
@@ -305,4 +313,17 @@ export function useProjectHold(held: boolean): () => void {
   });
   useEffect(() => () => hold(false), [hold]);
   return useCallback(() => hold(true), [hold]);
+}
+
+/**
+ * `value` as it was when the home last let go: while the home holds a report
+ * on screen (`useProjectHold`), a change waits, as a changed project does —
+ * the room reads the home it opens through it, so a role changed at a session
+ * refresh never swaps the home under a recording or captures not sent.
+ */
+export function useHeldWhileReporting<T>(value: T): T {
+  const { held } = useContext(MyProjectContext);
+  const [applied, setApplied] = useState(value);
+  if (!held && applied !== value) setApplied(value);
+  return held ? applied : value;
 }

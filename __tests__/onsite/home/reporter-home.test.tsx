@@ -8,9 +8,9 @@ import { act } from 'react-test-renderer';
 import type TestRenderer from 'react-test-renderer';
 import { SyncStage } from '~/features/reports/outbox';
 import type { OutboxEntry } from '~/features/reports/outbox';
-import { ChecklistItem } from '~/features/reports/checklist';
+import { ChecklistItem, SafetyPoint } from '~/features/reports/checklist';
 import { ReviewStatus } from '~/features/reports/review';
-import { MediaKind, ReportMoment } from '~/features/reports/types';
+import { MediaKind, ReportMoment, ReportType } from '~/features/reports/types';
 import { JORNADA_COLORS } from '../../../src/ui/tokens';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
@@ -18,7 +18,7 @@ import { ReporterHome } from '../../../src/onsite/home/ReporterHome';
 import {
   CARDS_GAP_DP,
   CASA_CARDS_TEST_ID,
-} from '../../../src/onsite/home/ReporterHomeView';
+} from '../../../src/onsite/home/HomeCards';
 import type { ReporterHomeProps } from '../../../src/onsite/home/ReporterHome';
 import {
   PendingCapturesProvider,
@@ -42,7 +42,7 @@ import { CaptureFailure } from '~/features/reports/report-screen';
 import { CAPTURE_TEXTS } from '../../../src/onsite/report/texts';
 import { OutboxProblemKind } from '../../../src/onsite/outbox/outbox-controller';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
-import { OWNER } from '../../../test-support/outbox-rules';
+import { OWNER, submission } from '../../../test-support/outbox-rules';
 import {
   buttonLabels,
   findButton,
@@ -175,6 +175,7 @@ function home(props: Partial<ReporterHomeProps> = {}) {
     <PendingCapturesProvider>
       {shown ? (
         <ReporterHome
+          type={ReportType.SITE}
           user={user}
           project={PROJECT}
           attendance={null}
@@ -340,7 +341,10 @@ describe('ReporterHome: what it shows before anything is said', () => {
     press(renderer, 'Qué contar');
     press(renderer, 'Avisos');
     press(renderer, 'Mi registro');
-    expect(onOpenGuide).toHaveBeenCalledWith(ReportMoment.MIDDAY);
+    expect(onOpenGuide).toHaveBeenCalledWith(
+      ReportMoment.MIDDAY,
+      ReportType.SITE,
+    );
     expect(onOpenAvisos).toHaveBeenCalledTimes(1);
     expect(onOpenRecord).toHaveBeenCalledTimes(1);
   });
@@ -983,6 +987,139 @@ describe('ReporterHome: what the review heard, after sending', () => {
   });
 });
 
+describe('ReporterHome for the SST', () => {
+  const SST: User = { ...USER, role: UserRole.SAFETY_OFFICER };
+
+  async function sentByTheSst() {
+    const view = home({ type: ReportType.SAFETY, user: SST });
+    await settle();
+    press(view.renderer, 'AUDIO');
+    await settle();
+    await wait(5_000);
+    press(view.renderer, '0:05');
+    await settle();
+    await wait(1_500);
+    press(view.renderer, 'ENVIAR');
+    await settle();
+    return view;
+  }
+
+  async function reviewed(covered: SafetyPoint[], missing: SafetyPoint[]) {
+    const [stored] = await storedEntries();
+    await phone.store.update(stored.submission.id, entry => {
+      entry.needsReview = false;
+      entry.review = {
+        status: ReviewStatus.REVIEWED,
+        covered,
+        missing,
+        inaudible: false,
+        prompt: null,
+        summary: [],
+        plan: [],
+        tomorrowPlan: [],
+        unusablePhotoIds: [],
+      };
+    });
+    setSnapshot({ ...QUIET, pendingMine: 1 });
+    await settle();
+  }
+
+  it('an SST home says whose report it is, and its guide card names the five safety points', async () => {
+    const { renderer, onOpenGuide } = home({
+      type: ReportType.SAFETY,
+      user: SST,
+    });
+    await settle();
+    expect(textsOf(renderer).slice(0, 2)).toEqual([
+      'SST · 0054 · Magangué Occidente',
+      'Reporte de seguridad del mediodía',
+    ]);
+    expect(buttonLabels(renderer)).toEqual([
+      'AUDIO. Toca y habla',
+      'FOTO',
+      'ENVIAR',
+      'Qué contar. Charla · Protección y permisos · Riesgos · Incidentes · Pendientes',
+      'Jornada. Marca tu entrada y tu salida',
+      'Avisos. Todo enviado',
+      'Mi registro. Lo que registra la app y tu cuenta',
+    ]);
+    press(renderer, 'Qué contar');
+    expect(onOpenGuide).toHaveBeenCalledWith(
+      ReportMoment.MIDDAY,
+      ReportType.SAFETY,
+    );
+    // Visitors are not the SST's yet (TV.1): no button for them.
+    expect(textsOf(renderer).join(' ')).not.toMatch(/VISITANTES/i);
+  });
+
+  it('while recording, the five safety points stay in sight', async () => {
+    const { renderer } = home({ type: ReportType.SAFETY, user: SST });
+    await settle();
+    press(renderer, 'AUDIO');
+    await settle();
+    await wait(2_000);
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Cuenta',
+        'Charla',
+        'Protección y permisos',
+        'Riesgos',
+        'Incidentes',
+        'Pendientes',
+      ]),
+    );
+    expect(textsOf(renderer)).not.toContain('Qué se logró');
+  });
+
+  it('the report goes as the resident’s does: nothing says its type, the server stamps it from the role', async () => {
+    await sentByTheSst();
+    const [stored] = await storedEntries();
+    expect(Object.keys(stored.submission).sort()).toEqual(
+      Object.keys(submission('x', '2026-12-01T17:20:00.000Z')).sort(),
+    );
+    expect(JSON.stringify(stored)).not.toMatch(/sst|report_?type/i);
+  });
+
+  it('after sending, «Entendí» and «Te faltó contar» read the SST’s review with its own titles', async () => {
+    const { renderer } = await sentByTheSst();
+    await reviewed(
+      [SafetyPoint.TALK, SafetyPoint.PROTECTION],
+      [SafetyPoint.HAZARDS, SafetyPoint.INCIDENTS, SafetyPoint.PENDING],
+    );
+    const texts = textsOf(renderer);
+    expect(texts).toEqual(
+      expect.arrayContaining([
+        'Entendí',
+        '✓ Charla',
+        '✓ Protección y permisos',
+        'Te faltó contar',
+        'Riesgos',
+        'Incidentes',
+        'Pendientes',
+      ]),
+    );
+    expect(texts).not.toContain('Qué se logró');
+  });
+
+  it('every safety point told: it says the five were told', async () => {
+    const { renderer } = await sentByTheSst();
+    await reviewed(
+      [
+        SafetyPoint.TALK,
+        SafetyPoint.PROTECTION,
+        SafetyPoint.HAZARDS,
+        SafetyPoint.INCIDENTS,
+        SafetyPoint.PENDING,
+      ],
+      [],
+    );
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining(['Entendí', 'Contaste los cinco puntos.']),
+    );
+    expect(textsOf(renderer)).not.toContain('Te faltó contar');
+  });
+});
+
 describe('ReporterHome: signing out', () => {
   it('while it runs: «Cerrando sesión…» and nothing on the home takes a tap', async () => {
     const { renderer } = home({ signingOut: true });
@@ -1016,6 +1153,7 @@ describe('ReporterHome: signing out', () => {
         <SignOutProvider signOut={signOut}>
           <Trigger />
           <ReporterHome
+            type={ReportType.SITE}
             user={USER}
             project={PROJECT}
             attendance={null}
@@ -1057,6 +1195,7 @@ describe('ReporterHome: fix round 2', () => {
       <PendingCapturesProvider>
         <Inject />
         <ReporterHome
+          type={ReportType.SITE}
           user={USER}
           project={PROJECT}
           attendance={null}
@@ -1135,6 +1274,7 @@ describe('ReporterHome: fix round 2', () => {
           <Trigger />
           {shown ? (
             <ReporterHome
+              type={ReportType.SITE}
               user={user}
               project={PROJECT}
               attendance={null}

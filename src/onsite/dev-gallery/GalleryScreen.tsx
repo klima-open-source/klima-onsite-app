@@ -14,7 +14,7 @@ import {
   SafeAreaInsetsContext,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
-import { ReportMoment } from '~/features/reports/types';
+import { ReportMoment, ReportType } from '~/features/reports/types';
 import {
   BigActionButton,
   ButtonSize,
@@ -131,6 +131,7 @@ function home(
 ): React.JSX.Element {
   return (
     <ReporterHomeView
+      type={ReportType.SITE}
       project={SAMPLE_PROJECT}
       attendance={SAMPLE_ATTENDANCE}
       snapshot={snapshot}
@@ -194,11 +195,23 @@ const STATES: ReadonlyArray<{
   },
   {
     title: 'Qué contar · mediodía',
-    render: () => <GuideScreen moment={ReportMoment.MIDDAY} onBack={noop} />,
+    render: () => (
+      <GuideScreen
+        moment={ReportMoment.MIDDAY}
+        type={ReportType.SITE}
+        onBack={noop}
+      />
+    ),
   },
   {
     title: 'Qué contar · cierre',
-    render: () => <GuideScreen moment={ReportMoment.AFTERNOON} onBack={noop} />,
+    render: () => (
+      <GuideScreen
+        moment={ReportMoment.AFTERNOON}
+        type={ReportType.SITE}
+        onBack={noop}
+      />
+    ),
   },
   {
     title: 'Avisos · por enviar',

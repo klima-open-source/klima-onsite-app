@@ -32,7 +32,10 @@ describe('the report a review belongs to', () => {
       }),
     ).toBe(ReportType.SAFETY);
     expect(
-      reviewTypeOf({ covered: [], missing: [...checklistFor(ReportType.STORE)] }),
+      reviewTypeOf({
+        covered: [],
+        missing: [...checklistFor(ReportType.STORE)],
+      }),
     ).toBe(ReportType.STORE);
   });
 

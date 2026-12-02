@@ -19,6 +19,7 @@ import {
   MyProjectProvider,
   PROJECT_READ_DEADLINE_MS,
   PROJECT_RETRY_FIRST_MS,
+  useHeldWhileReporting,
   useMyProject,
   useProjectHold,
 } from '../../../src/onsite/home/use-my-project';
@@ -97,6 +98,34 @@ function tree(state: AuthState, held = false) {
 
 function open(state: AuthState, held = false) {
   return render(tree(state, held));
+}
+
+/** The home's role as the room shows it, over a home that holds (or not) a report. */
+function RoleProbe(props: {
+  role: UserRole;
+  held: boolean;
+}): React.JSX.Element {
+  const shown = useHeldWhileReporting(props.role);
+  return (
+    <>
+      <Text>{shown}</Text>
+      <HoldingHome held={props.held} />
+    </>
+  );
+}
+
+function HoldingHome(props: { held: boolean }): null {
+  tapped.holdNow = useProjectHold(props.held);
+  return null;
+}
+
+function roleTree(role: UserRole, held: boolean) {
+  mockState = signedIn(role, true);
+  return (
+    <MyProjectProvider>
+      <RoleProbe role={role} held={held} />
+    </MyProjectProvider>
+  );
 }
 
 beforeEach(async () => {
@@ -272,6 +301,50 @@ describe('MyProjectProvider', () => {
     rerender(renderer, tree(signedIn(UserRole.RESIDENT, true), false));
     await flush();
     expect(textsOf(renderer)).toEqual(['known:0054']);
+  });
+
+  it('a changed role waits while the home holds a report, and applies once it is let go', async () => {
+    await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
+    mockRequest.mockReturnValue(new Promise(() => undefined));
+    const renderer = render(roleTree(UserRole.RESIDENT, true));
+    await flush();
+    expect(textsOf(renderer)).toEqual([UserRole.RESIDENT]);
+
+    rerender(renderer, roleTree(UserRole.SAFETY_OFFICER, true));
+    await flush();
+    expect(textsOf(renderer)).toEqual([UserRole.RESIDENT]);
+
+    rerender(renderer, roleTree(UserRole.SAFETY_OFFICER, false));
+    await flush();
+    expect(textsOf(renderer)).toEqual([UserRole.SAFETY_OFFICER]);
+  });
+
+  it('a role changed while nothing is held applies at once', async () => {
+    await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
+    mockRequest.mockReturnValue(new Promise(() => undefined));
+    const renderer = render(roleTree(UserRole.RESIDENT, false));
+    await flush();
+    rerender(renderer, roleTree(UserRole.STOREKEEPER, false));
+    await flush();
+    expect(textsOf(renderer)).toEqual([UserRole.STOREKEEPER]);
+  });
+
+  it('the tap that starts a capture holds the role at once, too', async () => {
+    await createMyProjectCache(AsyncStorage).write('u1', PROJECT);
+    mockRequest.mockReturnValue(new Promise(() => undefined));
+    const renderer = render(roleTree(UserRole.RESIDENT, false));
+    await flush();
+    await act(async () => {
+      tapped.holdNow();
+      await Promise.resolve();
+      renderer.update(
+        <SafeAreaProvider initialMetrics={PHONE}>
+          {roleTree(UserRole.STOREKEEPER, true)}
+        </SafeAreaProvider>,
+      );
+    });
+    await flush();
+    expect(textsOf(renderer)).toEqual([UserRole.RESIDENT]);
   });
 
   it('no copy: it keeps looking — never «no project» — until the server answers', async () => {

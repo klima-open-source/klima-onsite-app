@@ -1,0 +1,120 @@
+/**
+ * How the storekeeper's home looks (H5 of the approved prototype), with only
+ * what has a real source today: «REPORTE DE AUDIO», the store's report by
+ * voice one tap away, as the one filled action; after ENVIAR, how that report
+ * stands and what the review heard; then «Jornada», «Avisos» and «Mi registro».
+ *
+ * Layout for what comes next (no placeholder is drawn before it exists):
+ * ENTRA / SALE material (TV.5) go above the report as a row of two, and
+ * LLEGARON VISITANTES (TV.1/TV.4) as a full-width row under them; the report
+ * then steps back to an outlined button, so there is still one filled thing,
+ * and «Hoy en el almacén» (the material log) sits between the actions and the
+ * cards. Until then nothing here counts movements or visitors.
+ *
+ * Only what it is given: `StoreHome` wires the outbox, the report and the
+ * person. Nothing here is sample data.
+ */
+import React from 'react';
+import { ScrollView, StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { REPORT_TYPE_LABELS } from '~/features/reports/labels';
+import { savedLine } from '~/features/reports/report-screen';
+import { ReportType } from '~/features/reports/types';
+import {
+  BigActionButton,
+  ButtonSize,
+  ButtonVariant,
+} from '../../ui/BigActionButton';
+import { ScreenHeader } from '../../ui/ScreenHeader';
+import { JORNADA_COLORS, JORNADA_SPACE, SCREEN_GUTTER } from '../../ui/tokens';
+import { projectLabel } from '../home/casa';
+import type { AttendanceSummary } from '../home/casa';
+import { HomeCards } from '../home/HomeCards';
+import type { HomeProject } from '../home/my-project';
+import { ReportBands, SentCards } from '../home/ReportPanel';
+import type { ReportView } from '../home/use-report';
+import type { OutboxSnapshot } from '../outbox/outbox-controller';
+import { STORE_TEXTS } from './texts';
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
+  content: { paddingHorizontal: SCREEN_GUTTER, paddingTop: JORNADA_SPACE.lg },
+});
+
+/**
+ * The line under «REPORTE DE AUDIO»: a capture the phone could not keep, what
+ * the report on the phone already holds, or what the report is for.
+ */
+function reportLine(report: ReportView): string {
+  const [pending] = report.pendings;
+  if (pending) return pending.message;
+  return savedLine(report.inProgress?.media ?? []) || STORE_TEXTS.reportHint;
+}
+
+interface StoreHomeViewProps {
+  project: HomeProject;
+  attendance: AttendanceSummary | null;
+  snapshot: OutboxSnapshot;
+  report: ReportView;
+  /** Signing out: «Cerrando sesión…», and nothing on the home takes a tap. */
+  signingOut: boolean;
+  /** A band of the room around it (a newer version), under the header. */
+  notice?: React.ReactNode;
+  onOpenReport: () => void;
+  onSendNow: () => void;
+  onOpenAttendance: () => void;
+  onOpenAvisos: () => void;
+  onOpenRecord: () => void;
+}
+
+export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
+  const { project, report, signingOut } = props;
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={styles.screen}>
+      <ScreenHeader
+        title={`${REPORT_TYPE_LABELS[ReportType.STORE]} · ${project.code}`}
+        subtitle={project.name}
+      />
+      <ReportBands
+        snapshot={props.snapshot}
+        signingOut={signingOut}
+        recording={false}
+        notice={props.notice}
+        onOpenAvisos={props.onOpenAvisos}
+        onSendNow={props.onSendNow}
+      />
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
+        ]}
+      >
+        {report.sent?.state && !report.inProgress ? (
+          <SentCards
+            sent={report.sent}
+            state={report.sent.state}
+            project={projectLabel(project)}
+          />
+        ) : null}
+        <BigActionButton
+          label={STORE_TEXTS.reportAction}
+          sublabel={reportLine(report)}
+          icon="mic"
+          variant={ButtonVariant.FILLED}
+          size={ButtonSize.DOOR}
+          disabled={signingOut}
+          onPress={props.onOpenReport}
+        />
+        <HomeCards
+          attendance={props.attendance}
+          snapshot={props.snapshot}
+          disabled={signingOut}
+          onOpenAttendance={props.onOpenAttendance}
+          onOpenAvisos={props.onOpenAvisos}
+          onOpenRecord={props.onOpenRecord}
+        />
+      </ScrollView>
+    </View>
+  );
+}

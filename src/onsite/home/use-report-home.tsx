@@ -1,0 +1,129 @@
+/**
+ * What every home that records a report wires the same way — the resident's,
+ * the SST's and the storekeeper's: the outbox, the report on the phone
+ * (`useReport`), the camera, the hold on what the home is built from, and the
+ * phone's back. While the microphone is open or the audio is being saved,
+ * back keeps the person where they are and says why; a sign-out first stops
+ * and keeps a recording under way. A report on screen (or the camera open for
+ * one) holds the project and the home: a change the server made waits until
+ * it is sent or let go, and a tap that starts a capture holds at once.
+ */
+import React, { useEffect, useState } from 'react';
+import { BackHandler, StatusBar } from 'react-native';
+import { logger } from '~/core/logger';
+import { MediaKind } from '~/features/reports/types';
+import type { User } from '~/types/user';
+import { JORNADA_COLORS } from '../../ui/tokens';
+import type { OutboxSnapshot } from '../outbox/outbox-controller';
+import { useOutbox } from '../outbox/useOutbox';
+import { PhotoCaptureScreen } from '../report/PhotoCaptureScreen';
+import type { HomeProject } from './my-project';
+import { useBeforeSignOut } from './sign-out';
+import { CASA_COPIED_TEXTS } from './texts';
+import { useProjectHold } from './use-my-project';
+import { RecorderPhase, useReport } from './use-report';
+import type { ReportDeps, ReportView } from './use-report';
+
+const LOG_SCOPE = 'report';
+
+/** Why a screen cannot be left while the recorder is busy (the web's `leaveBlockReason`). */
+const LEAVE_LINE: Record<Exclude<RecorderPhase, RecorderPhase.IDLE>, string> = {
+  [RecorderPhase.STARTING]: CASA_COPIED_TEXTS.finishRecording,
+  [RecorderPhase.RECORDING]: CASA_COPIED_TEXTS.finishRecording,
+  [RecorderPhase.STOPPING]: CASA_COPIED_TEXTS.waitForAudio,
+};
+
+interface ReportHome {
+  /** The report, with AUDIO holding the home from its tap. */
+  report: ReportView;
+  snapshot: OutboxSnapshot;
+  cameraOpen: boolean;
+  openCamera(): void;
+  closeCamera(): void;
+  sendNow(): void;
+  /** Why the screen cannot be left now (the recorder is busy); null when it can. */
+  leaveLine: string | null;
+}
+
+export function useReportHome(input: {
+  user: User;
+  project: HomeProject;
+  deps?: ReportDeps;
+  onSent?: () => void;
+}): ReportHome {
+  const outbox = useOutbox();
+  const report = useReport({
+    ownerId: input.user.id,
+    projectId: input.project.id,
+    outbox,
+    deps: input.deps,
+    onSent: input.onSent,
+  });
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const { tell, phase } = report;
+
+  useBeforeSignOut(report.finishCaptures);
+  const holdNow = useProjectHold(
+    cameraOpen ||
+      report.busy ||
+      phase !== RecorderPhase.IDLE ||
+      report.pendings.length > 0 ||
+      (report.inProgress?.media.length ?? 0) > 0,
+  );
+
+  // Android's back while the microphone is open or the audio is being saved: the recording comes first.
+  useEffect(() => {
+    if (phase === RecorderPhase.IDLE) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      tell(LEAVE_LINE[phase]);
+      return true;
+    });
+    return () => sub.remove();
+  }, [phase, tell]);
+
+  return {
+    report: {
+      ...report,
+      toggleRecording: () => {
+        if (phase === RecorderPhase.IDLE) holdNow();
+        report.toggleRecording();
+      },
+    },
+    snapshot: outbox.snapshot,
+    cameraOpen,
+    openCamera: () => {
+      holdNow();
+      setCameraOpen(true);
+    },
+    closeCamera: () => setCameraOpen(false),
+    sendNow: () => {
+      outbox.sendNow().catch(err => logger.error(LOG_SCOPE, err));
+    },
+    leaveLine: phase === RecorderPhase.IDLE ? null : LEAVE_LINE[phase],
+  };
+}
+
+/** The camera over the whole screen, for the report: a photo taken goes in it, and either way the screen comes back. */
+export function ReportCamera(props: {
+  report: ReportView;
+  onDone: () => void;
+}): React.JSX.Element {
+  const { report, onDone } = props;
+  const media = report.inProgress?.media ?? [];
+  return (
+    <>
+      <StatusBar
+        barStyle="light-content"
+        backgroundColor={JORNADA_COLORS.camaraFondo}
+      />
+      <PhotoCaptureScreen
+        photosSoFar={media.filter(item => item.kind === MediaKind.PHOTO).length}
+        onPhoto={(photo, openedAt) => {
+          report.keepPhoto(photo, openedAt);
+          onDone();
+        }}
+        onClose={onDone}
+      />
+    </>
+  );
+}

@@ -50,8 +50,8 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
           <KlimaCasa
             {...props}
             homeNavigation={{
-              onOpenGuide: moment =>
-                navigation.navigate(OnsiteRoute.GUIA, { moment }),
+              onOpenGuide: (moment, type) =>
+                navigation.navigate(OnsiteRoute.GUIA, { moment, type }),
               onOpenAvisos: () => navigation.navigate(OnsiteRoute.AVISOS),
               onOpenRecord: () => navigation.navigate(OnsiteRoute.REGISTRO),
             }}
@@ -62,6 +62,7 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
         {({ navigation, route }) => (
           <GuideScreen
             moment={route.params.moment}
+            type={route.params.type}
             onBack={() => navigation.goBack()}
           />
         )}

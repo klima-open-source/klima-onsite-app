@@ -124,11 +124,15 @@ export function useReport(input: {
   projectId: string;
   outbox: OutboxView;
   deps?: ReportDeps;
+  /** ENVIAR finished the report on the phone (the store's report screen goes back home). */
+  onSent?: () => void;
 }): ReportView {
   const { ownerId, projectId, outbox } = input;
   const [deps] = useState(() => input.deps ?? APP_DEPS);
   const afterCapture = useRef(outbox.afterCapture);
   afterCapture.current = outbox.afterCapture;
+  const onSent = useRef(input.onSent);
+  onSent.current = input.onSent;
   const [keeper] = useState(() =>
     createCaptureKeeper({
       open: deps.open,
@@ -383,6 +387,7 @@ export function useReport(input: {
         if (!mounted.current) return;
         setSentId(reportId);
         setProblem(null);
+        onSent.current?.();
         // Asked, never awaited: the screen does not wait for the signal.
         outbox.sendNow().catch(err => logger.error(LOG_SCOPE, err));
         await reload();

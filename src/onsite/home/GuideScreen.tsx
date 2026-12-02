@@ -1,7 +1,7 @@
 import React from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { ReportMoment } from '~/features/reports/types';
+import type { ReportMoment, ReportType } from '~/features/reports/types';
 import { Card, CARD_TEXT, CardVariant } from '../../ui/Card';
 import { JText } from '../../ui/JText';
 import { ScreenHeader } from '../../ui/ScreenHeader';
@@ -21,12 +21,14 @@ const styles = StyleSheet.create({
 });
 
 /**
- * «Qué contar»: the five points of the report of `moment`, one card each, in
- * the order the office reads them — the fixed title, then what to tell now and
- * what counts, in the shared checklist's words for that moment (TR.1).
+ * «Qué contar»: the points of a report of `type` at `moment` — the
+ * resident's five, the SST's five or the storekeeper's four — one card each,
+ * in the order the office reads them: the fixed title, then what to tell now
+ * and what counts, in the shared checklist's words for that moment.
  */
 export function GuideScreen(props: {
   moment: ReportMoment;
+  type: ReportType;
   onBack: () => void;
 }): React.JSX.Element {
   const insets = useSafeAreaInsets();
@@ -34,7 +36,7 @@ export function GuideScreen(props: {
     <View style={styles.screen}>
       <ScreenHeader
         title={CASA_TEXTS.guideTitle}
-        subtitle={reportWindowLine(props.moment)}
+        subtitle={reportWindowLine(props.type, props.moment)}
         back={{ label: CASA_TEXTS.back, onPress: props.onBack }}
       />
       <ScrollView
@@ -43,7 +45,7 @@ export function GuideScreen(props: {
           { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
         ]}
       >
-        {guideFor(props.moment).map((point, index) => (
+        {guideFor(props.type, props.moment).map((point, index) => (
           <View key={point.title}>
             {index > 0 ? <View style={styles.gap} /> : null}
             <Card

@@ -1,13 +1,16 @@
 /**
- * How the reporter's home reads, pure: the line under the project, the five
- * points of the moment, what is saved in the report, what the Jornada and
- * Avisos cards say and how the report just sent stands. Every line comes from
- * something real — the outbox, the attendance snapshot, the clock — and says
- * nothing when there is nothing to say.
+ * How the reporter's home reads, pure: the line under the project, the points
+ * of the report of the moment — the resident's five, the SST's five or the
+ * storekeeper's four, always the shared list's (`checklistFor`) — what is
+ * saved in the report, what the Jornada and Avisos cards say and how the
+ * report just sent stands. Every line comes from something real — the outbox,
+ * the attendance snapshot, the clock — and says nothing when there is nothing
+ * to say.
  */
+import { ROLE_LABELS } from '~/config/permissions';
 import {
-  CHECKLIST,
   CHECKLIST_TITLES,
+  checklistFor,
   checklistHelp,
   checklistLabel,
 } from '~/features/reports/checklist';
@@ -20,13 +23,17 @@ import {
   PointState,
   pointState,
 } from '~/features/reports/report-screen';
-import { MediaKind } from '~/features/reports/types';
+import { MediaKind, ReportType } from '~/features/reports/types';
 import type { ReportMoment } from '~/features/reports/types';
+import { UserRole } from '~/types/user';
 import { capitalize, joinedWithY } from '~/utils/string';
 import { OutboxProblemKind } from '../outbox/outbox-controller';
+import { reviewTypeOf } from '../outbox/review-points';
 import { PendingReason } from '../report/capture-keeper';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import { MENU_TEXTS } from '../menu/texts';
+import { STORE_TEXTS } from '../store/texts';
+import type { ReporterType } from './homes';
 import type { HomeProject } from './my-project';
 import { CASA_COPIED_TEXTS, CASA_TEXTS } from './texts';
 
@@ -54,31 +61,67 @@ export function momentOnScreen(
   return momentOf(inProgress ? inProgress.submission.capturedAt : now);
 }
 
-/** «Reporte del mediodía». */
-export function reportWindowLine(moment: ReportMoment): string {
-  return capitalize(REPORT_MOMENT_NAMES[moment]);
+/** What the header says before the project: nothing on the resident's home, «SST» on the SST's. */
+const TITLE_BEFORE_PROJECT: Record<ReporterType, string | null> = {
+  [ReportType.SITE]: null,
+  [ReportType.SAFETY]: ROLE_LABELS[UserRole.SAFETY_OFFICER],
+};
+
+/** «0054 · Magangué Occidente»; on the SST's home, «SST · 0054 · Magangué Occidente». */
+export function homeTitle(type: ReporterType, project: HomeProject): string {
+  const before = TITLE_BEFORE_PROJECT[type];
+  return before
+    ? `${before} · ${projectLabel(project)}`
+    : projectLabel(project);
 }
 
-/** One of the five points, as the guide shows it at a moment of the day. */
+const REPORT_LINE: Record<ReportType, (moment: ReportMoment) => string> = {
+  [ReportType.SITE]: moment => capitalize(REPORT_MOMENT_NAMES[moment]),
+  [ReportType.SAFETY]: moment => CASA_TEXTS.safetyWindow[moment],
+  // One a day, from 11:00: the hour does not name it.
+  [ReportType.STORE]: () => STORE_TEXTS.reportTitle,
+};
+
+/** «Reporte del mediodía», «Reporte de seguridad de la mañana», «Reporte del almacén». */
+export function reportWindowLine(
+  type: ReportType,
+  moment: ReportMoment,
+): string {
+  return REPORT_LINE[type](moment);
+}
+
+/** One of the points, as the guide shows it at a moment of the day. */
 export interface GuidePoint {
   title: string;
-  /** What to tell now (TR.1's words for the moment). */
+  /** What to tell now (the shared list's words for the moment). */
   label: string;
   /** What counts as telling it. */
   help: string;
 }
 
 /**
- * The five points of the report of `moment`, from the shared checklist (TR.1):
+ * The points of a report of `type` at `moment`, from the shared checklist:
  * the titles never change; what to tell and what counts follow the moment —
- * in the afternoon, «Qué sigue» is tomorrow.
+ * in the afternoon, the resident's «Qué sigue» is tomorrow, and the SST's
+ * «Pendientes» is what is left.
  */
-export function guideFor(moment: ReportMoment): GuidePoint[] {
-  return CHECKLIST.map(item => ({
+export function guideFor(type: ReportType, moment: ReportMoment): GuidePoint[] {
+  return checklistFor(type).map(item => ({
     title: CHECKLIST_TITLES[item],
     label: checklistLabel(item, moment),
     help: checklistHelp(item, moment),
   }));
+}
+
+/**
+ * The line of the «Qué contar» card: the resident's approved short words
+ * (prototype); for the SST and the store, the shared titles of their points.
+ */
+export function guideLine(type: ReportType): string {
+  if (type === ReportType.SITE) return CASA_TEXTS.guideLine;
+  return checklistFor(type)
+    .map(item => CHECKLIST_TITLES[item])
+    .join(' · ');
 }
 
 /** «1 audio y 2 fotos», «2 audios», «1 foto»; empty when nothing is captured. */
@@ -98,26 +141,34 @@ export function capturedLine(
 /**
  * What the review of a report heard, after ENVIAR — only once it covers
  * everything captured (`marksOnScreen`), and by the web's own marks
- * (`pointState`): the points told, the titles of what was missing, and
- * whether nothing was. No sentence that asks to record again: after sending,
- * a new audio is a new report. Null with no review, one that could not be
- * done, one still due — and when nothing was heard (an inaudible note marks
- * no point, as on the web).
+ * (`pointState`): the points told, the titles of what was missing, whether
+ * nothing was, and whose report it was — read against the list its points
+ * belong to (`reviewTypeOf`), never another one. No sentence that asks to
+ * record again: after sending, a new audio is a new report. Null with no
+ * review, one that could not be done, one still due, one whose points are of
+ * no single list — and when nothing was heard (an inaudible note marks no
+ * point, as on the web).
  */
-export function heardOf(
-  entry: Pick<OutboxEntry, 'review' | 'needsReview'>,
-): { told: string[]; missing: string[]; complete: boolean } | null {
+export function heardOf(entry: Pick<OutboxEntry, 'review' | 'needsReview'>): {
+  told: string[];
+  missing: string[];
+  complete: boolean;
+  type: ReportType;
+} | null {
   if (entry.needsReview === true) return null;
   const marks = marksOnScreen(entry.review, false);
   if (!marks) return null;
+  const type = reviewTypeOf(marks);
+  if (type === null) return null;
+  const list = checklistFor(type);
   const titled = (state: PointState) =>
-    CHECKLIST.filter(item => pointState(item, marks) === state).map(
-      item => CHECKLIST_TITLES[item],
-    );
+    list
+      .filter(item => pointState(item, marks) === state)
+      .map(item => CHECKLIST_TITLES[item]);
   const told = titled(PointState.COVERED);
   const missing = titled(PointState.MISSING);
   if (told.length === 0 && missing.length === 0) return null;
-  return { told, missing, complete: told.length === CHECKLIST.length };
+  return { told, missing, complete: told.length === list.length, type };
 }
 
 /**

@@ -1,3 +1,5 @@
+import { ReportMoment, ReportType } from '~/features/reports/types';
+
 /** Texts of the sign-in, «Usa la web», the update and the states of Klima's first room. PROPUESTOS unless marked copied. */
 export const SIGN_IN_TEXTS = {
   title: 'Entrar',
@@ -112,8 +114,19 @@ export const CASA_TEXTS = {
   photos: (count: number) => (count === 1 ? '1 foto' : `${count} fotos`),
   /** After sending, what the review heard: the points told, and what it missed (titles only). */
   told: 'Entendí',
-  toldAll: 'Contaste los cinco puntos.',
+  /** Every point of the report's list told: the site's and the SST's five, the store's four. */
+  toldAll: {
+    [ReportType.SITE]: 'Contaste los cinco puntos.',
+    [ReportType.SAFETY]: 'Contaste los cinco puntos.',
+    [ReportType.STORE]: 'Contaste los cuatro puntos.',
+  },
   notTold: 'Te faltó contar',
+  /** The SST's home, under the project: the report of the moment. */
+  safetyWindow: {
+    [ReportMoment.MORNING]: 'Reporte de seguridad de la mañana',
+    [ReportMoment.MIDDAY]: 'Reporte de seguridad del mediodía',
+    [ReportMoment.AFTERNOON]: 'Reporte de seguridad de la tarde',
+  },
   stillHereAudio: (clock: string) => `Tu audio de ${clock} sigue aquí.`,
   stillHerePhoto: 'Tu foto sigue aquí.',
   discardPhoto: 'Descartar foto',
