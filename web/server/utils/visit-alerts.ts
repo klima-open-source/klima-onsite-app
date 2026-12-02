@@ -18,7 +18,12 @@ import type { RaisedAlert } from '~/features/visits/alerts'
 import { APP_BRANDING } from '~/config/app'
 import { logger } from '~/core/logger'
 import { formatAlertMessage } from '~/features/visits/alerts'
-import { claimPosts, evaluateVisitAlerts, recordAlertPost, releasePosts } from '~~/server/utils/alerts-repository'
+import {
+  claimPosts,
+  evaluateVisitAlerts,
+  recordAlertPost,
+  releasePosts,
+} from '~~/server/utils/alerts-repository'
 import { deleteMessage, isDiscordConfigured, postToThread } from '~~/server/utils/discord'
 import { withRobot } from '~~/server/utils/robot-session'
 
@@ -31,7 +36,9 @@ const alertKey = (alertId: string) => `om-alert:${alertId}`
 /** The auditors' private channel, when it and the bot are configured; null otherwise, and nothing is posted. */
 export function securityChannelOf(event: H3Event): string | null {
   const { discordSecurityChannelId } = useRuntimeConfig(event)
-  return discordSecurityChannelId !== '' && isDiscordConfigured(event) ? discordSecurityChannelId : null
+  return discordSecurityChannelId !== '' && isDiscordConfigured(event)
+    ? discordSecurityChannelId
+    : null
 }
 
 /**
@@ -48,7 +55,13 @@ export async function deliverAlerts(
 
   let claimed: Set<string>
   try {
-    claimed = new Set(await claimPosts(event, token, alerts.map((alert) => alertKey(alert.alertId))))
+    claimed = new Set(
+      await claimPosts(
+        event,
+        token,
+        alerts.map((alert) => alertKey(alert.alertId)),
+      ),
+    )
   } catch (err) {
     logger.error(ALERTS_SCOPE, err)
     return 0
@@ -59,14 +72,22 @@ export async function deliverAlerts(
     const key = alertKey(alert.alertId)
     if (!claimed.has(key)) continue
     try {
-      const sent = await postToThread(event, channelId, formatAlertMessage(alert, APP_BRANDING.name), [], key)
+      const sent = await postToThread(
+        event,
+        channelId,
+        formatAlertMessage(alert, APP_BRANDING.name),
+        [],
+        key,
+      )
       // The first one recorded stays: if it is not this one, this one is the stray.
       const stored = await recordAlertPost(event, token, alert.alertId, sent.id)
       if (stored !== sent.id) await deleteMessage(event, channelId, sent.id)
       posted += 1
     } catch (err) {
       logger.error(ALERTS_SCOPE, err)
-      await releasePosts(event, token, [key]).catch((fault: unknown) => logger.error(ALERTS_SCOPE, fault))
+      await releasePosts(event, token, [key]).catch((fault: unknown) =>
+        logger.error(ALERTS_SCOPE, fault),
+      )
     }
   }
   return posted
@@ -86,7 +107,12 @@ export async function checkVisitAlerts(event: H3Event, visitId: string): Promise
       const channelId = securityChannelOf(event)
       if (channelId === null) {
         if (alerts.length > 0) {
-          logger.error(ALERTS_SCOPE, new Error(`${alerts.length} alert(s) stored and not posted: no private channel is configured`))
+          logger.error(
+            ALERTS_SCOPE,
+            new Error(
+              `${alerts.length} alert(s) stored and not posted: no private channel is configured`,
+            ),
+          )
         }
         return
       }

@@ -15,7 +15,7 @@ import { apiError } from '~~/server/utils/api-error'
 import { messageNonce } from '~~/server/utils/discord'
 import { PHOTO_WITH_GPS } from '~~/server/utils/fixtures/photo-with-gps'
 import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
-import { publishVisit, VisitPublishOutcome } from '~~/server/utils/publish-visit'
+import { publishVisit, publishVisitText, VisitPublishOutcome } from '~~/server/utils/publish-visit'
 
 // How a visit reaches the thread of its farm: one message for the visit, its files below it in
 // tens, each recorded as it goes, and nothing posted twice. Discord is a stand-in that does what the
@@ -875,5 +875,70 @@ describe('the extraction a review kept is the one that is posted', () => {
 
     expect(texts()[0]?.content).toContain('**A qué vino:** Inspección — revisión general')
     expect(texts()[0]?.content).toContain('• 🔜 Limpió módulos')
+  })
+})
+
+describe('publishVisitText (the robot, for a visit nobody published)', () => {
+  it('a swept visit is posted as text with the files pending and the technician\'s publish posts only the files', async () => {
+    held = visit({ goodReview: reviewRecord(false, FIXED), media: [photo(1), note(2, 'Cambié el fusible')] })
+
+    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toBe(VisitPublishOutcome.PUBLISHED)
+
+    expect(thread).toHaveLength(1)
+    expect(thread[0]).toMatchObject({ threadId: THREAD, key: `visit:${VISIT}`, files: [] })
+    expect(thread[0]?.content).toContain('**A qué vino:** Correctivo — el inversor 2 no arrancaba')
+    expect(thread[0]?.content.endsWith('\n(archivos pendientes)')).toBe(true)
+    expect(repository.recordVisitPost).toHaveBeenCalledWith(event, ROBOT, VISIT, thread[0]?.id)
+    // The robot never reads a file, nor needs the author: it has no access to the bucket.
+    expect(repository.downloadVisitMedia).not.toHaveBeenCalled()
+    expect(repository.findVisitForReview).not.toHaveBeenCalled()
+
+    // The technician's publish, later: the text is out, so only the files go, below it.
+    await expect(publishVisit(event, VISIT)).resolves.toBe(VisitPublishOutcome.ALREADY_PUBLISHED)
+    expect(texts()).toHaveLength(1)
+    expect(withFiles()).toHaveLength(1)
+    expect(withFiles()[0]?.files).toHaveLength(2)
+    expect(held.media.every((item) => item.postedMessageId === withFiles()[0]?.id)).toBe(true)
+  })
+
+  it('a visit with nothing but text says nothing of files', async () => {
+    held = visit({ text: { id: '5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d', body: 'Todo en orden', writtenAt: '2026-12-01T14:00:00.000Z', receivedAt: '2026-12-01T14:00:00.000Z' } })
+
+    await publishVisitText(event, ROBOT, structuredClone(held))
+
+    expect(texts()[0]?.content).toContain('📝 Todo en orden')
+    expect(texts()[0]?.content).not.toContain('archivos pendientes')
+  })
+
+  it('a visit with a post is not posted again', async () => {
+    held = visit({ postedMessageId: '1400000000000000099' })
+
+    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toBe(VisitPublishOutcome.ALREADY_PUBLISHED)
+    expect(discord.postToThread).not.toHaveBeenCalled()
+  })
+
+  it('when the technician\'s own publish recorded first, the robot\'s message is the stray and goes', async () => {
+    recordedElsewhere = '1400000000000000777'
+    held = visit({ goodReview: reviewRecord(false, FIXED) })
+
+    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toBe(VisitPublishOutcome.ALREADY_PUBLISHED)
+    expect(live()).toHaveLength(0)
+  })
+
+  it('a farm without a thread is skipped without error, and so is a thread the bot can never post in', async () => {
+    held = visit({ farm: { id: FARM, code: '0054', name: 'Magangué Occidente', discordThreadId: null } })
+    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toBe(VisitPublishOutcome.NO_CHANNEL)
+
+    held = visit()
+    refusals.set(THREAD, MISSING_ACCESS)
+    await expect(publishVisitText(event, ROBOT, structuredClone(held))).resolves.toBe(VisitPublishOutcome.NO_CHANNEL)
+    expect(repository.recordVisitPost).not.toHaveBeenCalled()
+  })
+
+  it('a Discord that fails is thrown, for the sweep to log and try tomorrow', async () => {
+    refusals.set(THREAD, DISCORD_DOWN)
+
+    await expect(publishVisitText(event, ROBOT, structuredClone(visit()))).rejects.toThrow()
+    expect(repository.recordVisitPost).not.toHaveBeenCalled()
   })
 })

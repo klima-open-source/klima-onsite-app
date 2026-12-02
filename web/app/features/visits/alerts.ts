@@ -99,7 +99,11 @@ const DETAIL_SCHEMAS = {
     pointUnconfirmed: z.boolean(),
     staleCatalog: z.boolean(),
   }),
-  [AlertRule.OTHER_FARM]: z.object({ otherFarmCode: z.string().nullable(), sameTerrain: z.boolean(), otherFarm: Count }),
+  [AlertRule.OTHER_FARM]: z.object({
+    otherFarmCode: z.string().nullable(),
+    sameTerrain: z.boolean(),
+    otherFarm: Count,
+  }),
   [AlertRule.NO_LOCATION]: z.object({
     noPermission: Count,
     gpsOff: Count,
@@ -122,7 +126,11 @@ const DETAIL_SCHEMAS = {
   [AlertRule.MATERIAL_REMOVED]: z.object({ count: Count }),
   [AlertRule.THEFT]: z.object({}),
   [AlertRule.OUT_OF_ZONE]: z.object({}),
-  [AlertRule.POINT_CHANGED]: z.object({ setByName: z.string(), radiusM: Count, reason: z.string() }),
+  [AlertRule.POINT_CHANGED]: z.object({
+    setByName: z.string(),
+    radiusM: Count,
+    reason: z.string(),
+  }),
   [AlertRule.DOUBTFUL_POINT]: z.object({ visits: Count, technicians: Count }),
 } satisfies Record<AlertRule, z.ZodType>
 
@@ -214,29 +222,41 @@ function factsOf(detail: AlertDetail): string[] {
     case AlertRule.NO_REPORT:
     case AlertRule.NOT_CLOSED: {
       const first =
-        detail.rule === AlertRule.NO_REPORT ? 'Cerró la visita sin audio, foto ni texto.' : 'La visita se cerró sola a las 12 horas.'
-      return detail.facts.count > 0 ? [first, `Es la ${detail.facts.count + 1}.ª en 14 días.`] : [first]
+        detail.rule === AlertRule.NO_REPORT
+          ? 'Cerró la visita sin audio, foto ni texto.'
+          : 'La visita se cerró sola a las 12 horas.'
+      return detail.facts.count > 0
+        ? [first, `Es la ${detail.facts.count + 1}.ª en 14 días.`]
+        : [first]
     }
     case AlertRule.OFF_FARM: {
       const { facts } = detail
       const kinds = facts.kinds.length > 0 ? ` (${listed(facts.kinds)})` : ''
-      const lines = [`${count(facts.away, 'lectura', 'lecturas')} fuera de toda granja${kinds}; ninguna en la granja.`]
+      const lines = [
+        `${count(facts.away, 'lectura', 'lecturas')} fuera de toda granja${kinds}; ninguna en la granja.`,
+      ]
       const others = [
         ...(facts.near > 0 ? [`${facts.near} cerca de la granja`] : []),
         ...(facts.otherFarm > 0 ? [`${facts.otherFarm} en otra granja`] : []),
       ]
       if (others.length > 0) lines.push(`Otras ${listed(others)}.`)
       if (facts.pointMayBeWrong) lines.push('Ojo: el punto de esta granja puede estar mal.')
-      if (facts.pointUnconfirmed) lines.push('Ninguna visita ha confirmado el punto de esta granja.')
-      if (facts.staleCatalog) lines.push('El teléfono pudo juzgar con un catálogo de granjas viejo.')
+      if (facts.pointUnconfirmed)
+        lines.push('Ninguna visita ha confirmado el punto de esta granja.')
+      if (facts.staleCatalog)
+        lines.push('El teléfono pudo juzgar con un catálogo de granjas viejo.')
       return lines
     }
     case AlertRule.OTHER_FARM: {
       const { facts } = detail
       if (facts.otherFarmCode === null) {
-        return [`${count(facts.otherFarm, 'lectura', 'lecturas')} en una granja que el servidor no reconoce.`]
+        return [
+          `${count(facts.otherFarm, 'lectura', 'lecturas')} en una granja que el servidor no reconoce.`,
+        ]
       }
-      const lines = [`${count(facts.otherFarm, 'lectura', 'lecturas')} en otra granja: ${plain(facts.otherFarmCode)}.`]
+      const lines = [
+        `${count(facts.otherFarm, 'lectura', 'lecturas')} en otra granja: ${plain(facts.otherFarmCode)}.`,
+      ]
       if (facts.sameTerrain) lines.push('Es del mismo terreno.')
       return lines
     }
@@ -246,11 +266,20 @@ function factsOf(detail: AlertDetail): string[] {
         ...(facts.noPermission > 0 ? [`${facts.noPermission} sin permiso`] : []),
         ...(facts.gpsOff > 0 ? [`${facts.gpsOff} con el GPS apagado`] : []),
         ...(facts.noReading > 0 ? [`${facts.noReading} sin respuesta en 20 s`] : []),
-        ...(facts.imprecise > 0 ? [`${facts.imprecise} muy ${facts.imprecise === 1 ? 'imprecisa' : 'imprecisas'}`] : []),
-        ...(facts.mocked > 0 ? [`${facts.mocked} ${facts.mocked === 1 ? 'simulada' : 'simuladas'}`] : []),
+        ...(facts.imprecise > 0
+          ? [`${facts.imprecise} muy ${facts.imprecise === 1 ? 'imprecisa' : 'imprecisas'}`]
+          : []),
+        ...(facts.mocked > 0
+          ? [`${facts.mocked} ${facts.mocked === 1 ? 'simulada' : 'simuladas'}`]
+          : []),
       ]
-      const lines = [kinds.length > 0 ? `Ninguna lectura usable: ${kinds.join(', ')}.` : 'No llegó ninguna lectura de esta visita.']
-      if (facts.farmWithoutPoint > 0) lines.push('El teléfono dijo que la granja no tenía punto, y lo tenía.')
+      const lines = [
+        kinds.length > 0
+          ? `Ninguna lectura usable: ${kinds.join(', ')}.`
+          : 'No llegó ninguna lectura de esta visita.',
+      ]
+      if (facts.farmWithoutPoint > 0)
+        lines.push('El teléfono dijo que la granja no tenía punto, y lo tenía.')
       return lines
     }
     case AlertRule.FARM_WITHOUT_POINT:
@@ -269,7 +298,8 @@ function factsOf(detail: AlertDetail): string[] {
       const { facts } = detail
       const lines: string[] = []
       if (facts.openedAtNight) lines.push(`Abrió de noche ${NIGHT}.`)
-      else if (facts.nightMinutes > 0) lines.push(`${facts.nightMinutes} min de la visita cayeron de noche ${NIGHT}.`)
+      else if (facts.nightMinutes > 0)
+        lines.push(`${facts.nightMinutes} min de la visita cayeron de noche ${NIGHT}.`)
       else lines.push('Fuera de la jornada (lunes a sábado, de 6 a. m. a 6 p. m.).')
       if (facts.emergency === true) lines.push('El reporte dice que fue una emergencia.')
       if (facts.emergency === null && (facts.openedAtNight || facts.nightMinutes > 0)) {
@@ -283,13 +313,17 @@ function factsOf(detail: AlertDetail): string[] {
     case AlertRule.LONG:
       return [`Duró más de ${detail.facts.hours} h.`]
     case AlertRule.MATERIAL_REMOVED:
-      return [`El reporte dice que retiró ${count(detail.facts.count, 'equipo o material', 'equipos o materiales')}.`]
+      return [
+        `El reporte dice que retiró ${count(detail.facts.count, 'equipo o material', 'equipos o materiales')}.`,
+      ]
     case AlertRule.THEFT:
       return ['El reporte habla de un robo o de un faltante.']
     case AlertRule.OUT_OF_ZONE:
       return ['La granja no es de sus zonas.']
     case AlertRule.POINT_CHANGED:
-      return [`${plain(detail.facts.setByName)} cambió el punto de la granja: «${plain(detail.facts.reason)}».`]
+      return [
+        `${plain(detail.facts.setByName)} cambió el punto de la granja: «${plain(detail.facts.reason)}».`,
+      ]
     case AlertRule.DOUBTFUL_POINT:
       return [
         `${count(detail.facts.visits, 'visita', 'visitas')} de ${count(detail.facts.technicians, 'técnico', 'técnicos')} en 30 días sin ninguna lectura en la granja.`,
@@ -302,7 +336,9 @@ function factsOf(detail: AlertDetail): string[] {
 function whoAndWhere(alert: RaisedAlert): string {
   const farm = plain(alert.farmLabel)
   const visit =
-    alert.openedAt === null ? null : `visita del ${dayLabel(alert.openedAt)}, ${timeOfDay(alert.openedAt, APP_TIME_ZONE)}`
+    alert.openedAt === null
+      ? null
+      : `visita del ${dayLabel(alert.openedAt)}, ${timeOfDay(alert.openedAt, APP_TIME_ZONE)}`
   if (alert.technicianName !== null) {
     return [plain(alert.technicianName), farm, ...(visit === null ? [] : [visit])].join(' · ')
   }
@@ -336,9 +372,16 @@ export function formatDaySummary(
   const rows = Object.values(AlertRule)
     .map((rule) => ({ rule, n: lows[rule] ?? 0 }))
     .filter(({ n }) => n > 0)
-    .sort((a, b) => b.n - a.n || ALERT_RULE_LABELS[a.rule].localeCompare(ALERT_RULE_LABELS[b.rule], APP_LOCALE))
+    .sort(
+      (a, b) =>
+        b.n - a.n || ALERT_RULE_LABELS[a.rule].localeCompare(ALERT_RULE_LABELS[b.rule], APP_LOCALE),
+    )
     .map(({ rule, n }) => `${n} × ${ALERT_RULE_LABELS[rule]}`)
-  return [head, ...(rows.length > 0 ? [`Bajas: ${rows.join(', ')}.`] : []), 'Revísalas en Integridad.'].join('\n')
+  return [
+    head,
+    ...(rows.length > 0 ? [`Bajas: ${rows.join(', ')}.`] : []),
+    'Revísalas en Integridad.',
+  ].join('\n')
 }
 
 /**
@@ -361,8 +404,12 @@ export function formatLedgerHead(day: string, check: LedgerCheck, fromSeq: numbe
     }
     return `⛔ ${title} ${why}. Avisa a jurídica.`
   }
-  if (check.lastSeq === null || check.lastHash === null) return `🔗 ${title} el registro está vacío.`
+  if (check.lastSeq === null || check.lastHash === null)
+    return `🔗 ${title} el registro está vacío.`
   const from = fromSeq === null ? 'desde el principio' : `desde el #${NUMBER.format(fromSeq)}`
   const rest = check.complete ? '' : ' Faltan eslabones por revisar: sigue mañana.'
-  return [`🔗 ${title} íntegro hasta el #${NUMBER.format(check.lastSeq)} (revisado ${from}).${rest}`, `\`${check.lastHash}\``].join('\n')
+  return [
+    `🔗 ${title} íntegro hasta el #${NUMBER.format(check.lastSeq)} (revisado ${from}).${rest}`,
+    `\`${check.lastHash}\``,
+  ].join('\n')
 }

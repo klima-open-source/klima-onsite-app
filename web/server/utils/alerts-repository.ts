@@ -35,7 +35,12 @@ enum DailyPostKind {
   HEAD = 'registro',
 }
 
-async function call(event: H3Event, token: string, rpc: Rpc, body: Record<string, unknown> = {}): Promise<unknown> {
+async function call(
+  event: H3Event,
+  token: string,
+  rpc: Rpc,
+  body: Record<string, unknown> = {},
+): Promise<unknown> {
   return supabaseRequest(event, SupabaseApi.REST, rpc, { method: 'POST', body, accessToken: token })
 }
 
@@ -54,70 +59,118 @@ const RaisedAlertRowSchema = z.object({
 })
 
 function raisedAlertsOf(rows: unknown): RaisedAlert[] {
-  return z.array(RaisedAlertRowSchema).parse(rows).map((row) => ({
-    alertId: row.alert_id,
-    rule: row.rule,
-    severity: row.severity,
-    technicianName: row.technician_name,
-    reporterName: row.reporter_name,
-    farmLabel: `${row.project_code} · ${row.project_name}`,
-    openedAt: row.opened_at,
-    detail: alertDetailOf(row.rule, row.detail),
-  }))
+  return z
+    .array(RaisedAlertRowSchema)
+    .parse(rows)
+    .map((row) => ({
+      alertId: row.alert_id,
+      rule: row.rule,
+      severity: row.severity,
+      technicianName: row.technician_name,
+      reporterName: row.reporter_name,
+      farmLabel: `${row.project_code} · ${row.project_name}`,
+      openedAt: row.opened_at,
+      detail: alertDetailOf(row.rule, row.detail),
+    }))
 }
 
 /**
  * Evaluates one visit with what is known now (adding only what is new or higher) and returns its `alta` and
  * `media` alerts not posted yet. A test farm's are never returned.
  */
-export async function evaluateVisitAlerts(event: H3Event, token: string, visitId: string): Promise<RaisedAlert[]> {
-  return raisedAlertsOf(await call(event, token, Rpc.EVALUATE_VISIT_ALERTS, { p_visit_id: visitId }))
+export async function evaluateVisitAlerts(
+  event: H3Event,
+  token: string,
+  visitId: string,
+): Promise<RaisedAlert[]> {
+  return raisedAlertsOf(
+    await call(event, token, Rpc.EVALUATE_VISIT_ALERTS, { p_visit_id: visitId }),
+  )
 }
 
 /** Every `alta` and `media` alert not posted yet (the highest of each rule and subject, of the last week). */
-export async function unpostedAlerts(event: H3Event, token: string, limit: number): Promise<RaisedAlert[]> {
+export async function unpostedAlerts(
+  event: H3Event,
+  token: string,
+  limit: number,
+): Promise<RaisedAlert[]> {
   return raisedAlertsOf(await call(event, token, Rpc.UNPOSTED_OM_ALERTS, { p_limit: limit }))
 }
 
 const SweptRowSchema = z.object({ visit_id: z.guid(), closed_at: z.string(), capped: z.boolean() })
 
 /** Closes the visits left open 12 h (`automatico`); `capped` when there were more technicians than one run takes. */
-export async function closeStaleVisits(event: H3Event, token: string): Promise<{ closed: number; capped: boolean }> {
+export async function closeStaleVisits(
+  event: H3Event,
+  token: string,
+): Promise<{ closed: number; capped: boolean }> {
   const rows = z.array(SweptRowSchema).parse(await call(event, token, Rpc.SWEEP_OM_VISITS))
   return { closed: rows.length, capped: rows.some((row) => row.capped) }
 }
 
 /** The visits whose closing reached the server in the last 72 h, oldest first, at most `limit`. */
-export async function visitsToEvaluate(event: H3Event, token: string, limit: number): Promise<string[]> {
-  const rows = z.array(z.object({ visit_id: z.guid() })).parse(await call(event, token, Rpc.OM_VISITS_TO_EVALUATE, { p_limit: limit }))
+export async function visitsToEvaluate(
+  event: H3Event,
+  token: string,
+  limit: number,
+): Promise<string[]> {
+  const rows = z
+    .array(z.object({ visit_id: z.guid() }))
+    .parse(await call(event, token, Rpc.OM_VISITS_TO_EVALUATE, { p_limit: limit }))
   return rows.map((row) => row.visit_id)
 }
 
 /** The farm's rules (a changed point, a doubtful one); how many alerts were added. */
 export async function evaluateFarmAlerts(event: H3Event, token: string): Promise<number> {
-  return z.number().int().parse(await call(event, token, Rpc.EVALUATE_FARM_ALERTS))
+  return z
+    .number()
+    .int()
+    .parse(await call(event, token, Rpc.EVALUATE_FARM_ALERTS))
 }
 
 /** Claims these posts before making them; the keys it claimed (another run holds the rest, or they went out). */
-export async function claimPosts(event: H3Event, token: string, keys: readonly string[]): Promise<string[]> {
-  const rows = z.array(z.object({ key: z.string() })).parse(await call(event, token, Rpc.CLAIM_OM_POSTS, { p_keys: keys }))
+export async function claimPosts(
+  event: H3Event,
+  token: string,
+  keys: readonly string[],
+): Promise<string[]> {
+  const rows = z
+    .array(z.object({ key: z.string() }))
+    .parse(await call(event, token, Rpc.CLAIM_OM_POSTS, { p_keys: keys }))
   return rows.map((row) => row.key)
 }
 
 /** Gives back claims whose post failed, so that the next run tries them. */
-export async function releasePosts(event: H3Event, token: string, keys: readonly string[]): Promise<void> {
+export async function releasePosts(
+  event: H3Event,
+  token: string,
+  keys: readonly string[],
+): Promise<void> {
   await call(event, token, Rpc.RELEASE_OM_POSTS, { p_keys: keys })
 }
 
 /** Records the alert's message; the first one recorded stays and is what is answered. */
-export async function recordAlertPost(event: H3Event, token: string, alertId: string, messageId: string): Promise<string> {
+export async function recordAlertPost(
+  event: H3Event,
+  token: string,
+  alertId: string,
+  messageId: string,
+): Promise<string> {
   return MessageIdSchema.parse(
-    await call(event, token, Rpc.RECORD_OM_ALERT_POST, { p_alert_id: alertId, p_message_id: messageId }),
+    await call(event, token, Rpc.RECORD_OM_ALERT_POST, {
+      p_alert_id: alertId,
+      p_message_id: messageId,
+    }),
   )
 }
 
 /** Records the day's summary message (once per day; the first stays). */
-export async function recordDaySummaryPost(event: H3Event, token: string, day: string, messageId: string): Promise<string> {
+export async function recordDaySummaryPost(
+  event: H3Event,
+  token: string,
+  day: string,
+  messageId: string,
+): Promise<string> {
   return MessageIdSchema.parse(
     await call(event, token, Rpc.RECORD_OM_DAILY_POST, {
       p_day: day,
@@ -158,7 +211,10 @@ const HeadRowSchema = z.object({ seq: z.number().int(), hash: z.string().regex(/
 
 /** The last head published whole; null before the first. */
 export async function lastPublishedHead(event: H3Event, token: string): Promise<LedgerHead | null> {
-  const [row] = z.array(HeadRowSchema).max(1).parse(await call(event, token, Rpc.OM_LAST_PUBLISHED_HEAD))
+  const [row] = z
+    .array(HeadRowSchema)
+    .max(1)
+    .parse(await call(event, token, Rpc.OM_LAST_PUBLISHED_HEAD))
   return row ?? null
 }
 
@@ -168,7 +224,10 @@ const LedgerCheckRowSchema = z.object({
   broken_at: z.number().int().nullable(),
   unlinked: z.string().nullable(),
   last_seq: z.number().int().nullable(),
-  last_hash: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  last_hash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable(),
   complete: z.boolean(),
 })
 
@@ -179,9 +238,15 @@ export async function verifyLedgerSince(
   head: LedgerHead | null,
   limit: number,
 ): Promise<LedgerCheck> {
-  const [row] = z.tuple([LedgerCheckRowSchema]).parse(
-    await call(event, token, Rpc.VERIFY_OM_LEDGER_SINCE, { p_seq: head?.seq ?? null, p_hash: head?.hash ?? null, p_limit: limit }),
-  )
+  const [row] = z
+    .tuple([LedgerCheckRowSchema])
+    .parse(
+      await call(event, token, Rpc.VERIFY_OM_LEDGER_SINCE, {
+        p_seq: head?.seq ?? null,
+        p_hash: head?.hash ?? null,
+        p_limit: limit,
+      }),
+    )
   return {
     ok: row.ok,
     brokenAt: row.broken_at,
@@ -206,7 +271,9 @@ export async function daySummary(
   token: string,
   day: string,
 ): Promise<{ counts: OmDayCounts; lows: Partial<Record<AlertRule, number>> }> {
-  const [row] = z.tuple([DaySummaryRowSchema]).parse(await call(event, token, Rpc.OM_DAY_SUMMARY, { p_date: day }))
+  const [row] = z
+    .tuple([DaySummaryRowSchema])
+    .parse(await call(event, token, Rpc.OM_DAY_SUMMARY, { p_date: day }))
   const lows: Partial<Record<AlertRule, number>> = {}
   for (const rule of Object.values(AlertRule)) {
     const n = row.low_rules[rule]

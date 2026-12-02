@@ -99,6 +99,8 @@ function messageOf(visit: VisitForReview, closing: NonNullable<VisitForReview['c
     typedText: visit.text?.body ?? null,
     voiceNotes: notes.length,
     hasAnything: visit.text !== null || visit.media.length > 0,
+    // The author's publish posts the files right below it.
+    filesPending: false,
   }
 }
 
@@ -267,6 +269,40 @@ async function publishWith(event: H3Event, visitId: string, robot: Robot): Promi
   }
 
   return alreadyPosted ? VisitPublishOutcome.ALREADY_PUBLISHED : VisitPublishOutcome.PUBLISHED
+}
+
+/**
+ * As the robot, with no technician: the text of a closed visit nobody published (`visits_to_publish`, the
+ * daily sweep), from its last review that did not fail or from what was said, exactly as its author's publish
+ * would write it, with the same key (`visit:<id>`: a publish of his at the same moment gets the same message)
+ * and recorded the same way (the first stays; a stray is deleted). NEVER ITS FILES: the robot cannot read the
+ * bucket, so a visit with files ends «(archivos pendientes)», and the technician's own next publish posts them
+ * below it (`ALREADY_PUBLISHED` plus the files missing). A thread the bot can never post in is `NO_CHANNEL`.
+ */
+export async function publishVisitText(
+  event: H3Event,
+  robotToken: string,
+  visit: VisitForReview,
+): Promise<VisitPublishOutcome> {
+  const { closing } = visit
+  const threadId = visit.farm.discordThreadId
+  if (closing === null || threadId === null || !isDiscordConfigured(event)) return VisitPublishOutcome.NO_CHANNEL
+  if (visit.postedMessageId !== null) return VisitPublishOutcome.ALREADY_PUBLISHED
+
+  const visitId = visit.visit.id
+  try {
+    const message = { ...messageOf(visit, closing), filesPending: visit.media.length > 0 }
+    const sent = await postToThread(event, threadId, formatVisitMessage(message), [], visitKey(visitId))
+    const stored = await recordVisitPost(event, robotToken, visitId, sent.id)
+    if (stored === sent.id) return VisitPublishOutcome.PUBLISHED
+    await deleteMessage(event, threadId, sent.id)
+    return VisitPublishOutcome.ALREADY_PUBLISHED
+  } catch (err) {
+    const refusal = threadRefusal(err)
+    if (refusal === null) throw err
+    logUnreachable(visit, threadId, `Discord respondió ${refusal.status}, código ${refusal.code}`)
+    return VisitPublishOutcome.NO_CHANNEL
+  }
 }
 
 /**

@@ -138,6 +138,48 @@ la contraseña del robot, quien la tenga puede además crear obras activas sin h
 Solarverso de cualquier obra. Una cuenta propia para Solarverso, con su secreto, separaría ese
 riesgo del de los recordatorios; no se ha creado.
 
+## La misma cuenta evalúa las alertas de O&M y barre las visitas (TOyM.7)
+
+Desde `20261202040000_oym_alerts.sql` el robot hace también el trabajo de las alertas de las visitas
+de O&M: una alerta es **una pregunta para auditoría (≤ 3 personas), nunca una acusación**, y no la ve
+nadie más. Sigue el mismo patrón: funciones `security definer` con `set search_path = ''`, que empiezan
+por exigir `is_reminder_bot()` (si no, `42501`, con las mismas palabras para todos):
+
+- `evaluate_visit_alerts(visita)`: evalúa una visita y devuelve sus alertas `alta`/`media` sin publicar.
+  La llaman, **después de responder** (`event.waitUntil`), `POST /api/visits` y
+  `POST /api/visits/[id]/publish`, y el barrido. Lee las revisiones de Claude **dentro de la base** (si
+  hubo retiro o robo, si fue emergencia): el robot no recibe transcripciones ni textos por esta vía.
+- `sweep_om_visits()`: cierra (`automatico`) lo abierto 12 h, a `least(12 h, la siguiente visita)`,
+  tomando antes los candados por técnico; `om_visits_to_evaluate(límite)`; `evaluate_farm_alerts()`
+  (punto cambiado, punto dudoso).
+- `unposted_om_alerts(límite)`, `claim_om_posts(llaves)`, `release_om_posts(llaves)`,
+  `record_om_alert_post(alerta, mensaje)`: publicar cada alerta una vez, reclamada antes, como los
+  recordatorios.
+- `visits_to_publish(límite)`: las visitas cerradas que nadie publicó (más de 1 h, menos de 15 días, en
+  granja con hilo), con la forma de `visit_for_publish` — aquí sí van el texto y las transcripciones,
+  porque el robot publica **solo el texto** (no puede leer el bucket de archivos); la fila de lo
+  publicado sigue siendo `record_visit_post`.
+- `om_last_published_head()`, `verify_om_ledger_since(seq, hash, límite)`, `om_day_summary(día)` y
+  `record_om_daily_post(...)`: comprobar el registro desde la última cabeza publicada y publicar la de
+  hoy y el resumen de ayer en el canal privado (`NUXT_DISCORD_SECURITY_CHANNEL_ID`).
+
+Tabla nueva sin políticas ni permisos para nadie, como `reminder_claims`: `om_post_claims`. Las alertas,
+sus revisiones y lo publicado los leen solo los auditores; el robot no lee ninguna tabla de alertas: solo
+recibe, de `evaluate_visit_alerts` y `unposted_om_alerts`, las `alta` y `media` de la última semana que aún
+tiene que publicar.
+
+**Costo:** dos inicios de sesión del robot por visita (al abrir y al publicar) más uno por barrido; cada
+uno es una llamada a Supabase Auth. Con decenas de visitas al día no se acerca a sus límites. **Si se
+filtra la contraseña del robot**, además de lo de arriba, quien la tenga puede: evaluar visitas (agrega
+alertas reales, nunca inventadas: las reglas son de la base), cerrar visitas abiertas más de 12 h (lo
+que el barrido haría igual), reclamar o soltar publicaciones del canal privado (retrasar un aviso, no
+borrarlo: la alerta queda), leer las alertas altas y medias sin publicar de la última semana y el texto
+de las visitas sin publicar que `visits_to_publish` le da. No puede leer las bajas, las ya publicadas ni
+las revisiones de auditoría, ni cambiar ni borrar nada del registro.
+
+`/cron/oym-sweep`, `30 10 * * *` (5:30 a. m. en Colombia): lejos de Solarverso (9:00 UTC) y de los
+recordatorios (13:30, 17:30, 20:00 y 22:00 UTC) aun con la hora de desfase de Hobby.
+
 ## Por qué en Nuxt y Vercel, y no en Django
 
 El estándar de Unergy pone los procesos programados en Django. Aquí son unas pocas ejecuciones al
@@ -181,6 +223,7 @@ secreto.
 | `NUXT_VAPID_PRIVATE_KEY`                                | Vercel y `.env`              | Firma cada notificación. Privada.                      |
 | `NUXT_PUBLIC_VAPID_PUBLIC_KEY`                          | Vercel y `.env`              | Con ella se suscribe el navegador. Pública por diseño. |
 | `NUXT_REMINDER_BOT_EMAIL`, `NUXT_REMINDER_BOT_PASSWORD` | Vercel y `.env`              | La cuenta robot. Privadas.                             |
+| `NUXT_DISCORD_SECURITY_CHANNEL_ID`                      | Vercel y `.env`              | El canal privado de auditoría O&M. Privada.            |
 
 `runtimeConfig.vapidSubject` (`https://klima-onsite.vercel.app`) no es secreto y no cambia por
 entorno. Si falta cualquiera de los valores privados, no sale ningún recordatorio y la tarea
@@ -194,8 +237,8 @@ responde con error; el resto de la app funciona igual.
   _Cron Jobs → View Logs_ que la primera corrida responda 200 y no 401.
 - **Contraseña del robot**: cambiarla en Supabase (Authentication → Users), actualizar
   `NUXT_REMINDER_BOT_PASSWORD` y volver a desplegar, fuera de las horas de las tareas (de 4:00 a
-  4:59 a. m., de 8:00 a 8:59 a. m., de 12:00 a 12:59 p. m., de 3:00 a 3:59 p. m. y de 5:00 a
-  5:59 p. m., por el desfase de Hobby): entre el cambio y el despliegue la tarea no puede iniciar sesión y esa corrida
+  4:59 a. m., de 5:00 a 5:59 a. m., de 8:00 a 8:59 a. m., de 12:00 a 12:59 p. m., de 3:00 a 3:59 p. m.
+  y de 5:00 a 5:59 p. m., por el desfase de Hobby): entre el cambio y el despliegue la tarea no puede iniciar sesión y esa corrida
   se pierde.
 - **Llaves VAPID**: solo si se filtra la privada. Invalida todas las suscripciones, que quedan
   atadas a la llave pública con que se crearon: hay que borrar `push_subscriptions` y cada

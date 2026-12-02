@@ -59,12 +59,13 @@ describe('every cron route authenticates the scheduler', () => {
     expect(found.length).toBeGreaterThan(0)
   })
 
-  it('covers the daily read of Solarverso and both reminders', () => {
+  it('covers the daily read of Solarverso, both reminders and the O&M sweep', () => {
     expect(found.map(([path]) => path)).toEqual(
       expect.arrayContaining([
         './solarverso.get.ts',
         './reminders/[moment].get.ts',
         './office-reminders.get.ts',
+        './oym-sweep.get.ts',
       ]),
     )
   })

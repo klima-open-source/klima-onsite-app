@@ -36,6 +36,7 @@ function message(changes: Partial<VisitMessage> = {}): VisitMessage {
     typedText: null,
     voiceNotes: 0,
     hasAnything: true,
+    filesPending: false,
     ...changes,
   }
 }
@@ -194,6 +195,16 @@ describe('formatVisitMessage', () => {
     const emoji = formatVisitMessage(message({ extraction: null, typedText: '🙂'.repeat(1500) }))
     expect(emoji.length).toBeLessThanOrEqual(DISCORD_CONTENT_LIMIT)
     expect(emoji).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+  })
+
+  it('a visit whose files are still to come ends saying so, and that line is never cut', () => {
+    expect(formatVisitMessage(message({ filesPending: true })).endsWith('\n(archivos pendientes)')).toBe(true)
+    expect(formatVisitMessage(message())).not.toContain('archivos pendientes')
+
+    const long = 'palabra '.repeat(1500)
+    const text = formatVisitMessage(message({ extraction: null, transcripts: [long], voiceNotes: 1, filesPending: true }))
+    expect(text.length).toBeLessThanOrEqual(DISCORD_CONTENT_LIMIT)
+    expect(text.endsWith('… (completo en Klima Onsite)\n(archivos pendientes)')).toBe(true)
   })
 
   it('the quantity, the serial and the destination appear only when they were said', () => {

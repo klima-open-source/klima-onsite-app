@@ -49,6 +49,7 @@ enum Rpc {
   RECORD_VISIT_REVIEW_FAILURE = '/rpc/record_visit_review_failure',
   RECORD_VISIT_POST = '/rpc/record_visit_post',
   RECORD_VISIT_MEDIA_POSTS = '/rpc/record_visit_media_posts',
+  VISITS_TO_PUBLISH = '/rpc/visits_to_publish',
 }
 
 /** PostgREST's statuses for what these functions raise themselves. */
@@ -632,6 +633,19 @@ const VisitForReviewSchema = z.object({
   ),
   postedMessageId: z.string().nullable(),
 })
+
+/**
+ * The closed visits nobody published, for the robot's daily sweep (`token`: the robot's), in the same shape as
+ * their author reads them: closed over an hour ago and under 15 days, with no post, on a farm with a thread,
+ * oldest first, at most `limit` (1–50).
+ */
+export async function visitsToPublish(event: H3Event, token: string, limit: number): Promise<VisitForReview[]> {
+  const answer = await change(event, Rpc.VISITS_TO_PUBLISH, { p_limit: limit }, {}, token)
+  return z
+    .array(z.object({ visit_id: z.guid(), payload: z.unknown() }))
+    .parse(answer)
+    .map((row) => VisitForReviewSchema.parse(row.payload))
+}
 
 /** The visit, its files with what they say, its text and its last reviews, for its author (his token proves it). */
 export async function findVisitForReview(event: H3Event, visitId: string): Promise<VisitForReview> {

@@ -50,13 +50,33 @@ function alert(changes: Partial<RaisedAlert> = {}): RaisedAlert {
 const SAMPLES: Record<AlertRule, Record<string, unknown>> = {
   [AlertRule.NO_REPORT]: { count: 2 },
   [AlertRule.NOT_CLOSED]: { count: 0 },
-  [AlertRule.OFF_FARM]: { away: 1, near: 2, otherFarm: 1, kinds: ['durante'], pointMayBeWrong: true, pointUnconfirmed: true, staleCatalog: true },
+  [AlertRule.OFF_FARM]: {
+    away: 1,
+    near: 2,
+    otherFarm: 1,
+    kinds: ['durante'],
+    pointMayBeWrong: true,
+    pointUnconfirmed: true,
+    staleCatalog: true,
+  },
   [AlertRule.OTHER_FARM]: { otherFarmCode: '0055', sameTerrain: true, otherFarm: 2 },
-  [AlertRule.NO_LOCATION]: { noPermission: 2, gpsOff: 1, noReading: 0, imprecise: 1, mocked: 1, farmWithoutPoint: 2 },
+  [AlertRule.NO_LOCATION]: {
+    noPermission: 2,
+    gpsOff: 1,
+    noReading: 0,
+    imprecise: 1,
+    mocked: 1,
+    farmWithoutPoint: 2,
+  },
   [AlertRule.FARM_WITHOUT_POINT]: { readings: 3 },
   [AlertRule.MOCKED]: { count: 2 },
   [AlertRule.CLOCK]: { reason: 'desfase', skewMinutes: 18 },
-  [AlertRule.OFF_HOURS]: { nightMinutes: 40, openedAtNight: true, emergency: null, inferredEnd: true },
+  [AlertRule.OFF_HOURS]: {
+    nightMinutes: 40,
+    openedAtNight: true,
+    emergency: null,
+    inferredEnd: true,
+  },
   [AlertRule.LATE]: { hours: 31 },
   [AlertRule.LONG]: { hours: 9 },
   [AlertRule.MATERIAL_REMOVED]: { count: 2 },
@@ -69,9 +89,22 @@ const SAMPLES: Record<AlertRule, Record<string, unknown>> = {
 describe('the rules', () => {
   it('are the database labels, in its order', () => {
     expect(Object.values(AlertRule)).toEqual([
-      'sin_reporte', 'sin_cerrar', 'fuera_de_la_granja', 'en_otra_granja', 'sin_ubicacion', 'granja_sin_punto',
-      'ubicacion_simulada', 'reloj_corrido', 'fuera_de_horario', 'enviada_tarde', 'visita_larga',
-      'material_retirado', 'robo_reportado', 'fuera_de_su_zona', 'punto_cambiado', 'punto_dudoso',
+      'sin_reporte',
+      'sin_cerrar',
+      'fuera_de_la_granja',
+      'en_otra_granja',
+      'sin_ubicacion',
+      'granja_sin_punto',
+      'ubicacion_simulada',
+      'reloj_corrido',
+      'fuera_de_horario',
+      'enviada_tarde',
+      'visita_larga',
+      'material_retirado',
+      'robo_reportado',
+      'fuera_de_su_zona',
+      'punto_cambiado',
+      'punto_dudoso',
     ])
     expect(Object.values(AlertSeverity)).toEqual(['alta', 'media', 'baja'])
   })
@@ -102,7 +135,11 @@ describe('the rules', () => {
     for (const rule of Object.values(AlertRule)) {
       expect(alertDetailOf(rule, SAMPLES[rule]), rule).not.toBeNull()
     }
-    const read = alertDetailOf(AlertRule.OFF_FARM, { ...SAMPLES[AlertRule.OFF_FARM], distanceM: 3400, accuracyM: 12 })
+    const read = alertDetailOf(AlertRule.OFF_FARM, {
+      ...SAMPLES[AlertRule.OFF_FARM],
+      distanceM: 3400,
+      accuracyM: 12,
+    })
     expect(JSON.stringify(read)).not.toMatch(/distance|accuracy|3400/)
     expect(alertDetailOf(AlertRule.CLOCK, { reason: 'otra', skewMinutes: 3 })).toBeNull()
     expect(alertDetailOf(AlertRule.LATE, 'no es un objeto')).toBeNull()
@@ -125,7 +162,14 @@ describe('formatAlertMessage', () => {
     const message = formatAlertMessage(
       alert({
         severity: AlertSeverity.MEDIUM,
-        detail: detail(AlertRule.OFF_FARM, { ...SAMPLES[AlertRule.OFF_FARM], away: 3, near: 0, otherFarm: 0, pointUnconfirmed: false, staleCatalog: false }),
+        detail: detail(AlertRule.OFF_FARM, {
+          ...SAMPLES[AlertRule.OFF_FARM],
+          away: 3,
+          near: 0,
+          otherFarm: 0,
+          pointUnconfirmed: false,
+          staleCatalog: false,
+        }),
       }),
       APP,
     )
@@ -134,7 +178,13 @@ describe('formatAlertMessage', () => {
   })
 
   it('says why a place alert is not higher: near readings, another farm, a point nobody confirmed, an old catalog', () => {
-    const message = formatAlertMessage(alert({ severity: AlertSeverity.LOW, detail: detail(AlertRule.OFF_FARM, SAMPLES[AlertRule.OFF_FARM]) }), APP)
+    const message = formatAlertMessage(
+      alert({
+        severity: AlertSeverity.LOW,
+        detail: detail(AlertRule.OFF_FARM, SAMPLES[AlertRule.OFF_FARM]),
+      }),
+      APP,
+    )
     expect(message).toContain('1 lectura fuera de toda granja (durante); ninguna en la granja.')
     expect(message).toContain('Otras 2 cerca de la granja y 1 en otra granja.')
     expect(message).toContain('Ninguna visita ha confirmado el punto de esta granja.')
@@ -150,10 +200,17 @@ describe('formatAlertMessage', () => {
 
   it('a theft reported is about the farm: who reported it goes last, as the reporter', () => {
     const message = formatAlertMessage(
-      alert({ rule: AlertRule.THEFT, technicianName: null, reporterName: 'Juan Pérez', detail: detail(AlertRule.THEFT, {}) }),
+      alert({
+        rule: AlertRule.THEFT,
+        technicianName: null,
+        reporterName: 'Juan Pérez',
+        detail: detail(AlertRule.THEFT, {}),
+      }),
       APP,
     )
-    expect(message.split('\n')[1]).toBe('0054 · Magangué Occidente · visita del lunes 30 de noviembre, 8:12 a. m. · reporta Juan Pérez')
+    expect(message.split('\n')[1]).toBe(
+      '0054 · Magangué Occidente · visita del lunes 30 de noviembre, 8:12 a. m. · reporta Juan Pérez',
+    )
     expect(message).toContain('El reporte habla de un robo o de un faltante.')
   })
 
@@ -169,7 +226,9 @@ describe('formatAlertMessage', () => {
       APP,
     )
     expect(doubtful.split('\n')[1]).toBe('0054 · Magangué Occidente')
-    expect(doubtful).toContain('3 visitas de 2 técnicos en 30 días sin ninguna lectura en la granja.')
+    expect(doubtful).toContain(
+      '3 visitas de 2 técnicos en 30 días sin ninguna lectura en la granja.',
+    )
     expect(doubtful).not.toContain('Juan')
 
     const changed = formatAlertMessage(
@@ -178,52 +237,101 @@ describe('formatAlertMessage', () => {
         severity: AlertSeverity.MEDIUM,
         technicianName: null,
         openedAt: null,
-        detail: detail(AlertRule.POINT_CHANGED, { setByName: 'Darío @everyone', radiusM: 400, reason: 'Estaba en la vía *de verdad*' }),
+        detail: detail(AlertRule.POINT_CHANGED, {
+          setByName: 'Darío @everyone',
+          radiusM: 400,
+          reason: 'Estaba en la vía *de verdad*',
+        }),
       }),
       APP,
     )
-    expect(changed).toContain('Darío @​everyone cambió el punto de la granja: «Estaba en la vía \\*de verdad\\*».')
+    expect(changed).toContain(
+      'Darío @​everyone cambió el punto de la granja: «Estaba en la vía \\*de verdad\\*».',
+    )
   })
 
   it('says each rule in its own words', () => {
     const say = (rule: AlertRule, facts: Record<string, unknown>) =>
       formatAlertMessage(alert({ rule, detail: detail(rule, facts) }), APP).split('\n')[2]
 
-    expect(say(AlertRule.NO_REPORT, { count: 2 })).toBe('Cerró la visita sin audio, foto ni texto. Es la 3.ª en 14 días.')
+    expect(say(AlertRule.NO_REPORT, { count: 2 })).toBe(
+      'Cerró la visita sin audio, foto ni texto. Es la 3.ª en 14 días.',
+    )
     expect(say(AlertRule.NO_REPORT, { count: 0 })).toBe('Cerró la visita sin audio, foto ni texto.')
     expect(say(AlertRule.NOT_CLOSED, { count: 0 })).toBe('La visita se cerró sola a las 12 horas.')
-    expect(say(AlertRule.OTHER_FARM, { otherFarmCode: '0055', sameTerrain: true, otherFarm: 2 })).toBe(
-      '2 lecturas en otra granja: 0055. Es del mismo terreno.',
-    )
-    expect(say(AlertRule.OTHER_FARM, { otherFarmCode: null, sameTerrain: false, otherFarm: 1 })).toBe(
-      '1 lectura en una granja que el servidor no reconoce.',
-    )
+    expect(
+      say(AlertRule.OTHER_FARM, { otherFarmCode: '0055', sameTerrain: true, otherFarm: 2 }),
+    ).toBe('2 lecturas en otra granja: 0055. Es del mismo terreno.')
+    expect(
+      say(AlertRule.OTHER_FARM, { otherFarmCode: null, sameTerrain: false, otherFarm: 1 }),
+    ).toBe('1 lectura en una granja que el servidor no reconoce.')
     expect(say(AlertRule.NO_LOCATION, SAMPLES[AlertRule.NO_LOCATION])).toBe(
       'Ninguna lectura usable: 2 sin permiso, 1 con el GPS apagado, 1 muy imprecisa, 1 simulada. El teléfono dijo que la granja no tenía punto, y lo tenía.',
     )
-    expect(say(AlertRule.NO_LOCATION, { noPermission: 0, gpsOff: 0, noReading: 0, imprecise: 0, mocked: 0, farmWithoutPoint: 0 })).toBe(
-      'No llegó ninguna lectura de esta visita.',
+    expect(
+      say(AlertRule.NO_LOCATION, {
+        noPermission: 0,
+        gpsOff: 0,
+        noReading: 0,
+        imprecise: 0,
+        mocked: 0,
+        farmWithoutPoint: 0,
+      }),
+    ).toBe('No llegó ninguna lectura de esta visita.')
+    expect(say(AlertRule.FARM_WITHOUT_POINT, { readings: 3 })).toBe(
+      'La granja no tiene punto: sus lecturas no se pudieron juzgar.',
     )
-    expect(say(AlertRule.FARM_WITHOUT_POINT, { readings: 3 })).toBe('La granja no tiene punto: sus lecturas no se pudieron juzgar.')
     expect(say(AlertRule.MOCKED, { count: 2 })).toBe('2 lecturas con ubicación simulada.')
-    expect(say(AlertRule.CLOCK, { reason: ClockReason.SKEW, skewMinutes: 18 })).toBe('La hora del teléfono estaba 18 min corrida.')
-    expect(say(AlertRule.CLOCK, { reason: ClockReason.JUMP, skewMinutes: 15 })).toBe('La hora del teléfono se cambió a mano durante la visita.')
-    expect(say(AlertRule.CLOCK, { reason: ClockReason.MANUAL, skewMinutes: 0 })).toBe('El teléfono tiene la hora puesta a mano.')
-    expect(say(AlertRule.OFF_HOURS, { nightMinutes: 40, openedAtNight: true, emergency: false, inferredEnd: false })).toBe(
-      'Abrió de noche (entre las 8 p. m. y las 5 a. m.).',
+    expect(say(AlertRule.CLOCK, { reason: ClockReason.SKEW, skewMinutes: 18 })).toBe(
+      'La hora del teléfono estaba 18 min corrida.',
     )
-    expect(say(AlertRule.OFF_HOURS, { nightMinutes: 45, openedAtNight: false, emergency: true, inferredEnd: true })).toBe(
+    expect(say(AlertRule.CLOCK, { reason: ClockReason.JUMP, skewMinutes: 15 })).toBe(
+      'La hora del teléfono se cambió a mano durante la visita.',
+    )
+    expect(say(AlertRule.CLOCK, { reason: ClockReason.MANUAL, skewMinutes: 0 })).toBe(
+      'El teléfono tiene la hora puesta a mano.',
+    )
+    expect(
+      say(AlertRule.OFF_HOURS, {
+        nightMinutes: 40,
+        openedAtNight: true,
+        emergency: false,
+        inferredEnd: false,
+      }),
+    ).toBe('Abrió de noche (entre las 8 p. m. y las 5 a. m.).')
+    expect(
+      say(AlertRule.OFF_HOURS, {
+        nightMinutes: 45,
+        openedAtNight: false,
+        emergency: true,
+        inferredEnd: true,
+      }),
+    ).toBe(
       '45 min de la visita cayeron de noche (entre las 8 p. m. y las 5 a. m.). El reporte dice que fue una emergencia. La hora de salida es inferida.',
     )
-    expect(say(AlertRule.OFF_HOURS, { nightMinutes: 0, openedAtNight: true, emergency: null, inferredEnd: false })).toBe(
+    expect(
+      say(AlertRule.OFF_HOURS, {
+        nightMinutes: 0,
+        openedAtNight: true,
+        emergency: null,
+        inferredEnd: false,
+      }),
+    ).toBe(
       'Abrió de noche (entre las 8 p. m. y las 5 a. m.). Aún no se sabe si fue una emergencia.',
     )
-    expect(say(AlertRule.OFF_HOURS, { nightMinutes: 0, openedAtNight: false, emergency: false, inferredEnd: false })).toBe(
-      'Fuera de la jornada (lunes a sábado, de 6 a. m. a 6 p. m.).',
-    )
+    expect(
+      say(AlertRule.OFF_HOURS, {
+        nightMinutes: 0,
+        openedAtNight: false,
+        emergency: false,
+        inferredEnd: false,
+      }),
+    ).toBe('Fuera de la jornada (lunes a sábado, de 6 a. m. a 6 p. m.).')
     expect(say(AlertRule.LATE, { hours: 31 })).toBe('Llegó al servidor 31 h después de abrirse.')
     expect(say(AlertRule.LONG, { hours: 9 })).toBe('Duró más de 9 h.')
-    expect(say(AlertRule.MATERIAL_REMOVED, { count: 1 })).toBe('El reporte dice que retiró 1 equipo o material.')
+    expect(say(AlertRule.MATERIAL_REMOVED, { count: 1 })).toBe(
+      'El reporte dice que retiró 1 equipo o material.',
+    )
     expect(say(AlertRule.OUT_OF_ZONE, {})).toBe('La granja no es de sus zonas.')
   })
 
@@ -238,7 +346,10 @@ describe('formatAlertMessage', () => {
   })
 
   it('typed names cannot mention anyone or fake formatting', () => {
-    const message = formatAlertMessage(alert({ technicianName: '@here **Juan**', farmLabel: '0054 · [granja](http://x)' }), APP)
+    const message = formatAlertMessage(
+      alert({ technicianName: '@here **Juan**', farmLabel: '0054 · [granja](http://x)' }),
+      APP,
+    )
     expect(message).toContain('@​here \\*\\*Juan\\*\\* · 0054 · \\[granja\\]\\(http://x\\)')
   })
 })
@@ -246,10 +357,14 @@ describe('formatAlertMessage', () => {
 describe('formatDaySummary', () => {
   it('the daily summary counts the day and lists the low ones', () => {
     expect(
-      formatDaySummary('2026-11-30', { visits: 14, high: 2, medium: 3, low: 4 }, {
-        [AlertRule.OUT_OF_ZONE]: 1,
-        [AlertRule.LATE]: 3,
-      }),
+      formatDaySummary(
+        '2026-11-30',
+        { visits: 14, high: 2, medium: 3, low: 4 },
+        {
+          [AlertRule.OUT_OF_ZONE]: 1,
+          [AlertRule.LATE]: 3,
+        },
+      ),
     ).toBe(
       [
         '🧾 **O&M · lunes 30 de noviembre:** 14 visitas · alertas: 2 altas, 3 medias, 4 bajas.',
@@ -261,14 +376,24 @@ describe('formatDaySummary', () => {
 
   it('a quiet day says so, in the singular where it is one', () => {
     expect(formatDaySummary('2026-11-30', { visits: 1, high: 0, medium: 1, low: 0 }, {})).toBe(
-      ['🧾 **O&M · lunes 30 de noviembre:** 1 visita · alertas: 0 altas, 1 media, 0 bajas.', 'Revísalas en Integridad.'].join('\n'),
+      [
+        '🧾 **O&M · lunes 30 de noviembre:** 1 visita · alertas: 0 altas, 1 media, 0 bajas.',
+        'Revísalas en Integridad.',
+      ].join('\n'),
     )
   })
 })
 
 describe('formatLedgerHead', () => {
   const HASH = '9f2c'.padEnd(64, '0')
-  const whole: LedgerCheck = { ok: true, brokenAt: null, unlinked: null, lastSeq: 1284, lastHash: HASH, complete: true }
+  const whole: LedgerCheck = {
+    ok: true,
+    brokenAt: null,
+    unlinked: null,
+    lastSeq: 1284,
+    lastHash: HASH,
+    complete: true,
+  }
 
   it('posts the head whole: its number and its full hash', () => {
     expect(formatLedgerHead('2026-11-30', whole, 1200)).toBe(
@@ -289,13 +414,23 @@ describe('formatLedgerHead', () => {
   })
 
   it('a broken record says where, and to tell legal', () => {
-    expect(formatLedgerHead('2026-11-30', { ...whole, ok: false, brokenAt: 812, lastSeq: 811 }, 700)).toBe(
+    expect(
+      formatLedgerHead('2026-11-30', { ...whole, ok: false, brokenAt: 812, lastSeq: 811 }, 700),
+    ).toBe(
       '⛔ **Registro O&M · lunes 30 de noviembre:** el registro no cuadra desde el #812. Avisa a jurídica.',
     )
-    expect(formatLedgerHead('2026-11-30', { ...whole, ok: false, brokenAt: 700, lastSeq: null, lastHash: null }, 700)).toBe(
+    expect(
+      formatLedgerHead(
+        '2026-11-30',
+        { ...whole, ok: false, brokenAt: 700, lastSeq: null, lastHash: null },
+        700,
+      ),
+    ).toBe(
       '⛔ **Registro O&M · lunes 30 de noviembre:** el eslabón #700 que se publicó ya no está como se publicó: el registro se reescribió. Avisa a jurídica.',
     )
-    expect(formatLedgerHead('2026-11-30', { ...whole, ok: false, unlinked: 'om_alerts:12/11' }, 700)).toBe(
+    expect(
+      formatLedgerHead('2026-11-30', { ...whole, ok: false, unlinked: 'om_alerts:12/11' }, 700),
+    ).toBe(
       '⛔ **Registro O&M · lunes 30 de noviembre:** hay filas sin eslabón o eslabones sin fila (om\\_alerts: 12 filas, 11 eslabones). Avisa a jurídica.',
     )
   })

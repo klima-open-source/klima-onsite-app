@@ -66,12 +66,20 @@ beforeEach(() => {
   robot.botSession.mockResolvedValue('bot-token')
   robot.endBotSession.mockResolvedValue()
   discord.isDiscordConfigured.mockReturnValue(true)
-  repository.evaluateVisitAlerts.mockResolvedValue([raised(HIGH, AlertSeverity.HIGH), raised(MEDIUM, AlertSeverity.MEDIUM)])
+  repository.evaluateVisitAlerts.mockResolvedValue([
+    raised(HIGH, AlertSeverity.HIGH),
+    raised(MEDIUM, AlertSeverity.MEDIUM),
+  ])
   repository.claimPosts.mockImplementation(async (_event, _token, keys) => [...keys])
   repository.releasePosts.mockResolvedValue()
   let message = 0
-  discord.postToThread.mockImplementation(async (_event, _channel, content) => ({ id: String(900 + ++message), content }))
-  repository.recordAlertPost.mockImplementation(async (_event, _token, _alertId, messageId) => messageId)
+  discord.postToThread.mockImplementation(async (_event, _channel, content) => ({
+    id: String(900 + ++message),
+    content,
+  }))
+  repository.recordAlertPost.mockImplementation(
+    async (_event, _token, _alertId, messageId) => messageId,
+  )
 })
 
 // Not `unstubAllGlobals`: that would also remove the h3 helpers the setup file installs.
@@ -84,14 +92,23 @@ describe('checkVisitAlerts', () => {
     await checkVisitAlerts(event, VISIT)
 
     expect(repository.evaluateVisitAlerts).toHaveBeenCalledWith(event, 'bot-token', VISIT)
-    expect(repository.claimPosts).toHaveBeenCalledWith(event, 'bot-token', [`om-alert:${HIGH}`, `om-alert:${MEDIUM}`])
+    expect(repository.claimPosts).toHaveBeenCalledWith(event, 'bot-token', [
+      `om-alert:${HIGH}`,
+      `om-alert:${MEDIUM}`,
+    ])
     expect(discord.postToThread).toHaveBeenCalledTimes(2)
-    expect(discord.postToThread.mock.calls.map(([, channel, , files, key]) => [channel, files, key])).toEqual([
+    expect(
+      discord.postToThread.mock.calls.map(([, channel, , files, key]) => [channel, files, key]),
+    ).toEqual([
       [CHANNEL, [], `om-alert:${HIGH}`],
       [CHANNEL, [], `om-alert:${MEDIUM}`],
     ])
-    expect(discord.postToThread.mock.calls[0]?.[2]).toContain('🚨 **Alerta O&M · alta** — Ubicación simulada')
-    expect(repository.recordAlertPost.mock.calls.map(([, , alertId, messageId]) => [alertId, messageId])).toEqual([
+    expect(discord.postToThread.mock.calls[0]?.[2]).toContain(
+      '🚨 **Alerta O&M · alta** — Ubicación simulada',
+    )
+    expect(
+      repository.recordAlertPost.mock.calls.map(([, , alertId, messageId]) => [alertId, messageId]),
+    ).toEqual([
       [HIGH, '901'],
       [MEDIUM, '902'],
     ])
@@ -126,14 +143,20 @@ describe('checkVisitAlerts', () => {
   })
 
   it('without a security channel nothing is posted and nothing fails, and the alerts stay stored', async () => {
-    vi.stubGlobal('useRuntimeConfig', () => ({ ...realRuntimeConfig(), discordSecurityChannelId: '' }))
+    vi.stubGlobal('useRuntimeConfig', () => ({
+      ...realRuntimeConfig(),
+      discordSecurityChannelId: '',
+    }))
 
     await expect(checkVisitAlerts(event, VISIT)).resolves.toBeUndefined()
 
     expect(repository.evaluateVisitAlerts).toHaveBeenCalled()
     expect(repository.claimPosts).not.toHaveBeenCalled()
     expect(discord.postToThread).not.toHaveBeenCalled()
-    expect(logger.error).toHaveBeenCalledWith('oym-alerts', expect.objectContaining({ message: expect.stringContaining('no private channel') }))
+    expect(logger.error).toHaveBeenCalledWith(
+      'oym-alerts',
+      expect.objectContaining({ message: expect.stringContaining('no private channel') }),
+    )
   })
 
   it('without the bot nothing is posted either', async () => {
@@ -181,7 +204,12 @@ describe('deliverAlerts', () => {
   it('counts what went out', async () => {
     discord.postToThread.mockRejectedValueOnce(new Error('Discord caído'))
 
-    expect(await deliverAlerts(event, 'bot-token', CHANNEL, [raised(HIGH, AlertSeverity.HIGH), raised(MEDIUM, AlertSeverity.MEDIUM)])).toBe(1)
+    expect(
+      await deliverAlerts(event, 'bot-token', CHANNEL, [
+        raised(HIGH, AlertSeverity.HIGH),
+        raised(MEDIUM, AlertSeverity.MEDIUM),
+      ]),
+    ).toBe(1)
     expect(await deliverAlerts(event, 'bot-token', CHANNEL, [])).toBe(0)
   })
 })

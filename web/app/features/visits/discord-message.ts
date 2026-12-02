@@ -22,6 +22,9 @@ import { dayAndMonth, timeOfDay, todayIn, weekdayName } from '~/utils/date'
 /** What a list cut short ends with: the office has it whole. */
 const COMPLETE_IN_KLIMA = '… (completo en Klima Onsite)'
 
+/** The last line of a visit the robot posted as text only: its technician's own publish posts the files below. */
+const FILES_PENDING = '(archivos pendientes)'
+
 export interface VisitMessage {
   /** The farm as people call it: `0054 · Magangué Occidente`. */
   farmLabel: string
@@ -40,6 +43,8 @@ export interface VisitMessage {
   voiceNotes: number
   /** Whether the visit has any file or any text at all. */
   hasAnything: boolean
+  /** Whether its files are still to come below it: the robot posts the text of a visit nobody published, never files. */
+  filesPending: boolean
 }
 
 const WORK_MARKS: Record<WorkState, string> = {
@@ -182,9 +187,15 @@ function cutShort(content: string, limit: number): string {
 /**
  * The message of the visit, within `limit`. When it does not fit, the longest list gives way first,
  * a row at a time from its end, each cut list ending with where the rest is; then the notes; and
- * only what cannot be left out (the header, the motive, a long transcript) is cut short.
+ * only what cannot be left out (the header, the motive, a long transcript) is cut short. A visit
+ * whose files are still to come ends with «(archivos pendientes)», which is never cut.
  */
 export function formatVisitMessage(message: VisitMessage, limit = DISCORD_CONTENT_LIMIT): string {
+  const pending = message.filesPending ? `\n${FILES_PENDING}` : ''
+  return bodyOf(message, limit - pending.length) + pending
+}
+
+function bodyOf(message: VisitMessage, limit: number): string {
   const head = [
     `🛠️ **Visita de O&M** · ${plain(message.farmLabel)}`,
     `${plain(message.technicianName)} · ${weekdayName(message.openedAt, APP_TIME_ZONE)} ${dayAndMonth(message.openedAt, APP_TIME_ZONE)} · ${timeOfDay(message.openedAt, APP_TIME_ZONE)} – ${closing(message)}`,

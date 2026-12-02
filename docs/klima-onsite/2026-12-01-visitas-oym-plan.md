@@ -813,6 +813,15 @@ and the technician's publish posts only the files`.
 - [ ] `scripts/verify-all.sh --db` en verde.
 - [ ] Commit: `feat(oym): alertas en la base, evaluadas por el robot y enviadas a un canal privado`
 
+> Decisiones tomadas al implementar TOyM.7 (detalle en A.3 de las enmiendas, «Como se construyó»): la severidad sube
+> agregando una fila (`unique (rule, subject_id, severity)`); `fuera_de_horario` al abrir es a lo sumo media; las
+> funciones del barrido no reciben `p_now` (decide el reloj del servidor); el barrido son cinco pasos aislados
+> (cerrar, evaluar y publicar alertas, publicar el texto de lo no publicado, comprobar y publicar la cabeza del
+> registro, resumen de ayer), cada uno idempotente, con tope por corrida y reclamos antes de publicar; la cabeza y el
+> resumen son dos mensajes (`formatLedgerHead`, `formatDaySummary(day, counts, lows)`), para que uno que falle no
+> se lleve al otro. `AlertVerdict` no se exporta todavía en TypeScript (sin consumidor: lo agrega TOyM.8). Bloques de
+> `access.sql`: 113–117d; TOyM.8 numera el suyo desde 117e.
+
 ## TOyM.8 — Lecturas de oficina, auditoría y administración
 
 **Archivos**

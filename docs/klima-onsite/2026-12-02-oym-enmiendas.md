@@ -423,6 +423,55 @@ reloj_corrido and a manual clock alone is low`; `a visit that runs 29 minutes in
 an emergency is medium`; `a second missing report in 14 days is still medium and the third is high`; `an
 auto-closed visit is never sin_reporte`; `the grace counts from when the closing arrived`.
 
+**Como se construyó (TOyM.7; lo que difiere de lo de arriba, o lo decide donde calla, siempre hacia «nunca
+acusar»).**
+
+1. **La severidad sube agregando una fila:** `unique (rule, subject_id, severity)` en lugar de
+   `unique (rule, subject_id)`. Una evaluación posterior que sabe más agrega la fila más alta; nunca se agrega una más
+   baja después de una más alta, y nada se cambia ni se borra. La severidad de una alerta es la de su fila más alta;
+   lo que se publica y `om_alerts_between` muestran solo esa.
+2. **`fuera_de_horario` al abrir** da a lo sumo **media** (todavía no se sabe si fue emergencia; llega igual al canal
+   al instante); la **alta** llega al publicar o en el barrido si la última revisión que no falló no dice
+   emergencia. Con reporte y sin revisión legible: «no se sabe» → media; sin reporte: alta.
+3. **El fin de una visita cerrada por `siguiente_visita` o `automatico`** es lo último que registró el teléfono
+   (lectura, archivo o texto), nunca la cota: no la alarga ni la mete en la noche (y el detalle dice
+   `inferredEnd`).
+4. **Las reglas que leen todas las lecturas** (`fuera_de_la_granja`, `en_otra_granja`, `sin_ubicacion`,
+   `granja_sin_punto`, `ubicacion_simulada`) solo corren con la visita completa: publicada, o 26 h después de que su
+   cierre **llegó al servidor**. El barrido vuelve a evaluar las visitas cuyo cierre llegó en las últimas 72 h.
+5. **Un punto corregido después de la visita** también tapa sus alertas de lugar en media (el anterior
+   probablemente estaba mal), igual que un `punto_dudoso` abierto. Un `punto_dudoso` deja de tapar cuando auditoría
+   lo revisa como «falsa alarma».
+6. **`en_otra_granja` con una granja que el servidor no reconoce** (el id se descartó: catálogo viejo): **baja**.
+7. **`sin_ubicacion` sin ninguna lectura** (no llegó ninguna): media, con el detalle en ceros. **«La granja no tiene
+   punto» dicho de una granja que tenía un punto corregido** en ese momento: `sin_ubicacion` media con
+   `farmWithoutPoint`; de una granja con solo el punto de Solarverso (cuya historia no se guarda) queda como pista en
+   `visit_audit`, porque no se puede saber si el teléfono lo tenía.
+8. **Pistas de catálogo viejo o manipulación** (`om_fix_hints`): un radio distinto del que tenía la granja nombrada
+   en ese momento (la de la visita para `en_granja` y `fuera`; la otra cuando se nombra; se saltan la otra granja
+   descartada y el `cerca` sin otra, que no se distinguen) y «sin punto» con punto corregido. Van en el detalle de
+   `fuera_de_la_granja` (`staleCatalog`) y en `visit_audit`; nunca alertan solas.
+9. **Granjas inactivas:** ninguna regla de lugar ni `punto_dudoso` (sí las del teléfono, el reloj, las horas y el
+   reporte). **`punto_cambiado`:** sin técnico; el detalle trae quién lo cambió, el radio y el motivo; el mensaje no
+   dice el radio.
+10. **Robo y material** leen cualquier revisión que no falló (nota del plan); **emergencia**, la última que no falló.
+11. **Sin `p_now`:** el reloj que decide es siempre el del servidor (`report_clock()`), nunca el del robot.
+12. **Más funciones que las de arriba:** `om_visits_to_evaluate`, `evaluate_farm_alerts`, `unposted_om_alerts`,
+    `claim_om_posts` / `release_om_posts` (reclamos antes de publicar, como los recordatorios),
+    `record_om_alert_post`, `record_om_daily_post`, `om_last_published_head`, `verify_om_ledger_since`,
+    `om_day_summary`, `visits_to_publish`; para auditoría, `om_alerts_between`, `review_om_alert` y `visit_audit`
+    (TOyM.8 hace sus rutas). Tablas además de `om_alerts` y `om_alert_reviews` (encadenadas): `om_alert_posts` y
+    `om_daily_posts` (de solo agregar, sin cadena) y `om_post_claims` (la única que cambia: reclamos).
+13. **La verificación diaria es incremental:** desde la última cabeza publicada entera (primero comprueba que ese
+    eslabón conserva el hash publicado), hasta 5.000 eslabones por corrida, y compara filas con eslabones en cada tabla
+    encadenada. Límite honesto: una fila cambiada por detrás de los disparadores **antes** de esa cabeza solo la
+    encuentra `verify_om_ledger()` entero (auditoría, en Integridad). La cabeza sale cada día con su hash completo;
+    si no cuadra, sale dónde no cuadra («Avisa a jurídica.») y se registra sin eslabón, para que el día siguiente vuelva
+    a empezar desde la última entera.
+14. **Las conclusiones de auditoría** son las tres del plan (`justificada`, `sospechosa`, `falsa_alarma`), cada una con
+    nota; «vista» no es una conclusión.
+15. **Pruebas:** `access.sql`, bloques 113–117d (TOyM.8 numera el suyo desde 117e).
+
 ## A.4 Qué ven la oficina y auditoría
 
 | Quién | Ve | No ve |
