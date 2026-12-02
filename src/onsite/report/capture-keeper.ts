@@ -36,14 +36,17 @@ import type { GeoPoint, ReportSubmission } from '~/features/reports/schemas';
 import { entryInProgress, newReport } from '~/features/reports/today';
 import { MediaKind } from '~/features/reports/types';
 import type { OutboxDb } from '../outbox/runner';
+import { CAPTURE_TEXTS } from './texts';
 
 const LOG_SCOPE = 'capture';
 
 /** Below this much room, a capture the phone could not keep is told as "no space". */
 export const FULL_BELOW_BYTES = 2 * 1024 * 1024;
+/** An unsettled file is attached only if its size is the same in two reads this far apart. */
+export const SIZE_HOLD_GAP_MS = 1_000;
 
 /** What the phone itself reports when it is full (SQLite, POSIX, iOS). */
-const NO_SPACE =
+const SAYS_NO_SPACE =
   /SQLITE_FULL|disk is full|ENOSPC|no space left|NSFileWriteOutOfSpace/i;
 
 /** Fixed when the capture began: the tap on AUDIO, the camera opening. */
@@ -64,6 +67,34 @@ export interface CaptureFile {
   mime: string;
   /** A voice note's length. */
   durationS?: number;
+  /**
+   * The recorder's native stop never answered: the file may still grow (an
+   * MPEG-4 file gets its index last). It is attached only once its size holds
+   * across two reads `SIZE_HOLD_GAP_MS` apart; until then it stays pending.
+   */
+  unsettled?: boolean;
+}
+
+/** Why a capture is still pending: what the screen says, and whether «Reintentar» can help. */
+export enum PendingReason {
+  /** The rules refuse it (the 13th photo, an empty file): the message says why. */
+  REFUSED = 'refused',
+  /** The phone has no space left. */
+  NO_SPACE = 'no_space',
+  /** The phone could not keep it, for another reason. */
+  NOT_KEPT = 'not_kept',
+  /** The file may still be being written (`CaptureFile.unsettled`): «Reintentar» in a moment. */
+  STILL_WRITING = 'still_writing',
+  /** Its temporary file is gone and nothing was kept: only «Descartar» helps. */
+  FILE_MISSING = 'file_missing',
+}
+
+/** What «Descartar» did. */
+export enum DiscardOutcome {
+  /** Its file is deleted (or was already gone). */
+  DISCARDED = 'discarded',
+  /** A report already holds it (it was kept by another try): nothing deleted; the screen says it was kept. */
+  ALREADY_KEPT = 'already_kept',
 }
 
 export enum KeepStatus {
@@ -81,13 +112,19 @@ export interface PendingCapture {
   status: KeepStatus.PENDING;
   /** Refused by the rules, or the phone could not keep it (full, or another reason). */
   failure: CaptureFailure;
-  /** The line for the screen, in the web's words. */
+  /** Why, more precisely (always set by the keeper). */
+  reason?: PendingReason;
+  /** The line for the screen: the web's words where the web has them. */
   message: string;
   capture: CaptureFile;
   /** Tries again: the same media id, temporary file and report. Two taps at once make one try. */
   retry(): Promise<KeepOutcome>;
-  /** The person let it go («Descartar»): its file is deleted. */
-  discard(): Promise<void>;
+  /**
+   * The person let it go («Descartar»): its file is deleted — unless a report
+   * already holds it, and then nothing is (`ALREADY_KEPT`). Takes its turn with
+   * every try of the same capture.
+   */
+  discard(): Promise<DiscardOutcome>;
 }
 
 export type KeepOutcome = KeptCapture | PendingCapture;
@@ -126,7 +163,28 @@ const KEEPING = new Map<string, Promise<void>>();
 /** What every try of one capture shares: once it is kept or let go, nothing tries again. */
 interface Life {
   kept: KeptCapture | null;
+  /** «Descartar» was asked (set at once, before its turn comes): no try starts after it. */
+  discarding: boolean;
   discarded: boolean;
+}
+
+/** `task` after every earlier task on the same media has settled (see `KEEPING`). */
+function inTurn<T>(mediaId: string, task: () => Promise<T>): Promise<T> {
+  const before = KEEPING.get(mediaId) ?? Promise.resolve();
+  const run = before.then(task);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  KEEPING.set(mediaId, settled);
+  settled.then(() => {
+    if (KEEPING.get(mediaId) === settled) KEEPING.delete(mediaId);
+  });
+  return run;
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 /** A reading the server would refuse is dropped rather than sinking the report. */
@@ -150,7 +208,7 @@ function mediaOf(capture: CaptureFile, context: CaptureContext): OutboxMedia {
 function saysNoSpace(err: unknown): boolean {
   let at: unknown = err;
   for (let depth = 0; depth < 4 && at instanceof Error; depth += 1) {
-    if (NO_SPACE.test(at.message)) return true;
+    if (SAYS_NO_SPACE.test(at.message)) return true;
     at = at.cause;
   }
   return false;
@@ -213,16 +271,30 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
     }
   }
 
-  /** The file's size, or null when it is not in its temporary place (it may be kept already). */
+  /**
+   * The file's size; null when it is not in its temporary place (it may be
+   * kept already, or gone); undefined when the phone did not say.
+   */
   async function sizeOf(
     files: Pick<OutboxDb, 'files'>['files'],
     tmpPath: string,
-  ): Promise<number | null> {
+  ): Promise<number | null | undefined> {
     try {
       return await files.sizeOfUri(tmpPath);
     } catch {
-      return null;
+      return undefined;
     }
+  }
+
+  /** An unsettled file whose size holds across two reads: it is not being written any more. */
+  async function holdsItsSize(
+    files: Pick<OutboxDb, 'files'>['files'],
+    tmpPath: string,
+    first: number | null | undefined,
+  ): Promise<boolean> {
+    if (typeof first !== 'number' || first <= 0) return false;
+    await wait(SIZE_HOLD_GAP_MS);
+    return (await sizeOf(files, tmpPath)) === first;
   }
 
   /** startReport: the entry is inserted, never written over. */
@@ -247,6 +319,7 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
 
   function pending(
     failure: CaptureFailure,
+    reason: PendingReason,
     message: string,
     capture: CaptureFile,
     context: CaptureContext,
@@ -257,54 +330,75 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
     const self: PendingCapture = {
       status: KeepStatus.PENDING,
       failure,
+      reason,
       message,
       capture,
       retry() {
         // Settled: kept (by this or another try) or let go. Nothing to try again.
         if (life.kept) return Promise.resolve(life.kept);
-        if (life.discarded) return Promise.resolve(self);
+        if (life.discarding || life.discarded) return Promise.resolve(self);
         trying =
           trying ??
-          // A file already kept stays with its report; otherwise the report is
-          // found again, as the web's «Reintentar» does.
-          attempt(
-            capture,
-            context,
-            target?.fileKept ? target : null,
-            life,
+          inTurn(capture.mediaId, () =>
+            // «Descartar» asked while this waited its turn: nothing to try.
+            life.discarding || life.discarded
+              ? Promise.resolve<KeepOutcome>(self)
+              : // A file already kept stays with its report; otherwise the
+                // report is found again, as the web's «Reintentar» does.
+                tryOnce(
+                  capture,
+                  context,
+                  target?.fileKept ? target : null,
+                  life,
+                ),
           ).finally(() => {
             trying = null;
           });
         return trying;
       },
-      async discard() {
-        if (trying) await trying.catch(() => undefined);
-        if (life.kept || life.discarded) return;
-        try {
-          const { store, files } = deps.open();
-          const view = store.forOwner(context.ownerId);
-          const holder = holderOf(await view.list(), capture.mediaId);
-          if (holder) {
-            // A report points at it (the same capture was kept again): never deleted.
-            life.kept = {
-              status: KeepStatus.KEPT,
-              reportId: holder.submission.id,
-            };
-            return;
-          }
-          life.discarded = true;
-          if (target?.fileKept) {
-            // Kept without its entry: the file and its row go together.
-            await view.removeBlob(capture.mediaId);
-          } else {
-            await files.discardTemp(capture.tmpPath);
-          }
-        } catch (err) {
-          logger.error(LOG_SCOPE, err);
-        }
+      discard() {
+        if (!life.kept && !life.discarded) life.discarding = true;
+        return inTurn(capture.mediaId, () =>
+          discardNow(capture, context, target, life),
+        );
       },
     };
     return self;
+  }
+
+  /** «Descartar», in its turn: never a file a report lists. */
+  async function discardNow(
+    capture: CaptureFile,
+    context: CaptureContext,
+    target: Target | null,
+    life: Life,
+  ): Promise<DiscardOutcome> {
+    if (life.kept) return DiscardOutcome.ALREADY_KEPT;
+    if (life.discarded) return DiscardOutcome.DISCARDED;
+    try {
+      const { store, files } = deps.open();
+      const view = store.forOwner(context.ownerId);
+      const holder = holderOf(await view.list(), capture.mediaId);
+      if (holder) {
+        // A report points at it (the same capture was kept again): never deleted.
+        life.kept = { status: KeepStatus.KEPT, reportId: holder.submission.id };
+        life.discarding = false;
+        return DiscardOutcome.ALREADY_KEPT;
+      }
+      life.discarded = true;
+      if (target?.fileKept) {
+        // Kept without its entry: the file and its row go together.
+        await view.removeBlob(capture.mediaId);
+      } else {
+        await files.discardTemp(capture.tmpPath);
+      }
+    } catch (err) {
+      // What could not be deleted stays on disk (the folder's sweep, T2.12):
+      // for the person it is let go.
+      life.discarded = true;
+      logger.error(LOG_SCOPE, err);
+    }
+    return DiscardOutcome.DISCARDED;
   }
 
   /** One try at a time per media, whichever keeper or screen asks (see `KEEPING`). */
@@ -314,19 +408,9 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
     known: Target | null,
     life: Life,
   ): Promise<KeepOutcome> {
-    const before = KEEPING.get(capture.mediaId) ?? Promise.resolve();
-    const run = before.then(() => tryOnce(capture, context, known, life));
-    const settled = run.then(
-      () => undefined,
-      () => undefined,
+    return inTurn(capture.mediaId, () =>
+      tryOnce(capture, context, known, life),
     );
-    KEEPING.set(capture.mediaId, settled);
-    settled.then(() => {
-      if (KEEPING.get(capture.mediaId) === settled) {
-        KEEPING.delete(capture.mediaId);
-      }
-    });
-    return run;
   }
 
   async function tryOnce(
@@ -337,6 +421,8 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
   ): Promise<KeepOutcome> {
     if (life.kept) return life.kept;
     let target = known;
+    /** Its temporary file was not there (and the phone said so): a failure then is a missing file. */
+    let tmpMissing = false;
     try {
       const { store, files } = deps.open();
       const view = store.forOwner(context.ownerId);
@@ -351,6 +437,22 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
       target = target ?? targetFor(entries, context);
       if (!target.fileKept) {
         const size = await sizeOf(files, capture.tmpPath);
+        tmpMissing = size === null;
+        if (
+          capture.unsettled &&
+          !(await holdsItsSize(files, capture.tmpPath, size))
+        ) {
+          // Never stored while it can grow: the stored size must be the final one.
+          return pending(
+            CaptureFailure.STORAGE,
+            PendingReason.STILL_WRITING,
+            CAPTURE_TEXTS.stillWriting,
+            capture,
+            context,
+            target,
+            life,
+          );
+        }
         const problem = captureProblem(
           // Not in its temporary place: `saveFile` finds it where a cut save left it, or says so.
           { kind: capture.kind, mime: capture.mime, size: size ?? 1 },
@@ -359,6 +461,7 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
         if (problem) {
           return pending(
             CaptureFailure.REFUSED,
+            PendingReason.REFUSED,
             problem,
             capture,
             context,
@@ -408,8 +511,22 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
     } catch (err) {
       logger.error(LOG_SCOPE, normalizeError(err));
       const failure = await storageFailure(err);
+      if (failure === CaptureFailure.STORAGE && tmpMissing) {
+        return pending(
+          failure,
+          PendingReason.FILE_MISSING,
+          CAPTURE_TEXTS.captureGone,
+          capture,
+          context,
+          target,
+          life,
+        );
+      }
       return pending(
         failure,
+        failure === CaptureFailure.STORAGE_FULL
+          ? PendingReason.NO_SPACE
+          : PendingReason.NOT_KEPT,
         storageFailureLine(failure, null),
         capture,
         context,
@@ -424,6 +541,10 @@ export function createCaptureKeeper(deps: CaptureKeeperDeps): CaptureKeeper {
 
   return {
     keep: (capture, context) =>
-      attempt(capture, context, null, { kept: null, discarded: false }),
+      attempt(capture, context, null, {
+        kept: null,
+        discarding: false,
+        discarded: false,
+      }),
   };
 }
