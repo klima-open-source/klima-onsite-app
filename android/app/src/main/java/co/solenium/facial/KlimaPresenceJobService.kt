@@ -20,6 +20,7 @@ import com.facebook.react.jstasks.HeadlessJsTaskConfig
 import com.facebook.react.jstasks.HeadlessJsTaskContext
 import com.facebook.react.jstasks.HeadlessJsTaskEventListener
 import com.facebook.react.ReactInstanceEventListener
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Judges one geofence transition with the app closed: the platform's JobScheduler runs this job,
@@ -28,11 +29,15 @@ import com.facebook.react.ReactInstanceEventListener
  * starting a service from the background (Android 8+), and JobScheduler holds the wake lock while
  * the job runs: the app needs no WAKE_LOCK of its own.
  *
- * The reading travels in the job's TRANSIENT extras: kept only in memory (by the system until the
- * job runs, then by this process), never written to disk — a transient extra cannot go with a
- * persisted job, and this job is not persisted. If the system or a process death drops it, the
- * transition is lost; the next reading (on screen, or the next transition) judges the farms again,
- * and the tracker never dates a fact at a time no reading supports.
+ * The reading travels in the job's TRANSIENT extras: kept only in memory, never written to disk —
+ * a transient extra cannot go with a persisted job, and this job is not persisted, so a reboot drops
+ * it. The system holds them until the job runs; if this process dies while the job runs, JobScheduler
+ * runs it again later with the same extras (still in its memory): the reading is judged with its own
+ * time, and the tracker ignores it as stale if newer readings came first. If the job is stopped or
+ * refused instead, the transition is lost and the watch epoch moves: no silence from before is
+ * trusted, so a lost exit never stretches a stay. The expedited job and its plain fallback may run
+ * out of order: an older exit judged after a newer reading is stale and ignored, and the departure
+ * falls back to the last sighting — less precise, never later.
  */
 class KlimaPresenceJobService : JobService(), HeadlessJsTaskEventListener {
   private val main = Handler(Looper.getMainLooper())
@@ -47,7 +52,7 @@ class KlimaPresenceJobService : JobService(), HeadlessJsTaskEventListener {
     this.params = params
     val config = HeadlessJsTaskConfig(TASK_NAME, Arguments.fromBundle(extras), TASK_TIMEOUT_MS, true)
     // Whatever happens to React, the job ends: never a wake lock held until the system's limit.
-    main.postDelayed({ finish() }, TASK_TIMEOUT_MS + GRACE_MS)
+    main.postDelayed({ lost() }, TASK_TIMEOUT_MS + GRACE_MS)
     val current = reactHost.currentReactContext
     if (current != null) {
       start(current, config)
@@ -73,7 +78,7 @@ class KlimaPresenceJobService : JobService(), HeadlessJsTaskEventListener {
         taskContext = headless
         taskId = headless.startTask(config)
       } catch (e: Exception) {
-        finish()
+        lost()
       }
     }
   }
@@ -84,17 +89,24 @@ class KlimaPresenceJobService : JobService(), HeadlessJsTaskEventListener {
     if (taskId == this.taskId) finish()
   }
 
+  /** The task did not run to its end: the transition is lost, and with it the watch. */
+  private fun lost() {
+    KlimaGeofences.bumpWatch(applicationContext)
+    finish()
+  }
+
   private fun finish() {
     main.removeCallbacksAndMessages(null)
     taskContext?.removeTaskEventListener(this)
     taskContext = null
     val ended = params ?: return
     params = null
-    // Never rescheduled: the reading is not kept anywhere to run it again.
+    // Not rescheduled by us: the reading is not kept anywhere to run it again.
     jobFinished(ended, false)
   }
 
   override fun onStopJob(params: JobParameters): Boolean {
+    KlimaGeofences.bumpWatch(applicationContext)
     val running = taskId
     val headless = taskContext
     if (running != null && headless != null && headless.isTaskRunning(running)) {
@@ -113,14 +125,16 @@ class KlimaPresenceJobService : JobService(), HeadlessJsTaskEventListener {
     /** Longer than the task's own deadline (`BACKGROUND_TASK_DEADLINE_MS`), which normally ends it first. */
     private const val TASK_TIMEOUT_MS = 30_000L
     private const val GRACE_MS = 5_000L
-    /** Job ids of the record: one per transition, spread so that two close transitions do not replace each other. */
+    /** Job ids of the record: one per transition, from a counter, so two transitions never share one. */
     private const val JOB_ID_BASE = 41_070_000
-    private const val JOB_ID_SPREAD = 10_000L
+    private const val JOB_ID_SPREAD = 100_000
+    /** Starts at a different place in each process, then counts. */
+    private val nextJob = AtomicInteger((SystemClock.elapsedRealtime() % JOB_ID_SPREAD).toInt())
 
     /** Schedules the job for one transition, its reading in memory only. False when the system refused it. */
     fun schedule(context: Context, reading: Bundle): Boolean {
       val scheduler = context.getSystemService(JobScheduler::class.java) ?: return false
-      val id = JOB_ID_BASE + (SystemClock.elapsedRealtime() % JOB_ID_SPREAD).toInt()
+      val id = JOB_ID_BASE + Math.floorMod(nextJob.getAndIncrement(), JOB_ID_SPREAD)
       val component = ComponentName(context, KlimaPresenceJobService::class.java)
       fun build(expedited: Boolean): JobInfo {
         val builder = JobInfo.Builder(id, component).setTransientExtras(reading)

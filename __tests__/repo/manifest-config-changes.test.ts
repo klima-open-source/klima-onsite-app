@@ -166,7 +166,13 @@ describe('what the farm-entry record needs from the phone', () => {
 
   it('Klima’s data never moves to another phone, whatever Android 12+ transfers', () => {
     expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"');
-    for (const kept of ['onsite.db', 'onsite.db-wal', 'onsite.db-shm', 'klima_geofences.xml']) {
+    for (const kept of [
+      'onsite.db',
+      'onsite.db-wal',
+      'onsite.db-shm',
+      'klima_geofences.xml',
+      'klima_geofence_watch.xml',
+    ]) {
       expect([kept, rules.split('<device-transfer>')[1]?.includes(`path="${kept}"`)]).toEqual([kept, true]);
     }
   });

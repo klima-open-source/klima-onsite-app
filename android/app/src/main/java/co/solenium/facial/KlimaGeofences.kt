@@ -37,27 +37,40 @@ import org.json.JSONObject
  *
  * Every operation runs one at a time on the main thread, in order: two plans (the app and a
  * transition) or a plan and a boot restore never interleave between reading and writing the list.
+ *
+ * The WATCH EPOCH (a counter in its own small prefs file; not a time, not a position) moves whenever
+ * the system's geofences may have stopped watching: every registration from nothing (the first plan
+ * of a process, after a failure, after GEOFENCE_NOT_AVAILABLE), every restore after a reboot or an
+ * update, every clear, and every transition whose job was lost or refused. A transition carries the
+ * epoch it came under; a plan resolves with the epoch it left. JS trusts an exit, or a silence, only
+ * under the epoch a farm's circles were registered in right after the phone was seen on it: the
+ * initial EXIT a re-registration fires for a phone already outside never dates a departure.
  */
 object KlimaGeofences {
   private const val PREFS = "klima_geofences"
   private const val KEY_REGIONS = "regions"
   private const val KEY_DWELL_MS = "dwell_ms"
-  private const val WATCH_DEPARTURE = "departure"
+  private const val WATCH_PREFS = "klima_geofence_watch"
+  private const val KEY_WATCH_EPOCH = "epoch"
+  /** src/platform/geofences.ts, `GeofenceWatch`. */
+  private const val WATCH_ARRIVAL = "arrival"
+  private const val WATCH_INNER = "inner"
   private const val REQUEST_CODE = 4107
 
   data class Region(
-    val farmId: String,
+    val id: String,
     val latitude: Double,
     val longitude: Double,
     val radiusM: Double,
     val watch: String,
   ) {
+    /** Inner and outer circles wait for an exit from the start; arrival circles for an entry. */
     val departure: Boolean
-      get() = watch == WATCH_DEPARTURE
+      get() = watch != WATCH_ARRIVAL
 
     fun toJson(): JSONObject =
       JSONObject()
-        .put("farmId", farmId)
+        .put("id", id)
         .put("latitude", latitude)
         .put("longitude", longitude)
         .put("radiusM", radiusM)
@@ -66,7 +79,7 @@ object KlimaGeofences {
     companion object {
       fun fromJson(json: JSONObject): Region =
         Region(
-          json.getString("farmId"),
+          json.getString("id"),
           json.getDouble("latitude"),
           json.getDouble("longitude"),
           json.getDouble("radiusM"),
@@ -114,6 +127,16 @@ object KlimaGeofences {
   }
 
   private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+  /** The watch epoch now (0 before the first registration). */
+  fun watchEpoch(context: Context): Int =
+    context.getSharedPreferences(WATCH_PREFS, Context.MODE_PRIVATE).getInt(KEY_WATCH_EPOCH, 0)
+
+  /** The watch may have broken: every exit or silence before this is no longer trusted. */
+  fun bumpWatch(context: Context) {
+    val watch = context.getSharedPreferences(WATCH_PREFS, Context.MODE_PRIVATE)
+    watch.edit().putInt(KEY_WATCH_EPOCH, watch.getInt(KEY_WATCH_EPOCH, 0) + 1).apply()
+  }
 
   private fun pendingIntent(context: Context): PendingIntent {
     val intent = Intent(context, KlimaGeofenceReceiver::class.java)
@@ -175,10 +198,15 @@ object KlimaGeofences {
   private fun geofenceOf(region: Region, dwellMs: Int): Geofence {
     val builder =
       Geofence.Builder()
-        .setRequestId(region.farmId)
+        .setRequestId(region.id)
         .setCircularRegion(region.latitude, region.longitude, region.radiusM.toFloat())
         .setExpirationDuration(Geofence.NEVER_EXPIRE)
-    return if (region.departure) {
+    return if (region.watch == WATCH_INNER) {
+      // The farm's radius once entered: its exit is the crossing, its entry a quick return.
+      builder
+        .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_EXIT or Geofence.GEOFENCE_TRANSITION_ENTER)
+        .build()
+    } else if (region.departure) {
       builder.setTransitionTypes(Geofence.GEOFENCE_TRANSITION_EXIT).build()
     } else {
       builder
@@ -215,7 +243,7 @@ object KlimaGeofences {
     dwellMs: Int,
     onDone: (Exception?) -> Unit,
   ) {
-    val regions = wanted.sortedBy { it.farmId }
+    val regions = wanted.sortedBy { it.id }
     val kept = if (synced && storedDwellMs(context) == dwellMs) stored(context) else null
     val client = LocationServices.getGeofencingClient(context)
     val intent = pendingIntent(context)
@@ -223,10 +251,12 @@ object KlimaGeofences {
     val toAdd: List<Region>
     if (kept == null) {
       // Unknown state: start from nothing, so no stale geofence survives (and none is missing).
+      // The watch starts over: what fires from now on (initial triggers included) is a new epoch.
+      bumpWatch(context)
       steps.add { client.removeGeofences(intent) }
       toAdd = regions
     } else {
-      val gone = (kept.map { it.farmId }.toSet() - regions.map { it.farmId }.toSet()).toList()
+      val gone = (kept.map { it.id }.toSet() - regions.map { it.id }.toSet()).toList()
       if (gone.isNotEmpty()) steps.add { client.removeGeofences(gone) }
       val unchanged = kept.toSet()
       toAdd = regions.filter { it !in unchanged }
@@ -265,6 +295,7 @@ object KlimaGeofences {
       } else {
         // The system's state is unknown now: the next call starts from nothing.
         synced = false
+        bumpWatch(context)
       }
       onDone(error)
     }
@@ -275,10 +306,10 @@ object KlimaGeofences {
    * circles fire at once if the phone is already inside; departure circles if it is already
    * outside. Fails without the location permission or Play services.
    */
-  fun replace(context: Context, regions: List<Region>, dwellMs: Int, onDone: (Exception?) -> Unit) {
+  fun replace(context: Context, regions: List<Region>, dwellMs: Int, onDone: (Exception?, Int) -> Unit) {
     enqueue { finished ->
       apply(context, regions, dwellMs) { error ->
-        onDone(error)
+        onDone(error, watchEpoch(context))
         finished()
       }
     }
@@ -289,6 +320,7 @@ object KlimaGeofences {
     enqueue { finished ->
       forgetStored(context)
       bootRestore(context, false)
+      bumpWatch(context)
       try {
         LocationServices.getGeofencingClient(context).removeGeofences(pendingIntent(context)).addOnCompleteListener { task ->
           synced = task.isSuccessful
@@ -307,8 +339,11 @@ object KlimaGeofences {
    * The system dropped every geofence (GEOFENCE_NOT_AVAILABLE). The kept list no longer matches:
    * the next plan — the next reading on screen, or the next start of the app — adds them all again.
    */
-  fun dropped() {
-    main.post { synced = false }
+  fun dropped(context: Context) {
+    main.post {
+      synced = false
+      bumpWatch(context)
+    }
   }
 
   /** After a reboot (or an update of the app) every geofence is gone: the kept ones go back. */
@@ -322,6 +357,7 @@ object KlimaGeofences {
         return@enqueue
       }
       synced = false
+      // apply() starts from nothing and moves the epoch: a reboot broke the watch.
       apply(context, regions, storedDwellMs(context)) { error ->
         onDone(error)
         finished()

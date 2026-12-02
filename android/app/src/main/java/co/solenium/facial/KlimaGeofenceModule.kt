@@ -7,8 +7,9 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableArray
 
 /**
- * The farm-entry record's geofences, for JS (src/platform/geofences.ts). Two calls: make the
- * system's geofences these (only what changed is sent), and remove them all. The circles are farms'
+ * The farm-entry record's geofences, for JS (src/platform/geofences.ts). Three calls: make the
+ * system's geofences these (only what changed is sent; resolves with the watch epoch), remove them
+ * all, and read the watch epoch. The circles are farms'
  * points and radii; no position of the person crosses this bridge in this direction.
  */
 class KlimaGeofenceModule(private val reactContext: ReactApplicationContext) :
@@ -23,7 +24,7 @@ class KlimaGeofenceModule(private val reactContext: ReactApplicationContext) :
         (0 until regions.size()).map { index ->
           val region = regions.getMap(index) ?: throw IllegalArgumentException("region $index")
           KlimaGeofences.Region(
-            region.getString("farmId") ?: throw IllegalArgumentException("farmId $index"),
+            region.getString("id") ?: throw IllegalArgumentException("id $index"),
             region.getDouble("latitude"),
             region.getDouble("longitude"),
             region.getDouble("radiusM"),
@@ -35,13 +36,19 @@ class KlimaGeofenceModule(private val reactContext: ReactApplicationContext) :
         return
       }
     try {
-      KlimaGeofences.replace(reactContext.applicationContext, parsed, dwellMs.toInt()) { error ->
-        if (error == null) promise.resolve(null) else promise.reject(ERROR_SYSTEM, error)
+      KlimaGeofences.replace(reactContext.applicationContext, parsed, dwellMs.toInt()) { error, epoch ->
+        if (error == null) promise.resolve(epoch) else promise.reject(ERROR_SYSTEM, error)
       }
     } catch (e: Exception) {
       // A SecurityException without the location permission, or Play services missing.
       promise.reject(ERROR_SYSTEM, e)
     }
+  }
+
+  /** The watch epoch now (see KlimaGeofences). */
+  @ReactMethod
+  fun watchEpoch(promise: Promise) {
+    promise.resolve(KlimaGeofences.watchEpoch(reactContext.applicationContext))
   }
 
   @ReactMethod
