@@ -374,7 +374,12 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
   });
 
   it('signing out from Mi cuenta: no way back while it runs, and the home under it is held too', async () => {
-    mockSignOut.mockReturnValue(new Promise(() => undefined));
+    let finish: () => void = () => undefined;
+    mockSignOut.mockReturnValue(
+      new Promise<void>(resolve => {
+        finish = resolve;
+      }),
+    );
     const renderer = await openHome();
     tap(renderer, 'Mi registro');
     await flush();
@@ -391,6 +396,11 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
     expect(
       textsOf(renderer).filter(text => text === 'Cerrando sesión…').length,
     ).toBeGreaterThanOrEqual(2);
+    // The sign-out ends: nothing is left waiting behind the test.
+    await act(async () => {
+      finish();
+      await Promise.resolve();
+    });
   });
 
   it('in a development build, Mi cuenta opens the diagnostics, and back returns to it', async () => {

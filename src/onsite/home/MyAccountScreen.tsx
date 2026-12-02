@@ -15,6 +15,7 @@ import {
   TextTone,
 } from '../../ui/tokens';
 import { menuItems } from '../menu/menu';
+import type { MenuItem } from '../menu/menu';
 import { MenuScreen } from '../menu/MenuScreen';
 import { useMenuSelect } from '../menu/use-menu-select';
 import { NATIVE_SCREENS } from '../navigation/native-screens';
@@ -52,7 +53,6 @@ export function MyAccountScreen(props: {
   onBack: () => void;
 }): React.JSX.Element {
   const { user, attendance, project, actions } = props;
-  const insets = useSafeAreaInsets();
   const signOut = useSignOutState(actions.signOut);
   const { select, webFailed } = useMenuSelect({
     signingOut: signOut.signingOut,
@@ -67,16 +67,44 @@ export function MyAccountScreen(props: {
       : null,
   });
   return (
+    <MyAccountView
+      user={user}
+      project={project}
+      items={items}
+      signingOut={signOut.signingOut}
+      webFailed={webFailed}
+      onSelect={select}
+      onOpenDiagnostics={actions.openDiagnostics}
+      onBack={props.onBack}
+    />
+  );
+}
+
+/** How «Mi cuenta» looks: who, the project, the menu's rows, the diagnostics (development) and the version. */
+export function MyAccountView(props: {
+  user: User;
+  project: HomeProject | null;
+  items: readonly MenuItem[];
+  signingOut: boolean;
+  /** The browser did not open for a web row. */
+  webFailed: boolean;
+  onSelect: (item: MenuItem) => void;
+  onOpenDiagnostics?: () => void;
+  onBack: () => void;
+}): React.JSX.Element {
+  const { user, project, signingOut } = props;
+  const insets = useSafeAreaInsets();
+  return (
     <View style={styles.screen}>
       <ScreenHeader
         title={MY_RECORD_TEXTS.accountTitle}
         back={
-          signOut.signingOut
+          signingOut
             ? undefined
             : { label: CASA_TEXTS.back, onPress: props.onBack }
         }
       />
-      {signOut.signingOut ? (
+      {signingOut ? (
         <StatusBand
           text={SESSION_TEXTS.signingOut}
           tone={BandTone.NEUTRAL}
@@ -114,11 +142,11 @@ export function MyAccountScreen(props: {
           </>
         ) : null}
         <MenuScreen
-          items={items}
-          signingOut={signOut.signingOut}
-          onSelect={select}
+          items={props.items}
+          signingOut={signingOut}
+          onSelect={props.onSelect}
         />
-        {webFailed ? (
+        {props.webFailed ? (
           <View style={styles.line}>
             <JText
               role={TextRole.BODY}
@@ -129,13 +157,13 @@ export function MyAccountScreen(props: {
             </JText>
           </View>
         ) : null}
-        {actions.openDiagnostics ? (
+        {props.onOpenDiagnostics ? (
           <MenuRow
             icon="activity"
             label={MY_RECORD_TEXTS.diagnostics}
             role={MenuRowRole.BUTTON}
-            disabled={signOut.signingOut}
-            onPress={actions.openDiagnostics}
+            disabled={signingOut}
+            onPress={props.onOpenDiagnostics}
           />
         ) : null}
         <View style={styles.line}>

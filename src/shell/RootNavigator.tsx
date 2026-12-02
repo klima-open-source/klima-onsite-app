@@ -63,6 +63,20 @@ const styles = StyleSheet.create({
   neutral: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
 });
 
+/**
+ * Development builds only: the gallery of signed-in screens with sample data.
+ * Required here, behind `__DEV__`, never imported: Metro folds `__DEV__` to
+ * false in a release bundle and drops the branch, and with it the gallery.
+ */
+function DevGallery(props: { onBack: () => void }): React.JSX.Element | null {
+  if (__DEV__) {
+    const { GalleryScreen } =
+      require('../onsite/dev-gallery/GalleryScreen') as typeof import('../onsite/dev-gallery/GalleryScreen');
+    return <GalleryScreen onBack={props.onBack} />;
+  }
+  return null;
+}
+
 /** A blank screen in the app's own white, with dark icons on white: never the system's grey bar. */
 function NeutralScreen(): React.JSX.Element {
   return (
@@ -442,7 +456,19 @@ function Shell(): React.JSX.Element {
             {__DEV__ ? (
               <Stack.Screen name={ShellRoute.DIAGNOSTICO}>
                 {({ navigation }) => (
-                  <DiagnosticsScreen onBack={() => navigation.goBack()} />
+                  <DiagnosticsScreen
+                    onBack={() => navigation.goBack()}
+                    onOpenGallery={() =>
+                      navigation.navigate(ShellRoute.GALERIA)
+                    }
+                  />
+                )}
+              </Stack.Screen>
+            ) : null}
+            {__DEV__ ? (
+              <Stack.Screen name={ShellRoute.GALERIA}>
+                {({ navigation }) => (
+                  <DevGallery onBack={() => navigation.goBack()} />
                 )}
               </Stack.Screen>
             ) : null}

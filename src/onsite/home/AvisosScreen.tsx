@@ -106,8 +106,26 @@ function noticesOf(snapshot: OutboxSnapshot): Notice[] {
  * from the office yet.
  */
 export function AvisosScreen(props: { onBack: () => void }): React.JSX.Element {
-  const insets = useSafeAreaInsets();
   const { snapshot, sendNow } = useOutbox();
+  return (
+    <AvisosView
+      snapshot={snapshot}
+      onSendNow={() => {
+        sendNow().catch(err => logger.error(LOG_SCOPE, err));
+      }}
+      onBack={props.onBack}
+    />
+  );
+}
+
+/** How «Avisos» looks for a given outbox. */
+export function AvisosView(props: {
+  snapshot: OutboxSnapshot;
+  onSendNow: () => void;
+  onBack: () => void;
+}): React.JSX.Element {
+  const insets = useSafeAreaInsets();
+  const { snapshot } = props;
   return (
     <View style={styles.screen}>
       <ScreenHeader
@@ -141,9 +159,7 @@ export function AvisosScreen(props: { onBack: () => void }): React.JSX.Element {
             icon="upload-cloud"
             variant={ButtonVariant.OUTLINE}
             size={ButtonSize.XL}
-            onPress={() => {
-              sendNow().catch(err => logger.error(LOG_SCOPE, err));
-            }}
+            onPress={props.onSendNow}
           />
         ) : null}
       </ScrollView>

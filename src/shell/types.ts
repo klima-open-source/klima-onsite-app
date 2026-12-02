@@ -10,6 +10,8 @@ export enum ShellRoute {
   KLIMA = 'Klima',
   /** Development builds only: what the shared Klima domain needs from this phone's engine. */
   DIAGNOSTICO = 'Diagnostico',
+  /** Development builds only: the signed-in screens with sample data. */
+  GALERIA = 'Galeria',
 }
 
 /** Who opened the attendance module, and so whether a finished mark links and returns (T2.16). */
@@ -30,4 +32,5 @@ export type ShellStackParams = {
   [ShellRoute.ENTRAR]: { email?: string; next?: OnsiteScreen } | undefined;
   [ShellRoute.KLIMA]: NavigatorScreenParams<OnsiteStackParams> | undefined;
   [ShellRoute.DIAGNOSTICO]: undefined;
+  [ShellRoute.GALERIA]: undefined;
 };

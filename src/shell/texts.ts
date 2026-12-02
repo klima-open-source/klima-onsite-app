@@ -20,6 +20,8 @@ export const STRIP_TEXTS = {
 export const DIAGNOSTICS_TEXTS = {
   title: 'Diagnóstico',
   back: 'Volver',
+  gallery: 'Galería de pantallas',
+  galleryDetail: 'Pantallas con datos de prueba',
   pass: 'OK',
   fail: 'FALLA',
 } as const;
