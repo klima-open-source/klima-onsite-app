@@ -69,15 +69,15 @@ async function call() {
   }
 }
 
-function fetchError(httpStatus: number | null) {
+function fetchError(httpStatus: number | null, data?: unknown, headers: Record<string, string> = {}) {
   const error = new FetchError(
     httpStatus === null
       ? '[POST] "https://supabase.test/auth/v1/signup": <no response> fetch failed'
       : `[POST] "https://supabase.test/auth/v1/signup": ${httpStatus} Error`,
   )
   if (httpStatus !== null) {
-    error.response = { status: httpStatus } as Response
-    error.data = { code: httpStatus, msg: 'anonymous_provider_disabled' }
+    error.response = { status: httpStatus, headers: new Headers(headers) } as Response
+    error.data = data
   }
   return error
 }
@@ -176,14 +176,8 @@ describe('POST /api/auth/native/device', () => {
     expect(authApi.signUpAnonymous).not.toHaveBeenCalled()
   })
 
-  it('a refusal, a limit or an outage of the auth API answers 503, never 401 or 403', async () => {
-    for (const failure of [
-      fetchError(400),
-      fetchError(422),
-      fetchError(429),
-      fetchError(500),
-      fetchError(null),
-    ]) {
+  it('an outage of the auth API answers 503 «sin conexión», never 401 or 403', async () => {
+    for (const failure of [fetchError(500), fetchError(502), fetchError(null), fetchError(400)]) {
       authApi.signUpAnonymous.mockRejectedValueOnce(failure)
 
       const { status, result } = await call()
@@ -198,8 +192,66 @@ describe('POST /api/auth/native/device', () => {
     expect((await call()).status).toBe(503)
   })
 
-  it('logs a failure through the logger, never a token', async () => {
+  it('a CAPTCHA that failed is a 400 the phone does not retry on its own: it solves a new one', async () => {
+    for (const failure of [
+      fetchError(400, { code: 400, error_code: 'captcha_failed', msg: 'captcha verification process failed' }),
+      fetchError(400, { code: 400, msg: 'captcha protection: request disallowed' }),
+    ]) {
+      authApi.signUpAnonymous.mockRejectedValueOnce(failure)
+
+      const { status, result } = await call()
+
+      expect(status).toBe(400)
+      expect(result).toEqual({
+        status: 'BAD_REQUEST',
+        message: 'La verificación de seguridad no es válida. Intenta con una nueva.',
+      })
+    }
+  })
+
+  it('a limit is a 429 that says when to come back, in the body and in Retry-After', async () => {
+    authApi.signUpAnonymous.mockRejectedValueOnce(
+      fetchError(429, { code: 429, error_code: 'over_request_rate_limit' }, { 'retry-after': '120' }),
+    )
+
+    const { status, result } = await call()
+
+    expect(status).toBe(429)
+    expect(result).toEqual({
+      status: 'CONFLICT',
+      message: 'Hay muchos teléfonos activándose. Intenta en unos minutos.',
+      payload: { retryAfterSeconds: 120 },
+    })
+    expect(String(responseHeaders['retry-after'])).toBe('120')
+  })
+
+  it('a limit with no Retry-After still says how long to wait', async () => {
     authApi.signUpAnonymous.mockRejectedValueOnce(fetchError(429))
+
+    const { result } = await call()
+
+    expect(result).toMatchObject({ payload: { retryAfterSeconds: 60 } })
+    expect(String(responseHeaders['retry-after'])).toBe('60')
+  })
+
+  it('anonymous sign-ins turned off upstream is a 503 that is not «sin conexión», and the log names the setting', async () => {
+    authApi.signUpAnonymous.mockRejectedValueOnce(
+      fetchError(422, { code: 422, error_code: 'anonymous_provider_disabled', msg: 'Anonymous sign-ins are disabled' }),
+    )
+
+    const { status, result } = await call()
+
+    expect(status).toBe(503)
+    expect(result).toEqual({
+      status: 'SERVER_ERROR',
+      message: 'La activación de cuentas no está disponible por ahora. Intenta más tarde.',
+    })
+    const logs = logged.error.mock.calls as unknown as Array<[string, Error]>
+    expect(logs.some(([, error]) => error.message.includes('Allow anonymous sign-ins'))).toBe(true)
+  })
+
+  it('logs a failure through the logger, never a token', async () => {
+    authApi.signUpAnonymous.mockRejectedValueOnce(fetchError(500))
 
     await call()
     await Promise.resolve()

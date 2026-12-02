@@ -45,12 +45,16 @@ export function unavailableError(message: string) {
 /**
  * 429 for a limit the caller reached, with a message that says when to come back. `ErrorCode` has no code for it,
  * so the body says `CONFLICT` — the caller's own doing, which retrying right away does not fix — and the status
- * is the real one.
+ * is the real one. When the wait is known the body says so in `payload.retryAfterSeconds`.
  */
-export function tooManyRequestsError(message: string) {
+export function tooManyRequestsError(message: string, retryAfterSeconds?: number) {
   return createError({
     statusCode: 429,
     statusMessage: 'CONFLICT',
-    data: { status: 'CONFLICT', message },
+    data: {
+      status: 'CONFLICT',
+      message,
+      ...(retryAfterSeconds === undefined ? {} : { payload: { retryAfterSeconds } }),
+    },
   })
 }

@@ -2,8 +2,8 @@ import type { NativeSessionResponse } from '~/features/auth/types'
 import { logger } from '~/core/logger'
 import { DeviceSchema } from '~/features/auth/schemas'
 import { AccountStatus } from '~/features/people/types'
-import { apiError } from '~~/server/utils/api-error'
-import { signUpAnonymous } from '~~/server/utils/auth-api'
+import { apiError, tooManyRequestsError, unavailableError } from '~~/server/utils/api-error'
+import { readSignUpFailure, signUpAnonymous, SignUpFailure } from '~~/server/utils/auth-api'
 import {
   MESSAGE_FEATURE_OFF,
   MESSAGE_SERVER_UNREACHABLE,
@@ -13,6 +13,9 @@ import {
 import { parseOrRefuse, requireJson } from '~~/server/utils/request'
 
 const MESSAGE_CAPTCHA_REQUIRED = 'Falta la verificación de seguridad.'
+const MESSAGE_CAPTCHA_INVALID = 'La verificación de seguridad no es válida. Intenta con una nueva.'
+const MESSAGE_RATE_LIMITED = 'Hay muchos teléfonos activándose. Intenta en unos minutos.'
+const MESSAGE_DISABLED = 'La activación de cuentas no está disponible por ahora. Intenta más tarde.'
 
 /**
  * The account of a phone that has not said who it is: an anonymous Supabase account with no role, which can do
@@ -21,8 +24,13 @@ const MESSAGE_CAPTCHA_REQUIRED = 'Falta la verificación de seguridad.'
  * It is open to the internet, so it is off unless `deviceAccountsEnabled` is a literal `true` (and answers as if the
  * route did not exist), and it refuses a request with no CAPTCHA answer unless `deviceCaptchaRequired` is a literal
  * `false`. The answer is only passed through to Supabase, whose own CAPTCHA checks it; there is no rate limit here
- * (the app has none to reuse): Supabase's limits and the WAF rule are what bound it. Whatever Supabase refuses,
- * limits or fails to do is a 503 the phone retries, never a «no permission».
+ * (the app has none to reuse): Supabase's limits and the WAF rule are what bound it. Nothing of the phone (its address
+ * included) is forwarded: Supabase counts its own limit by this server's address.
+ *
+ * What Supabase refuses is told apart, because each has a different next step for the phone: a CAPTCHA that failed
+ * is a 400 (solve another, do not retry this), a limit a 429 with the wait, anonymous sign-ins turned off a 503 whose
+ * log line names the setting (so the owner can tell it from an outage), and anything else a 503 «sin conexión».
+ * Never a 401 or a 403: the phone reads those as «no permission».
  */
 export default defineEventHandler(async (event): Promise<NativeSessionResponse> => {
   const config = useRuntimeConfig(event)
@@ -47,6 +55,25 @@ export default defineEventHandler(async (event): Promise<NativeSessionResponse> 
     } satisfies NativeSessionResponse
   } catch (err) {
     logger.error('auth', err)
-    throw apiError('NETWORK', MESSAGE_SERVER_UNREACHABLE)
+    const { kind, retryAfterSeconds } = readSignUpFailure(err)
+    switch (kind) {
+      case SignUpFailure.CAPTCHA:
+        throw apiError('BAD_REQUEST', MESSAGE_CAPTCHA_INVALID)
+      case SignUpFailure.RATE_LIMITED:
+        if (retryAfterSeconds !== null) {
+          setResponseHeader(event, 'retry-after', retryAfterSeconds)
+        }
+        throw tooManyRequestsError(MESSAGE_RATE_LIMITED, retryAfterSeconds ?? undefined)
+      case SignUpFailure.DISABLED:
+        logger.error(
+          'auth',
+          new Error(
+            'Supabase refused an anonymous sign-up because anonymous sign-ins are off: turn on «Allow anonymous sign-ins» or set NUXT_DEVICE_ACCOUNTS_ENABLED to false. This is a setting, not an outage.',
+          ),
+        )
+        throw unavailableError(MESSAGE_DISABLED)
+      case SignUpFailure.UNAVAILABLE:
+        throw apiError('NETWORK', MESSAGE_SERVER_UNREACHABLE)
+    }
   }
 })

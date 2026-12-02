@@ -12,6 +12,7 @@
  * tokens can live in httpOnly cookies, and this app calls Supabase.
  */
 import type { H3Event } from 'h3'
+import { FetchError } from 'ofetch'
 import type { ErrorCode } from '~/core/errors'
 import type { SignInRequest } from '~/features/auth/types'
 import type { User, UserRole } from '~/types/user'
@@ -183,6 +184,64 @@ export async function signUpAnonymous(event: H3Event, captchaToken?: string): Pr
     user: toUser(response.user),
     session: toSession({ access_token: response.access_token, refresh_token: response.refresh_token }),
   }
+}
+
+/** Why an anonymous sign-up was refused, as far as the route needs to tell it from an outage. */
+export enum SignUpFailure {
+  /** The CAPTCHA answer is missing or wrong: the phone must solve a new one, not retry this. */
+  CAPTCHA = 'captcha',
+  /** The auth API's own limit: the phone waits. */
+  RATE_LIMITED = 'rate_limited',
+  /** Anonymous sign-ins are off in the project: a setting of the owner, not an outage. */
+  DISABLED = 'disabled',
+  UNAVAILABLE = 'unavailable',
+}
+
+/** What the auth API's `error_code` says in each case; its wording changes, these do not. */
+const SIGN_UP_ERROR_CODES = {
+  captcha: ['captcha_failed'],
+  rateLimited: ['over_request_rate_limit'],
+  disabled: ['anonymous_provider_disabled', 'signup_disabled'],
+} as const
+
+const DEFAULT_RETRY_AFTER_SECONDS = 60
+const MAX_RETRY_AFTER_SECONDS = 3600
+
+/**
+ * How an anonymous sign-up failed, read from the wire: the status, the `error_code` of its body and `Retry-After`
+ * (seconds, clamped to an hour; a minute when it sends none or something that is not a number). Anything that is
+ * not one of the three is an outage.
+ */
+export function readSignUpFailure(err: unknown): {
+  kind: SignUpFailure
+  retryAfterSeconds: number | null
+} {
+  const unavailable = { kind: SignUpFailure.UNAVAILABLE, retryAfterSeconds: null }
+  if (!(err instanceof FetchError)) return unavailable
+
+  const data: unknown = err.data
+  const body = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {}
+  const errorCode = typeof body.error_code === 'string' ? body.error_code : ''
+  const message = typeof body.msg === 'string' ? body.msg.toLowerCase() : ''
+  const status = err.response?.status
+
+  if (status === 429 || SIGN_UP_ERROR_CODES.rateLimited.some((code) => code === errorCode)) {
+    const header = err.response?.headers.get('retry-after')
+    const seconds = header ? Number(header) : Number.NaN
+    return {
+      kind: SignUpFailure.RATE_LIMITED,
+      retryAfterSeconds: Number.isFinite(seconds)
+        ? Math.min(Math.max(Math.ceil(seconds), 1), MAX_RETRY_AFTER_SECONDS)
+        : DEFAULT_RETRY_AFTER_SECONDS,
+    }
+  }
+  if (SIGN_UP_ERROR_CODES.captcha.some((code) => code === errorCode) || message.includes('captcha')) {
+    return { kind: SignUpFailure.CAPTCHA, retryAfterSeconds: null }
+  }
+  if (SIGN_UP_ERROR_CODES.disabled.some((code) => code === errorCode)) {
+    return { kind: SignUpFailure.DISABLED, retryAfterSeconds: null }
+  }
+  return unavailable
 }
 
 /**
