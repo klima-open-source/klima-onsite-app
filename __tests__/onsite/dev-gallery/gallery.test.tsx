@@ -357,6 +357,24 @@ describe('the development gallery', () => {
     expect(mockTouched).not.toHaveBeenCalled();
   });
 
+  it('shows the notice of the new name as the attendance Login has it, and ENTENDIDO comes back to the list', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    press(renderer, 'Aviso del nombre nuevo (sobre el Login de la asistencia)');
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        BANNER,
+        'Solé Face ID ahora se llama Klima Onsite',
+        'Marcas igual que siempre: con tu cara.',
+        'Tus datos siguen en este teléfono.',
+      ]),
+    );
+    // The sheet covers the banner's own way back: its one action is the way back here.
+    press(renderer, 'ENTENDIDO');
+    expect(textsOf(renderer)).toContain('Galería de pantallas');
+    expect(textsOf(renderer)).not.toContain(BANNER);
+    expect(mockTouched).not.toHaveBeenCalled();
+  });
+
   it('the banner starts below the status bar, never flush under it', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     press(renderer, 'Mi registro');

@@ -190,6 +190,7 @@ jest.mock('../../src/shell/DiagnosticsScreen', () => {
   };
 });
 
+import { ButtonSize, ButtonVariant } from '../../src/ui/BigActionButton';
 import { SCREEN_HEADER_TEST_ID } from '../../src/ui/ScreenHeader';
 import RootNavigator, {
   ATTENDANCE_STATUS_BAR,
@@ -197,6 +198,8 @@ import RootNavigator, {
   RESTORE_AUTO_RETRY_MAX_TRIES,
 } from '../../src/shell/RootNavigator';
 import { LOGO_TEST_ID } from '../../src/shell/EntryScreen';
+import { RENAME_NOTICE_SEEN_KEY } from '../../src/shell/rename-notice';
+import { RENAME_TEXTS } from '../../src/shell/texts';
 import {
   ATTENDANCE_RETRY_MS,
   AttendanceProvider,
@@ -459,11 +462,13 @@ describe('RootNavigator: the first screen of every state', () => {
     expect(mockGate.mounts).toBe(0);
   });
 
-  it('a session never waits for the bridge: Klima is drawn at once', () => {
+  it('a session never waits for the bridge: Klima is drawn at once', async () => {
     mockAuth = signedIn(UserRole.RESIDENT);
     mockSnapshot.mockReturnValue(new Promise(() => undefined));
     const renderer = render(app());
     expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
+    // What the shell reads from the phone at start (the notice's mark) settles inside the test.
+    await flush();
   });
 
   it('a later change in the profile count never moves an untouched Inicio when the first read was known', async () => {
@@ -1129,6 +1134,8 @@ describe('RootNavigator: the restore is retried a bounded number of times', () =
 
 describe('RootNavigator: the strip under the gate on a short screen', () => {
   it('is a sibling below the gate, which takes the rest: it cannot cover REINTENTAR or VOLVER', async () => {
+    // The notice of the new name already seen: its sheet (a Modal, outside the column) is not drawn.
+    await AsyncStorage.setItem(RENAME_NOTICE_SEEN_KEY, '1');
     const renderer = await open(SIGNED_OUT, snapshotWith(1, 'Juan'));
     // The column that holds the gate wrapper and the strip: the first child takes what is left.
     const columns = renderer.root.findAll(
@@ -1254,6 +1261,89 @@ describe('RootNavigator: the status bar', () => {
         backgroundColor: '#000000',
       });
     });
+  });
+});
+
+describe('RootNavigator: the notice of the new name', () => {
+  const seenMark = () => AsyncStorage.getItem(RENAME_NOTICE_SEEN_KEY);
+
+  it('a phone that had face profiles sees it over the attendance Login; ENTENDIDO puts it away for good, without signal', async () => {
+    const network = jest.fn(() => Promise.reject(new Error('sin señal')));
+    global.fetch = network;
+    const renderer = await open(SIGNED_OUT, snapshotWith(2, 'Juan'));
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'attendance:Login',
+        RENAME_TEXTS.title,
+        RENAME_TEXTS.body,
+        RENAME_TEXTS.data,
+      ]),
+    );
+    // Its one action, filled and 64 dp (UX §4.1).
+    expect(
+      renderer.root.findByProps({ label: RENAME_TEXTS.ok }).props,
+    ).toMatchObject({ variant: ButtonVariant.FILLED, size: ButtonSize.XL });
+
+    press(renderer, RENAME_TEXTS.ok);
+    await flush();
+    expect(textsOf(renderer)).not.toContain(RENAME_TEXTS.title);
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    expect(await seenMark()).not.toBeNull();
+    expect(network).not.toHaveBeenCalled();
+
+    // The next time the app opens: never again.
+    act(() => renderer.unmount());
+    const again = await open(SIGNED_OUT, snapshotWith(2, 'Juan'));
+    expect(textsOf(again)).toContain('attendance:Login');
+    expect(textsOf(again)).not.toContain(RENAME_TEXTS.title);
+  });
+
+  it('a phone without face profiles never sees it, not even once a face is enrolled later', async () => {
+    const renderer = await open(SIGNED_OUT, snapshotWith(0));
+    expect(await seenMark()).not.toBeNull();
+    expect(textsOf(renderer)).not.toContain(RENAME_TEXTS.title);
+
+    mockSnapshot.mockResolvedValue(snapshotWith(1, 'Juan'));
+    appStateHandler('active');
+    await flush();
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    expect(textsOf(renderer)).not.toContain(RENAME_TEXTS.title);
+  });
+
+  it('an attendance read that did not answer decides nothing; the first one that answers does', async () => {
+    const renderer = await open(SIGNED_OUT, null);
+    expect(await seenMark()).toBeNull();
+    expect(textsOf(renderer)).not.toContain(RENAME_TEXTS.title);
+
+    mockSnapshot.mockResolvedValue(snapshotWith(2, 'Juan'));
+    appStateHandler('active');
+    await flush();
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining(['attendance:Login', RENAME_TEXTS.title]),
+    );
+    expect(await seenMark()).toBeNull();
+  });
+
+  it('only over the attendance Login: not over another of its screens, nor over Entrar, and back on the Login until closed', async () => {
+    const renderer = await open(SIGNED_OUT, snapshotWith(1, 'Juan'));
+    expect(textsOf(renderer)).toContain(RENAME_TEXTS.title);
+
+    act(() => mockFacialNav?.navigate('Dashboard'));
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Dashboard');
+    expect(textsOf(renderer)).not.toContain(RENAME_TEXTS.title);
+
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(textsOf(renderer)).toContain(RENAME_TEXTS.title);
+
+    press(renderer, '¿Residente u oficina?');
+    await flush();
+    expect(textsOf(renderer)).toContain('Correo');
+    expect(textsOf(renderer)).not.toContain(RENAME_TEXTS.title);
+    expect(await seenMark()).toBeNull();
   });
 });
 

@@ -20,6 +20,7 @@ import {
   NavigationContainer,
   createNavigationContainerRef,
   useFocusEffect,
+  useIsFocused,
   useNavigationState,
 } from '@react-navigation/native';
 import type { NavigationState } from '@react-navigation/native';
@@ -57,6 +58,8 @@ import { NATIVE_APP_VERSION } from '../onsite/version';
 import { JORNADA_COLORS } from '../ui/tokens';
 import { DiagnosticsScreen } from './DiagnosticsScreen';
 import { EntryScreen } from './EntryScreen';
+import { RenameNoticeSheet, useRenameNotice } from './RenameNotice';
+import type { RenameNotice } from './RenameNotice';
 import { ShellStripBar } from './ShellStrip';
 import { decideEntry, routeAfterSessionChange } from './entry';
 import { shellStripFor, ShellStripKind } from './strip';
@@ -109,6 +112,12 @@ const SignInEditingContext = createContext<{ current: boolean }>({
 
 /** `FacialNavigator`'s `initialRouteName`. */
 const FACIAL_INITIAL_ROUTE: keyof RootStackParams = 'Login';
+
+/** Whether the notice of the new name is owed, read once by the root; attendance shows it over its Login. */
+const RenameNoticeContext = createContext<RenameNotice>({
+  due: false,
+  dismiss: () => undefined,
+});
 
 type ShellProps<R extends ShellRoute> = NativeStackScreenProps<
   ShellStackParams,
@@ -172,6 +181,8 @@ function AsistenciaRoute({
   const { state } = useSession();
   const { project } = useMyProject();
   const { refresh: readAttendanceAgain } = useAttendance();
+  const renameNotice = useContext(RenameNoticeContext);
+  const focused = useIsFocused();
   // Leaving attendance — back to Klima or anywhere else — what it holds (a face enrolled,
   // a mark made) is read again at once, not only at the next return to the foreground.
   useFocusEffect(useCallback(() => readAttendanceAgain, [readAttendanceAgain]));
@@ -195,27 +206,36 @@ function AsistenciaRoute({
       : STRIP_TEXTS.backToHome;
 
   return (
-    <View style={styles.fill}>
+    <>
       <View style={styles.fill}>
-        <FacialGate
-          onLeave={hasSession ? toKlima : undefined}
-          leaveLabel={hasSession ? backLabel : undefined}
-          reassureReports={canOpenInSession(state, OnsiteScreen.HOY)}
-        >
-          <FacialNavigator />
-        </FacialGate>
+        <View style={styles.fill}>
+          <FacialGate
+            onLeave={hasSession ? toKlima : undefined}
+            leaveLabel={hasSession ? backLabel : undefined}
+            reassureReports={canOpenInSession(state, OnsiteScreen.HOY)}
+          >
+            <FacialNavigator />
+          </FacialGate>
+        </View>
+        {strip ? (
+          <ShellStripBar
+            strip={strip}
+            onPress={() =>
+              strip.kind === ShellStripKind.SIGN_IN
+                ? navigation.navigate(ShellRoute.ENTRAR)
+                : toKlima()
+            }
+          />
+        ) : null}
       </View>
-      {strip ? (
-        <ShellStripBar
-          strip={strip}
-          onPress={() =>
-            strip.kind === ShellStripKind.SIGN_IN
-              ? navigation.navigate(ShellRoute.ENTRAR)
-              : toKlima()
-          }
-        />
-      ) : null}
-    </View>
+      {/* Over the Login (or the gate before it), never over a camera or another attendance screen. */}
+      <RenameNoticeSheet
+        open={
+          renameNotice.due && focused && facialRoute === FACIAL_INITIAL_ROUTE
+        }
+        onClose={renameNotice.dismiss}
+      />
+    </>
   );
 }
 
@@ -460,6 +480,7 @@ function Shell(): React.JSX.Element {
       }).route,
   );
   const signInEditing = useRef(false);
+  const renameNotice = useRenameNotice(faceProfiles);
   const paintStatusBar = useShellStatusBar();
   const gallery = devGallery();
   // Always the latest function, without being a reason to restart the retry timer below.
@@ -536,61 +557,63 @@ function Shell(): React.JSX.Element {
 
   return (
     <SignInEditingContext.Provider value={signInEditing}>
-      <View
-        style={styles.fill}
-        onStartShouldSetResponderCapture={() => {
-          touched.current = true;
-          return false; // only watching: the touch goes on to whoever it was for
-        }}
-      >
-        <NavigationContainer
-          ref={navigationRef}
-          theme={THEME}
-          onReady={paintStatusBar}
-          onStateChange={paintStatusBar}
+      <RenameNoticeContext.Provider value={renameNotice}>
+        <View
+          style={styles.fill}
+          onStartShouldSetResponderCapture={() => {
+            touched.current = true;
+            return false; // only watching: the touch goes on to whoever it was for
+          }}
         >
-          <Stack.Navigator
-            initialRouteName={initialRoute}
-            screenOptions={{ headerShown: false }}
+          <NavigationContainer
+            ref={navigationRef}
+            theme={THEME}
+            onReady={paintStatusBar}
+            onStateChange={paintStatusBar}
           >
-            <Stack.Screen name={ShellRoute.INICIO} component={InicioRoute} />
-            <Stack.Screen
-              name={ShellRoute.ASISTENCIA}
-              component={AsistenciaRoute}
-              initialParams={{ origin: AttendanceOrigin.ENTRY }}
-            />
-            <Stack.Screen name={ShellRoute.ENTRAR} component={EntrarRoute} />
-            <Stack.Screen name={ShellRoute.KLIMA} component={KlimaRoute} />
-            {__DEV__ ? (
-              <Stack.Screen name={ShellRoute.DIAGNOSTICO}>
-                {({ navigation }) => {
-                  return (
-                    <DiagnosticsScreen
-                      onBack={() => navigation.goBack()}
-                      tools={
-                        gallery ? (
-                          <gallery.GalleryRow
-                            onPress={() =>
-                              navigation.navigate(gallery.GALLERY_ROUTE)
-                            }
-                          />
-                        ) : null
-                      }
-                    />
-                  );
-                }}
-              </Stack.Screen>
-            ) : null}
-            {__DEV__ && gallery ? (
-              <Stack.Screen name={gallery.GALLERY_ROUTE}>
-                {({ navigation }) => (
-                  <gallery.GalleryScreen onBack={() => navigation.goBack()} />
-                )}
-              </Stack.Screen>
-            ) : null}
-          </Stack.Navigator>
-        </NavigationContainer>
-      </View>
+            <Stack.Navigator
+              initialRouteName={initialRoute}
+              screenOptions={{ headerShown: false }}
+            >
+              <Stack.Screen name={ShellRoute.INICIO} component={InicioRoute} />
+              <Stack.Screen
+                name={ShellRoute.ASISTENCIA}
+                component={AsistenciaRoute}
+                initialParams={{ origin: AttendanceOrigin.ENTRY }}
+              />
+              <Stack.Screen name={ShellRoute.ENTRAR} component={EntrarRoute} />
+              <Stack.Screen name={ShellRoute.KLIMA} component={KlimaRoute} />
+              {__DEV__ ? (
+                <Stack.Screen name={ShellRoute.DIAGNOSTICO}>
+                  {({ navigation }) => {
+                    return (
+                      <DiagnosticsScreen
+                        onBack={() => navigation.goBack()}
+                        tools={
+                          gallery ? (
+                            <gallery.GalleryRow
+                              onPress={() =>
+                                navigation.navigate(gallery.GALLERY_ROUTE)
+                              }
+                            />
+                          ) : null
+                        }
+                      />
+                    );
+                  }}
+                </Stack.Screen>
+              ) : null}
+              {__DEV__ && gallery ? (
+                <Stack.Screen name={gallery.GALLERY_ROUTE}>
+                  {({ navigation }) => (
+                    <gallery.GalleryScreen onBack={() => navigation.goBack()} />
+                  )}
+                </Stack.Screen>
+              ) : null}
+            </Stack.Navigator>
+          </NavigationContainer>
+        </View>
+      </RenameNoticeContext.Provider>
     </SignInEditingContext.Provider>
   );
 }
