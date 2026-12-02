@@ -12111,4 +12111,277 @@ rollback;
 select test.refuses('otis', $q$select public.submit_report(test.report(
   '20000000-0000-0000-0000-000000001431', '10000000-0000-0000-0000-000000001401', 'inicio'))$q$);
 
+-- ─── TS.2: the safety report and the store's ─────────────────────────────────
+
+\echo '144. the server sets the report type from the role, whatever the phone says'
+begin;
+do $$
+begin
+  assert (select count(*) from public.reports where report_type <> 'obra') = 0,
+    'every report there was before is the site''s';
+end $$;
+-- Each says it is something else.
+select test.sign_in('00000000-0000-0000-0000-000000001404', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001441', '10000000-0000-0000-0000-000000001401',
+  'inicio', '{"reportType":"sst","report_type":"sst","type":"almacen"}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001442', '10000000-0000-0000-0000-000000001401',
+  'inicio', '{"reportType":"obra","report_type":"almacen"}'));
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001402', 'almacenista');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001443', '10000000-0000-0000-0000-000000001401',
+  'cierre', '{"reportType":"sst","report_type":"obra"}'));
+reset role;
+-- An admin with a project reports the site, as before.
+select test.sign_in('00000000-0000-0000-0000-00000000000d', 'admin');
+select public.assign_project('00000000-0000-0000-0000-00000000000d', '10000000-0000-0000-0000-000000001402');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001444', '10000000-0000-0000-0000-000000001402',
+  'mediodia', '{"reportType":"sst"}'));
+reset role;
+do $$
+begin
+  assert (select string_agg(right(id::text, 2) || ':' || report_type, ' ' order by id) from public.reports
+          where id between '20000000-0000-0000-0000-000000001441' and '20000000-0000-0000-0000-000000001444')
+    = '41:obra 42:sst 43:almacen 44:obra',
+    'the resident''s is the site''s, the SST''s safety, the storekeeper''s the store''s, the admin''s the site''s';
+end $$;
+-- Nobody changes it afterwards: a report takes no update.
+select test.refuses('sara', $q$update public.reports set report_type = 'obra' where id = '20000000-0000-0000-0000-000000001442'$q$);
+select test.refuses('rosa', $q$update public.reports set report_type = 'sst' where id = '20000000-0000-0000-0000-000000001441'$q$);
+rollback;
+
+\echo '145. what an SST''s review saves: the talk''s attendees, observations and pending items; only hers, only on hers'
+begin;
+select test.sign_in('00000000-0000-0000-0000-000000001404', 'residente');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001451', '10000000-0000-0000-0000-000000001401',
+  'inicio', '{"capturedAt":"2026-11-26T12:00:00Z"}'));
+select public.apply_report_extraction('20000000-0000-0000-0000-000000001451',
+  '{"activities":[],"crew":[],"newBlockers":[{"id":"30000000-0000-0000-0000-000000001451","description":"falta cable",
+    "category":"materiales","owner":null,"dueDate":null}],"closedBlockerIds":[]}', 1);
+reset role;
+select test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001452', '10000000-0000-0000-0000-000000001401',
+  'inicio', '{"capturedAt":"2026-11-26T12:10:00Z","safetyTopic":null}'));
+select public.apply_report_extraction('20000000-0000-0000-0000-000000001452',
+  '{"safetyTopic":"Trabajo en alturas","talkAttendees":22,
+    "safetyObservations":[{"kind":"epp_faltante","description":"dos sin guantes dieléctricos","area":null},
+                          {"kind":"condicion_insegura","description":"zanja de media tensión sin señalizar","area":"bloque 3"}],
+    "notes":"Seguridad: sin incidentes","activities":[],"crew":[],
+    "newBlockers":[{"id":"30000000-0000-0000-0000-000000001452","description":"señalizar la zanja",
+      "category":"seguridad_trabajo","owner":"Construyendo","dueDate":"2026-11-26"}],
+    "closedBlockerIds":["30000000-0000-0000-0000-000000001451"]}', 1);
+reset role;
+do $$
+declare
+  r record;
+begin
+  select * into strict r from public.reports where id = '20000000-0000-0000-0000-000000001452';
+  assert (r.safety_topic, r.talk_attendees, r.notes) = ('Trabajo en alturas', 22::smallint, 'Seguridad: sin incidentes'),
+    'the talk, how many attended and the notes';
+  assert (select string_agg(position || ':' || kind || ':' || description || ':' || coalesce(area, '-'), ' | ' order by position)
+          from public.report_safety_observations where report_id = r.id)
+    = '1:epp_faltante:dos sin guantes dieléctricos:- | 2:condicion_insegura:zanja de media tensión sin señalizar:bloque 3',
+    'the observations, in order, each with its kind and area';
+  assert (select (category, owner, due_date, status, opened_report_id) from public.blockers
+          where id = '30000000-0000-0000-0000-000000001452')
+    = ('seguridad_trabajo'::public.variance_reason, 'Construyendo'::text, '2026-11-26'::date, 'abierto'::public.blocker_status,
+       r.id),
+    'a pending item with an owner and a date is a safety blocker of hers';
+  assert (select status from public.blockers where id = '30000000-0000-0000-0000-000000001451') = 'abierto',
+    'and the resident''s missing material is not hers to close';
+end $$;
+-- On a resident's report they are not kept, whatever the payload says, nor is the SST's pending item hers to close.
+select test.sign_in('00000000-0000-0000-0000-000000001404', 'residente');
+select public.apply_report_extraction('20000000-0000-0000-0000-000000001451',
+  '{"talkAttendees":5,"safetyObservations":[{"kind":"acto_inseguro","description":"x","area":null}],
+    "activities":[],"crew":[],"closedBlockerIds":["30000000-0000-0000-0000-000000001452"],
+    "newBlockers":[{"id":"30000000-0000-0000-0000-000000001451","description":"falta cable","category":"materiales",
+      "owner":null,"dueDate":null}]}', 1);
+reset role;
+do $$
+begin
+  assert (select talk_attendees from public.reports where id = '20000000-0000-0000-0000-000000001451') is null
+    and not exists (select 1 from public.report_safety_observations where report_id = '20000000-0000-0000-0000-000000001451'),
+    'a site report holds no safety observations nor attendees';
+  assert (select status from public.blockers where id = '30000000-0000-0000-0000-000000001452') = 'abierto',
+    'the SST''s pending item is not the resident''s review to close';
+end $$;
+-- A later review replaces the observations; one without the keys leaves them (the previous server's payload).
+select test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+select public.apply_report_extraction('20000000-0000-0000-0000-000000001452',
+  '{"talkAttendees":20,"safetyObservations":[{"kind":"permiso_faltante","description":"sin permiso de alturas","area":null}],
+    "activities":[],"crew":[],"closedBlockerIds":[],
+    "newBlockers":[{"id":"30000000-0000-0000-0000-000000001452","description":"señalizar la zanja",
+      "category":"seguridad_trabajo","owner":"Construyendo","dueDate":"2026-11-26"}]}', 1);
+reset role;
+do $$
+begin
+  assert (select talk_attendees from public.reports where id = '20000000-0000-0000-0000-000000001452') = 20
+    and (select string_agg(kind::text, ' ') from public.report_safety_observations
+         where report_id = '20000000-0000-0000-0000-000000001452') = 'permiso_faltante',
+    'each review hears the whole report: its observations replace the earlier ones';
+end $$;
+select test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+select public.apply_report_extraction('20000000-0000-0000-0000-000000001452',
+  '{"notes":"Seguridad: sin incidentes","activities":[],"crew":[],"closedBlockerIds":[],
+    "newBlockers":[{"id":"30000000-0000-0000-0000-000000001452","description":"señalizar la zanja",
+      "category":"seguridad_trabajo","owner":"Construyendo","dueDate":"2026-11-26"}]}', 1);
+reset role;
+do $$
+begin
+  assert (select talk_attendees from public.reports where id = '20000000-0000-0000-0000-000000001452') = 20
+    and (select count(*) from public.report_safety_observations where report_id = '20000000-0000-0000-0000-000000001452') = 1,
+    'a payload without them leaves the attendees and the observations alone';
+end $$;
+-- Hers to close, from a later report of hers.
+select test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+select public.submit_report(test.report('20000000-0000-0000-0000-000000001453', '10000000-0000-0000-0000-000000001401',
+  'cierre', '{"capturedAt":"2026-11-26T22:00:00Z"}'));
+select public.apply_report_extraction('20000000-0000-0000-0000-000000001453',
+  '{"activities":[],"crew":[],"newBlockers":[],"closedBlockerIds":["30000000-0000-0000-0000-000000001452"]}', 1);
+reset role;
+do $$
+begin
+  assert (select (status, closed_report_id) from public.blockers where id = '30000000-0000-0000-0000-000000001452')
+    = ('cerrado'::public.blocker_status, '20000000-0000-0000-0000-000000001453'::uuid),
+    'her afternoon review closes her morning''s pending item';
+end $$;
+-- Who reads them: the terrain, the office; nobody else. Nobody writes them by hand.
+do $$
+begin
+  assert test.count_as('rosa', 'select count(*) from public.report_safety_observations') = 1
+    and test.count_as('luis', 'select count(*) from public.report_safety_observations') = 1
+    and test.count_as('carla', 'select count(*) from public.report_safety_observations') >= 1,
+    'the resident and the storekeeper of the terrain read them, and the office';
+  assert test.count_as('beni', 'select count(*) from public.report_safety_observations') = 0
+    and test.count_as('olivo', 'select count(*) from public.report_safety_observations') = 0
+    and test.count_as('eva', 'select count(*) from public.report_safety_observations') = 0,
+    'a resident of another terrain, a technician and a role nobody granted anything read none';
+end $$;
+select test.refuses('sara', $q$insert into public.report_safety_observations (report_id, position, kind, description)
+  values ('20000000-0000-0000-0000-000000001452', 9, 'acto_inseguro', 'a mano')$q$);
+select test.refuses('sara', $q$update public.report_safety_observations set description = 'otra'$q$);
+select test.refuses('sara', $q$delete from public.report_safety_observations$q$);
+select test.refuses('anon', 'select count(*) from public.report_safety_observations');
+-- Not another's: the storekeeper does not write the SST's report.
+select test.refuses('luis', $q$select public.apply_report_extraction('20000000-0000-0000-0000-000000001452',
+  '{"talkAttendees":1,"activities":[],"crew":[],"newBlockers":[],"closedBlockerIds":[]}', 1)$q$);
+-- The database's limits.
+select test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+select test.expect_error($q$select public.apply_report_extraction('20000000-0000-0000-0000-000000001452',
+  '{"talkAttendees":0}', 1)$q$, '23514');
+select test.expect_error($q$select public.apply_report_extraction('20000000-0000-0000-0000-000000001452',
+  '{"talkAttendees":501}', 1)$q$, '23514');
+select test.expect_error($q$select public.apply_report_extraction('20000000-0000-0000-0000-000000001452',
+  '{"safetyObservations":[{"kind":"acto_inseguro","description":"","area":null}]}', 1)$q$, '23514');
+select test.expect_error($q$select public.apply_report_extraction('20000000-0000-0000-0000-000000001452',
+  '{"safetyObservations":[{"kind":"chisme","description":"x","area":null}]}', 1)$q$, '22P02');
+reset role;
+rollback;
+
+\echo '146. a resident''s board, day and table keep their meaning when an SST or a storekeeper reports in the same moment'
+-- Friday 2026-11-27 on 0140: Rosa's morning at 7:00, then Sara's at 7:30 and Luis's at 8:00 in the same morning, and
+-- Sara's at noon. An SST's pending item and a storekeeper's missing tool. All undone at the end.
+begin;
+do $$
+declare
+  was record;
+  morning record;
+  day jsonb;
+  sst jsonb;
+begin
+  perform test.sign_in('00000000-0000-0000-0000-000000001404', 'residente');
+  perform public.submit_report(test.report('20000000-0000-0000-0000-000000001461', '10000000-0000-0000-0000-000000001401',
+    'inicio', '{"capturedAt":"2026-11-27T12:00:00Z"}'));
+  reset role;
+  perform test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+  select * into strict was from public.project_day_board('2026-11-27') where code = '0140' and moment = 'manana';
+  reset role;
+
+  perform test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+  perform public.submit_report(test.report('20000000-0000-0000-0000-000000001462', '10000000-0000-0000-0000-000000001401',
+    'inicio', '{"capturedAt":"2026-11-27T12:30:00Z"}'));
+  perform public.submit_report(test.report('20000000-0000-0000-0000-000000001463', '10000000-0000-0000-0000-000000001401',
+    'mediodia', '{"capturedAt":"2026-11-27T17:00:00Z"}'));
+  perform public.apply_report_extraction('20000000-0000-0000-0000-000000001462',
+    '{"safetyTopic":"Uso de arnés","talkAttendees":18,
+      "safetyObservations":[{"kind":"acto_inseguro","description":"subió sin arnés","area":"mesa 12"}],
+      "activities":[],"crew":[],"closedBlockerIds":[],
+      "newBlockers":[{"id":"30000000-0000-0000-0000-000000001461","description":"revisar arneses","category":"seguridad_trabajo",
+        "owner":"Sara","dueDate":"2026-11-28"}]}', 1);
+  reset role;
+  perform test.sign_in('00000000-0000-0000-0000-000000001402', 'almacenista');
+  perform public.submit_report(test.report('20000000-0000-0000-0000-000000001464', '10000000-0000-0000-0000-000000001401',
+    'inicio', '{"capturedAt":"2026-11-27T13:00:00Z"}'));
+  perform public.apply_report_extraction('20000000-0000-0000-0000-000000001464',
+    '{"notes":"Por agotarse: tornillería M8","activities":[],"crew":[],"closedBlockerIds":[],
+      "newBlockers":[{"id":"30000000-0000-0000-0000-000000001462","description":"pulidora prestada sin devolver",
+        "category":"seguridad","owner":null,"dueDate":null}]}', 1);
+  reset role;
+
+  perform test.sign_in('00000000-0000-0000-0000-00000000000c', 'coordinador');
+  select * into strict morning from public.project_day_board('2026-11-27') where code = '0140' and moment = 'manana';
+  assert (morning.reports, morning.last_at, morning.last_by, morning.last_site_status)
+    = (was.reports, was.last_at, was.last_by, was.last_site_status) and morning.last_by = 'Rosa Residente',
+    'the morning on the board is still Rosa''s one report: theirs do not count, nor become the last one';
+  assert not exists (select 1 from public.project_day_board('2026-11-27') where code = '0140' and moment = 'mediodia'),
+    'the SST''s noon report does not fill the site''s midday';
+  assert 'pulidora prestada sin devolver' = any (morning.open_blockers)
+    and not 'revisar arneses' = any (morning.open_blockers),
+    'the storekeeper''s missing tool is listed with what stops the site; the SST''s pending item is not a blocker of the work';
+  reset role;
+
+  -- The day, as Discord and the board's day read it: every report, each with its type and what it holds.
+  perform test.sign_in('00000000-0000-0000-0000-000000001404', 'residente');
+  day := public.project_day_reports('10000000-0000-0000-0000-000000001401', '2026-11-27');
+  assert (select string_agg(r ->> 'author_name' || ':' || (r ->> 'report_type'), ' ' order by (r ->> 'captured_at')::timestamptz)
+          from jsonb_array_elements(day -> 'reports') r)
+    = 'Rosa Residente:obra Sara Seguridad:sst Luis Almacén:almacen Sara Seguridad:sst', 'four reports of the day, each with its type';
+  select r into strict sst from jsonb_array_elements(day -> 'reports') r
+    where r ->> 'author_name' = 'Sara Seguridad' and r ->> 'moment' = 'manana';
+  assert (sst ->> 'safety_topic', (sst ->> 'talk_attendees')::integer) = ('Uso de arnés', 18), 'the talk and its attendees';
+  assert sst -> 'safety_observations' = '[{"kind":"acto_inseguro","description":"subió sin arnés","area":"mesa 12"}]'::jsonb,
+    'its observations';
+  assert sst -> 'problems'
+    = '[{"description":"revisar arneses","category":"seguridad_trabajo","owner":"Sara","due_date":"2026-11-28"}]'::jsonb,
+    'and its pending item, with who and for when';
+  reset role;
+
+  -- The table: Rosa has the morning only, as she did.
+  perform test.sign_in('00000000-0000-0000-0000-000000001401', 'sst');
+  assert (select today_moments from public.weekly_compliance('2026-11-27')
+          where user_id = '00000000-0000-0000-0000-000000001404') = array['manana']::public.report_moment[],
+    'Rosa''s day in the table is her own';
+  reset role;
+end $$;
+rollback;
+
+\echo '147. what the safety and store migrations leave exposed: the type, the new table, its policies and privileges'
+do $$
+begin
+  assert (select array_agg(e.enumlabel::text order by e.enumsortorder) from pg_enum e
+          where e.enumtypid = 'public.report_type'::regtype) = array['obra', 'sst', 'almacen'], 'the three report types';
+  assert 'seguridad_trabajo' = any (enum_range(null::public.variance_reason)::text[]), 'the new reason';
+  assert (select relrowsecurity from pg_class where oid = 'public.report_safety_observations'::regclass),
+    'the observations have row level security';
+  assert (select array_agg(polcmd::text order by polcmd) from pg_policy
+          where polrelid = 'public.report_safety_observations'::regclass) = array['r'],
+    'one policy, to read: nobody writes them but the extraction';
+  assert not has_table_privilege('authenticated', 'public.report_safety_observations', 'insert')
+    and not has_table_privilege('authenticated', 'public.report_safety_observations', 'update')
+    and not has_table_privilege('authenticated', 'public.report_safety_observations', 'delete')
+    and not has_table_privilege('anon', 'public.report_safety_observations', 'select'),
+    'no write privilege for a session, and nothing for a visitor';
+  assert exists (select 1 from pg_index i where i.indrelid = 'public.report_safety_observations'::regclass
+                 and i.indkey[0] = (select attnum from pg_attribute
+                                    where attrelid = 'public.report_safety_observations'::regclass and attname = 'report_id')),
+    'an index leads with report_id (the foreign key and the policy)';
+  assert not has_function_privilege('authenticated', 'public.stamp_report_type()', 'execute')
+    and not has_function_privilege('anon', 'public.stamp_report_type()', 'execute'),
+    'the trigger function is nobody''s to call';
+  assert (select tgenabled from pg_trigger where tgname = 'reports_stamp_type'
+          and tgrelid = 'public.reports'::regclass) = 'O', 'and its trigger fires on every insert';
+end $$;
+
 \echo 'ALL ACCESS CHECKS PASSED'
