@@ -8,6 +8,7 @@ import { JText } from '../../src/ui/JText';
 import {
   JORNADA_TYPE,
   MAX_FONT_SCALE,
+  MIN_TEXT_SP,
   TONE_COLOR,
   TextRole,
   TextTone,
@@ -63,5 +64,27 @@ describe('JText', () => {
     expect(node.props.numberOfLines).toBe(2);
     expect(node.props.accessibilityRole).toBe('alert');
     expect(node.props.accessibilityLiveRegion).toBe('polite');
+  });
+
+  it('a text kept to its lines shrinks, but never under 18 sp: text already at 18 sp never shrinks (M-R2-3)', () => {
+    expect(MIN_TEXT_SP).toBe(18);
+    for (const role of Object.values(TextRole)) {
+      const node = textOf(
+        <JText role={role} fitLines={1}>
+          Hola
+        </JText>,
+      );
+      const { fontSize } = JORNADA_TYPE[role];
+      const scale = node.props.adjustsFontSizeToFit
+        ? node.props.minimumFontScale
+        : 1;
+      expect([role, fontSize * scale >= MIN_TEXT_SP]).toEqual([role, true]);
+    }
+    const body = textOf(
+      <JText role={TextRole.BODY} fitLines={2}>
+        Grabar segundo audio
+      </JText>,
+    );
+    expect(body.props.minimumFontScale ?? 1).toBe(1);
   });
 });

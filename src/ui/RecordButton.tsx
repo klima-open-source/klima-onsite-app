@@ -97,11 +97,11 @@ export function RecordButton(props: {
             role={recording ? TextRole.TITLE_XL : TextRole.TITLE}
             tone={tone}
             centered
-            fitLines={1}
+            numberOfLines={1}
           >
             {label}
           </JText>
-          <JText role={TextRole.BODY} tone={tone} centered fitLines={2}>
+          <JText role={TextRole.BODY} tone={tone} centered>
             {sublabel}
           </JText>
         </View>

@@ -5,6 +5,7 @@ import {
   JORNADA_TYPE,
   MAX_FONT_SCALE,
   MIN_FIT_SCALE,
+  MIN_TEXT_SP,
   TONE_COLOR,
   TextRole,
   TextTone,
@@ -20,8 +21,9 @@ export interface JTextProps {
   /** Centred, as inside a round button. */
   centered?: boolean;
   /**
-   * Keeps to this many lines, shrinking (down to `MIN_FIT_SCALE`) rather than
-   * breaking a word: a button's verb on a narrow phone or at 130 %.
+   * Keeps to this many lines, shrinking (down to `MIN_FIT_SCALE`, never under
+   * `MIN_TEXT_SP`) rather than breaking a word: a button's verb on a narrow
+   * phone or at 130 %. Text already at 18 sp does not shrink at all.
    */
   fitLines?: number;
   accessibilityRole?: AccessibilityRole;
@@ -50,7 +52,10 @@ export function JText(props: JTextProps): React.JSX.Element {
       : {
           numberOfLines: fitLines,
           adjustsFontSizeToFit: true,
-          minimumFontScale: MIN_FIT_SCALE,
+          minimumFontScale: Math.max(
+            MIN_FIT_SCALE,
+            MIN_TEXT_SP / JORNADA_TYPE[role].fontSize,
+          ),
         };
   return (
     <Text

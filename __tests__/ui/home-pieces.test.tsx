@@ -294,7 +294,7 @@ describe('RecordButton', () => {
     expect(colors.every(color => contrast(color, C.fondo) >= 7)).toBe(true);
   });
 
-  it('its two texts stay inside the circle: centred, the verb on one line and the hint on two, shrinking rather than spilling', () => {
+  it('its two texts stay inside the circle: centred, the verb on one line; neither shrinks under the field’s 18 sp — the hint wraps (M-R2-3)', () => {
     const renderer = render(
       <RecordButton
         recording={false}
@@ -310,14 +310,11 @@ describe('RecordButton', () => {
           node.type === 'Text' &&
           node.props.children === children,
       );
-    expect(text('AUDIO').props).toMatchObject({
-      numberOfLines: 1,
-      adjustsFontSizeToFit: true,
-    });
-    expect(text('Grabar segundo audio').props).toMatchObject({
-      numberOfLines: 2,
-      adjustsFontSizeToFit: true,
-    });
+    expect(text('AUDIO').props.numberOfLines).toBe(1);
+    // Only FOTO and ENVIAR shrink to fit; nothing in the circle does.
+    expect(text('AUDIO').props.adjustsFontSizeToFit).toBeUndefined();
+    expect(text('Grabar segundo audio').props.adjustsFontSizeToFit).toBeUndefined();
+    expect(text('Grabar segundo audio').props.numberOfLines).toBeUndefined();
     expect(flat(text('Grabar segundo audio')).textAlign).toBe('center');
   });
 

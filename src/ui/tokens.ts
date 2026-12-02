@@ -123,10 +123,12 @@ export const JORNADA_SHADOW = {
   },
 } as const;
 export const MAX_FONT_SCALE = 1.4;
+/** The field's rule: no text under 18 sp, not even shrunk to fit. */
+export const MIN_TEXT_SP = 18;
 /**
- * How far a text that must keep its lines (a button's verb, the round
- * button's line) may shrink to fit on a narrow phone or at a large font scale:
- * a 24 sp verb never goes under 18 sp.
+ * How far a button's verb that must keep to one line (FOTO, ENVIAR) may shrink
+ * to fit on a narrow phone or at a large font scale: a 24 sp verb never goes
+ * under 18 sp, and text already at 18 sp never shrinks (`MIN_TEXT_SP`).
  */
 export const MIN_FIT_SCALE = 0.75;
 /** The web's SCREEN_SETTLE_MS (web/app/features/reports/recording.ts), copied: src/ui cannot import ~/. */
