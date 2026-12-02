@@ -113,6 +113,16 @@ describe('the development gallery', () => {
   });
 
   it('shows the SST’s home and the storekeeper’s home and report, with their own points', () => {
+    const backHandlers: Array<() => boolean | null | undefined> = [];
+    jest
+      .spyOn(require('react-native').BackHandler, 'addEventListener')
+      .mockImplementation((...args: unknown[]) => {
+        const handler = args[1] as () => boolean;
+        backHandlers.push(handler);
+        return {
+          remove: () => backHandlers.splice(backHandlers.indexOf(handler), 1),
+        };
+      });
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     const shown = (state: string) => {
       press(renderer, state);
@@ -152,6 +162,28 @@ describe('the development gallery', () => {
     ).toEqual(
       expect.arrayContaining([BANNER, 'Entendí', '✓ Movimientos', 'Novedades']),
     );
+    // «REPORTE DE AUDIO» opens the store's report, as on the real home; its arrow and the phone's back come home.
+    press(renderer, 'Casa del almacenista');
+    press(renderer, 'REPORTE DE AUDIO');
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([BANNER, 'Reporte del almacén']),
+    );
+    const arrow = renderer.root.find(
+      node =>
+        node.props.accessibilityLabel === 'Volver' &&
+        typeof node.props.onPress === 'function',
+    );
+    act(() => {
+      arrow.props.onPress();
+    });
+    expect(textsOf(renderer)).toContain('Almacén · 0000');
+    press(renderer, 'REPORTE DE AUDIO');
+    act(() => {
+      backHandlers[backHandlers.length - 1]();
+    });
+    expect(textsOf(renderer)).toContain('Almacén · 0000');
+    expect(textsOf(renderer)).toContain(BANNER);
+    press(renderer, 'Volver a la galería');
     expect(shown('Reporte del almacén').texts).toEqual(
       expect.arrayContaining([
         BANNER,
@@ -191,9 +223,14 @@ describe('the development gallery', () => {
         'Mi registro. Tiempo extra estimado de Residente de prueba en diciembre: 5 h 42 min.',
       ]),
     );
-    expect(shown('Casa del almacenista · Jornada cerrada').buttons).toContain(
-      'Jornada de Residente de prueba. Entrada 6:58 a. m. · salida 5:26 p. m.',
+    // The storekeeper's sample is the storekeeper's: no resident's name on it.
+    const storeJornada = shown('Casa del almacenista · Jornada cerrada');
+    expect(storeJornada.buttons).toContain(
+      'Jornada de Almacenista de prueba. Entrada 6:58 a. m. · salida 5:26 p. m.',
     );
+    expect(
+      [...storeJornada.texts, ...storeJornada.buttons].join(' '),
+    ).not.toMatch(/Residente/);
     expect(shown('Jornada · corriendo').texts).toEqual(
       expect.arrayContaining([
         BANNER,
@@ -377,7 +414,7 @@ describe('the development gallery', () => {
         } else if (/\.(ts|tsx)$/.test(entry.name)) {
           const source = fs.readFileSync(full, 'utf8');
           if (
-            /dev-gallery\/samples|\bSAMPLE_(USER|PROJECT|ATTENDANCE|REPORTS)\b|Obra de prueba/.test(
+            /dev-gallery\/samples|\bSAMPLE_(USER|PROJECT|ATTENDANCE|STORE_ATTENDANCE|REPORTS)\b|Obra de prueba|Almacenista de prueba/.test(
               source,
             )
           ) {

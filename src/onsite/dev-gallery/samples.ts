@@ -69,6 +69,12 @@ export const SAMPLE_ATTENDANCE: AttendanceSummary = {
   waiting: 0,
 };
 
+/** The storekeeper's own profile: the store's home never wears the resident's name. */
+export const SAMPLE_STORE_ATTENDANCE: AttendanceSummary = {
+  ...SAMPLE_ATTENDANCE,
+  ownerName: 'Almacenista de prueba',
+};
+
 /** The gallery's fixed day for the hours: a Thursday, with a week and a month behind it. */
 export const SAMPLE_DAY = '2026-12-10';
 

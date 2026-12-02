@@ -7,7 +7,9 @@
  * (`GALLERY_ROUTE`): this file is the shell's only door, required only when
  * `__DEV__`, so a release bundle carries none of it — not even its name. Its screens are the pure views: nothing
  * here touches `onsite.db`, the recorder, the camera, the network or the
- * Keychain, and every button does nothing.
+ * Keychain, and every button does nothing — but the storekeeper's «REPORTE DE
+ * AUDIO», which opens the store's report over the home, as the real one does
+ * (its arrow and the phone's back come home).
  */
 import React, { useEffect, useState } from 'react';
 import { BackHandler, ScrollView, StyleSheet, View } from 'react-native';
@@ -68,6 +70,7 @@ import {
   SAMPLE_RESOLVED,
   SAMPLE_PROJECT,
   SAMPLE_REPORTS,
+  SAMPLE_STORE_ATTENDANCE,
   SAMPLE_USER,
   STUCK_OUTBOX,
   UNREAD_OUTBOX,
@@ -164,26 +167,46 @@ function home(
   );
 }
 
-function storeHome(
-  report: ReportView,
-  jornada: Jornada | null = null,
-): React.JSX.Element {
+/** The storekeeper's home: «REPORTE DE AUDIO» opens the store's report in place; its arrow and the phone's back come home. */
+function StoreHomeSample(props: {
+  report: ReportView;
+  jornada: Jornada | null;
+}): React.JSX.Element {
+  const [reportOpen, setReportOpen] = useState(false);
+  useEffect(() => {
+    if (!reportOpen) return undefined;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setReportOpen(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [reportOpen]);
+  if (reportOpen) {
+    return storeReport(props.report, () => setReportOpen(false));
+  }
   return (
     <StoreHomeView
       project={SAMPLE_PROJECT}
-      attendance={SAMPLE_ATTENDANCE}
-      jornada={jornada}
+      attendance={SAMPLE_STORE_ATTENDANCE}
+      jornada={props.jornada}
       snapshot={QUIET_OUTBOX}
       resolved={[]}
-      report={report}
+      report={props.report}
       signingOut={false}
-      onOpenReport={noop}
+      onOpenReport={() => setReportOpen(true)}
       onSendNow={noop}
       onOpenJornada={noop}
       onOpenAvisos={noop}
       onOpenRecord={noop}
     />
   );
+}
+
+function storeHome(
+  report: ReportView,
+  jornada: Jornada | null = null,
+): React.JSX.Element {
+  return <StoreHomeSample report={report} jornada={jornada} />;
 }
 
 function jornadaScreen(
@@ -201,14 +224,17 @@ function jornadaScreen(
   );
 }
 
-function storeReport(report: ReportView): React.JSX.Element {
+function storeReport(
+  report: ReportView,
+  onBack: () => void = noop,
+): React.JSX.Element {
   return (
     <StoreReportScreen
       project={SAMPLE_PROJECT}
       snapshot={QUIET_OUTBOX}
       report={report}
       signingOut={false}
-      onBack={noop}
+      onBack={onBack}
       onOpenCamera={noop}
       onSendNow={noop}
       onOpenAvisos={noop}
