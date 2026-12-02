@@ -1,0 +1,403 @@
+/**
+ * @jest-environment node
+ */
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import React from 'react';
+import { AppState, BackHandler } from 'react-native';
+import { act } from 'react-test-renderer';
+import type TestRenderer from 'react-test-renderer';
+import { UserRole } from '~/types/user';
+import { SessionStatus } from '../../src/onsite/auth/auth-service';
+import type { AuthState } from '../../src/onsite/auth/auth-service';
+import type { OutboxSnapshot } from '../../src/onsite/outbox/outbox-controller';
+import { flush, press, render, textsOf } from '../../test-support/screen';
+import { newPhone } from '../../test-support/sqlite-phone';
+import type { Phone } from '../../test-support/sqlite-phone';
+
+jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
+
+const PROJECT = { id: 'p1', code: '0054', name: 'Magangué Occidente' };
+
+// --- the session: a resident with the native report on ------------------------
+let mockAuth: AuthState;
+const mockRequest = jest.fn();
+jest.mock('../../src/onsite/auth/SessionProvider', () => ({
+  useSession: () => ({
+    state: mockAuth,
+    api: { request: (...args: unknown[]) => mockRequest(...args) },
+    signIn: jest.fn(),
+    signOut: jest.fn().mockResolvedValue(undefined),
+    retryRestore: jest.fn().mockResolvedValue(undefined),
+  }),
+}));
+
+// --- the outbox: quiet, over a real onsite.db on a temporary disk ------------
+const QUIET: OutboxSnapshot = {
+  pendingMine: 0,
+  sendingNow: false,
+  lastError: null,
+  othersWaiting: 0,
+};
+jest.mock('../../src/onsite/outbox/useOutbox', () => ({
+  useOutbox: () => ({
+    snapshot: QUIET,
+    sendNow: jest.fn().mockResolvedValue(undefined),
+    afterCapture: jest.fn().mockResolvedValue(undefined),
+  }),
+}));
+let mockPhone: Phone;
+jest.mock('../../src/onsite/outbox/outbox-db', () => ({
+  openOutboxDb: () => ({ store: mockPhone.unbound, files: mockPhone.files }),
+}));
+
+// --- attendance: a stub module with a real nested stack ----------------------
+jest.mock('../../src/facial/FacialGate', () => {
+  const ReactMock = jest.requireActual('react');
+  const { Text } = jest.requireActual('react-native');
+  return {
+    __esModule: true,
+    default: (props: { children: React.ReactNode }) =>
+      ReactMock.createElement(
+        ReactMock.Fragment,
+        null,
+        ReactMock.createElement(Text, null, 'GATE'),
+        props.children,
+      ),
+  };
+});
+jest.mock('../../src/facial/navigation/FacialNavigator', () => {
+  const ReactMock = jest.requireActual('react');
+  const { Text } = jest.requireActual('react-native');
+  const { createNativeStackNavigator: create } = jest.requireActual(
+    '@react-navigation/native-stack',
+  );
+  const Stack = create();
+  return {
+    __esModule: true,
+    default: () =>
+      ReactMock.createElement(
+        Stack.Navigator,
+        { initialRouteName: 'Login', screenOptions: { headerShown: false } },
+        ReactMock.createElement(Stack.Screen, {
+          name: 'Login',
+          component: () =>
+            ReactMock.createElement(Text, null, 'attendance:Login'),
+        }),
+      ),
+  };
+});
+jest.mock('../../src/facial/bridge', () => ({
+  ATTENDANCE_BRIDGE_TIMEOUT_MS: 1_500,
+  createAttendanceBridge: () => ({
+    snapshot: () =>
+      Promise.resolve({
+        profiles: [{ personaId: 1, name: 'Ana' }],
+        currentPersonaId: 1,
+        waiting: 0,
+      }),
+  }),
+}));
+jest.mock('../../src/shell/DiagnosticsScreen', () => {
+  const { Text } = jest.requireActual('react-native');
+  const ReactMock = jest.requireActual('react');
+  return {
+    DiagnosticsScreen: () => ReactMock.createElement(Text, null, 'DIAGNOSTICO'),
+  };
+});
+
+import RootNavigator from '../../src/shell/RootNavigator';
+import { ScreenHeader } from '../../src/ui/ScreenHeader';
+import { AttendanceProvider } from '../../src/shell/use-attendance-snapshot';
+
+function resident(): AuthState {
+  return {
+    status: SessionStatus.SIGNED_IN,
+    profile: {
+      user: {
+        id: 'ana',
+        email: 'ana@example.com',
+        name: 'Ana',
+        role: UserRole.RESIDENT,
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+      },
+      client: { reportScreen: true, minVersion: null },
+      savedAt: '2026-12-01T12:00:00.000Z',
+    },
+  };
+}
+
+const backHandlers: Array<() => boolean | null | undefined> = [];
+
+/** The Android back button: the last listener that answers `true` took it. */
+function pressBack(): boolean {
+  let handled = false;
+  act(() => {
+    for (const handler of [...backHandlers].reverse()) {
+      if (handler()) {
+        handled = true;
+        return;
+      }
+    }
+  });
+  return handled;
+}
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 10; i += 1) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  });
+}
+
+async function openHome(): Promise<TestRenderer.ReactTestRenderer> {
+  const renderer = render(
+    <AttendanceProvider>
+      <RootNavigator />
+    </AttendanceProvider>,
+  );
+  await settle();
+  await flush();
+  expect(textsOf(renderer)).toContain('0054 · Magangué Occidente');
+  return renderer;
+}
+
+/**
+ * The screen in front. A stack keeps the screens under it mounted, so the
+ * front one is the last navy header's screen.
+ */
+function front(
+  renderer: TestRenderer.ReactTestRenderer,
+): TestRenderer.ReactTestInstance {
+  const headers = renderer.root.findAll(
+    node =>
+      typeof node.type === 'string' && node.props.testID === 'screen-header',
+  );
+  // Up from the header's view to its ScreenHeader: the screen is what holds it.
+  let at: TestRenderer.ReactTestInstance | null = headers[headers.length - 1];
+  while (at && at.type !== ScreenHeader) at = at.parent;
+  return at?.parent as TestRenderer.ReactTestInstance;
+}
+
+function frontTexts(renderer: TestRenderer.ReactTestRenderer): string[] {
+  return front(renderer)
+    .findAll(node => typeof node.type === 'string' && node.type === 'Text')
+    .map(node => node.props.children)
+    .flat(Infinity)
+    .filter((child): child is string => typeof child === 'string');
+}
+
+function frontButtons(renderer: TestRenderer.ReactTestRenderer) {
+  return front(renderer).findAll(
+    node =>
+      node.props.accessibilityRole === 'button' &&
+      typeof node.props.onPress === 'function',
+  );
+}
+
+function frontLabels(renderer: TestRenderer.ReactTestRenderer): string[] {
+  return frontButtons(renderer).map(node =>
+    String(node.props.accessibilityLabel),
+  );
+}
+
+/** Presses a button of the screen in front. */
+function tap(renderer: TestRenderer.ReactTestRenderer, label: string): void {
+  const button = frontButtons(renderer).find(node =>
+    String(node.props.accessibilityLabel).startsWith(label),
+  );
+  if (!button) {
+    throw new Error(`No «${label}» in front: ${frontLabels(renderer)}`);
+  }
+  act(() => {
+    button.props.onPress();
+  });
+}
+
+/** The reporter home is in front: its cards are the front screen's. */
+function atHome(renderer: TestRenderer.ReactTestRenderer): boolean {
+  const labels = frontLabels(renderer);
+  return (
+    labels.some(label => label.startsWith('Qué contar')) &&
+    labels.some(label => label.startsWith('Mi registro'))
+  );
+}
+
+/** The press slot's double-tap guard (back buttons, cards) needs the clock to move. */
+function later() {
+  const now = Date.now();
+  jest.spyOn(Date, 'now').mockReturnValue(now + 5_000);
+}
+
+beforeEach(async () => {
+  jest.clearAllMocks();
+  mockPhone = newPhone();
+  mockAuth = resident();
+  mockRequest.mockResolvedValue([PROJECT]);
+  backHandlers.length = 0;
+  jest
+    .spyOn(BackHandler, 'addEventListener')
+    .mockImplementation((_event, handler) => {
+      backHandlers.push(handler);
+      return {
+        remove: () => {
+          backHandlers.splice(backHandlers.indexOf(handler), 1);
+        },
+      };
+    });
+  jest
+    .spyOn(AppState, 'addEventListener')
+    .mockImplementation(() => ({ remove: () => undefined }));
+  await AsyncStorage.clear();
+});
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+describe('Klima navigation: the reporter home and the screens it opens', () => {
+  it('a pilot resident with a project opens on the reporter home, the project asked as them', async () => {
+    const renderer = await openHome();
+    expect(atHome(renderer)).toBe(true);
+    expect(mockRequest).toHaveBeenCalledWith(
+      '/api/projects',
+      expect.objectContaining({ sentAs: 'ana' }),
+    );
+  });
+
+  it.each([
+    ['Qué contar', '1 · Qué se logró'],
+    ['Avisos', 'Todo enviado'],
+    ['Mi registro', 'Qué registra la app'],
+  ])(
+    '«%s» opens its screen; the header arrow comes back home',
+    async (card, shown) => {
+      const renderer = await openHome();
+      tap(renderer, card);
+      await flush();
+      expect(frontTexts(renderer)).toContain(shown);
+      expect(atHome(renderer)).toBe(false);
+      tap(renderer, 'Volver');
+      await flush();
+      expect(atHome(renderer)).toBe(true);
+    },
+  );
+
+  it.each(['Qué contar', 'Avisos', 'Mi registro'])(
+    "«%s»: Android's back comes back home too",
+    async card => {
+      const renderer = await openHome();
+      tap(renderer, card);
+      await flush();
+      expect(atHome(renderer)).toBe(false);
+      expect(pressBack()).toBe(true);
+      await flush();
+      expect(atHome(renderer)).toBe(true);
+    },
+  );
+
+  it('«Qué contar» shows the five points of the report of the moment on the home', async () => {
+    const renderer = await openHome();
+    tap(renderer, 'Qué contar');
+    await flush();
+    expect(frontTexts(renderer)).toEqual(
+      expect.arrayContaining([
+        '1 · Qué se logró',
+        '2 · Qué sigue',
+        '3 · Personal',
+        '4 · Materiales y equipos',
+        '5 · Qué los frena',
+      ]),
+    );
+  });
+
+  it.each([
+    ['Qué registra la app', 'Sí registra'],
+    ['Mi cuenta', 'ana@example.com'],
+  ])(
+    'Mi registro → «%s» is the second level, and back walks home one level at a time',
+    async (row, shown) => {
+      const renderer = await openHome();
+      tap(renderer, 'Mi registro');
+      await flush();
+      tap(renderer, row);
+      await flush();
+      expect(frontTexts(renderer)).toContain(shown);
+
+      later();
+      tap(renderer, 'Volver');
+      await flush();
+      expect(frontLabels(renderer)).toEqual(
+        expect.arrayContaining(['Qué registra la app', 'Mi cuenta']),
+      );
+      expect(pressBack()).toBe(true);
+      await flush();
+      expect(atHome(renderer)).toBe(true);
+    },
+  );
+
+  it('no screen is more than two levels deep: the second-level screens open no Klima screen', async () => {
+    const renderer = await openHome();
+    tap(renderer, 'Mi registro');
+    await flush();
+    tap(renderer, 'Qué registra la app');
+    await flush();
+    expect(frontLabels(renderer)).toEqual(['Volver']);
+
+    pressBack();
+    await flush();
+    tap(renderer, 'Mi cuenta');
+    await flush();
+    // Its rows are the menu's: attendance, the browser, sign out — and the development diagnostics.
+    expect(
+      frontLabels(renderer).filter(
+        label =>
+          !/^(Volver|Mi asistencia|Asistencia de otra persona|Cerrar sesión|Diagnóstico)|Abrir en el navegador/.test(
+            label,
+          ),
+      ),
+    ).toEqual([]);
+  });
+
+  it('the Jornada card opens attendance, and its strip brings the person back home', async () => {
+    const renderer = await openHome();
+    tap(renderer, 'Jornada');
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+    press(renderer, 'Volver a Hoy');
+    await flush();
+    expect(atHome(renderer)).toBe(true);
+  });
+
+  it('in a development build, Mi cuenta opens the diagnostics, and back returns to it', async () => {
+    const renderer = await openHome();
+    tap(renderer, 'Mi registro');
+    await flush();
+    tap(renderer, 'Mi cuenta');
+    await flush();
+    tap(renderer, 'Diagnóstico');
+    await flush();
+    expect(textsOf(renderer)).toContain('DIAGNOSTICO');
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(frontTexts(renderer)).toContain('ana@example.com');
+  });
+
+  it('without the pilot the same person opens on «Usa la web», and the project is never asked', async () => {
+    mockAuth = {
+      ...resident(),
+      profile: {
+        ...(resident().profile as NonNullable<AuthState['profile']>),
+        client: { reportScreen: false, minVersion: null },
+      },
+    } as AuthState;
+    const renderer = render(
+      <AttendanceProvider>
+        <RootNavigator />
+      </AttendanceProvider>,
+    );
+    await settle();
+    expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+});

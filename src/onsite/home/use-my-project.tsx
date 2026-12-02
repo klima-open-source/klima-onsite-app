@@ -1,5 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { logger } from '~/core/logger';
 import { canOpen } from '../auth/access';
 import { SessionStatus } from '../auth/auth-service';
@@ -34,6 +40,9 @@ export function MyProjectProvider(props: {
 }): React.JSX.Element {
   const { state, api } = useSession();
   const [cache] = useState(() => createMyProjectCache(AsyncStorage));
+  // The latest client, without being a reason to read again: only the person is.
+  const client = useRef(api);
+  client.current = api;
   const userId =
     state.status === SessionStatus.SIGNED_IN &&
     state.profile.client.reportScreen &&
@@ -71,7 +80,7 @@ export function MyProjectProvider(props: {
         logger.error(LOG_SCOPE, err);
         if (!cancelled) settle();
       });
-    fetchMyProject(api, userId)
+    fetchMyProject(client.current, userId)
       .then(project => {
         if (cancelled) return;
         answered = true;
@@ -84,7 +93,7 @@ export function MyProjectProvider(props: {
       cancelled = true;
       clearTimeout(deadline);
     };
-  }, [userId, api, cache]);
+  }, [userId, cache]);
 
   const value =
     view.userId === userId
