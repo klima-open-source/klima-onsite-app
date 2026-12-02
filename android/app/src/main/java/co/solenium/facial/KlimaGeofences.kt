@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingRequest
 import com.google.android.gms.location.LocationServices
@@ -38,13 +39,24 @@ import org.json.JSONObject
  * Every operation runs one at a time on the main thread, in order: two plans (the app and a
  * transition) or a plan and a boot restore never interleave between reading and writing the list.
  *
- * The WATCH EPOCH (a counter in its own small prefs file; not a time, not a position) moves whenever
- * the system's geofences may have stopped watching: every registration from nothing (the first plan
- * of a process, after a failure, after GEOFENCE_NOT_AVAILABLE), every restore after a reboot or an
- * update, every clear, and every transition whose job was lost or refused. A transition carries the
- * epoch it came under; a plan resolves with the epoch it left. JS trusts an exit, or a silence, only
- * under the epoch a farm's circles were registered in right after the phone was seen on it: the
- * initial EXIT a re-registration fires for a phone already outside never dates a departure.
+ * The WATCH EPOCH (a counter in its own small prefs file, with the boot it moved in; not a time, not
+ * a position) moves whenever the system's geofences may have stopped watching, or a transition may
+ * not be judged in order: every registration from nothing (the first plan of a process, after a
+ * failure, after GEOFENCE_NOT_AVAILABLE), every restore after a reboot or an update, a changed
+ * departure circle, every clear that had something to remove, every transition delivered, and every
+ * transition whose job was lost or refused. A plan resolves with the epoch it left. A reading or a
+ * transition carries the TRUSTED epoch (`trustedEpoch`), which is none at all until this process has
+ * registered the set itself, and none after a reboot: a force-stop, an OEM kill, a reboot whose boot
+ * receiver never ran or a silent Play services drop leave no trace a new process could read, so a
+ * new process inherits no trust. JS trusts an exit, or a silence, only under the epoch a farm's
+ * circles were registered in right after the phone was seen on it: the initial EXIT a
+ * re-registration fires for a phone already outside never dates a departure, and a transition that
+ * runs late (or never) cannot let a stay bridge it, since everything after its delivery is a new
+ * epoch.
+ *
+ * Nothing is created for a phone that never handed geofences to the system (attendance only, no
+ * Klima session, «Ahora no»): `clear` then writes no file, moves no epoch and leaves the boot
+ * receiver as it shipped, and reading the epoch never creates its file.
  */
 object KlimaGeofences {
   private const val PREFS = "klima_geofences"
@@ -52,6 +64,8 @@ object KlimaGeofences {
   private const val KEY_DWELL_MS = "dwell_ms"
   private const val WATCH_PREFS = "klima_geofence_watch"
   private const val KEY_WATCH_EPOCH = "epoch"
+  /** The boot count when the epoch last moved: a reboot breaks the watch even if nothing here ran. */
+  private const val KEY_WATCH_BOOT = "boot"
   /** src/platform/geofences.ts, `GeofenceWatch`. */
   private const val WATCH_ARRIVAL = "arrival"
   private const val WATCH_INNER = "inner"
@@ -92,8 +106,17 @@ object KlimaGeofences {
   private val queue = ArrayDeque<(() -> Unit) -> Unit>()
   private var running = false
 
-  /** Whether the system's geofences are known to match the kept list in this process. */
-  private var synced = false
+  /**
+   * Whether the system's geofences are known to match the kept list, because THIS process registered
+   * them (from nothing, moving the epoch): only then is any epoch trusted.
+   */
+  @Volatile private var synced = false
+
+  /** This process handed geofences to the system (so a clear has something to remove). */
+  @Volatile private var touched = false
+
+  /** GEOFENCE_NOT_AVAILABLE seen in this process (main thread only): a plan that spans one failed. */
+  private var drops = 0
 
   /** Runs `operation` after every earlier one finished; `operation` calls its argument when done. */
   private fun enqueue(operation: (() -> Unit) -> Unit) {
@@ -128,14 +151,54 @@ object KlimaGeofences {
 
   private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-  /** The watch epoch now (0 before the first registration). */
-  fun watchEpoch(context: Context): Int =
-    context.getSharedPreferences(WATCH_PREFS, Context.MODE_PRIVATE).getInt(KEY_WATCH_EPOCH, 0)
+  private fun watchPrefs(context: Context) = context.getSharedPreferences(WATCH_PREFS, Context.MODE_PRIVATE)
+
+  /** The phone's boot count (Android 7+), or -1. Not a position: it tells a reboot. */
+  fun bootCount(context: Context): Int =
+    Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+
+  /** The watch epoch now (0 before the first registration). Reading it creates no file. */
+  private fun watchEpoch(context: Context): Int = watchPrefs(context).getInt(KEY_WATCH_EPOCH, 0)
+
+  /**
+   * The epoch a reading or a transition may be trusted under now, or null when none may be: this
+   * process has not registered the set itself (a new process inherits no trust), or the phone booted
+   * again since the epoch last moved. Reading it creates no file.
+   */
+  fun trustedEpoch(context: Context): Int? {
+    if (!synced) return null
+    val boot = bootCount(context)
+    if (boot >= 0 && watchPrefs(context).getInt(KEY_WATCH_BOOT, -1) != boot) return null
+    return watchEpoch(context)
+  }
+
+  /** The trusted epoch, in order with the plans (for JS: src/platform/geofences.ts). */
+  fun readTrustedEpoch(context: Context, onDone: (Int?) -> Unit) {
+    enqueue { finished ->
+      onDone(trustedEpoch(context))
+      finished()
+    }
+  }
 
   /** The watch may have broken: every exit or silence before this is no longer trusted. */
   fun bumpWatch(context: Context) {
-    val watch = context.getSharedPreferences(WATCH_PREFS, Context.MODE_PRIVATE)
-    watch.edit().putInt(KEY_WATCH_EPOCH, watch.getInt(KEY_WATCH_EPOCH, 0) + 1).apply()
+    val watch = watchPrefs(context)
+    watch
+      .edit()
+      .putInt(KEY_WATCH_EPOCH, watch.getInt(KEY_WATCH_EPOCH, 0) + 1)
+      .putInt(KEY_WATCH_BOOT, bootCount(context))
+      .apply()
+  }
+
+  /**
+   * A transition was delivered (main thread, by the receiver): the epoch it came under, or null when
+   * none is trusted; then the epoch moves. Its job may run after a newer reading, or never: no reading
+   * after this delivery is trusted until the farm is seen and registered again.
+   */
+  fun delivered(context: Context): Int? {
+    val epoch = trustedEpoch(context)
+    bumpWatch(context)
+    return epoch
   }
 
   private fun pendingIntent(context: Context): PendingIntent {
@@ -171,25 +234,39 @@ object KlimaGeofences {
     prefs(context).edit().putString(KEY_REGIONS, array.toString()).putInt(KEY_DWELL_MS, dwellMs).apply()
   }
 
-  private fun forgetStored(context: Context) {
+  private fun hasStored(context: Context): Boolean {
     val kept = prefs(context)
-    if (kept.contains(KEY_REGIONS) || kept.contains(KEY_DWELL_MS)) kept.edit().clear().apply()
+    return kept.contains(KEY_REGIONS) || kept.contains(KEY_DWELL_MS)
   }
 
-  /** The boot receiver wakes the app at boot only while there are geofences to put back. */
+  private fun forgetStored(context: Context) {
+    if (hasStored(context)) prefs(context).edit().clear().apply()
+  }
+
+  private fun bootReceiver(context: Context) = ComponentName(context, KlimaGeofenceBootReceiver::class.java)
+
+  private fun bootRestoreEnabled(context: Context): Boolean =
+    try {
+      context.packageManager.getComponentEnabledSetting(bootReceiver(context)) ==
+        PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    } catch (e: Exception) {
+      false
+    }
+
+  /**
+   * The boot receiver wakes the app at boot only while there are geofences to put back. Its state is
+   * written only when it changes, and switching it off returns it to the manifest's default (off).
+   */
   private fun bootRestore(context: Context, enabled: Boolean) {
+    if (bootRestoreEnabled(context) == enabled) return
     val state =
       if (enabled) {
         PackageManager.COMPONENT_ENABLED_STATE_ENABLED
       } else {
-        PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
       }
     try {
-      context.packageManager.setComponentEnabledSetting(
-        ComponentName(context, KlimaGeofenceBootReceiver::class.java),
-        state,
-        PackageManager.DONT_KILL_APP,
-      )
+      context.packageManager.setComponentEnabledSetting(bootReceiver(context), state, PackageManager.DONT_KILL_APP)
     } catch (e: Exception) {
       // A build without the receiver (the background build switched off): nothing to wake.
     }
@@ -244,6 +321,8 @@ object KlimaGeofences {
     onDone: (Exception?) -> Unit,
   ) {
     val regions = wanted.sortedBy { it.id }
+    touched = true
+    val dropsAtStart = drops
     val kept = if (synced && storedDwellMs(context) == dwellMs) stored(context) else null
     val client = LocationServices.getGeofencingClient(context)
     val intent = pendingIntent(context)
@@ -260,6 +339,10 @@ object KlimaGeofences {
       if (gone.isNotEmpty()) steps.add { client.removeGeofences(gone) }
       val unchanged = kept.toSet()
       toAdd = regions.filter { it !in unchanged }
+      // A departure circle that changed (an admin corrected a radius) fires its initial EXIT again
+      // with no crossing behind it: it must not come under the epoch the farm is watched in.
+      val keptIds = kept.map { it.id }.toSet()
+      if (toAdd.any { it.departure && it.id in keptIds }) bumpWatch(context)
     }
     val arrivals = toAdd.filter { !it.departure }
     val departures = toAdd.filter { it.departure }
@@ -287,15 +370,19 @@ object KlimaGeofences {
         )
       }
     }
-    runInOrder(steps) { error ->
+    runInOrder(steps) { stepError ->
+      // The system dropped them while this plan ran (GEOFENCE_NOT_AVAILABLE): it did not take.
+      val error = stepError ?: if (drops != dropsAtStart) IllegalStateException("dropped") else null
       if (error == null) {
         synced = true
         if (regions.isEmpty()) forgetStored(context) else store(context, regions, dwellMs)
         bootRestore(context, regions.isNotEmpty())
       } else {
-        // The system's state is unknown now: the next call starts from nothing.
+        // The system's state is unknown now: the next call starts from nothing. The list is kept
+        // (the system may hold part of it), so a later clear or restore knows there is something.
         synced = false
         bumpWatch(context)
+        if (regions.isNotEmpty()) store(context, regions, dwellMs)
       }
       onDone(error)
     }
@@ -315,20 +402,30 @@ object KlimaGeofences {
     }
   }
 
-  /** Removes every geofence of the record from the system and forgets them. Writes no file when there were none. */
+  /**
+   * Removes every geofence of the record from the system and forgets them. When none was ever handed
+   * to the system here (nothing kept, none sent by this process, the boot receiver as it shipped),
+   * it does nothing at all: no file, no epoch, no component state, no call to Play services.
+   */
   fun clear(context: Context, onDone: (Exception?) -> Unit) {
     enqueue { finished ->
+      if (!touched && !hasStored(context) && !bootRestoreEnabled(context)) {
+        onDone(null)
+        finished()
+        return@enqueue
+      }
       forgetStored(context)
       bootRestore(context, false)
       bumpWatch(context)
+      // Nothing registered by this process any more: the next plan starts from nothing.
+      synced = false
       try {
         LocationServices.getGeofencingClient(context).removeGeofences(pendingIntent(context)).addOnCompleteListener { task ->
-          synced = task.isSuccessful
+          if (task.isSuccessful) touched = false
           onDone(if (task.isSuccessful) null else task.exception)
           finished()
         }
       } catch (e: Exception) {
-        synced = false
         onDone(e)
         finished()
       }
@@ -341,6 +438,7 @@ object KlimaGeofences {
    */
   fun dropped(context: Context) {
     main.post {
+      drops += 1
       synced = false
       bumpWatch(context)
     }

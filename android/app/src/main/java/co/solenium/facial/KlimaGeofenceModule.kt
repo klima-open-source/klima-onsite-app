@@ -9,8 +9,9 @@ import com.facebook.react.bridge.ReadableArray
 /**
  * The farm-entry record's geofences, for JS (src/platform/geofences.ts). Three calls: make the
  * system's geofences these (only what changed is sent; resolves with the watch epoch), remove them
- * all, and read the watch epoch. The circles are farms'
- * points and radii; no position of the person crosses this bridge in this direction.
+ * all (nothing at all when there are none), and read the trusted watch epoch (null until this process
+ * registered them itself). The circles are farms' points and radii; no position of the person
+ * crosses this bridge in this direction.
  */
 class KlimaGeofenceModule(private val reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
@@ -45,10 +46,10 @@ class KlimaGeofenceModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
-  /** The watch epoch now (see KlimaGeofences). */
+  /** The trusted watch epoch now, or null when none is (see KlimaGeofences.trustedEpoch). */
   @ReactMethod
   fun watchEpoch(promise: Promise) {
-    promise.resolve(KlimaGeofences.watchEpoch(reactContext.applicationContext))
+    KlimaGeofences.readTrustedEpoch(reactContext.applicationContext) { epoch -> promise.resolve(epoch) }
   }
 
   @ReactMethod

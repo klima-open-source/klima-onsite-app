@@ -35,9 +35,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * runs it again later with the same extras (still in its memory): the reading is judged with its own
  * time, and the tracker ignores it as stale if newer readings came first. If the job is stopped or
  * refused instead, the transition is lost and the watch epoch moves: no silence from before is
- * trusted, so a lost exit never stretches a stay. The expedited job and its plain fallback may run
- * out of order: an older exit judged after a newer reading is stale and ignored, and the departure
- * falls back to the last sighting — less precise, never later.
+ * trusted, so a lost exit never stretches a stay. A job may run late, after a newer reading (the
+ * expedited quota spent, a standby bucket): the delivery already moved the epoch, so that reading
+ * trusted no silence across the transition, and the older exit is then stale and ignored — the
+ * departure falls back to the last sighting, less precise, never later.
  */
 class KlimaPresenceJobService : JobService(), HeadlessJsTaskEventListener {
   private val main = Handler(Looper.getMainLooper())

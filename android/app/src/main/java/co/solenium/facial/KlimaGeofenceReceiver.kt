@@ -15,7 +15,8 @@ import com.google.android.gms.location.GeofencingEvent
 /**
  * Where Google Play services delivers a geofence transition, with the app open, in the background
  * or killed. It does not judge anything: it hands the reading that triggered it, the transition,
- * the circles that fired, the watch epoch and the clock and simulation signals to a JobScheduler job
+ * the circles that fired, the trusted watch epoch (then moves it: KlimaGeofences.delivered) and the
+ * clock and simulation signals to a JobScheduler job
  * (KlimaPresenceJobService), whose JS task judges it with the same rules as a reading taken on
  * screen and drops it. The reading travels in memory only (the job's transient extras): nothing is
  * written, and nothing of it is logged.
@@ -39,6 +40,9 @@ class KlimaGeofenceReceiver : BroadcastReceiver() {
         Geofence.GEOFENCE_TRANSITION_DWELL -> TRANSITION_DWELL
         else -> return
       }
+    // The trusted epoch this transition came under (none in a process that has not registered the
+    // set itself); the epoch moves here, even for a transition that cannot be judged.
+    val watchEpoch = KlimaGeofences.delivered(context)
     val location = event.triggeringLocation ?: return
     // Circle ids («inner:<farm id>»…): company data, not a position.
     val circleIds = event.triggeringGeofences?.map { it.requestId }?.toTypedArray() ?: emptyArray()
@@ -50,12 +54,12 @@ class KlimaGeofenceReceiver : BroadcastReceiver() {
         putDouble(KEY_AT, location.time.toDouble())
         putString(KEY_TRANSITION, transition)
         putStringArray(KEY_CIRCLE_IDS, circleIds)
-        // The epoch this transition came under: JS trusts it only if the farm was watched in it.
-        putInt(KEY_WATCH_EPOCH, KlimaGeofences.watchEpoch(context))
+        // JS trusts it only if the farm was watched in it.
+        watchEpoch?.let { putInt(KEY_WATCH_EPOCH, it) }
         // Not positions: the signals that let the server tell a doctored clock or position.
         putBoolean(KEY_MOCKED, isMock(location))
         putDouble(KEY_ELAPSED_MS, location.elapsedRealtimeNanos / NANOS_PER_MS)
-        val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        val bootCount = KlimaGeofences.bootCount(context)
         if (bootCount >= 0) putInt(KEY_BOOT_COUNT, bootCount)
         val autoTime = Settings.Global.getInt(context.contentResolver, Settings.Global.AUTO_TIME, -1)
         if (autoTime >= 0) putBoolean(KEY_AUTO_TIME, autoTime == 1)
