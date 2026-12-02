@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 import React from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { StatusBar, StyleSheet, Text } from 'react-native';
 import { Card, CARD_TEST_ID, CARD_TEXT, CardVariant } from '../../src/ui/Card';
 import { RecordButton } from '../../src/ui/RecordButton';
 import { SCREEN_HEADER_TEST_ID, ScreenHeader } from '../../src/ui/ScreenHeader';
@@ -65,6 +65,14 @@ describe('ScreenHeader', () => {
     );
     expect(header.props.children).toBe('0054 · Magangué Occ.');
     expect(buttonLabels(renderer)).toEqual([]);
+  });
+
+  it('paints the status bar navy with light icons while it is on screen', () => {
+    const renderer = render(<ScreenHeader title="Avisos" />);
+    expect(renderer.root.findByType(StatusBar).props).toMatchObject({
+      barStyle: 'light-content',
+      backgroundColor: C.marca,
+    });
   });
 
   it('with a way back, offers it as a 56 dp button that says where it goes', () => {

@@ -3,7 +3,12 @@
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React from 'react';
-import { AppState, BackHandler, DeviceEventEmitter } from 'react-native';
+import {
+  AppState,
+  BackHandler,
+  DeviceEventEmitter,
+  StatusBar,
+} from 'react-native';
 import type TestRenderer from 'react-test-renderer';
 import { act } from 'react-test-renderer';
 import { UserRole } from '~/types/user';
@@ -1088,6 +1093,30 @@ describe('RootNavigator: the strip under the gate on a short screen', () => {
 function flatStyle(style: unknown): Record<string, unknown> {
   return Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
 }
+
+describe('RootNavigator: the status bar', () => {
+  it('navy with light icons under a navy header; white with dark icons over the attendance screens', async () => {
+    const renderer = await open(SIGNED_OUT);
+    const bars = () =>
+      renderer.root
+        .findAllByType(StatusBar)
+        .map(bar => [bar.props.barStyle, bar.props.backgroundColor]);
+    expect(bars()).toEqual([['light-content', '#152644']]);
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    // The last one mounted is the one in force: the attendance stack's.
+    expect(bars().at(-1)).toEqual(['dark-content', '#FFFFFF']);
+  });
+
+  it('the neutral first moment is white with dark icons, never the system grey', () => {
+    mockAuth = SIGNED_OUT;
+    mockSnapshot.mockReturnValue(new Promise(() => undefined));
+    const renderer = render(app());
+    expect(renderer.root.findByType(StatusBar).props.backgroundColor).toBe(
+      '#FFFFFF',
+    );
+  });
+});
 
 describe('RootNavigator: Inicio, the home of a phone that only marks attendance', () => {
   it('without a session neither onsite.db nor the project is touched, whatever is opened', async () => {

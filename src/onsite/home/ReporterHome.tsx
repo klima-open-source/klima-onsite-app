@@ -8,11 +8,12 @@
  * and ENVIAR never waits for a review, a position or the signal.
  */
 import React, { useEffect, useState } from 'react';
-import { BackHandler } from 'react-native';
+import { BackHandler, StatusBar } from 'react-native';
 import { logger } from '~/core/logger';
 import type { ReportMoment } from '~/features/reports/types';
 import { MediaKind } from '~/features/reports/types';
 import type { User } from '~/types/user';
+import { JORNADA_COLORS } from '../../ui/tokens';
 import { useOutbox } from '../outbox/useOutbox';
 import { PhotoCaptureScreen } from '../report/PhotoCaptureScreen';
 import type { AttendanceSummary } from './casa';
@@ -89,14 +90,22 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
   if (camera) {
     const media = report.inProgress?.media ?? [];
     return (
-      <PhotoCaptureScreen
-        photosSoFar={media.filter(item => item.kind === MediaKind.PHOTO).length}
-        onPhoto={(photo, openedAt) => {
-          report.keepPhoto(photo, openedAt);
-          setCamera(false);
-        }}
-        onClose={() => setCamera(false)}
-      />
+      <>
+        <StatusBar
+          barStyle="light-content"
+          backgroundColor={JORNADA_COLORS.camaraFondo}
+        />
+        <PhotoCaptureScreen
+          photosSoFar={
+            media.filter(item => item.kind === MediaKind.PHOTO).length
+          }
+          onPhoto={(photo, openedAt) => {
+            report.keepPhoto(photo, openedAt);
+            setCamera(false);
+          }}
+          onClose={() => setCamera(false)}
+        />
+      </>
     );
   }
 

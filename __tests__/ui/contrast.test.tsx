@@ -4,7 +4,6 @@
 import React from 'react';
 import { StyleSheet, Text } from 'react-native';
 import type { ReactTestInstance } from 'react-test-renderer';
-import { BackButton } from '../../src/ui/BackButton';
 import {
   BigActionButton,
   ButtonSize,
@@ -163,7 +162,6 @@ const PIECES: ReadonlyArray<[string, React.ReactElement]> = [
       trailing={<Text style={{ color: JORNADA_COLORS.sobreMarca }}>x</Text>}
     />,
   ],
-  ['BackButton', <BackButton label="Volver" onPress={noop} />],
   [
     'MenuRow',
     <MenuRow

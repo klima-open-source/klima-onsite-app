@@ -9,13 +9,13 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BackButton } from '../../ui/BackButton';
 import {
   BigActionButton,
   ButtonSize,
   ButtonVariant,
 } from '../../ui/BigActionButton';
 import { JText } from '../../ui/JText';
+import { ScreenHeader } from '../../ui/ScreenHeader';
 import {
   JORNADA_BORDER,
   JORNADA_COLORS,
@@ -38,9 +38,9 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
   content: {
     paddingHorizontal: SCREEN_GUTTER,
+    paddingTop: JORNADA_SPACE.sm,
     paddingBottom: JORNADA_SPACE.xl,
   },
-  bar: { marginBottom: JORNADA_SPACE.md },
   label: { marginTop: JORNADA_SPACE.lg, marginBottom: JORNADA_SPACE.xs },
   field: {
     minHeight: FIELD_HEIGHT,
@@ -174,19 +174,17 @@ export function SignInScreen(props: {
       style={styles.screen}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
+      <ScreenHeader
+        title={SIGN_IN_TEXTS.title}
+        back={{ label: SIGN_IN_TEXTS.back, onPress: props.onBack }}
+      />
       <ScrollView
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.content,
-          { paddingTop: insets.top + JORNADA_SPACE.sm },
+          { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
         ]}
       >
-        <View style={styles.bar}>
-          <BackButton label={SIGN_IN_TEXTS.back} onPress={props.onBack} />
-        </View>
-        <JText role={TextRole.TITLE_XL} accessibilityRole="header">
-          {SIGN_IN_TEXTS.title}
-        </JText>
 
         <View style={styles.label}>
           <JText role={TextRole.LABEL}>{SIGN_IN_TEXTS.email}</JText>

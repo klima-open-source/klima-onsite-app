@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StatusBar, StyleSheet, View } from 'react-native';
 import Feather from 'react-native-vector-icons/Feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { JText } from './JText';
@@ -51,7 +51,10 @@ const styles = StyleSheet.create({
 /**
  * The navy bar on top of every screen: a title (the screen's header for a
  * screen reader), a line under it, an optional round «‹» of 56 dp to go back
- * and an optional element at its right. It sits under the status bar.
+ * and an optional element at its right. It sits under the status bar, which
+ * it paints navy with light icons for as long as it is on screen (where the
+ * phone draws the app behind the status bar, the header's own padding is the
+ * navy under it).
  */
 export function ScreenHeader(props: {
   title: string;
@@ -73,6 +76,10 @@ export function ScreenHeader(props: {
         },
       ]}
     >
+      <StatusBar
+        barStyle="light-content"
+        backgroundColor={JORNADA_COLORS.marca}
+      />
       {back ? (
         <Pressable
           accessibilityRole="button"

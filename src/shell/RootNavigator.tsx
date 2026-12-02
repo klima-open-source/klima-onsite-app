@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AppState, View, StyleSheet } from 'react-native';
+import { AppState, StatusBar, View, StyleSheet } from 'react-native';
 import {
   DefaultTheme,
   NavigationContainer,
@@ -62,6 +62,18 @@ const styles = StyleSheet.create({
   /** What a phone with no session shows for the moment the attendance read takes: no screen to draw before it. */
   neutral: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
 });
+
+/** A blank screen in the app's own white, with dark icons on white: never the system's grey bar. */
+function NeutralScreen(): React.JSX.Element {
+  return (
+    <View style={styles.neutral}>
+      <StatusBar
+        barStyle="dark-content"
+        backgroundColor={JORNADA_COLORS.fondo}
+      />
+    </View>
+  );
+}
 
 /** The restoring session is tried again this many times on its own (every `RESTORE_AUTO_RETRY_MS * 2`); after that only a foreground or the person do. */
 export const RESTORE_AUTO_RETRY_MAX_TRIES = 6;
@@ -155,27 +167,34 @@ function AsistenciaRoute({
       : STRIP_TEXTS.backToHome;
 
   return (
-    <View style={styles.fill}>
+    <>
+      {/* The attendance screens are white: dark icons on white over them (they set none of their own). */}
+      <StatusBar
+        barStyle="dark-content"
+        backgroundColor={JORNADA_COLORS.fondo}
+      />
       <View style={styles.fill}>
-        <FacialGate
-          onLeave={hasSession ? toKlima : undefined}
-          leaveLabel={hasSession ? backLabel : undefined}
-          reassureReports={canOpenInSession(state, OnsiteScreen.HOY)}
-        >
-          <FacialNavigator />
-        </FacialGate>
+        <View style={styles.fill}>
+          <FacialGate
+            onLeave={hasSession ? toKlima : undefined}
+            leaveLabel={hasSession ? backLabel : undefined}
+            reassureReports={canOpenInSession(state, OnsiteScreen.HOY)}
+          >
+            <FacialNavigator />
+          </FacialGate>
+        </View>
+        {strip ? (
+          <ShellStripBar
+            strip={strip}
+            onPress={() =>
+              strip.kind === ShellStripKind.SIGN_IN
+                ? navigation.navigate(ShellRoute.ENTRAR)
+                : toKlima()
+            }
+          />
+        ) : null}
       </View>
-      {strip ? (
-        <ShellStripBar
-          strip={strip}
-          onPress={() =>
-            strip.kind === ShellStripKind.SIGN_IN
-              ? navigation.navigate(ShellRoute.ENTRAR)
-              : toKlima()
-          }
-        />
-      ) : null}
-    </View>
+    </>
   );
 }
 
@@ -226,7 +245,7 @@ function KlimaRoute({ navigation }: ShellProps<ShellRoute.KLIMA>) {
   // The copy of the project on the phone decides between the report and «Usa la web»: one
   // neutral moment (bounded) rather than one home drawn and replaced by another.
   if (projectView.status === ProjectStatus.READING) {
-    return <View style={styles.neutral} />;
+    return <NeutralScreen />;
   }
   // No copy: «Usa la web» only once the server said there is no single project.
   if (projectView.status === ProjectStatus.LOOKING) {
@@ -299,7 +318,7 @@ export default function RootNavigator(): React.JSX.Element {
     if (ready) setEntered(true);
   }, [ready]);
   // Once the app is up it never goes back to waiting (a sign-out must not unmount the stack).
-  if (!ready) return <View style={styles.neutral} />;
+  if (!ready) return <NeutralScreen />;
   return (
     <PendingCapturesProvider>
       <MyProjectProvider>

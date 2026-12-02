@@ -15,6 +15,7 @@ import {
   ButtonVariant,
 } from '../../ui/BigActionButton';
 import { JText } from '../../ui/JText';
+import { ScreenHeader } from '../../ui/ScreenHeader';
 import { Sheet } from '../../ui/Sheet';
 import { BandTone, StatusBand } from '../../ui/StatusBand';
 import {
@@ -77,13 +78,6 @@ export interface KlimaCasaProps {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: SCREEN_GUTTER,
-    paddingBottom: JORNADA_SPACE.sm,
-  },
   centered: {
     flex: 1,
     paddingHorizontal: SCREEN_GUTTER,
@@ -371,22 +365,22 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
     start.kind === LandingKind.SCREEN && start.screen !== OnsiteScreen.MENU;
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
-      <View style={styles.header}>
-        <JText role={TextRole.HEADING} accessibilityRole="header">
-          {COPIED_TEXTS.appName}
-        </JText>
-        {hasMenuButton ? (
-          <BigActionButton
-            label={SESSION_TEXTS.menu}
-            icon="menu"
-            variant={ButtonVariant.OUTLINE}
-            size={ButtonSize.L}
-            onPress={() => setMenuOpen(true)}
-            accessibilityHint={MENU_TEXTS.title}
-          />
-        ) : null}
-      </View>
+    <View style={[styles.screen, { paddingBottom: insets.bottom }]}>
+      <ScreenHeader
+        title={COPIED_TEXTS.appName}
+        trailing={
+          hasMenuButton ? (
+            <BigActionButton
+              label={SESSION_TEXTS.menu}
+              icon="menu"
+              variant={ButtonVariant.OUTLINE}
+              size={ButtonSize.L}
+              onPress={() => setMenuOpen(true)}
+              accessibilityHint={MENU_TEXTS.title}
+            />
+          ) : undefined
+        }
+      />
       {band}
       {room}
       <Sheet
