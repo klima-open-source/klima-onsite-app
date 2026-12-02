@@ -97,6 +97,8 @@ export interface PendingClaim {
   /** Beyond the approver's window: the office sees it, a resident does not. */
   heldForOffice: boolean
   canDecide: boolean
+  /** Why the caller cannot decide it, in words for the screen; null when she can. */
+  cannotDecideReason: string | null
   createdAt: string
 }
 
@@ -134,4 +136,32 @@ export interface ClaimSettings {
   updatedBy: string | null
   /** When (ISO); null if nobody ever did. */
   updatedAt: string | null
+}
+
+/** The two switches of the claims, as the settings screen sends them. */
+export type ClaimSwitches = Pick<ClaimSettings, 'claimsOpen' | 'claimRequiresCode'>
+
+/** Which of the two switches. The values are the names the settings travel with. */
+export enum ClaimSwitch {
+  CLAIMS_OPEN = 'claimsOpen',
+  REQUIRES_CODE = 'claimRequiresCode',
+}
+
+/** A switch the office asked to turn, waiting for her confirmation. */
+export interface ClaimSwitchChange {
+  name: ClaimSwitch
+  value: boolean
+}
+
+/** The limits as a form holds them: a field may be empty while it is typed. */
+export type ClaimLimitsDraft = Record<keyof ClaimLimits, number | null>
+
+/** When the caller's project got its join code; the code itself can never be read again. */
+export interface JoinCodeStatus {
+  rotatedAt: string | null
+}
+
+/** A code just put on a project: the only time anyone sees it. */
+export interface RotatedJoinCode {
+  code: string
 }

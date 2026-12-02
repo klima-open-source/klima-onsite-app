@@ -166,11 +166,21 @@ const CARD = {
   duplicate_pending: true,
   held_for_office: false,
   can_decide: true,
+  cannot_decide_reason: null,
   created_at: '2026-12-03T10:00:00.000Z',
   total: 7,
 }
 
 describe('listPendingClaims', () => {
+  it('passes on why a card cannot be decided, in the database’s words', async () => {
+    const reason = 'Esa persona ya está registrada. Lo resuelve la oficina.'
+    fetcher.mockResolvedValue([{ ...CARD, can_decide: false, cannot_decide_reason: reason }])
+
+    const page = await listPendingClaims(event, 1)
+
+    expect(page.items[0]).toMatchObject({ canDecide: false, cannotDecideReason: reason })
+  })
+
   it("asks for one row more than a page, at the page's offset", async () => {
     fetcher.mockResolvedValue([])
 
@@ -206,6 +216,7 @@ describe('listPendingClaims', () => {
           duplicatePending: true,
           heldForOffice: false,
           canDecide: true,
+          cannotDecideReason: null,
           createdAt: '2026-12-03T10:00:00.000Z',
         },
       ],
