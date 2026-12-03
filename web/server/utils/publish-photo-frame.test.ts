@@ -105,11 +105,9 @@ describe('publishing a frame', () => {
       held.add(id)
       return true
     })
-    let post = Promise.resolve()
     discord.postToThread.mockImplementation(async () => {
       // A slow Discord: the second publisher arrives while the first is still posting.
       await new Promise((resolve) => setTimeout(resolve, 10))
-      await post
       return { id: '1700000000000000001', content: '' }
     })
 

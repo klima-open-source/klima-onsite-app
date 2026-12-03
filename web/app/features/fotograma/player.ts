@@ -81,6 +81,40 @@ export function indexOfCell(cells: readonly ScrubberCell[], days: readonly DayFr
   return found
 }
 
+/** How many frames after the one on screen are loaded ahead, so the next steps never wait for the network. */
+export const PRELOAD_AHEAD = 4
+/** When the player is this close to the last frame it has, the next page is asked for. */
+export const LOAD_MORE_MARGIN = 8
+
+/** The indexes to load ahead of `current`: the next ones that exist, no more than `ahead`. */
+export function preloadIndexes(current: number, count: number, ahead: number = PRELOAD_AHEAD): number[] {
+  const indexes: number[] = []
+  for (let index = current + 1; index < count && indexes.length < ahead; index += 1) indexes.push(index)
+  return indexes
+}
+
+/** Whether the next page of frames should be asked for: there is one, and the player is nearly at the end of what it has. */
+export function needsMore(current: number, count: number, hasMore: boolean, margin: number = LOAD_MORE_MARGIN): boolean {
+  return hasMore && current >= count - 1 - margin
+}
+
+/**
+ * The frame to step to, or null to stay where it is: the next one, back to the first after the last — but only
+ * once its photo is loaded, so the speed is never faster than what is loaded; and at the last one while more
+ * pages are still to come, it waits for them instead of going back.
+ */
+export function stepWhenReady(
+  current: number,
+  count: number,
+  loaded: ReadonlySet<number>,
+  hasMore: boolean,
+): number | null {
+  if (count === 0) return null
+  if (current === count - 1 && hasMore) return null
+  const next = nextIndex(current, count)
+  return loaded.has(next) ? next : null
+}
+
 /** How long a frame stays on screen at `speed` frames per second. */
 export function frameDurationMs(speed: number): number {
   return Math.round(1000 / speed)

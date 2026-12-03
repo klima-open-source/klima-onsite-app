@@ -1,8 +1,10 @@
 import type { Page } from '~/features/assignments/types'
+import type { PhotoPointEdit } from '~/features/fotograma/schemas'
 import type { PhotoFrame, PhotoPoint } from '~/features/fotograma/types'
 import { BaseService } from '~/core/service'
 import {
   photoPointFramesPath,
+  photoPointPath,
   photoPointReferencePath,
   PHOTOS_PAGE_SIZE,
   PhotosEndpoint,
@@ -32,5 +34,10 @@ export class FotogramaService extends BaseService {
   /** «Usar esta como referencia»: the resident of the obra or an admin. */
   useAsReference(pointId: string, frameId: string) {
     return this.api<unknown>(photoPointReferencePath(pointId), { method: 'PUT', body: { frameId } })
+  }
+
+  /** Renames a point, changes its hint, retires it or brings it back: the admin's. */
+  editPoint(pointId: string, edit: PhotoPointEdit) {
+    return this.api<unknown>(photoPointPath(pointId), { method: 'PUT', body: edit })
   }
 }

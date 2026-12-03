@@ -316,7 +316,7 @@ describe('publishing', () => {
 
 describe('what leaves the server', () => {
   it('a photo is rewritten without its place before it is served or posted, whatever was stored', async () => {
-    answers(new Blob([PHOTO_WITH_GPS]))
+    answers(new Blob([new Uint8Array(PHOTO_WITH_GPS)]))
 
     const served = await downloadPhoto(event, `${PROJECT}/${POINT}/frame-${FRAME}.jpg`)
 

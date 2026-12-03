@@ -1,52 +1,109 @@
 <script setup lang="ts">
 import type { DayFrame, ScrubberCell } from '~/features/fotograma/player'
-import { photoFrameImagePath } from '~/features/fotograma/rules'
-import { FOTOGRAMA_TEXTS } from '~/features/fotograma/labels'
 import FrameScrubber from '~/features/fotograma/components/FrameScrubber.vue'
+import { FOTOGRAMA_TEXTS } from '~/features/fotograma/labels'
 import {
   DEFAULT_PLAYER_SPEED,
   dayLabel,
   frameDurationMs,
   indexOfCell,
-  nextIndex,
+  needsMore,
   PLAYER_SPEEDS,
+  preloadIndexes,
+  stepWhenReady,
 } from '~/features/fotograma/player'
 import { PauseIcon, PlayIcon } from '@lucide/vue'
 
 /**
  * Steps through the frames in date order: play and pause, a speed, the date of the frame and a scrubber with the
  * days that have none as gaps. A frame is the photo of that day; the days without one are skipped.
+ *
+ * The photos come from the storage by signed address (the browser keeps them), the next few are loaded ahead, a
+ * step waits for its photo — so the speed never outruns what has arrived — and the next page of frames is asked for
+ * (`need-more`) as the player nears the end of what it has.
  */
-const props = defineProps<{ days: DayFrame[]; cells: ScrubberCell[]; canSetReference: boolean }>()
-const emit = defineEmits<{ 'use-as-reference': [frameId: string] }>()
+const props = defineProps<{
+  days: DayFrame[]
+  cells: ScrubberCell[]
+  canSetReference: boolean
+  /** More pages of frames are still to come. */
+  hasMore: boolean
+  loadingMore: boolean
+}>()
+const emit = defineEmits<{ 'use-as-reference': [frameId: string]; 'need-more': [] }>()
 
 const index = ref(0)
 const playing = ref(false)
 const speed = ref<number>(DEFAULT_PLAYER_SPEED)
+/** Which frames' photos have arrived. */
+const loaded = ref<ReadonlySet<number>>(new Set())
 
 const current = computed(() => props.days[index.value])
 const cell = computed(() => props.cells.findIndex((item) => item.day === current.value?.day))
 
-// A new set of frames (another point, or the toggle) starts at the beginning.
+// The photos kept in memory by the page, so the browser holds them while they are ahead.
+const holding = new Map<string, HTMLImageElement>()
+
+function load(position: number) {
+  const day = props.days[position]
+  if (!day || holding.has(day.frame.imageUrl)) return
+  const image = new Image()
+  image.onload = () => {
+    loaded.value = new Set([...loaded.value, position])
+  }
+  image.src = day.frame.imageUrl
+  holding.set(day.frame.imageUrl, image)
+}
+
+function loadAround() {
+  load(index.value)
+  for (const position of preloadIndexes(index.value, props.days.length)) load(position)
+  if (needsMore(index.value, props.days.length, props.hasMore)) emit('need-more')
+}
+
+// A new set of frames (another point, or the toggle) starts at the beginning; more of the same keeps its place.
 watch(
-  () => props.days,
+  () => props.days[0]?.frame.id,
   () => {
     index.value = 0
     playing.value = false
+    holding.clear()
+    loaded.value = new Set()
+    loadAround()
   },
 )
+watch(
+  () => props.days.length,
+  () => {
+    // Frames that arrived are looked at by position: those already loaded keep their mark.
+    loaded.value = new Set(
+      [...Array(props.days.length).keys()].filter((position) => {
+        const url = props.days[position]?.frame.imageUrl
+        return url !== undefined && holding.get(url)?.complete === true
+      }),
+    )
+    loadAround()
+  },
+)
+watch(index, loadAround)
+onMounted(loadAround)
 
 let timer: ReturnType<typeof setTimeout> | undefined
 function schedule() {
   clearTimeout(timer)
   if (!playing.value || props.days.length < 2) return
   timer = setTimeout(() => {
-    index.value = nextIndex(index.value, props.days.length)
+    const next = stepWhenReady(index.value, props.days.length, loaded.value, props.hasMore)
+    if (next !== null) index.value = next
+    else loadAround()
     schedule()
   }, frameDurationMs(speed.value))
 }
 watch([playing, speed], schedule)
-onBeforeUnmount(() => clearTimeout(timer))
+onBeforeUnmount(() => {
+  clearTimeout(timer)
+  holding.clear()
+})
 
 function seek(cellIndex: number) {
   index.value = indexOfCell(props.cells, props.days, cellIndex)
@@ -57,7 +114,7 @@ function seek(cellIndex: number) {
   <div v-if="current" class="flex flex-col gap-4">
     <figure class="flex flex-col gap-2">
       <img
-        :src="photoFrameImagePath(current.frame.id)"
+        :src="current.frame.imageUrl"
         :alt="FOTOGRAMA_TEXTS.frameOf(dayLabel(current.day), current.frame.takerName)"
         class="aspect-[4/3] w-full rounded-xl border bg-muted object-contain"
       />
@@ -65,6 +122,8 @@ function seek(cellIndex: number) {
     </figure>
 
     <FrameScrubber :cells="cells" :model-value="cell" @update:model-value="seek" />
+
+    <p v-if="loadingMore" role="status" class="text-sm text-muted-foreground">{{ FOTOGRAMA_TEXTS.loadingMore }}</p>
 
     <div class="flex flex-wrap items-center gap-3">
       <Button type="button" class="h-11" @click="playing = !playing">

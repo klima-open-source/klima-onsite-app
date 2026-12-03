@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import type { PhotoFrame, PhotoPoint } from '~/features/fotograma/types'
+import type { PhotoPointEdit } from '~/features/fotograma/schemas'
 import FotogramaPicker from '~/features/fotograma/components/FotogramaPicker.vue'
 import FotogramaPlayer from '~/features/fotograma/components/FotogramaPlayer.vue'
+import PointEditor from '~/features/fotograma/components/PointEditor.vue'
 import { FOTOGRAMA_TEXTS } from '~/features/fotograma/labels'
 import { readAllPages } from '~/features/fotograma/pages'
 import { daysCovered, framesPerDay, scrubberOf } from '~/features/fotograma/player'
 import { FotogramaService } from '~/features/fotograma/services/fotograma'
+import { normalizeError } from '~/core/errors'
 
 useHead({ title: 'Fotograma — Klima Onsite' })
 
@@ -13,22 +16,70 @@ useHead({ title: 'Fotograma — Klima Onsite' })
 const { can } = useAuth()
 const service = new FotogramaService()
 const points = useQuery<PhotoPoint[]>()
-const frames = useQuery<PhotoFrame[]>()
 const pointId = ref<string | null>(null)
 const includeOthers = ref(false)
 const notice = ref<string | null>(null)
 const failure = ref<string | null>(null)
 
-onMounted(() => points.run(() => readAllPages((offset) => service.listPoints(offset))))
+// The frames come a page at a time, as the player nears the end of what it has.
+const frames = ref<PhotoFrame[]>([])
+const hasMore = ref(false)
+const loadingFirst = ref(false)
+const loadingMore = ref(false)
+const framesError = ref<string | null>(null)
+let framesFor: string | null = null
 
-watch(pointId, (id) => {
+const editing = reactive({ busy: false, error: null as string | null })
+
+const point = computed(() => points.data?.find((item) => item.id === pointId.value) ?? null)
+
+function loadPoints() {
+  return points.run(() => readAllPages((offset) => service.listPoints(offset)))
+}
+onMounted(loadPoints)
+
+async function loadPage(id: string) {
+  const page = await service.listFrames(id, frames.value.length)
+  if (framesFor !== id) return
+  frames.value = [...frames.value, ...page.items]
+  hasMore.value = page.hasMore
+}
+
+watch(pointId, async (id) => {
   notice.value = null
   failure.value = null
-  if (id) void frames.run(() => readAllPages((offset) => service.listFrames(id, offset)))
+  framesFor = id
+  frames.value = []
+  hasMore.value = false
+  framesError.value = null
+  if (!id) return
+  loadingFirst.value = true
+  try {
+    await loadPage(id)
+  } catch (err) {
+    framesError.value = normalizeError(err).message
+  } finally {
+    loadingFirst.value = false
+  }
 })
 
-const days = computed(() => framesPerDay(frames.data ?? [], includeOthers.value))
+async function loadMore() {
+  const id = pointId.value
+  if (!id || !hasMore.value || loadingMore.value) return
+  loadingMore.value = true
+  try {
+    await loadPage(id)
+  } catch (err) {
+    framesError.value = normalizeError(err).message
+    hasMore.value = false
+  } finally {
+    loadingMore.value = false
+  }
+}
+
+const days = computed(() => framesPerDay(frames.value, includeOthers.value))
 const cells = computed(() => scrubberOf(days.value))
+const covered = computed(() => daysCovered(frames.value))
 
 async function useAsReference(frameId: string) {
   if (!pointId.value) return
@@ -39,6 +90,22 @@ async function useAsReference(frameId: string) {
     notice.value = FOTOGRAMA_TEXTS.referenceChanged
   } catch {
     failure.value = FOTOGRAMA_TEXTS.referenceError
+  }
+}
+
+async function editPoint(edit: PhotoPointEdit) {
+  if (!pointId.value) return
+  editing.busy = true
+  editing.error = null
+  notice.value = null
+  try {
+    await service.editPoint(pointId.value, edit)
+    await loadPoints()
+    notice.value = FOTOGRAMA_TEXTS.saved
+  } catch (err) {
+    editing.error = normalizeError(err).message || FOTOGRAMA_TEXTS.editError
+  } finally {
+    editing.busy = false
   }
 }
 </script>
@@ -59,37 +126,51 @@ async function useAsReference(frameId: string) {
       </template>
     </AsyncView>
 
-    <template v-if="pointId">
-      <AsyncView :query="frames">
-        <template #error="{ error }">
-          <p role="alert" class="text-sm text-destructive">{{ FOTOGRAMA_TEXTS.loadError }} {{ error.message }}</p>
-        </template>
-        <template #empty>
-          <p class="py-12 text-center text-sm text-muted-foreground">{{ FOTOGRAMA_TEXTS.noFrames }}</p>
-        </template>
-        <template #default="{ data }">
-          <div class="flex flex-col gap-4">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <p class="text-base font-semibold">{{ FOTOGRAMA_TEXTS.daysCovered(daysCovered(data)) }}</p>
-              <label class="flex items-center gap-2 text-sm">
-                <GSwitch :model-value="includeOthers" @update:model-value="includeOthers = $event === true" />
-                {{ FOTOGRAMA_TEXTS.includeOthers }}
-              </label>
-            </div>
+    <template v-if="pointId && point">
+      <PointEditor
+        v-if="can('photos:manage')"
+        :point="point"
+        :busy="editing.busy"
+        :error="editing.error"
+        @save="editPoint"
+        @retire="editPoint"
+      />
+      <p v-else-if="point.retiredAt" class="text-sm text-muted-foreground">{{ FOTOGRAMA_TEXTS.retiredNote }}</p>
 
-            <p v-if="notice" role="status" class="font-medium text-success">{{ notice }}</p>
-            <p v-if="failure" role="alert" class="text-sm text-destructive">{{ failure }}</p>
+      <p v-if="notice" role="status" class="font-medium text-success">{{ notice }}</p>
+      <p v-if="failure" role="alert" class="text-sm text-destructive">{{ failure }}</p>
+      <p v-if="framesError" role="alert" class="text-sm text-destructive">
+        {{ FOTOGRAMA_TEXTS.loadError }} {{ framesError }}
+      </p>
+      <p v-if="loadingFirst" role="status" class="py-8 text-center text-sm text-muted-foreground">
+        {{ FOTOGRAMA_TEXTS.loadingMore }}
+      </p>
+      <p v-else-if="frames.length === 0 && !framesError" class="py-12 text-center text-sm text-muted-foreground">
+        {{ FOTOGRAMA_TEXTS.noFrames }}
+      </p>
 
-            <FotogramaPlayer
-              :days="days"
-              :cells="cells"
-              :can-set-reference="can('photos:create')"
-              @use-as-reference="useAsReference"
-            />
-            <p v-if="days.length === 0" class="text-sm text-muted-foreground">{{ FOTOGRAMA_TEXTS.noFrames }}</p>
-          </div>
-        </template>
-      </AsyncView>
+      <div v-else-if="frames.length > 0" class="flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <p class="text-base font-semibold">
+            {{ hasMore ? FOTOGRAMA_TEXTS.daysCoveredSoFar(covered) : FOTOGRAMA_TEXTS.daysCovered(covered) }}
+          </p>
+          <label class="flex items-center gap-2 text-sm">
+            <GSwitch :model-value="includeOthers" @update:model-value="includeOthers = $event === true" />
+            {{ FOTOGRAMA_TEXTS.includeOthers }}
+          </label>
+        </div>
+
+        <FotogramaPlayer
+          :days="days"
+          :cells="cells"
+          :can-set-reference="can('photos:create')"
+          :has-more="hasMore"
+          :loading-more="loadingMore"
+          @use-as-reference="useAsReference"
+          @need-more="loadMore"
+        />
+        <p v-if="days.length === 0" class="text-sm text-muted-foreground">{{ FOTOGRAMA_TEXTS.noFrames }}</p>
+      </div>
     </template>
   </div>
 </template>

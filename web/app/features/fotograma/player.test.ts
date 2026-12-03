@@ -6,8 +6,11 @@ import {
   frameDurationMs,
   framesPerDay,
   indexOfCell,
+  needsMore,
   nextIndex,
+  preloadIndexes,
   scrubberOf,
+  stepWhenReady,
 } from '~/features/fotograma/player'
 import { PhotoFraming } from '~/features/fotograma/types'
 
@@ -24,6 +27,8 @@ function frame(id: string, takenAt: string, changes: Partial<PhotoFrame> = {}): 
     framing: PhotoFraming.SAME,
     firstOfDay: true,
     publishedAt: null,
+    late: false,
+    imageUrl: `https://storage.test/${id}.jpg`,
     ...changes,
   }
 }
@@ -157,5 +162,36 @@ describe('the day label', () => {
   it('writes a Bogotá day in words, in Spanish', () => {
     expect(dayLabel('2026-12-03')).toBe('3 de diciembre de 2026')
     expect(dayLabel('2027-01-01')).toBe('1 de enero de 2027')
+  })
+})
+
+describe('loading ahead and by pages', () => {
+  it('loads the next few frames, never past the last', () => {
+    expect(preloadIndexes(0, 10)).toEqual([1, 2, 3, 4])
+    expect(preloadIndexes(8, 10)).toEqual([9])
+    expect(preloadIndexes(9, 10)).toEqual([])
+    expect(preloadIndexes(0, 10, 2)).toEqual([1, 2])
+  })
+
+  it('asks for the next page only when there is one and the player is nearly at the end of what it has', () => {
+    expect(needsMore(0, 100, true)).toBe(false)
+    expect(needsMore(91, 100, true)).toBe(true)
+    expect(needsMore(99, 100, true)).toBe(true)
+    expect(needsMore(99, 100, false)).toBe(false)
+  })
+
+  it('steps only to a frame that is loaded: the speed is capped by what has arrived', () => {
+    expect(stepWhenReady(0, 3, new Set([1]), false)).toBe(1)
+    expect(stepWhenReady(0, 3, new Set(), false)).toBeNull()
+    expect(stepWhenReady(1, 3, new Set([0, 1]), false)).toBeNull()
+  })
+
+  it('goes back to the first after the last, unless more pages are coming: then it waits for them', () => {
+    expect(stepWhenReady(2, 3, new Set([0]), false)).toBe(0)
+    expect(stepWhenReady(2, 3, new Set([0]), true)).toBeNull()
+  })
+
+  it('has nowhere to step with no frames', () => {
+    expect(stepWhenReady(0, 0, new Set(), false)).toBeNull()
   })
 })
