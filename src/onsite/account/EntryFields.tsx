@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { createContext, useContext, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -86,6 +86,14 @@ export const fieldStyles = StyleSheet.create({
   // The authorization may be long: it scrolls inside the sheet, whose close button stays in view.
   consentScroll: { maxHeight: 320 },
 });
+
+/**
+ * Where the screen scrolls to when a notice appears: on a short phone with the keyboard open the notice sits under the
+ * fold, so the frame gives each notice a way to bring itself into view. Without a frame it does nothing.
+ */
+export const RevealContext = createContext<(y: number) => void>(
+  () => undefined,
+);
 
 export function Problem(props: { text: string }): React.JSX.Element {
   return (
@@ -221,13 +229,21 @@ export function NoticeCard(props: {
   /** Only for «Actualiza la app»: where the update is. */
   onUpdate?: () => void;
 }): React.JSX.Element {
+  const reveal = useContext(RevealContext);
+  // A wait is redrawn as its minutes pass: that is read politely, a new refusal at once.
+  const waits =
+    props.notice.failure === EntryFailure.LOCKED ||
+    props.notice.failure === EntryFailure.DEVICE_BUSY;
   return (
-    <View style={fieldStyles.notice}>
+    <View
+      style={fieldStyles.notice}
+      onLayout={event => reveal(event.nativeEvent.layout.y)}
+    >
       <Card variant={CardVariant.WARN}>
         <JText
           role={TextRole.BODY}
           tone={TextTone.WARNING}
-          accessibilityLiveRegion="assertive"
+          accessibilityLiveRegion={waits ? 'polite' : 'assertive'}
         >
           {noticeLine(props.mode, props.notice)}
         </JText>

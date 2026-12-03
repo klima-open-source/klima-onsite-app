@@ -19,7 +19,7 @@ export const ENTRY_TEXTS = {
   hide: 'Ocultar',
   enter: 'ENTRAR',
   activate: 'ACTIVAR',
-  firstTime: 'Es mi primera vez: tengo una clave temporal',
+  firstTime: 'Primera vez: tengo una clave temporal',
   forgot: 'Olvidé mi PIN',
   forgotTitle: 'Olvidé mi PIN',
   forgotBody:
@@ -74,7 +74,7 @@ export const ENTRY_FAILURE_TEXTS = {
   credentials:
     'La cédula o el PIN no son correctos. Verifica que la cédula de tu perfil de asistencia sea la de tu registro. Si te equivocas varias veces, este teléfono se bloquea un rato.',
   credentialsFirst:
-    'La cédula o la clave temporal no son correctas. Si ya elegiste tu PIN, entra con él. Si te equivocas varias veces, este teléfono se bloquea un rato.',
+    'La cédula o la clave temporal no son correctas, o la clave ya venció. Si ya elegiste tu PIN, entra con él. Si te equivocas varias veces, este teléfono se bloquea un rato.',
   locked: (minutes: number) =>
     minutes >= 120
       ? `Este teléfono se bloqueó un rato por demasiados intentos. Intenta de nuevo en ${Math.ceil(

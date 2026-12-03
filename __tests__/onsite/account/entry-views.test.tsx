@@ -4,6 +4,7 @@
 import React from 'react';
 import { TextInput } from 'react-native';
 import { act } from 'react-test-renderer';
+import type { ReactTestInstance } from 'react-test-renderer';
 import { EntryFailure } from '../../../src/onsite/auth/entry-failure';
 import {
   EntryStage,
@@ -41,6 +42,8 @@ function controller(patch: Partial<EntryController> = {}): EntryController {
     problems: {},
     notice: null,
     busy: false,
+    waiting: false,
+    resetRequired: false,
     setCedula: jest.fn(),
     setKey: jest.fn(),
     setPin: jest.fn(),
@@ -137,7 +140,7 @@ describe('«Entrar a reportar»', () => {
     const r = login(c, h);
     press(r, 'ENTRAR');
     expect(c.submit).toHaveBeenCalledTimes(1);
-    press(r, 'Es mi primera vez: tengo una clave temporal');
+    press(r, 'Primera vez: tengo una clave temporal');
     expect(h.onFirstTime).toHaveBeenCalledTimes(1);
     press(r, 'Soy de la oficina');
     expect(h.onOffice).toHaveBeenCalledTimes(1);
@@ -294,5 +297,73 @@ describe('«Primera vez»', () => {
     expect(textsOf(r)).toContain(
       'Para entrar la primera vez necesitas señal. Después todo funciona sin señal.',
     );
+  });
+});
+
+describe('a wait and a closed access', () => {
+  const waiting = {
+    waiting: true,
+    notice: { failure: EntryFailure.LOCKED, minutes: 9 },
+  };
+  const closed = {
+    resetRequired: true,
+    notice: { failure: EntryFailure.RESET_REQUIRED, minutes: null },
+  };
+  const stateOf = (r: ReturnType<typeof render>, label: string) =>
+    r.root.find(
+      n =>
+        n.props.accessibilityRole === 'button' &&
+        typeof n.props.onPress === 'function' &&
+        String(n.props.accessibilityLabel).startsWith(label),
+    ).props.accessibilityState;
+
+  it('this phone locked: ENTRAR and ACTIVAR are disabled, press nothing, and the minutes are in the message', () => {
+    const c = controller(waiting);
+    const r = login(c);
+    expect(stateOf(r, 'ENTRAR').disabled).toBe(true);
+    press(r, 'ENTRAR');
+    expect(c.submit).not.toHaveBeenCalled();
+    expect(textsOf(r).join(' ')).toContain('Intenta de nuevo en 9 min.');
+    const f = controller(waiting);
+    const r2 = first(f);
+    expect(stateOf(r2, 'ACTIVAR').disabled).toBe(true);
+    press(r2, 'ACTIVAR');
+    expect(f.submit).not.toHaveBeenCalled();
+  });
+
+  it('a closed access: there is no primary button at all, and the way to the office and the other links stay', () => {
+    const r = login(controller(closed));
+    expect(hasButton(r, 'ENTRAR')).toBe(false);
+    expect(textsOf(r).join(' ')).toContain('Acceso bloqueado.');
+    expect(hasButton(r, 'Primera vez: tengo una clave temporal')).toBe(true);
+    expect(hasButton(r, 'Soy de la oficina')).toBe(true);
+    const r2 = first(controller(closed));
+    expect(hasButton(r2, 'ACTIVAR')).toBe(false);
+    expect(hasButton(r2, 'Soy de la oficina')).toBe(true);
+  });
+
+  it('a notice that appears scrolls itself into view (under the keyboard of a short phone), and is announced', () => {
+    const r = first(
+      controller({
+        notice: { failure: EntryFailure.CREDENTIALS, minutes: null },
+      }),
+    );
+    const scroll = r.root.findByType(require('react-native').ScrollView);
+    const scrollTo = jest.fn();
+    scroll.instance.scrollTo = scrollTo;
+    // The deepest view with a layout handler that holds the announced text: the notice's own wrapper.
+    const holder = r.root
+      .findAll(
+        n =>
+          typeof n.props.onLayout === 'function' &&
+          n.findAll(c => c.props.accessibilityLiveRegion === 'assertive')
+            .length > 0,
+      )
+      .pop() as ReactTestInstance;
+    act(() => holder.props.onLayout({ nativeEvent: { layout: { y: 500 } } }));
+    expect(scrollTo).toHaveBeenCalledWith({ y: 484, animated: true });
+    expect(
+      r.root.findAll(n => n.props.accessibilityLiveRegion === 'assertive'),
+    ).not.toHaveLength(0);
   });
 });
