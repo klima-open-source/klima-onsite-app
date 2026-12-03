@@ -3,16 +3,27 @@
 --
 -- WHAT IS STORED. A point (`photo_points`): up to 3 active ones per project, each with a name, an optional hint, and
 -- the path of its reference photo. A frame (`photo_frames`): one photo of a point, with who took it and when. A frame
--- records project, point, person, time and the file: NO coordinate, and the files carry none either (the server
--- rewrites every photo without metadata before it is kept: `photo-privacy.ts`). The files live in the bucket of the
--- reports, `report-media`, under `<project>/photo-points/<point>/…`: its policies already say who may put files in a
--- project's folder (whoever reports there) and who may read them, so no policy of `storage.objects` is touched here.
+-- records project, point, person, time and the file: NO coordinate. The files live in their own bucket, `photo-day`
+-- (`20261203011000_photo_of_the_day_storage`), whose policies mirror the table policies exactly: no grace period, no
+-- terrain, no leader. The server rewrites every photo without metadata before it stores it (`photo-privacy.ts`) and
+-- again before it serves or posts it; the database cannot read bytes, so what it guarantees is who may write and
+-- read, and that a row only ever names an object the caller put in that project's folder.
 --
--- THE DAY. `taken_on` is the Bogotá date of `taken_at`, written by the database; whatever the client sends for it is
--- overwritten. `taken_at` itself is the phone's capture time, accepted inside the window reports use (not more than
--- 10 minutes ahead, not older than 15 days). The first frame accepted for a point on a day has `first_of_day`: it is
--- the one that covers the day, the one that is published to Discord, and a partial unique index allows exactly one.
--- Later frames of the day are kept as well.
+-- THE ONLY DOORS. Nobody inserts a row of either table directly: there is no insert grant and no insert policy.
+-- `create_photo_point` and `add_photo_frame` check the caller, the project, the prefix and that the object exists
+-- and is the caller's, and are idempotent on the id the phone made (a retry after a lost answer is the same row, and
+-- the same id of someone else is answered as nothing, never as «it exists»).
+--
+-- THE DAY. A frame that arrives within 30 minutes of its capture time was sent online: the server takes ITS OWN
+-- receive time, and `taken_on` is the Bogotá date of that. A frame that waited longer (the outbox with no signal) is
+-- `late`: the capture time is accepted only if it is not more than 10 minutes ahead and not older than 15 days, and
+-- it counts for its own day. The first frame accepted for a point on a day has `first_of_day` — the one that covers
+-- the day — and a partial unique index allows exactly one: a late frame never takes it from an existing one, and one
+-- for a day with no frame becomes that day's. A late first frame older than 2 days is never posted to Discord.
+--
+-- PUBLISHING. The first frame of a day is posted to the obra's thread once: it is claimed first
+-- (`claim_photo_frame_publication`, one caller wins, a claim older than 5 minutes may be taken again), posted, then
+-- marked. After 5 claims a frame is set aside (`publish_gave_up_at`) and no longer retried.
 --
 -- WHO. Read: whoever the office is (`is_supervisor`) and the people assigned to the project today (not the grace
 -- period of an ended assignment, not the terrain: a point is one obra's). Create a point: the project's resident, or
@@ -20,7 +31,7 @@
 -- deletes: there is no grant and no policy for it. A retired point keeps its frames.
 --
 -- Locks on existing tables, held until the migration commits: `projects` and `auth.users` SHARE ROW EXCLUSIVE while the
--- foreign keys are created. Nothing is rewritten. Run it in its own transaction.
+-- foreign keys are created. Nothing is rewritten. Run it in its own transaction, and the storage migration after it.
 
 set local lock_timeout = '3s';
 
@@ -78,7 +89,7 @@ create table public.photo_points (
   retired_at timestamptz,
   -- The composite key the frames point at, so a frame can never name a point of another project.
   unique (id, project_id),
-  check (starts_with(reference_path, project_id::text || '/photo-points/' || id::text || '/'))
+  check (starts_with(reference_path, project_id::text || '/' || id::text || '/'))
 );
 
 create index photo_points_project_idx on public.photo_points (project_id, created_at);
@@ -91,14 +102,12 @@ alter table public.photo_points enable row level security;
 
 create policy photo_points_select on public.photo_points for select to authenticated
   using (public.is_supervisor() or public.is_assigned_to_project(project_id));
-create policy photo_points_insert on public.photo_points for insert to authenticated
-  with check (created_by = auth.uid() and public.can_set_photo_point(project_id));
+-- No insert policy and no insert grant: `create_photo_point` is the door.
 create policy photo_points_update on public.photo_points for update to authenticated
   using (public.is_admin()) with check (public.is_admin());
 
 revoke all on public.photo_points from public, anon, authenticated;
 grant select on public.photo_points to authenticated;
-grant insert (id, project_id, name, hint, reference_path) on public.photo_points to authenticated;
 -- Renaming and retiring. The reference changes only through `set_photo_point_reference`.
 grant update (name, hint, retired_at) on public.photo_points to authenticated;
 
@@ -119,7 +128,7 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('photo_points:' || new.project_id::text, 0));
   if (select count(*) from public.photo_points p
       where p.project_id = new.project_id and p.retired_at is null and p.id <> new.id) >= 3 then
-    raise exception 'Esta obra ya tiene 3 puntos de foto.' using errcode = '23514';
+    raise exception 'Esta obra ya tiene 3 puntos de foto.' using errcode = '23514', detail = 'too_many_points';
   end if;
   return new;
 end;
@@ -129,6 +138,59 @@ revoke execute on function public.assert_photo_point_room() from public, anon, a
 
 create trigger photo_points_room before insert or update of retired_at on public.photo_points
   for each row execute function public.assert_photo_point_room();
+
+-- Whether the caller put this object in the photo bucket: Storage records who uploaded it. A plpgsql body is read
+-- when it runs, so this migration needs the bucket (the next one) only once someone calls it.
+create function public.owns_photo_object(p_path text) returns boolean
+language plpgsql stable
+security definer
+set search_path = ''
+as $$
+begin
+  return exists (
+    select 1 from storage.objects o
+    where o.bucket_id = 'photo-day' and o.name = p_path and o.owner_id = auth.uid()::text
+  );
+end;
+$$;
+
+revoke execute on function public.owns_photo_object(text) from public, anon;
+grant execute on function public.owns_photo_object(text) to authenticated;
+
+-- Creates a point with the reference photo the caller already uploaded into the project's folder
+-- (`<project>/<point>/ref-<id>.jpg`). The project's resident, or an admin. The same id again is the same point; the
+-- id of someone else's is answered as a refusal, never as «it exists».
+create function public.create_photo_point(
+  p_id uuid, p_project_id uuid, p_name text, p_hint text, p_reference_path text
+) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_creator uuid;
+begin
+  if not public.can_set_photo_point(p_project_id) then
+    raise exception 'No puedes crear puntos de foto en esta obra.' using errcode = '42501';
+  end if;
+  select p.created_by into v_creator from public.photo_points p where p.id = p_id;
+  if found then
+    if v_creator = auth.uid() then
+      return;
+    end if;
+    raise exception 'No puedes crear puntos de foto en esta obra.' using errcode = '42501';
+  end if;
+  if not starts_with(p_reference_path, p_project_id::text || '/' || p_id::text || '/ref-')
+     or not public.owns_photo_object(p_reference_path) then
+    raise exception 'La foto de referencia no está subida.' using errcode = '22023', detail = 'photo_missing';
+  end if;
+  insert into public.photo_points (id, project_id, name, hint, reference_path, created_by)
+  values (p_id, p_project_id, p_name, nullif(btrim(p_hint), ''), p_reference_path, auth.uid());
+end;
+$$;
+
+revoke execute on function public.create_photo_point(uuid, uuid, text, text, text) from public, anon;
+grant execute on function public.create_photo_point(uuid, uuid, text, text, text) to authenticated;
 
 -- ─── Frames ──────────────────────────────────────────────────────────────────
 
@@ -143,16 +205,23 @@ create table public.photo_frames (
   taker_name text not null,
   framing public.photo_framing not null,
   first_of_day boolean not null,
+  -- Waited in the phone's outbox: its capture time is the phone's word, and it never counts as today's.
+  late boolean not null,
   storage_path text not null,
   created_at timestamptz not null default now(),
-  -- Set once the first frame of the day has been posted to the obra's thread.
+  -- Posting the first frame of a day to the obra's thread: claimed, posted, marked.
+  publish_claimed_at timestamptz,
+  publish_attempts smallint not null default 0,
+  -- Set aside: no longer retried (too many failures, or too old to be posted).
+  publish_gave_up_at timestamptz,
   discord_message_id text,
   published_at timestamptz,
   foreign key (point_id, project_id) references public.photo_points (id, project_id),
   check (taken_on = (taken_at at time zone 'America/Bogota')::date),
-  check (starts_with(storage_path, project_id::text || '/photo-points/' || point_id::text || '/')),
+  check (starts_with(storage_path, project_id::text || '/' || point_id::text || '/frame-')),
   check (published_at is null or first_of_day),
-  check ((published_at is null) = (discord_message_id is null))
+  check ((published_at is null) = (discord_message_id is null)),
+  check (publish_gave_up_at is null or published_at is null)
 );
 
 -- One covering frame per point and day, whatever the order they arrive in.
@@ -161,75 +230,96 @@ create index photo_frames_point_taken_idx on public.photo_frames (point_id, take
 create index photo_frames_project_idx on public.photo_frames (project_id);
 create index photo_frames_taken_by_idx on public.photo_frames (taken_by);
 -- The ones still to post.
-create index photo_frames_unpublished_idx on public.photo_frames (project_id, taken_at)
-  where first_of_day and published_at is null;
+create index photo_frames_unpublished_idx on public.photo_frames (project_id, publish_attempts, taken_at)
+  where first_of_day and published_at is null and publish_gave_up_at is null;
 
 alter table public.photo_frames enable row level security;
 
 create policy photo_frames_select on public.photo_frames for select to authenticated
   using (public.is_supervisor() or public.is_assigned_to_project(project_id));
-create policy photo_frames_insert on public.photo_frames for insert to authenticated
-  with check (taken_by = auth.uid() and public.can_take_photo_frame(project_id));
--- No update and no delete policy: a frame is never changed by a person. Its publication is marked by
--- `mark_photo_frame_published`.
+-- No insert, update or delete policy and no such grant: `add_photo_frame` is the only door, and the publication is
+-- marked by the functions below.
 
 revoke all on public.photo_frames from public, anon, authenticated;
 grant select on public.photo_frames to authenticated;
-grant insert (id, point_id, project_id, taken_at, framing, storage_path) on public.photo_frames to authenticated;
 
--- What the database decides about a frame, whatever the client said: who took it, when it counts (Bogotá date of
--- the capture time, which must be plausible), that the point is active, and whether it is the first of its day.
-create function public.photo_frames_decide() returns trigger
+-- Adds a frame whose photo the caller already uploaded (`<project>/<point>/frame-<id>.jpg`). A resident, SST or
+-- storekeeper assigned to the project. The day, the author and whether it covers its day are decided here (see the
+-- head of this file). The same id of the same person is a retry and does nothing; the id of anyone else's, or of a
+-- point the caller may not use, is the same refusal, so no id can be probed.
+create function public.add_photo_frame(
+  p_id uuid, p_point_id uuid, p_framing public.photo_framing, p_taken_at timestamptz, p_storage_path text
+) returns void
 language plpgsql
 security definer
 set search_path = ''
 as $$
 declare
+  v_uid uuid := auth.uid();
   v_now timestamptz := public.report_clock();
+  v_project uuid;
+  v_retired timestamptz;
+  v_late boolean;
+  v_at timestamptz;
+  v_day date;
+  v_first boolean;
 begin
-  -- A retry of a frame already kept: the insert is skipped, and it is not judged again (a late retry is never refused).
-  if exists (select 1 from public.photo_frames f where f.id = new.id) then
-    return null;
+  select p.project_id, p.retired_at into v_project, v_retired from public.photo_points p where p.id = p_point_id;
+  if v_project is null or not public.can_take_photo_frame(v_project) then
+    raise exception 'No puedes mandar fotos a este punto.' using errcode = '42501';
   end if;
-  if new.taken_at > v_now + interval '10 minutes' then
-    raise exception 'La foto trae una hora futura.' using errcode = '22023';
+  if exists (select 1 from public.photo_frames f where f.id = p_id) then
+    if exists (select 1 from public.photo_frames f where f.id = p_id and f.taken_by = v_uid and f.point_id = p_point_id) then
+      return;
+    end if;
+    raise exception 'No puedes mandar fotos a este punto.' using errcode = '42501';
   end if;
-  if new.taken_at < v_now - interval '15 days' then
-    raise exception 'La foto es demasiado antigua.' using errcode = '22023';
+  if v_retired is not null then
+    raise exception 'Este punto de foto ya no está activo.' using errcode = '22023', detail = 'point_retired';
   end if;
-  if not exists (
-    select 1 from public.photo_points p
-    where p.id = new.point_id and p.project_id = new.project_id and p.retired_at is null
-  ) then
-    raise exception 'Este punto de foto ya no está activo.' using errcode = '22023';
+  if p_taken_at > v_now + interval '10 minutes' then
+    raise exception 'La hora del teléfono no es correcta.' using errcode = '22023', detail = 'time_future';
+  end if;
+  if p_taken_at < v_now - interval '15 days' then
+    raise exception 'La foto es demasiado antigua.' using errcode = '22023', detail = 'too_old';
+  end if;
+  if not starts_with(p_storage_path, v_project::text || '/' || p_point_id::text || '/frame-')
+     or not public.owns_photo_object(p_storage_path) then
+    raise exception 'La foto no está subida.' using errcode = '22023', detail = 'photo_missing';
   end if;
 
-  new.taken_by := auth.uid();
-  new.taker_name := public.author_display_name();
-  new.taken_on := (new.taken_at at time zone 'America/Bogota')::date;
-  new.first_of_day := false;
-  new.discord_message_id := null;
-  new.published_at := null;
+  v_late := p_taken_at < v_now - interval '30 minutes';
+  v_at := case when v_late then p_taken_at else v_now end;
+  v_day := (v_at at time zone 'America/Bogota')::date;
 
-  perform pg_advisory_xact_lock(hashtextextended('photo_frames:' || new.point_id::text || ':' || new.taken_on::text, 0));
-  new.first_of_day := not exists (
-    select 1 from public.photo_frames f where f.point_id = new.point_id and f.taken_on = new.taken_on
-  );
-  return new;
+  perform pg_advisory_xact_lock(hashtextextended('photo_frames:' || p_point_id::text || ':' || v_day::text, 0));
+  v_first := not exists (select 1 from public.photo_frames f where f.point_id = p_point_id and f.taken_on = v_day);
+
+  insert into public.photo_frames (
+    id, point_id, project_id, taken_on, taken_at, taken_by, taker_name, framing, first_of_day, late, storage_path,
+    publish_gave_up_at
+  )
+  values (
+    p_id, p_point_id, v_project, v_day, v_at, v_uid, public.author_display_name(), p_framing, v_first, v_late,
+    p_storage_path,
+    -- A late first frame of a day older than 2 days is kept and never posted.
+    case when v_first and v_late and v_day < (v_now at time zone 'America/Bogota')::date - 2 then v_now end
+  )
+  on conflict (id) do nothing;
 end;
 $$;
 
-revoke execute on function public.photo_frames_decide() from public, anon, authenticated;
-
-create trigger photo_frames_decide before insert on public.photo_frames
-  for each row execute function public.photo_frames_decide();
+revoke execute on function public.add_photo_frame(uuid, uuid, public.photo_framing, timestamptz, text) from public, anon;
+grant execute on function public.add_photo_frame(uuid, uuid, public.photo_framing, timestamptz, text) to authenticated;
 
 -- ─── Functions ───────────────────────────────────────────────────────────────
 
--- The points the caller is asked about today, in the project she is assigned to, and whether each is covered
--- today (the Bogotá day). The project comes from her assignment, never from the request. Runs with her rights.
+-- The points the caller is asked about today, in the project she is assigned to (a person has one assignment in
+-- force: `project_assignments_one_active_idx`), and whether each is covered today (the Bogotá day). The project
+-- comes from her assignment, never from the request. `reference_key` names the reference photo's version, so a
+-- phone that has it does not fetch it again. Runs with her rights.
 create function public.my_photo_points()
-returns table (id uuid, project_id uuid, name text, hint text, covered boolean, today date)
+returns table (id uuid, project_id uuid, name text, hint text, covered boolean, today date, reference_key text)
 language sql stable
 set search_path = ''
 as $$
@@ -238,7 +328,8 @@ as $$
            select 1 from public.photo_frames f
            where f.point_id = p.id and f.taken_on = (public.report_clock() at time zone 'America/Bogota')::date
          ),
-         (public.report_clock() at time zone 'America/Bogota')::date
+         (public.report_clock() at time zone 'America/Bogota')::date,
+         substring(p.reference_path from '([^/]+)\.jpg$')
   from public.photo_points p
   where p.retired_at is null and public.is_assigned_to_project(p.project_id)
   order by p.created_at, p.id
@@ -264,7 +355,7 @@ begin
   end if;
   select f.storage_path into v_path from public.photo_frames f where f.id = p_frame_id and f.point_id = p_point_id;
   if v_path is null then
-    raise exception 'Esa foto no es de este punto.' using errcode = '22023';
+    raise exception 'Esa foto no es de este punto.' using errcode = '22023', detail = 'photo_missing';
   end if;
   update public.photo_points set reference_path = v_path where id = p_point_id;
 end;
@@ -273,9 +364,42 @@ $$;
 revoke execute on function public.set_photo_point_reference(uuid, uuid) from public, anon;
 grant execute on function public.set_photo_point_reference(uuid, uuid) to authenticated;
 
--- Notes that the first frame of a day went out to Discord, once: whoever may take frames in its project marks it (a
--- later frame retries an earlier one that did not go out).
-create function public.mark_photo_frame_published(p_frame_id uuid, p_message_id text) returns void
+-- Claims the right to post a frame: exactly one caller gets `true`, until the claim is older than 5 minutes (the
+-- caller died) and then the next one. After 5 claims a frame is set aside and nobody gets it again.
+create function public.claim_photo_frame_publication(p_frame_id uuid) returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_now timestamptz := public.report_clock();
+  v_project uuid;
+  v_claimed integer;
+begin
+  select f.project_id into v_project from public.photo_frames f where f.id = p_frame_id;
+  if v_project is null or not public.can_take_photo_frame(v_project) then
+    raise exception 'No puedes publicar esta foto.' using errcode = '42501';
+  end if;
+  update public.photo_frames
+  set publish_claimed_at = v_now, publish_attempts = publish_attempts + 1
+  where id = p_frame_id and first_of_day and published_at is null and publish_gave_up_at is null
+    and publish_attempts < 5
+    and (publish_claimed_at is null or publish_claimed_at < v_now - interval '5 minutes');
+  get diagnostics v_claimed = row_count;
+  if v_claimed = 0 then
+    update public.photo_frames set publish_gave_up_at = v_now
+    where id = p_frame_id and first_of_day and published_at is null and publish_gave_up_at is null
+      and publish_attempts >= 5;
+  end if;
+  return v_claimed = 1;
+end;
+$$;
+
+revoke execute on function public.claim_photo_frame_publication(uuid) from public, anon;
+grant execute on function public.claim_photo_frame_publication(uuid) to authenticated;
+
+-- A post that failed gives its claim back, so the next try need not wait for it to go stale.
+create function public.release_photo_frame_claim(p_frame_id uuid) returns void
 language plpgsql
 security definer
 set search_path = ''
@@ -285,11 +409,32 @@ declare
 begin
   select f.project_id into v_project from public.photo_frames f where f.id = p_frame_id;
   if v_project is null or not public.can_take_photo_frame(v_project) then
+    raise exception 'No puedes publicar esta foto.' using errcode = '42501';
+  end if;
+  update public.photo_frames set publish_claimed_at = null where id = p_frame_id and published_at is null;
+end;
+$$;
+
+revoke execute on function public.release_photo_frame_claim(uuid) from public, anon;
+grant execute on function public.release_photo_frame_claim(uuid) to authenticated;
+
+-- Notes that a frame went out to Discord: only a frame whose claim is held, and only a message id as Discord
+-- writes them. Once.
+create function public.mark_photo_frame_published(p_frame_id uuid, p_message_id text) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_project uuid;
+begin
+  select f.project_id into v_project from public.photo_frames f where f.id = p_frame_id;
+  if v_project is null or not public.can_take_photo_frame(v_project) or p_message_id !~ '^[0-9]{5,25}$' then
     raise exception 'No puedes marcar esta foto.' using errcode = '42501';
   end if;
   update public.photo_frames
-  set discord_message_id = left(p_message_id, 40), published_at = now()
-  where id = p_frame_id and first_of_day and published_at is null;
+  set discord_message_id = p_message_id, published_at = public.report_clock(), publish_claimed_at = null
+  where id = p_frame_id and first_of_day and published_at is null and publish_claimed_at is not null;
 end;
 $$;
 
