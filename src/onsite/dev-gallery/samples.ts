@@ -27,6 +27,8 @@ import {
 import type { MyBlocker } from '~/features/reports/types';
 import { PhotoRefusal } from '~/features/fotograma/rules';
 import type { TodayPhotoPoint } from '~/features/fotograma/types';
+import { milestoneStatus } from '~/features/schedule/progress';
+import type { MilestoneProgress } from '~/features/schedule/types';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
 import { todayIn } from '~/utils/date';
@@ -38,6 +40,7 @@ import { sentStateOf } from '../home/casa';
 import type { AttendanceSummary } from '../home/casa';
 import type { HomeProject } from '../home/my-project';
 import type { RequestsView } from '../notices/use-my-requests';
+import type { ScheduleCopy } from '../schedule/schedule-store';
 import type { OnTimeView } from '../on-time/use-my-on-time';
 import { RecorderPhase } from '../home/use-report';
 import type { ReportView } from '../home/use-report';
@@ -248,9 +251,8 @@ export const SAMPLE_ON_TIME = {
 } satisfies Record<string, OnTimeView>;
 
 /** The two resolutions the sample person has not seen yet: the Avisos card counts them. */
-export const SAMPLE_RESOLVED: readonly MyBlocker[] = SAMPLE_REQUEST_ITEMS.filter(
-  item => item.status === BlockerStatus.CLOSED,
-);
+export const SAMPLE_RESOLVED: readonly MyBlocker[] =
+  SAMPLE_REQUEST_ITEMS.filter(item => item.status === BlockerStatus.CLOSED);
 
 export const QUIET_OUTBOX: OutboxSnapshot = {
   pendingMine: 0,
@@ -495,7 +497,13 @@ export const SAMPLE_CLAIM = {
     version: '2026-01-01',
     text: 'Texto de prueba de la autorización de datos: aquí va el texto que aprueba jurídica.',
   },
-  filledLogin: { cedula: '', key: '', pin: '1357', pinRepeat: '', consent: false },
+  filledLogin: {
+    cedula: '',
+    key: '',
+    pin: '1357',
+    pinRepeat: '',
+    consent: false,
+  },
   filledFirstTime: {
     cedula: '',
     key: '48291637',
@@ -537,3 +545,53 @@ export const SAMPLE_PHOTO_CARDS: Record<
 /** One grey pixel: stands in for the reference and for the photo, which the gallery never takes. */
 export const SAMPLE_PHOTO_URI =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mO0trb+DwAEVgJkSbZHrwAAAABJRU5ErkJggg==';
+
+function milestone(
+  name: string,
+  progress: number | null,
+  expected: number | null,
+): MilestoneProgress {
+  return {
+    name,
+    progress,
+    expected,
+    delta: progress !== null && expected !== null ? progress - expected : null,
+    status: milestoneStatus(progress, expected),
+  };
+}
+
+/** The milestones of the sample obra, as the server sends them: most behind first, the one without a plan last. */
+export const SAMPLE_MILESTONES: MilestoneProgress[] = [
+  milestone('Cableado', 25, 50),
+  milestone('Montaje', 40, 41),
+  milestone('Hincado', 70, 55),
+  milestone('Puesta a tierra', 5, null),
+];
+
+/** The schedule of the sample obra as read `daysAgo` days ago (and so as the phone holds it). */
+export function sampleScheduleCopy(
+  daysAgo: number,
+  milestones: MilestoneProgress[] = SAMPLE_MILESTONES,
+): ScheduleCopy {
+  const readAt = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
+  return {
+    schedule: {
+      projectId: SAMPLE_PROJECT.id,
+      progress: 61.5,
+      milestones,
+      syncedAt: readAt.toISOString(),
+    },
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+/** An obra Solarverso has not been read for yet. */
+export const SAMPLE_SCHEDULE_NONE: ScheduleCopy = {
+  schedule: {
+    projectId: SAMPLE_PROJECT.id,
+    progress: null,
+    milestones: [],
+    syncedAt: null,
+  },
+  fetchedAt: new Date().toISOString(),
+};

@@ -1,0 +1,51 @@
+/**
+ * «Cómo va la obra» on the wire (`GET /api/projects/:id/schedule`), and the only file of the phone that knows its
+ * shape: the answer is read as `unknown`, narrowed here and mapped to the app's own `ProjectSchedule`. It is asked
+ * as the person and only as her (`sentAs`), for the obra she works on. An answer that is not a schedule of that obra
+ * is refused whole: the phone never shows numbers of another obra, nor ones the server did not give.
+ */
+import { z } from 'zod';
+import { AppError } from '~/core/errors';
+import { projectSchedulePath } from '~/features/reports/endpoints';
+import { MilestoneStatus } from '~/features/schedule/types';
+import type { ProjectSchedule } from '~/features/schedule/types';
+import type { OnsiteApi } from '../net/api';
+
+/** A small GET, as the project's. */
+const SCHEDULE_TIMEOUT_MS = 15_000;
+const MESSAGE_MALFORMED = 'La respuesta del servidor no es válida.';
+
+const Percent = z.number().finite().nullable();
+
+/** A schedule as the server answers, and as the copy on the phone is read: the same shape both times. */
+export const ProjectScheduleSchema = z.object({
+  projectId: z.string().min(1),
+  progress: Percent,
+  milestones: z.array(
+    z.object({
+      name: z.string(),
+      progress: Percent,
+      expected: Percent,
+      delta: Percent,
+      status: z.enum(MilestoneStatus),
+    }),
+  ),
+  syncedAt: z.string().nullable(),
+});
+
+/** The schedule of `projectId`. Rejects without signal, or when the answer is not that obra's schedule. */
+export async function fetchMySchedule(
+  api: OnsiteApi,
+  userId: string,
+  projectId: string,
+): Promise<ProjectSchedule> {
+  const raw = await api.request<unknown>(projectSchedulePath(projectId), {
+    timeoutMs: SCHEDULE_TIMEOUT_MS,
+    sentAs: userId,
+  });
+  const parsed = ProjectScheduleSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.projectId !== projectId) {
+    throw new AppError('SERVER_ERROR', MESSAGE_MALFORMED);
+  }
+  return parsed.data;
+}

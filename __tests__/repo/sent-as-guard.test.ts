@@ -20,7 +20,7 @@ function sources(dir: string): string[] {
 describe('no caller says «as whom» with a raw user id', () => {
   const PASSING = /(sentAs|ownerId|userId)\s*[:=]\s*\{?\s*[\w.?]*\buser\.id\b/;
   const PROVIDER_PROP =
-    /(RequestsProvider|OnTimeProvider)[^>]*\buserId=\{[^}]*\.id\b/;
+    /(RequestsProvider|OnTimeProvider|ScheduleProvider)[^>]*\buserId=\{[^}]*\.id\b/;
   it.each(sources(root).map(file => [path.relative(root, file), file]))(
     '%s',
     (_name, file) => {

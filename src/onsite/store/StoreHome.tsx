@@ -17,6 +17,8 @@ import { useJornada } from '../day/use-jornada';
 import { useMyRequests } from '../notices/use-my-requests';
 import { useMyOnTime } from '../on-time/use-my-on-time';
 import { photoDayViewOf } from '../photo-day/photo-day-view';
+import { scheduleHomeViewOf } from '../schedule/schedule-view';
+import { useMySchedule } from '../schedule/use-my-schedule';
 import { usePhotoDay } from '../photo-day/use-photo-day';
 import type { ReporterHomeProps } from '../home/ReporterHome';
 import { ReportCamera, useReportHome } from '../home/use-report-home';
@@ -38,6 +40,7 @@ export function StoreHome(props: StoreHomeProps): React.JSX.Element {
   const { jornada } = useJornada();
   const { changed } = useMyRequests();
   const onTime = useMyOnTime();
+  const schedule = scheduleHomeViewOf(useMySchedule(), props.onOpenSchedule);
   const photoDay = photoDayViewOf(usePhotoDay(), props.onOpenPhoto);
   const { tell } = report;
 
@@ -92,6 +95,7 @@ export function StoreHome(props: StoreHomeProps): React.JSX.Element {
       report={report}
       signingOut={props.signingOut}
       notice={props.notice}
+      schedule={schedule}
       photoDay={photoDay}
       onOpenReport={() => setReportOpen(true)}
       onSendNow={home.sendNow}

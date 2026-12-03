@@ -34,11 +34,8 @@ import type { AttendanceSummary } from '../home/casa';
 import { HomeCards } from '../home/HomeCards';
 import { HomeTop } from '../home/HomeTop';
 import type { HomeProject } from '../home/my-project';
-import {
-  PendingCards,
-  ReportBands,
-  SentCards,
-} from '../home/ReportPanel';
+import type { ScheduleHomeView } from '../schedule/schedule-view';
+import { PendingCards, ReportBands, SentCards } from '../home/ReportPanel';
 import type { ReportView } from '../home/use-report';
 import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
@@ -83,6 +80,8 @@ interface StoreHomeViewProps {
   signingOut: boolean;
   /** A band of the room around it (a newer version), under the header. */
   notice?: React.ReactNode;
+  /** «Cómo va la obra», before «Foto del día»; null or absent where the obra has nothing to say. */
+  schedule?: ScheduleHomeView | null;
   /** «Foto del día», the last card; null or absent where the person is not asked for it. */
   photoDay?: PhotoDayView | null;
   onOpenReport: () => void;
@@ -146,6 +145,7 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
           snapshot={props.snapshot}
           resolved={props.resolved}
           disabled={signingOut}
+          schedule={props.schedule}
           photoDay={props.photoDay}
           onOpenJornada={props.onOpenJornada}
           onOpenAvisos={props.onOpenAvisos}

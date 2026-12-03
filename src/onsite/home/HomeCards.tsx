@@ -8,8 +8,8 @@
  * something was expected of her, then the month's estimated overtime, named,
  * only once a day of the month has an entry and an exit and the phone has a
  * single attendance profile; «Avisos» counts only the requests resolved since
- * the person last looked. «Foto del día» is one small card after all of them,
- * where the person is asked for it.
+ * the person last looked. «Cómo va la obra» is one small card after them, where the obra has a schedule
+ * to say; «Foto del día», one small card after that, where the person is asked for it.
  */
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -25,6 +25,8 @@ import { avisosCardLine } from '../notices/requests';
 import { REQUESTS_TEXTS } from '../notices/texts';
 import { onTimeLine } from '../on-time/on-time';
 import { PhotoDayCard } from '../photo-day/PhotoDayCard';
+import { ScheduleCard } from '../schedule/ScheduleCard';
+import type { ScheduleHomeView } from '../schedule/schedule-view';
 import type { PhotoDayView } from '../photo-day/PhotoDayCard';
 import { PhotoCardState } from '../photo-day/photo-day';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
@@ -56,6 +58,8 @@ export function HomeCards(props: {
   disabled: boolean;
   /** «Qué contar», on a home whose report is recorded right there: its line and where it leads. */
   guide?: { line: string; onPress: () => void };
+  /** «Cómo va la obra»: one small card after the others, before «Foto del día», where the person has an obra with data to say. */
+  schedule?: ScheduleHomeView | null;
   /** «Foto del día»: one small card after the others, only where the person is asked for it. */
   photoDay?: PhotoDayView | null;
   onOpenJornada: () => void;
@@ -120,6 +124,12 @@ export function HomeCards(props: {
         disabled={disabled}
         onPress={props.onOpenRecord}
       />
+      {props.schedule ? (
+        <>
+          <View style={styles.gap} />
+          <ScheduleCard view={props.schedule} disabled={disabled} />
+        </>
+      ) : null}
       {props.photoDay && props.photoDay.card.state !== PhotoCardState.HIDDEN ? (
         <>
           <View style={styles.gap} />

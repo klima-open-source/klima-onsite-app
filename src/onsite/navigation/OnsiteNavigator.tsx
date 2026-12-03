@@ -19,6 +19,8 @@ import { RequestsProvider } from '../notices/use-my-requests';
 import { onTimeShown } from '../on-time/on-time';
 import { OnTimeProvider, useMyOnTime } from '../on-time/use-my-on-time';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
+import { ScheduleScreen } from '../schedule/ScheduleScreen';
+import { ScheduleProvider } from '../schedule/use-my-schedule';
 import { PhotoDayFlow } from '../photo-day/PhotoDayFlow';
 import { isAskedForPhoto, PhotoDayProvider } from '../photo-day/use-photo-day';
 import { PresenceIntroStep } from '../presence/presence-controller';
@@ -67,11 +69,16 @@ export default function OnsiteNavigator(
         <HoursReadOnReturn />
         <RequestsProvider userId={homeUser ? sentAsOf(homeUser) : null}>
           <OnTimeProvider userId={homeUser ? sentAsOf(homeUser) : null}>
-            <PhotoDayProvider
-              user={isAskedForPhoto(homeUser) ? homeUser : null}
+            <ScheduleProvider
+              userId={homeUser ? sentAsOf(homeUser) : null}
+              projectId={homeUser && props.project ? props.project.id : null}
             >
-              <Screens {...props} />
-            </PhotoDayProvider>
+              <PhotoDayProvider
+                user={isAskedForPhoto(homeUser) ? homeUser : null}
+              >
+                <Screens {...props} />
+              </PhotoDayProvider>
+            </ScheduleProvider>
           </OnTimeProvider>
         </RequestsProvider>
       </JornadaProvider>
@@ -114,6 +121,7 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
                 navigation.navigate(OnsiteRoute.GUIA, { moment, type }),
               onOpenAvisos: () => navigation.navigate(OnsiteRoute.AVISOS),
               onOpenRecord: () => navigation.navigate(OnsiteRoute.REGISTRO),
+              onOpenSchedule: () => navigation.navigate(OnsiteRoute.OBRA),
               onOpenPhoto: mode =>
                 navigation.navigate(OnsiteRoute.FOTO, { mode }),
             }}
@@ -158,6 +166,11 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
       <Stack.Screen name={OnsiteRoute.QUE_REGISTRA}>
         {({ navigation }) => (
           <WhatWeRecordRoute onBack={() => navigation.goBack()} />
+        )}
+      </Stack.Screen>
+      <Stack.Screen name={OnsiteRoute.OBRA}>
+        {({ navigation }) => (
+          <ScheduleScreen onBack={() => navigation.goBack()} />
         )}
       </Stack.Screen>
       <Stack.Screen name={OnsiteRoute.FOTO}>

@@ -99,6 +99,8 @@ import {
   SAMPLE_PHOTO_POINT,
   SAMPLE_PHOTO_URI,
   SAMPLE_PROJECT,
+  SAMPLE_SCHEDULE_NONE,
+  sampleScheduleCopy,
   SAMPLE_USER_OF,
   SAMPLE_REPORTS,
   SAMPLE_STORE_ATTENDANCE,
@@ -106,6 +108,12 @@ import {
   STUCK_OUTBOX,
   UNREAD_OUTBOX,
 } from './samples';
+import { scheduleScreenOf } from '../schedule/schedule';
+import { scheduleHomeViewOf } from '../schedule/schedule-view';
+import type { ScheduleHomeView } from '../schedule/schedule-view';
+import { bogotaDay } from '../version';
+import type { ScheduleCopy } from '../schedule/schedule-store';
+import { ScheduleScreenBody } from '../schedule/ScheduleScreen';
 import { PHOTO_TEXTS } from '../photo-day/texts';
 import { GALLERY_TEXTS } from './texts';
 
@@ -316,6 +324,7 @@ function home(
   resolved: readonly MyBlocker[] = [],
   onTime: MonthOnTime | null = null,
   photoCard: PhotoCard | null = null,
+  schedule: ScheduleHomeView | null = null,
 ): React.JSX.Element {
   return (
     <ReporterHomeView
@@ -329,6 +338,7 @@ function home(
       resolved={resolved}
       report={report}
       signingOut={signingOut}
+      schedule={schedule}
       photoDay={photoCard ? { card: photoCard, onPress: noop } : null}
       onOpenCamera={noop}
       onSendNow={noop}
@@ -460,6 +470,44 @@ function photoCamera(
       onChangeFraming={noop}
       onShoot={noop}
       onCancel={noop}
+    />
+  );
+}
+
+/** The card of «Cómo va la obra» on the resident's home: the copy the phone holds, and whether this session's ask has ended. */
+function homeWithSchedule(
+  copy: ScheduleCopy | null,
+  settled = true,
+): React.JSX.Element {
+  return home(
+    SAMPLE_REPORTS.idle,
+    QUIET_OUTBOX,
+    false,
+    ReportType.SITE,
+    null,
+    [],
+    null,
+    null,
+    scheduleHomeViewOf({ enabled: true, copy, fresh: true, settled }, noop),
+  );
+}
+
+/** The screen of «Cómo va la obra»: `fresh` is this session's answer; without it the screen says the copy is the phone's. */
+function scheduleScreen(
+  copy: ScheduleCopy | null,
+  fresh = true,
+  settled = true,
+): React.JSX.Element {
+  return (
+    <ScheduleScreenBody
+      view={scheduleScreenOf({
+        enabled: true,
+        copy,
+        fresh,
+        settled,
+        today: bogotaDay(),
+      })}
+      onBack={noop}
     />
   );
 }
@@ -630,6 +678,47 @@ const STATES: ReadonlyArray<{
   {
     title: 'Casa · cerrando sesión',
     render: () => home(SAMPLE_REPORTS.idle, QUIET_OUTBOX, true),
+  },
+  {
+    title:
+      'Cómo va la obra · tarjeta · al día, adelante y atrás (datos de ayer)',
+    render: () => homeWithSchedule(sampleScheduleCopy(1)),
+  },
+  {
+    title: 'Cómo va la obra · tarjeta · datos de hoy',
+    render: () => homeWithSchedule(sampleScheduleCopy(0)),
+  },
+  {
+    title: 'Cómo va la obra · tarjeta · cargando',
+    render: () => homeWithSchedule(null, false),
+  },
+  {
+    title: 'Cómo va la obra · tarjeta · todavía no hay cronograma',
+    render: () => homeWithSchedule(SAMPLE_SCHEDULE_NONE),
+  },
+  {
+    title: 'Cómo va la obra · tarjeta · datos viejos, con su fecha',
+    render: () => homeWithSchedule(sampleScheduleCopy(5)),
+  },
+  {
+    title: 'Cómo va la obra · pantalla · todas las etapas',
+    render: () => scheduleScreen(sampleScheduleCopy(1)),
+  },
+  {
+    title: 'Cómo va la obra · pantalla · sin señal, la copia del teléfono',
+    render: () => scheduleScreen(sampleScheduleCopy(1), false),
+  },
+  {
+    title: 'Cómo va la obra · pantalla · datos viejos, con su fecha',
+    render: () => scheduleScreen(sampleScheduleCopy(5), false),
+  },
+  {
+    title: 'Cómo va la obra · pantalla · todavía no hay cronograma',
+    render: () => scheduleScreen(SAMPLE_SCHEDULE_NONE),
+  },
+  {
+    title: 'Cómo va la obra · pantalla · cargando',
+    render: () => scheduleScreen(null, false, false),
   },
   {
     title: 'Foto del día · tarjeta · la obra no tiene puntos (residente)',

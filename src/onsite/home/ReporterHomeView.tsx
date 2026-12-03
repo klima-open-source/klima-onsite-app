@@ -32,6 +32,7 @@ import type { Jornada } from '../../day/month-overtime';
 import type { User } from '~/types/user';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import type { PhotoDayView } from '../photo-day/PhotoDayCard';
+import type { ScheduleHomeView } from '../schedule/schedule-view';
 import {
   guideLine,
   momentOnScreen,
@@ -43,12 +44,7 @@ import { HomeCards } from './HomeCards';
 import { HomeTop } from './HomeTop';
 import type { ReporterType } from './homes';
 import type { HomeProject } from './my-project';
-import {
-  PHASE_LINE,
-  ReportBands,
-  ReportPanel,
-  SentCards,
-} from './ReportPanel';
+import { PHASE_LINE, ReportBands, ReportPanel, SentCards } from './ReportPanel';
 import { CASA_TEXTS } from './texts';
 import { RecorderPhase } from './use-report';
 import type { ReportView } from './use-report';
@@ -78,6 +74,8 @@ export interface ReporterHomeViewProps {
   signingOut: boolean;
   /** A band of the room around it (a newer version), under the header. */
   notice?: React.ReactNode;
+  /** «Cómo va la obra», before «Foto del día»; null or absent where the obra has nothing to say. */
+  schedule?: ScheduleHomeView | null;
   /** «Foto del día», the last card; null or absent where the person is not asked for it. */
   photoDay?: PhotoDayView | null;
   onOpenCamera: () => void;
@@ -157,6 +155,7 @@ export function ReporterHomeView(
             snapshot={props.snapshot}
             resolved={props.resolved}
             disabled={signingOut}
+            schedule={props.schedule}
             photoDay={props.photoDay}
             guide={{
               line: guideLine(type),

@@ -14,6 +14,8 @@ import { useMyRequests } from '../notices/use-my-requests';
 import { useMyOnTime } from '../on-time/use-my-on-time';
 import { usePhotoDay } from '../photo-day/use-photo-day';
 import { photoDayViewOf } from '../photo-day/photo-day-view';
+import { scheduleHomeViewOf } from '../schedule/schedule-view';
+import { useMySchedule } from '../schedule/use-my-schedule';
 import type { PhotoFlowMode } from '../photo-day/photo-day';
 import type { AttendanceSummary } from './casa';
 import type { ReporterType } from './homes';
@@ -34,6 +36,8 @@ export interface ReporterHomeProps {
   onOpenGuide: (moment: ReportMoment, type: ReportType) => void;
   onOpenAvisos: () => void;
   onOpenRecord: () => void;
+  /** «Cómo va la obra»: where its card leads. */
+  onOpenSchedule: () => void;
   /** «Foto del día»: where its card leads. */
   onOpenPhoto: (mode: PhotoFlowMode) => void;
   /** A band of the room around it (a newer version), under the header. */
@@ -45,7 +49,12 @@ export interface ReporterHomeProps {
 /** Where a home's cards lead: given by the navigator. */
 export type HomeNavigation = Pick<
   ReporterHomeProps,
-  'onOpenJornada' | 'onOpenGuide' | 'onOpenAvisos' | 'onOpenRecord' | 'onOpenPhoto'
+  | 'onOpenJornada'
+  | 'onOpenGuide'
+  | 'onOpenAvisos'
+  | 'onOpenRecord'
+  | 'onOpenSchedule'
+  | 'onOpenPhoto'
 >;
 
 export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
@@ -57,6 +66,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
   const { jornada } = useJornada();
   const { changed } = useMyRequests();
   const onTime = useMyOnTime();
+  const schedule = scheduleHomeViewOf(useMySchedule(), props.onOpenSchedule);
   const photoDay = photoDayViewOf(usePhotoDay(), props.onOpenPhoto);
 
   if (home.cameraOpen) {
@@ -76,6 +86,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
       report={home.report}
       signingOut={props.signingOut}
       notice={props.notice}
+      schedule={schedule}
       photoDay={photoDay}
       onOpenCamera={home.openCamera}
       onSendNow={home.sendNow}
