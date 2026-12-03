@@ -52,6 +52,7 @@
     "web/app/features/notices/types.ts",
     "web/app/features/notices/schemas.ts",
     "web/app/features/schedule/labels.ts",
+    "web/app/features/schedule/progress.ts",
     "web/app/features/schedule/types.ts",
     "web/app/features/usage/events.ts",
     "web/app/features/usage/types.ts",

@@ -136,3 +136,37 @@ export interface ScheduleOverview {
   syncedAt: string | null
   rows: ScheduleRow[]
 }
+
+/**
+ * How a milestone stands against its plan. `NO_PLAN` is not a verdict: Solarverso gave nothing to compare
+ * against (or nothing done to compare), so it is never read as ahead or behind.
+ */
+export enum MilestoneStatus {
+  AHEAD = 'ahead',
+  ON_TRACK = 'on_track',
+  BEHIND = 'behind',
+  NO_PLAN = 'no_plan',
+}
+
+/** One milestone of an obra, done against expected, in percentage points. */
+export interface MilestoneProgress {
+  name: string
+  progress: number | null
+  expected: number | null
+  /** `progress − expected`; null whenever either is missing. */
+  delta: number | null
+  status: MilestoneStatus
+}
+
+/**
+ * How an obra stands against its schedule, from the copy of Solarverso the app keeps
+ * (`GET /api/projects/:id/schedule`). `syncedAt` is when that copy was read: null when the obra has none yet.
+ * The milestones come most behind first, the ones without a plan last.
+ */
+export interface ProjectSchedule {
+  projectId: string
+  /** The obra's overall progress, in percent. */
+  progress: number | null
+  milestones: MilestoneProgress[]
+  syncedAt: string | null
+}
