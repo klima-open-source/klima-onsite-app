@@ -42,44 +42,78 @@ function psqlPath(): string {
   return existsSync(brew) ? brew : fail('Falta psql.')
 }
 
+/**
+ * What `psql` reads from its environment in place of an argument: the connection string is taken apart here, so that the
+ * password is never in a command line (`ps` shows those) and the child sees nothing else of ours (not the pepper).
+ */
+function connectionEnv(url: string): NodeJS.ProcessEnv {
+  // By hand: the URL class refuses «postgresql://user@/db?host=/socket», a form the owner may well use.
+  const match = /^postgres(?:ql)?:\/\/(?:([^:@/]*)(?::([^@]*))?@)?([^/?:]*)(?::(\d+))?\/?([^?]*)(?:\?(.*))?$/.exec(url)
+  if (match === null) throw new LoadFailure('KLIMA_DB_URL no tiene la forma postgresql://usuario:clave@servidor:puerto/base.')
+  const [, user = '', password = '', host = '', port = '', database = '', query = ''] = match
+  const params = new URLSearchParams(query)
+  const decode = (value: string) => decodeURIComponent(value)
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    PGHOST: params.get('host') ?? decode(host),
+    PGPORT: params.get('port') ?? (port || '5432'),
+    PGUSER: decode(user),
+    PGDATABASE: decode(database) || 'postgres',
+  }
+  if (password !== '') env.PGPASSWORD = decode(password)
+  const sslmode = params.get('sslmode')
+  if (sslmode !== null) env.PGSSLMODE = sslmode
+  return env
+}
+
+/** What the database said, as a class and nothing else: its detail lines can carry a row of the file. */
+function errorClass(stderr: string): string {
+  const state = /ERROR:\s+([0-9A-Z]{5})/.exec(stderr)?.[1]
+  return state === undefined ? 'sin conexión o sin respuesta' : `SQLSTATE ${state}`
+}
+
 /** Runs SQL read from stdin (so no row is ever in a command line) and gives back its rows, without headers. */
-function query(url: string, sql: string): string[][] {
-  const run = spawnSync(psqlPath(), [url, '-X', '-At', '-F', DELIMITER, '-v', 'ON_ERROR_STOP=1'], {
+function query(url: string, sql: string, where: string): string[][] {
+  const run = spawnSync(psqlPath(), ['-X', '-At', '-F', DELIMITER, '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=sqlstate'], {
     input: sql,
     encoding: 'utf8',
+    env: connectionEnv(url),
   })
-  if (run.status !== 0) {
-    // The database's own words can name a table, never a row of this file: the batch travels in `input`, and psql does not echo it.
-    fail(`La base respondió con un error:\n${run.stderr.trim().split('\n').slice(0, 3).join('\n')}`)
-  }
+  if (run.status !== 0) throw new LoadFailure(`La base respondió con un error (${errorClass(run.stderr)}) ${where}.`)
   return run.stdout
     .split('\n')
     .filter((line) => line !== '')
     .map((line) => line.split(DELIMITER))
 }
 
+/** A failure to report with what already went through, and nothing of the database's own words. */
+class LoadFailure extends Error {}
+
 function preflight(url: string): ProjectOption[] {
   const [present] = query(
     url,
     `select to_regclass('public.people') is not null, to_regclass('public.access_settings') is not null,
             to_regprocedure('public.maintenance_register_people(jsonb)') is not null;`,
+    'al comprobar las migraciones',
   )
   if (present === undefined || present.some((value) => value !== 't')) {
     fail(`Falta una migración: aplica ${MIGRATION} (crea las personas, el interruptor y esta carga) antes de cargar.`)
   }
-  return query(url, `select id, code, name from public.projects where active;`).map(([id = '', code = '', name = '']) => ({
+  return query(url, `select id, code, name from public.projects where active;`, 'al leer las obras').map(([id = '', code = '', name = '']) => ({
     id,
     code,
     name,
   }))
 }
 
-function loadBatch(url: string, payloads: unknown[]): { idx: number; outcome: ImportOutcome; emailOutcome: LinkOutcome | null }[] {
+function loadBatch(url: string, payloads: unknown[], where: string): { idx: number; outcome: ImportOutcome; emailOutcome: LinkOutcome | null }[] {
   const json = JSON.stringify(payloads)
   if (json.includes(QUOTE_TAG)) fail('El archivo trae un texto que no se puede enviar. Revísalo.')
   return query(
     url,
     `select idx, outcome, coalesce(email_outcome::text, '') from public.maintenance_register_people(${QUOTE_TAG}${json}${QUOTE_TAG}::jsonb);`,
+    where,
   ).map(([idx = '', outcome = '', email = '']) => ({
     idx: Number(idx),
     outcome: outcome as ImportOutcome,
@@ -116,19 +150,30 @@ function main(): void {
   const projects = preflight(url)
   const plan = planLoad(list.rows, projects, pepper)
   const outcomes: RowOutcome[] = []
-  for (const batch of chunkRows(plan.send, IMPORT_CHUNK_SIZE)) {
-    for (const answer of loadBatch(url, batch.map(({ payload }) => payload))) {
-      const sent = batch[answer.idx]
-      if (sent !== undefined) {
-        outcomes.push({
-          number: sent.number,
-          outcome: answer.outcome,
-          ...(answer.emailOutcome === null ? {} : { emailOutcome: answer.emailOutcome }),
-        })
+  const batches = chunkRows(plan.send, IMPORT_CHUNK_SIZE)
+  for (const [position, batch] of batches.entries()) {
+    try {
+      for (const answer of loadBatch(url, batch.map(({ payload }) => payload), `en el lote ${position + 1} de ${batches.length} (desde la fila ${batch[0]?.number})`)) {
+        const sent = batch[answer.idx]
+        if (sent !== undefined) {
+          outcomes.push({
+            number: sent.number,
+            outcome: answer.outcome,
+            ...(answer.emailOutcome === null ? {} : { emailOutcome: answer.emailOutcome }),
+          })
+        }
       }
+    } catch (err) {
+      // What was already confirmed is not lost: every batch is its own transaction, and loading again repeats nothing.
+      console.log(reportOf({ read: list.rows.length, problems: plan.problems, outcomes }))
+      fail(err instanceof LoadFailure ? err.message : 'La carga se interrumpió.')
     }
   }
   console.log(reportOf({ read: list.rows.length, problems: plan.problems, outcomes }))
 }
 
-main()
+try {
+  main()
+} catch (err) {
+  fail(err instanceof LoadFailure ? err.message : 'La carga se interrumpió.')
+}

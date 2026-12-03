@@ -19,6 +19,7 @@ import {
   LinkOutcome,
   PersonStatus,
   RegisterOutcome,
+  UnlinkOutcome,
 } from '~/features/people/types'
 import { apiError, tooManyRequestsError } from '~~/server/utils/api-error'
 import { databaseRefusal, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
@@ -32,6 +33,7 @@ enum Rpc {
   REINSTATE_PERSON = '/rpc/reinstate_person',
   MOVE_PERSON = '/rpc/move_person',
   LINK_PERSON_ACCOUNT = '/rpc/link_person_account',
+  UNLINK_PERSON_ACCOUNT = '/rpc/unlink_person_account',
   SET_CEDULA_ACCESS = '/rpc/set_cedula_access',
 }
 
@@ -335,6 +337,24 @@ export async function linkPersonAccount(
   email: string,
 ): Promise<LinkOutcome> {
   return LinkOutcomeSchema.parse(await call(event, Rpc.LINK_PERSON_ACCOUNT, { p_person_id: personId, p_email: email }))
+}
+
+const UnlinkOutcomeSchema = z.enum(UnlinkOutcome)
+
+/** Takes an email account away from a person (the office); once she has activated it needs a reason in writing. */
+export async function unlinkPersonAccount(
+  event: H3Event,
+  personId: string,
+  email: string,
+  reason: string | undefined,
+): Promise<UnlinkOutcome> {
+  return UnlinkOutcomeSchema.parse(
+    await call(event, Rpc.UNLINK_PERSON_ACCOUNT, {
+      p_person_id: personId,
+      p_email: email,
+      p_reason: reason ?? null,
+    }),
+  )
 }
 
 // ─── The kill switch ─────────────────────────────────────────────────────────

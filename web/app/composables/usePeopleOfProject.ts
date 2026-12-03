@@ -26,6 +26,9 @@ export function usePeopleOfProject(
   const link = useConfirmation<RegisteredPerson>()
   /** The email typed for a join: wiped when the question closes. */
   const linkEmail = ref('')
+  const unlink = useConfirmation<RegisteredPerson>()
+  const unlinkEmail = ref('')
+  const unlinkReason = ref('')
   /** The project picked for a move; null until the office picks one. */
   const moveProjectId = ref<string | null>(null)
   const notice = ref<string | null>(null)
@@ -62,6 +65,13 @@ export function usePeopleOfProject(
     notice.value = null
     linkEmail.value = ''
     link.ask(person)
+  }
+
+  function askUnlink(person: RegisteredPerson) {
+    notice.value = null
+    unlinkEmail.value = ''
+    unlinkReason.value = ''
+    unlink.ask(person)
   }
 
   async function retire() {
@@ -112,6 +122,19 @@ export function usePeopleOfProject(
     await people.reload()
   }
 
+  async function unlinkAccount() {
+    const person = unlink.target
+    const email = unlinkEmail.value.trim()
+    const reason = unlinkReason.value.trim()
+    if (email === '') return
+    const accepted = await unlink.confirm((target) => service.unlinkAccount(target.id, email, reason || undefined))
+    if (!accepted || person === null) return
+    unlinkEmail.value = ''
+    unlinkReason.value = ''
+    notice.value = PEOPLE_TEXTS.unlinkedNotice(person.name)
+    await people.reload()
+  }
+
   function dismissKey() {
     key.value = null
     keyOwner.value = null
@@ -126,6 +149,9 @@ export function usePeopleOfProject(
     move,
     link,
     linkEmail,
+    unlink,
+    unlinkEmail,
+    unlinkReason,
     moveProjectId,
     notice,
     key,
@@ -135,11 +161,13 @@ export function usePeopleOfProject(
     askReset,
     askMove,
     askLink,
+    askUnlink,
     retire,
     reinstate,
     resetAccess,
     moveToProject,
     linkAccount,
+    unlinkAccount,
     dismissKey,
   })
 }

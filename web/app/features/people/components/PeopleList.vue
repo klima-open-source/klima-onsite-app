@@ -7,6 +7,7 @@ import {
   eventLine,
   linkSummary,
   moveSummary,
+  unlinkSummary,
   needsAttention,
   PEOPLE_TEXTS,
   reinstateSummary,
@@ -141,6 +142,15 @@ onMounted(() => {
           >
             {{ PEOPLE_TEXTS.link }}
           </Button>
+          <Button
+            v-if="isOffice"
+            type="button"
+            variant="outline"
+            class="h-12 text-base"
+            @click="flow.askUnlink(person)"
+          >
+            {{ PEOPLE_TEXTS.unlink }}
+          </Button>
         </div>
       </li>
     </ul>
@@ -237,6 +247,27 @@ onMounted(() => {
           class="h-12"
           :disabled="flow.link.busy"
         />
+      </label>
+    </ConfirmDialog>
+
+    <ConfirmDialog
+      :open="flow.unlink.target !== null"
+      :title="PEOPLE_TEXTS.unlinkTitle"
+      :description="flow.unlink.target ? unlinkSummary(flow.unlink.target) : ''"
+      :confirm-label="PEOPLE_TEXTS.unlinkConfirm"
+      :busy="flow.unlink.busy"
+      :confirm-disabled="flow.unlinkEmail.trim() === ''"
+      :error="flow.unlink.error?.message"
+      @confirm="flow.unlinkAccount"
+      @cancel="flow.unlink.cancel"
+    >
+      <label class="flex flex-col gap-1 text-sm font-medium">
+        {{ PEOPLE_TEXTS.linkEmail }}
+        <Input v-model="flow.unlinkEmail" type="email" inputmode="email" autocomplete="off" class="h-12" :disabled="flow.unlink.busy" />
+      </label>
+      <label class="flex flex-col gap-1 text-sm font-medium">
+        {{ PEOPLE_TEXTS.unlinkReason }}
+        <Input v-model="flow.unlinkReason" autocomplete="off" maxlength="200" class="h-12" :disabled="flow.unlink.busy" />
       </label>
     </ConfirmDialog>
 

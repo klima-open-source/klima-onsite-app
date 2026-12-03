@@ -51,6 +51,7 @@ lugar en la web es `services/people.ts` y `types.ts`):
   (también da obra a quien se importó sin ella).
 - `POST /api/people/:id/link-account` `{ email }` (solo oficina) -> 204; 404 si no hay cuenta con ese correo o la persona no existe, 409 si
   la cuenta ya es de otra persona. Une la cuenta de correo a la persona: su historial se lee por las dos y la cuenta sigue igual.
+- `POST /api/people/:id/unlink-account` `{ email, reason? }` (solo oficina) -> 204; 404 si la persona o la cuenta unida no existen, 400 si falta el motivo (la persona ya activó). `link-account` responde además 409 si la cuenta no es unible (sin confirmar, anónima o de otro cargo).
 - `POST /api/people/import` `{ rows: [{ cedula, name, company, role, projectId?, email? }] }` (1 a 300, solo oficina) ->
   `{ results: [{ index, outcome, emailOutcome? }] }`, sin ninguna clave (`emailOutcome` solo si la fila traía correo).
 - `GET|PUT /api/people/access-switch` -> `{ enabled }` / 204.

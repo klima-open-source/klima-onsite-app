@@ -10,6 +10,7 @@ function serviceWith(overrides: Record<string, unknown> = {}) {
     reinstate: vi.fn().mockResolvedValue(null),
     move: vi.fn().mockResolvedValue(null),
     linkAccount: vi.fn().mockResolvedValue(null),
+    unlinkAccount: vi.fn().mockResolvedValue(null),
     resetAccess: vi.fn().mockResolvedValue({ activationKey: '48291637' }),
     ...overrides,
   }
@@ -149,5 +150,37 @@ describe('joining an email account', () => {
     expect(flow.link.error?.message).toBe('No hay una cuenta con ese correo.')
     expect(flow.link.target).not.toBeNull()
     expect(flow.notice).toBeNull()
+  })
+})
+
+describe('taking an email account away', () => {
+  it('asks first, sends the email and the reason only after the confirmation, and says so', async () => {
+    const { service, typed } = serviceWith()
+    const flow = usePeopleOfProject(undefined, typed)
+
+    flow.askUnlink(person())
+    flow.unlinkEmail = ' persona@prueba.test '
+    flow.unlinkReason = ' Correo equivocado '
+    expect(service.unlinkAccount).not.toHaveBeenCalled()
+    await flow.unlinkAccount()
+
+    expect(service.unlinkAccount).toHaveBeenCalledExactlyOnceWith(person().id, 'persona@prueba.test', 'Correo equivocado')
+    expect(flow.unlink.target).toBeNull()
+    expect(flow.notice).toContain('Luis Gómez')
+  })
+
+  it('sends no reason when none was written, and keeps the question open with the server’s words when it refuses', async () => {
+    const { service, typed } = serviceWith({
+      unlinkAccount: vi.fn().mockRejectedValue(new Error('La persona ya activó su acceso: escribe el motivo.')),
+    })
+    const flow = usePeopleOfProject(undefined, typed)
+    flow.askUnlink(person())
+    flow.unlinkEmail = 'persona@prueba.test'
+
+    await flow.unlinkAccount()
+
+    expect(service.unlinkAccount).toHaveBeenCalledExactlyOnceWith(person().id, 'persona@prueba.test', undefined)
+    expect(flow.unlink.error?.message).toBe('La persona ya activó su acceso: escribe el motivo.')
+    expect(flow.unlink.target).not.toBeNull()
   })
 })

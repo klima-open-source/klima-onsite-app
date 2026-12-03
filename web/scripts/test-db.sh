@@ -196,6 +196,10 @@ if command -v bun >/dev/null 2>&1; then
   run -c "drop function public.maintenance_register_people(jsonb)"
   if load >/dev/null 2>"$DATA/err"; then fail 'it loaded without its function'; fi
   grep -q '20261203000000_cedula_accounts' "$DATA/err" || fail 'it does not say which migration is missing'
+  # A connection that fails says no host, no user and no password, and a database error says only its class.
+  bad="$( (cd "$ROOT" && KLIMA_DB_URL='postgresql://dueno:clave-secreta-falsa@127.0.0.1:1/prueba' NUXT_CEDULA_PEPPER="$PEPPER" bun run --silent load-people "$CSV") 2>&1 || true)"
+  if grep -Eq 'clave-secreta-falsa|dueno|127\.0\.0\.1|prueba' <<<"$bad"; then fail 'a failed connection printed part of the connection string'; fi
+  grep -q 'sin conexión' <<<"$bad" || fail 'a failed connection says it had none'
   echo "Staff loader: created, idempotent, nothing of a row in its output."
 else
   echo "Staff loader: not checked (bun is not installed)."
