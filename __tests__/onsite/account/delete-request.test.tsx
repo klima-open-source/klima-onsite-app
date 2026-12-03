@@ -237,10 +237,15 @@ describe('the sheet', () => {
       <DeleteAccountSheet open onClose={onClose} controller={c} />,
     );
     const text = textsOf(r).join(' ');
+    expect(text).toContain('borra tu nombre, tu cédula y tu PIN de esta app');
     expect(text).toContain(
-      'la oficina recibe tu solicitud y borra tu cuenta y tus datos en esta app',
+      'Los reportes y las fotos que ya enviaste se quedan como registro del trabajo, con tu nombre',
     );
-    expect(text).toContain('no se hayan enviado no se enviarán');
+    expect(text).toContain(
+      'Tu cuenta sigue funcionando hasta que la oficina atienda la solicitud',
+    );
+    expect(text).not.toContain('tus datos en esta app');
+    expect(text).toContain('envíalo antes');
     expect(text).toContain('registro aparte, que maneja tu empresa');
     expect(c.request).not.toHaveBeenCalled();
     press(r, 'PEDIR QUE ELIMINEN MI CUENTA');

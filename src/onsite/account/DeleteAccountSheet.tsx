@@ -55,6 +55,12 @@ export function DeleteAccountSheet(props: {
         <>
           <JText role={TextRole.BODY}>{DELETE_ACCOUNT_TEXTS.whatHappens}</JText>
           <View style={styles.line}>
+            <JText role={TextRole.BODY}>{DELETE_ACCOUNT_TEXTS.kept}</JText>
+          </View>
+          <View style={styles.line}>
+            <JText role={TextRole.BODY}>{DELETE_ACCOUNT_TEXTS.meanwhile}</JText>
+          </View>
+          <View style={styles.line}>
             <JText role={TextRole.BODY}>{DELETE_ACCOUNT_TEXTS.unsent}</JText>
           </View>
           <View style={styles.line}>

@@ -187,9 +187,12 @@ export const DELETE_ACCOUNT_TEXTS = {
   row: 'Eliminar mi cuenta',
   title: 'Eliminar mi cuenta',
   whatHappens:
-    'Si sigues, la oficina recibe tu solicitud y borra tu cuenta y tus datos en esta app.',
+    'La oficina recibe tu solicitud y borra tu nombre, tu cédula y tu PIN de esta app.',
+  kept: 'Los reportes y las fotos que ya enviaste se quedan como registro del trabajo, con tu nombre.',
+  meanwhile:
+    'Tu cuenta sigue funcionando hasta que la oficina atienda la solicitud.',
   unsent:
-    'Los reportes de este teléfono que no se hayan enviado no se enviarán.',
+    'Si queda algún reporte sin enviar en este teléfono, envíalo antes: después no saldrá.',
   attendance:
     'La asistencia con tu cara en este teléfono es un registro aparte, que maneja tu empresa.',
   confirm: 'PEDIR QUE ELIMINEN MI CUENTA',
