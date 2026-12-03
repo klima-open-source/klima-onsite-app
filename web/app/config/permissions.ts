@@ -49,6 +49,10 @@ import { UserRole } from '~/types/user'
  *   and never a position. Nobody reads anyone's entries through the app.
  * - `people:approve` — see the claims of the people who ask for an account and decide them. The
  *   database decides WHICH: a resident only a storekeeper of her own project, the office the three roles.
+ * - `people:register` — register a person (her cédula, name and role) and hand her a one-time key: the office any project,
+ *   a resident only a storekeeper of her own project (the database decides which).
+ * - `people:reset` — restore a person's access (a new one-time key): the same reach.
+ * - `people:move` — put a person on another project: the office.
  * - `people:retire` — end a person's role. The database allows a resident only her own storekeepers.
  * - `people:reinstate` — give a retired person her role back: the office.
  * - `people:code` — put a project's join code and see when it was put: the office any project, a resident
@@ -74,6 +78,9 @@ export type Permission =
   | 'visitors:read'
   | 'presence:write'
   | 'people:approve'
+  | 'people:register'
+  | 'people:reset'
+  | 'people:move'
   | 'people:retire'
   | 'people:reinstate'
   | 'people:code'
@@ -159,6 +166,9 @@ export const ROLE_PERMISSIONS = {
     'visitors:read',
     'presence:write',
     'people:approve',
+    'people:register',
+    'people:reset',
+    'people:move',
     'people:retire',
     'people:reinstate',
     'people:code',
@@ -190,6 +200,8 @@ export const ROLE_PERMISSIONS = {
     'visitors:report',
     'presence:write',
     'people:approve',
+    'people:register',
+    'people:reset',
     'people:retire',
     'people:code',
   ],
@@ -261,7 +273,7 @@ export const AUTH_ROUTE_PERMISSIONS = {
   '/oficina': 'notices:read',
   '/uso': 'usage:read',
   '/asignaciones': 'assignments:manage',
-  // The approvers' page: who asks to come in, who works on the project, its code and (the office) the settings.
-  // Its sections hide by their own permission (retire, code, settings); the endpoints ask again.
-  '/personas': 'people:approve',
+  // Register people, restore their access, retire them and (the office) the switch. Its sections hide by their
+  // own permission (retire, settings); the endpoints ask again.
+  '/personas': 'people:register',
 } as const satisfies Record<string, Permission>

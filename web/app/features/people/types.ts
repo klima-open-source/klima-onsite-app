@@ -138,30 +138,71 @@ export interface ClaimSettings {
   updatedAt: string | null
 }
 
-/** The two switches of the claims, as the settings screen sends them. */
-export type ClaimSwitches = Pick<ClaimSettings, 'claimsOpen' | 'claimRequiresCode'>
-
-/** Which of the two switches. The values are the names the settings travel with. */
-export enum ClaimSwitch {
-  CLAIMS_OPEN = 'claimsOpen',
-  REQUIRES_CODE = 'claimRequiresCode',
+/**
+ * Where a person's access by cédula stands, as the server says it. «Registrada» waits for her first sign-in with
+ * the one-time key; «bloqueada» was locked by failed attempts until the office or her resident restores it.
+ */
+export enum AccessStatus {
+  REGISTERED = 'registrada',
+  ACTIVE = 'activa',
+  RETIRED = 'retirada',
+  BLOCKED = 'bloqueada',
 }
 
-/** A switch the office asked to turn, waiting for her confirmation. */
-export interface ClaimSwitchChange {
-  name: ClaimSwitch
-  value: boolean
+/** What the server records about a person's access that someone should be able to read on her row. */
+export enum AccessEventKind {
+  REGISTERED = 'registrada',
+  ACTIVATED = 'activada',
+  NEW_PHONE = 'entro_en_otro_telefono',
+  LOCKED = 'bloqueada_por_intentos_fallidos',
+  RESET = 'acceso_restablecido',
 }
 
-/** The limits as a form holds them: a field may be empty while it is typed. */
-export type ClaimLimitsDraft = Record<keyof ClaimLimits, number | null>
-
-/** When the caller's project got its join code; the code itself can never be read again. */
-export interface JoinCodeStatus {
-  rotatedAt: string | null
+export interface AccessEvent {
+  kind: AccessEventKind
+  /** ISO. */
+  at: string
 }
 
-/** A code just put on a project: the only time anyone sees it. */
-export interface RotatedJoinCode {
-  code: string
+/**
+ * A person as the list of «Personas» shows her: never her whole cédula, and the actions the server lets the
+ * caller take on her (a resident only on her own project's storekeepers).
+ */
+export interface RegisteredPerson {
+  id: string
+  name: string
+  cedulaLast4: string
+  company: string
+  role: ClaimableRole
+  status: AccessStatus
+  project: ProjectOption | null
+  /** The latest event worth reading, or null. */
+  lastEvent: AccessEvent | null
+  canReset: boolean
+  canRetire: boolean
+  canReinstate: boolean
+  canMove: boolean
+}
+
+/** What «Registrar persona» sends: the project, and the cédula as the person's number (the server normalises it again). */
+export interface NewPerson {
+  projectId: string
+  cedula: string
+  name: string
+  company: string
+  role: ClaimableRole
+}
+
+/** The one-time key a registration or a reset returns, once: never read again, never stored. */
+export interface ActivationKey {
+  activationKey: string
+}
+
+export interface RegisteredAccess extends ActivationKey {
+  person: RegisteredPerson
+}
+
+/** The admin's switch for access by cédula. */
+export interface AccessSwitch {
+  enabled: boolean
 }

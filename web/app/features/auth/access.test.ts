@@ -1,5 +1,8 @@
+import type { Permission } from '~/config/permissions'
 import type { User } from '~/types/user'
 import { describe, expect, it } from 'vitest'
+import { ROLE_PERMISSIONS } from '~/config/permissions'
+import { hasPermission } from '~/core/permissions'
 import { UserRole } from '~/types/user'
 import { isPublicRoute, loginUrl, pageAccess } from './access'
 import { decodeRedirect } from './redirect'
@@ -109,5 +112,16 @@ describe('«Personas»', () => {
     expect(pageAccess(userWith(''), '/personas')).toBe('forbidden')
     expect(pageAccess(userWith('invitado'), '/personas')).toBe('forbidden')
     expect(pageAccess(null, '/personas')).toBe('unauthenticated')
+  })
+
+  it('gives the actions on people by role: the resident registers, restores and retires; only the office moves and reinstates', () => {
+    const holders = (permission: Permission) =>
+      Object.values(UserRole).filter((role) => hasPermission(ROLE_PERMISSIONS, role, permission))
+    expect(holders('people:register')).toEqual([UserRole.ADMIN, UserRole.RESIDENT])
+    expect(holders('people:reset')).toEqual([UserRole.ADMIN, UserRole.RESIDENT])
+    expect(holders('people:retire')).toEqual([UserRole.ADMIN, UserRole.RESIDENT])
+    expect(holders('people:move')).toEqual([UserRole.ADMIN])
+    expect(holders('people:reinstate')).toEqual([UserRole.ADMIN])
+    expect(holders('people:settings')).toEqual([UserRole.ADMIN])
   })
 })

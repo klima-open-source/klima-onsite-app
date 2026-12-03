@@ -1,30 +1,58 @@
-import type { PersonOfProject } from '~/features/people/types'
+import type { usePeopleProjects } from '~/composables/usePeopleProjects'
+import type { RegisteredPerson } from '~/features/people/types'
 import { useConfirmation } from '~/composables/useConfirmation'
 import { usePagedList } from '~/composables/usePagedList'
 import { PEOPLE_TEXTS } from '~/features/people/labels'
 import { PeopleService } from '~/features/people/services/people'
-import { PersonStatus } from '~/features/people/types'
 
 /**
- * «Personas de mi obra»: who the caller may see, and who she may retire or — the office — bring back. Each
- * goes through a confirmation; the list is read again from the server once it has said yes.
+ * «Personas»: who the caller sees and what she may do with each — restore her access (a new one-time key, shown
+ * once and wiped by `dismissKey()`), retire, and, the office, reinstate and move her. Each action goes through a
+ * confirmation and the list is read again from the server once it has said yes; the actions offered are the ones
+ * the server's flags allow.
  */
-export function usePeopleOfProject(service: PeopleService = new PeopleService()) {
-  const people = usePagedList<PersonOfProject>((page) => service.listPeople(page), (person) => person.id)
-  const retirement = useConfirmation<PersonOfProject>()
-  const reinstatement = useConfirmation<PersonOfProject>()
+export function usePeopleOfProject(
+  choices?: ReturnType<typeof usePeopleProjects>,
+  service: PeopleService = new PeopleService(),
+) {
+  const people = usePagedList<RegisteredPerson>(
+    (page) => service.listPeople(page),
+    (person) => person.id,
+  )
+  const retirement = useConfirmation<RegisteredPerson>()
+  const reinstatement = useConfirmation<RegisteredPerson>()
+  const reset = useConfirmation<RegisteredPerson>()
+  const move = useConfirmation<RegisteredPerson>()
+  /** The project picked for a move; null until the office picks one. */
+  const moveProjectId = ref<string | null>(null)
   const notice = ref<string | null>(null)
+  /** The one-time key of a restored access; only while its dialog is open. */
+  const key = ref<string | null>(null)
+  const keyOwner = ref<string | null>(null)
 
-  function askRetire(person: PersonOfProject) {
-    if (person.status !== PersonStatus.ACTIVE || !person.canRetire) return
+  function askRetire(person: RegisteredPerson) {
+    if (!person.canRetire) return
     notice.value = null
     retirement.ask(person)
   }
 
-  function askReinstate(person: PersonOfProject) {
-    if (person.status !== PersonStatus.RETIRED) return
+  function askReinstate(person: RegisteredPerson) {
+    if (!person.canReinstate) return
     notice.value = null
     reinstatement.ask(person)
+  }
+
+  function askReset(person: RegisteredPerson) {
+    if (!person.canReset) return
+    notice.value = null
+    reset.ask(person)
+  }
+
+  function askMove(person: RegisteredPerson) {
+    if (!person.canMove) return
+    notice.value = null
+    moveProjectId.value = null
+    move.ask(person)
   }
 
   async function retire() {
@@ -43,5 +71,51 @@ export function usePeopleOfProject(service: PeopleService = new PeopleService())
     await people.reload()
   }
 
-  return reactive({ people, retirement, reinstatement, notice, askRetire, askReinstate, retire, reinstate })
+  async function resetAccess() {
+    const person = reset.target
+    const accepted = await reset.confirm(async (target) => {
+      const answer = await service.resetAccess(target.id)
+      key.value = answer.activationKey
+    })
+    if (!accepted || person === null) return
+    keyOwner.value = person.name
+    await people.reload()
+  }
+
+  async function moveToProject() {
+    const person = move.target
+    const projectId = moveProjectId.value
+    if (projectId === null) return
+    const accepted = await move.confirm((target) => service.move(target.id, projectId))
+    if (!accepted || person === null) return
+    notice.value = PEOPLE_TEXTS.movedNotice(person.name)
+    await people.reload()
+  }
+
+  function dismissKey() {
+    key.value = null
+    keyOwner.value = null
+  }
+
+  return reactive({
+    people,
+    choices,
+    retirement,
+    reinstatement,
+    reset,
+    move,
+    moveProjectId,
+    notice,
+    key,
+    keyOwner,
+    askRetire,
+    askReinstate,
+    askReset,
+    askMove,
+    retire,
+    reinstate,
+    resetAccess,
+    moveToProject,
+    dismissKey,
+  })
 }
