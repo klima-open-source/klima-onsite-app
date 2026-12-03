@@ -39,6 +39,12 @@ export const LinkAccountSchema = z.object({
   email: z.string('Escribe el correo.').trim().max(254, 'El correo no es válido.').pipe(z.email('El correo no es válido.')),
 })
 
+/** Taking an email account away from a person: which one, and why (required once she has activated). */
+export const UnlinkAccountSchema = z.object({
+  email: z.string('Escribe el correo.').trim().max(254, 'El correo no es válido.').pipe(z.email('El correo no es válido.')),
+  reason: z.string().trim().max(200, 'El motivo es demasiado largo.').optional(),
+})
+
 /** The kill switch of the way in. */
 export const AccessSwitchSchema = z.object({ enabled: z.boolean('Falta si se abre el acceso.') })
 

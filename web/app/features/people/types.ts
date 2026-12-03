@@ -123,6 +123,16 @@ export enum LinkOutcome {
   PERSON_NOT_FOUND = 'persona_no_encontrada',
   UNKNOWN_ACCOUNT = 'cuenta_desconocida',
   ACCOUNT_TAKEN = 'cuenta_ya_unida',
+  /** Not confirmed, anonymous, or not the very field role the person holds. */
+  NOT_ALLOWED = 'cuenta_no_permitida',
+}
+
+/** What taking an email account away from a person answers (`unlink_outcome`). */
+export enum UnlinkOutcome {
+  UNLINKED = 'desunida',
+  PERSON_NOT_FOUND = 'persona_no_encontrada',
+  NOT_LINKED = 'cuenta_no_unida',
+  REASON_REQUIRED = 'motivo_requerido',
 }
 
 /** A row of the office's list as it travels: the cédula as digits, the role already mapped from the job title. */

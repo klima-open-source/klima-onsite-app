@@ -9,11 +9,13 @@ import {
   ClaimableRole,
   ImportOutcome,
   LinkOutcome,
+  UnlinkOutcome,
 } from '~/features/people/types'
 import { UserRole } from '~/types/user'
 import { createPermissionGuard } from '~~/server/utils/guard'
 import reinstate from './[id]/reinstate.post'
 import linkAccount from './[id]/link-account.post'
+import unlinkAccount from './[id]/unlink-account.post'
 import move from './[id]/move.post'
 import resetAccess from './[id]/reset-access.post'
 import retire from './[id]/retire.post'
@@ -36,6 +38,7 @@ const repository = vi.hoisted(() => ({
   reinstatePerson: vi.fn<typeof PeopleRepository.reinstatePerson>(),
   movePerson: vi.fn<typeof PeopleRepository.movePerson>(),
   linkPersonAccount: vi.fn<typeof PeopleRepository.linkPersonAccount>(),
+  unlinkPersonAccount: vi.fn<typeof PeopleRepository.unlinkPersonAccount>(),
   loadAccessSwitch: vi.fn<typeof PeopleRepository.loadAccessSwitch>(),
   setAccessEnabled: vi.fn<typeof PeopleRepository.setAccessEnabled>(),
 }))
@@ -185,6 +188,16 @@ describe('who is let through each door', () => {
       () => {
         body = { email: 'persona@prueba.test' }
         repository.linkPersonAccount.mockResolvedValue(LinkOutcome.LINKED)
+      },
+    ],
+    [
+      'POST unlink-account',
+      unlinkAccount,
+      PERSON,
+      OFFICE,
+      () => {
+        body = { email: 'persona@prueba.test' }
+        repository.unlinkPersonAccount.mockResolvedValue(UnlinkOutcome.UNLINKED)
       },
     ],
     ['GET access', getAccess, undefined, OFFICE, () => undefined],
@@ -580,6 +593,44 @@ describe('POST /api/people/[id]/link-account', () => {
   it('a resident never joins accounts', async () => {
     body = { email: 'persona@prueba.test' }
     expect(await statusOf(() => linkAccount(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
+  })
+})
+
+describe('POST /api/people/[id]/unlink-account', () => {
+  it('takes the account away with the reason, and answers with nothing', async () => {
+    repository.unlinkPersonAccount.mockResolvedValue(UnlinkOutcome.UNLINKED)
+    body = { email: 'persona@prueba.test', reason: ' Correo equivocado ' }
+    const event = eventFor(UserRole.ADMIN, PERSON)
+
+    await expect(unlinkAccount(event)).resolves.toBeNull()
+    expect(repository.unlinkPersonAccount).toHaveBeenCalledExactlyOnceWith(event, PERSON, 'persona@prueba.test', 'Correo equivocado')
+  })
+
+  it.each([
+    [UnlinkOutcome.PERSON_NOT_FOUND, 404],
+    [UnlinkOutcome.NOT_LINKED, 404],
+    [UnlinkOutcome.REASON_REQUIRED, 400],
+  ])('says %s with its own status', async (outcome, status) => {
+    repository.unlinkPersonAccount.mockResolvedValue(outcome)
+    body = { email: 'persona@prueba.test' }
+
+    expect(await statusOf(() => unlinkAccount(eventFor(UserRole.ADMIN, PERSON)))).toBe(status)
+  })
+
+  it('refuses what is not an email or a reason that is too long, and a resident', async () => {
+    for (const bad of [{ email: 'sin arroba' }, { email: 'a@b.test', reason: 'x'.repeat(201) }, null]) {
+      body = bad
+      expect(await statusOf(() => unlinkAccount(eventFor(UserRole.ADMIN, PERSON)))).toBe(400)
+    }
+    body = { email: 'persona@prueba.test' }
+    expect(await statusOf(() => unlinkAccount(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
+    expect(repository.unlinkPersonAccount).not.toHaveBeenCalled()
+  })
+
+  it('a link the database finds not allowed is a 409 in its own words', async () => {
+    repository.linkPersonAccount.mockResolvedValue(LinkOutcome.NOT_ALLOWED)
+    body = { email: 'persona@prueba.test' }
+    expect(await refusal(() => linkAccount(eventFor(UserRole.ADMIN, PERSON)))).toMatchObject({ status: 409 })
   })
 })
 

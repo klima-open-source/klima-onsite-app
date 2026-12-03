@@ -113,6 +113,11 @@ export const PEOPLE_TEXTS = {
   linkTitle: 'Unir con cuenta de correo',
   linkConfirm: 'SÍ, UNIR',
   linkEmail: 'Correo de su cuenta',
+  unlink: 'Quitar cuenta de correo',
+  unlinkTitle: 'Quitar cuenta de correo',
+  unlinkConfirm: 'SÍ, QUITAR',
+  unlinkReason: 'Motivo (obligatorio si la persona ya activó su acceso)',
+  unlinkedNotice: (name: string) => `Cuenta de correo quitada: ${name}.`,
   linkedNotice: (name: string) => `Unida con su cuenta de correo: ${name}.`,
   importEmailFailedTitle: 'Filas cuyo correo no se unió (la persona sí quedó registrada)',
 
@@ -175,11 +180,17 @@ export function linkSummary(person: RegisteredPerson): string {
   return `Vas a unir a ${person.name} con la cuenta de correo que ya tiene. Sus reportes de esa cuenta y de sus teléfonos se verán juntos; la cuenta de correo sigue funcionando igual.`
 }
 
+/** What the office is told before taking an email account away from a person. */
+export function unlinkSummary(person: RegisteredPerson): string {
+  return `Vas a quitarle a ${person.name} la cuenta de correo que le uniste: sus reportes de esa cuenta dejarán de verse con los suyos. La cuenta de correo sigue funcionando igual.`
+}
+
 export const LINK_OUTCOME_LABELS: Record<LinkOutcome, string> = {
   [LinkOutcome.LINKED]: 'Unida.',
   [LinkOutcome.PERSON_NOT_FOUND]: 'La persona no existe.',
   [LinkOutcome.UNKNOWN_ACCOUNT]: 'No hay una cuenta con ese correo.',
   [LinkOutcome.ACCOUNT_TAKEN]: 'Esa cuenta ya está unida a otra persona.',
+  [LinkOutcome.NOT_ALLOWED]: 'La cuenta no tiene el correo confirmado o no es del mismo cargo.',
 }
 
 export function moveSummary(person: RegisteredPerson, projectName: string): string {

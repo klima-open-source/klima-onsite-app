@@ -55,6 +55,16 @@ describe('PeopleService', () => {
     })
   })
 
+  it('takes an email account away, with the reason only when there is one', async () => {
+    const service = new PeopleService()
+    await service.unlinkAccount(ID, 'persona@prueba.test', 'Correo equivocado')
+    await service.unlinkAccount(ID, 'persona@prueba.test')
+    expect(request.mock.calls).toEqual([
+      [`/api/people/${ID}/unlink-account`, { method: 'POST', body: { email: 'persona@prueba.test', reason: 'Correo equivocado' } }],
+      [`/api/people/${ID}/unlink-account`, { method: 'POST', body: { email: 'persona@prueba.test' } }],
+    ])
+  })
+
   it('imports the office’s rows in one call, as they are', async () => {
     const rows = [
       { cedula: '1000000001', name: 'Persona Prueba', company: 'Empresa Falsa', role: ClaimableRole.RESIDENT },

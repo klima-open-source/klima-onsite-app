@@ -62,7 +62,7 @@ create type public.claimable_role as enum ('residente', 'sst', 'almacenista');
 create type public.account_status as enum ('sin_reclamar', 'activa', 'desactivada');
 create type public.person_event as enum (
   'registrada', 'activada', 'clave_restablecida', 'pin_cambiado', 'entro_en_otro_telefono', 'bloqueada', 'movida',
-  'retirada', 'reinstalada', 'borrada', 'cuenta_unida'
+  'retirada', 'reinstalada', 'borrada', 'cuenta_unida', 'cuenta_desunida'
 );
 -- What the entry functions answer instead of raising, so that a failed attempt is counted and kept.
 create type public.access_outcome as enum (
@@ -72,7 +72,9 @@ create type public.access_outcome as enum (
 -- What a person is checked against: her one-time key, or her PIN.
 create type public.access_credential as enum ('clave', 'pin');
 -- What joining a person with an email account answers besides raising.
-create type public.link_outcome as enum ('unida', 'persona_no_encontrada', 'cuenta_desconocida', 'cuenta_ya_unida');
+create type public.link_outcome as enum ('unida', 'persona_no_encontrada', 'cuenta_desconocida', 'cuenta_ya_unida', 'cuenta_no_permitida');
+-- What taking an email account away from a person answers besides raising.
+create type public.unlink_outcome as enum ('desunida', 'persona_no_encontrada', 'cuenta_no_unida', 'motivo_requerido');
 -- What registering a person answers besides raising.
 create type public.register_outcome as enum ('registrada', 'ya_registrada');
 -- What the office's bulk import answers for each row, in order. Nothing of the row is answered but its place.
@@ -226,6 +228,8 @@ create table public.people_events (
   account_id uuid references auth.users (id) on delete set null,
   -- The project of a registration or a move.
   project_id uuid references public.projects (id),
+  -- Why, when someone had to say (taking an email account away from a person who already activated).
+  note text check (char_length(note) <= 200),
   -- The real clock, not the transaction's: what happens in one transaction keeps its order.
   created_at timestamptz not null default clock_timestamp()
 );
@@ -610,14 +614,18 @@ $$;
 revoke execute on function public.access_account_is_taken(uuid, text) from public, anon, authenticated;
 
 -- Remembers that this account was bound to this person (the same person again is nothing new).
-create function public.access_remember_binding(p_person uuid, p_account uuid, p_source text, p_by uuid) returns void
+create function public.access_remember_binding(p_person uuid, p_account uuid, p_source text, p_by uuid) returns boolean
 language sql
 security definer
 set search_path = ''
 as $$
-  insert into public.person_accounts (person_id, account_id, source, bound_by)
-  values (p_person, p_account, p_source, p_by)
-  on conflict (account_id) do nothing
+  with inserted as (
+    insert into public.person_accounts (person_id, account_id, source, bound_by)
+    values (p_person, p_account, p_source, p_by)
+    on conflict (account_id) do nothing
+    returning 1
+  )
+  select exists (select 1 from inserted)
 $$;
 
 revoke execute on function public.access_remember_binding(uuid, uuid, text, uuid) from public, anon, authenticated;
@@ -638,20 +646,26 @@ $$;
 
 revoke execute on function public.accounts_of(uuid) from public, anon, authenticated;
 
--- The accounts whose history is the caller's. A person who is active: every account ever bound to her. A retired person:
--- none (she sees nothing, not even what her phone wrote). Anyone with no person — an email account, or a phone that was
--- replaced — only herself, as always: nothing changes for her.
+-- The accounts whose history is the caller's. A person who is active, from the account she holds now: every account ever
+-- bound to her. Any phone account that is not that — replaced, reset, stolen, or of a retired person — none. An account
+-- that never was a person's (email accounts nobody joined) only itself, as always.
 create function public.my_accounts() returns setof uuid
 language sql stable
 security definer
 set search_path = ''
 as $$
+  -- The person whose binding this account is NOW, while she is active: every account that was ever hers.
   select b.account_id from public.person_accounts b
   where auth.uid() is not null
     and b.person_id = (select p.id from public.people p where p.user_id = auth.uid() and p.status = 'activo')
   union
+  -- An account that never belonged to any person (an email account nobody joined) reads its own, as always; so does an
+  -- email account the office joined (it keeps working as it did). A phone account that is no longer the binding of an
+  -- active person — replaced, reset, stolen, every one of a retired person — reads NOTHING.
   select auth.uid()
-  where auth.uid() is not null and not exists (select 1 from public.people p where p.user_id = auth.uid())
+  where auth.uid() is not null
+    and (not exists (select 1 from public.person_accounts b where b.account_id = auth.uid())
+         or exists (select 1 from public.person_accounts b where b.account_id = auth.uid() and b.source = 'enlace_oficina'))
 $$;
 
 revoke execute on function public.my_accounts() from public, anon;
@@ -857,9 +871,7 @@ begin
   end if;
 
   if v_ok then
-    delete from public.access_attempts a where a.device = v_device and a.cedula_hmac = p_digest and a.credential = p_credential;
-    delete from public.access_digest_failures d where d.cedula_hmac = p_digest and d.credential = p_credential;
-    delete from public.access_devices d where d.device = v_device;
+    -- Nothing is forgotten here: the caller forgets when the entry is completed (`access_clear_counters`).
     return query select 'ok'::public.access_outcome, null::integer, v_person.id;
   else
     perform public.access_record_failure(v_device, p_digest, p_credential);
@@ -870,9 +882,26 @@ $$;
 
 revoke execute on function public.access_verify(text, public.access_credential, text) from public, anon, authenticated;
 
+-- What a COMPLETED entry forgets: the ladder of this device and this cédula, the count of the cédula for that credential
+-- and the device's own count. A right credential that ends in «consent required» binds nothing and so forgets nothing.
+create function public.access_clear_counters(p_device uuid, p_digest text, p_credential public.access_credential) returns void
+language sql
+security definer
+set search_path = ''
+as $$
+  delete from public.access_attempts a where a.device = p_device and a.cedula_hmac = p_digest and a.credential = p_credential;
+  delete from public.access_digest_failures d where d.cedula_hmac = p_digest and d.credential = p_credential;
+  delete from public.access_devices d where d.device = p_device
+$$;
+
+revoke execute on function public.access_clear_counters(uuid, text, public.access_credential) from public, anon, authenticated;
+
 -- Binds an account to a person: her assignment to her project, on this account. Reads the person again, under the lock
 -- the caller holds, and refuses anyone who is not active and bound to exactly this account: a call that began before a
 -- retirement can never put an assignment on a retired person.
+-- Where an assignment came from, when it was not the office's own choice of a project (see `access_assign`).
+alter table public.project_assignments add column origin text check (char_length(origin) <= 200);
+
 create function public.access_assign(p_person_id uuid, p_user uuid) returns void
 language plpgsql
 security definer
@@ -889,10 +918,12 @@ begin
   -- A person with no project of her own takes, if the office joined an email account to her, the projects that account
   -- works on — only when this account has none. With neither, she has no place until the office gives her one.
   if v_person.project_id is null then
-    insert into public.project_assignments (user_id, user_name, project_id, assigned_by)
-    select p_user, left(v_person.full_name, 120), a.project_id, v_person.created_by
+    insert into public.project_assignments (user_id, user_name, project_id, assigned_by, origin)
+    select p_user, left(v_person.full_name, 120), a.project_id, coalesce(b.bound_by, v_person.created_by),
+           'heredada de la cuenta de correo unida por la oficina'
     from public.project_assignments a
     join public.person_accounts b on b.account_id = a.user_id and b.person_id = v_person.id and b.source = 'enlace_oficina'
+    join public.projects pr on pr.id = a.project_id and pr.active and not pr.is_test
     where a.ended_at is null and a.user_id <> p_user
       and not exists (select 1 from public.project_assignments mine where mine.user_id = p_user and mine.ended_at is null);
     return;
@@ -976,6 +1007,7 @@ begin
   delete from public.access_digest_failures d where d.cedula_hmac = p_cedula_hmac and d.credential = 'pin';
   delete from public.access_attempts a where a.cedula_hmac = p_cedula_hmac and a.credential = 'pin';
   perform public.access_assign(v_person.id, v_uid);
+  perform public.access_clear_counters(v_uid, p_cedula_hmac, 'clave');
   insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
   values (v_person.id, 'activada', v_uid, left(v_person.full_name, 120), v_uid, v_person.project_id);
   return query select 'ok'::public.access_outcome, null::integer, null::text;
@@ -1051,6 +1083,7 @@ begin
     insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
     values (v_person.id, 'entro_en_otro_telefono', v_uid, left(v_person.full_name, 120), v_previous, v_person.project_id);
   end if;
+  perform public.access_clear_counters(v_uid, p_cedula_hmac, 'pin');
   return query select 'ok'::public.access_outcome, null::integer, null::text;
 end;
 $$;
@@ -1102,6 +1135,7 @@ begin
   where person_id = v_person.id;
   insert into public.people_events (person_id, event, actor, actor_name, account_id)
   values (v_person.id, 'pin_cambiado', v_uid, left(v_person.full_name, 120), v_uid);
+  perform public.access_clear_counters(v_uid, v_person.cedula_hmac, 'pin');
   return query select 'ok'::public.access_outcome, null::integer, null::text;
 end;
 $$;
@@ -1441,7 +1475,7 @@ grant execute on function public.people_of_my_project(integer, integer) to authe
 -- the account looked up by email (an account with none — a phone's — never matches), refused when it already belongs to
 -- another person, and kept in `person_accounts` with who joined it and when. A person with no project of her own takes
 -- the projects of that account if her phone has none (see `access_assign`).
-create function public.access_link_account(p_person uuid, p_email text) returns public.link_outcome
+create function public.access_link_account(p_person uuid, p_email text, p_actor uuid, p_actor_name text) returns public.link_outcome
 language plpgsql
 security definer
 set search_path = ''
@@ -1449,7 +1483,7 @@ as $$
 #variable_conflict use_column
 declare
   v_person public.people;
-  v_account uuid;
+  v_account auth.users;
   v_mail text := lower(btrim(coalesce(p_email, '')));
 begin
   select * into v_person from public.people p where p.id = p_person and p.erased_at is null;
@@ -1462,21 +1496,30 @@ begin
     return 'persona_no_encontrada';
   end if;
 
-  select u.id into v_account from auth.users u where u.email is not null and lower(u.email) = v_mail limit 1;
-  if v_account is null then
+  select * into v_account from auth.users u where u.email is not null and lower(u.email) = v_mail limit 1;
+  if not found then
     return 'cuenta_desconocida';
   end if;
-  if exists (select 1 from public.person_accounts b where b.account_id = v_account and b.person_id <> p_person)
-     or exists (select 1 from public.people x where x.user_id = v_account and x.id <> p_person) then
+  if exists (select 1 from public.person_accounts b where b.account_id = v_account.id and b.person_id <> p_person)
+     or exists (select 1 from public.people x where x.user_id = v_account.id and x.id <> p_person) then
     return 'cuenta_ya_unida';
   end if;
-  if exists (select 1 from public.person_accounts b where b.account_id = v_account and b.person_id = p_person) then
+  if exists (select 1 from public.person_accounts b where b.account_id = v_account.id and b.person_id = p_person) then
     return 'unida';
   end if;
+  -- Only an account that is the person's own kind: confirmed email, not a phone's, and the very field role she holds (never
+  -- an administrator, a leader, the office, the reminder robot or a technician: what that account reads is not hers to read).
+  if v_account.email_confirmed_at is null
+     or coalesce(v_account.raw_app_meta_data ->> 'provider', '') = 'anonymous'
+     or v_account.raw_app_meta_data ->> 'role' is distinct from v_person.role::text then
+    return 'cuenta_no_permitida';
+  end if;
 
-  perform public.access_remember_binding(p_person, v_account, 'enlace_oficina', auth.uid());
+  if not public.access_remember_binding(p_person, v_account.id, 'enlace_oficina', p_actor) then
+    return 'cuenta_ya_unida';
+  end if;
   insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
-  values (p_person, 'cuenta_unida', auth.uid(), left(public.author_display_name(), 120), v_account, v_person.project_id);
+  values (p_person, 'cuenta_unida', p_actor, p_actor_name, v_account.id, v_person.project_id);
   if v_person.status = 'activo' and v_person.user_id is not null then
     perform public.access_assign(v_person.id, v_person.user_id);
   end if;
@@ -1484,7 +1527,7 @@ begin
 end;
 $$;
 
-revoke execute on function public.access_link_account(uuid, text) from public, anon, authenticated;
+revoke execute on function public.access_link_account(uuid, text, uuid, text) from public, anon, authenticated;
 
 create function public.link_person_account(p_person_id uuid, p_email text) returns public.link_outcome
 language plpgsql
@@ -1500,12 +1543,55 @@ begin
   if char_length(v_mail) not between 3 and 254 or v_mail !~ '^[^@\s]+@[^@\s]+$' then
     raise exception 'Faltan datos.' using errcode = '22023';
   end if;
-  return public.access_link_account(p_person_id, v_mail);
+  return public.access_link_account(p_person_id, v_mail, auth.uid(), left(public.author_display_name(), 120));
 end;
 $$;
 
 revoke execute on function public.link_person_account(uuid, text) from public, anon;
 grant execute on function public.link_person_account(uuid, text) to authenticated;
+
+-- Takes an email account away from a person: from then on its rows are no longer in her «mine». While she has not activated
+-- it is the office's to undo without a word; once she has, it needs a reason in writing (kept with the event). The
+-- assignments she inherited stay (they are her phone's now); the email account keeps working as it did.
+create function public.unlink_person_account(p_person_id uuid, p_email text, p_reason text default null) returns public.unlink_outcome
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_person public.people;
+  v_account uuid;
+  v_mail text := lower(btrim(coalesce(p_email, '')));
+  v_reason text := nullif(btrim(coalesce(p_reason, '')), '');
+begin
+  if auth.uid() is null or not public.is_admin() then
+    raise exception 'Solo la oficina desune cuentas.' using errcode = '42501';
+  end if;
+  if char_length(v_mail) not between 3 and 254 or (v_reason is not null and char_length(v_reason) > 200) then
+    raise exception 'Faltan datos.' using errcode = '22023';
+  end if;
+  v_person := public.access_lock_person(p_person_id);
+  if v_person.id is null then
+    return 'persona_no_encontrada';
+  end if;
+  select b.account_id into v_account from public.person_accounts b
+  join auth.users u on u.id = b.account_id
+  where b.person_id = p_person_id and b.source = 'enlace_oficina' and u.email is not null and lower(u.email) = v_mail;
+  if v_account is null then
+    return 'cuenta_no_unida';
+  end if;
+  if v_person.status <> 'registrada' and v_reason is null then
+    return 'motivo_requerido';
+  end if;
+  delete from public.person_accounts where account_id = v_account and person_id = p_person_id;
+  insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id, note)
+  values (p_person_id, 'cuenta_desunida', auth.uid(), left(public.author_display_name(), 120), v_account, v_person.project_id, v_reason);
+  return 'desunida';
+end;
+$$;
+
+revoke execute on function public.unlink_person_account(uuid, text, text) from public, anon;
+grant execute on function public.unlink_person_account(uuid, text, text) to authenticated;
 
 -- ─── Revoking, moving and erasing ────────────────────────────────────────────
 
@@ -1736,7 +1822,7 @@ begin
     if v_id is not null then
       outcome := 'ya_registrada';
       if v_email is not null then
-        email_outcome := public.access_link_account(v_id, v_email);
+        email_outcome := public.access_link_account(v_id, v_email, p_actor, p_actor_name);
       end if;
       return next;
       continue;
@@ -1749,7 +1835,7 @@ begin
     values (v_id, 'registrada', p_actor, p_actor_name, v_project);
     outcome := 'creada';
     if v_email is not null then
-      email_outcome := public.access_link_account(v_id, v_email);
+      email_outcome := public.access_link_account(v_id, v_email, p_actor, p_actor_name);
     end if;
     return next;
   end loop;
@@ -1820,6 +1906,7 @@ begin
   if exists (select 1 from pg_roles where rolname = 'service_role') then
     revoke execute on function public.maintenance_register_people(jsonb) from service_role;
     revoke execute on function public.access_register_rows(jsonb, uuid, text) from service_role;
+    revoke all on public.people_maintenance_loads from service_role;
   end if;
 end
 $$;
@@ -1865,10 +1952,8 @@ alter policy reports_select on public.reports
   );
 alter policy om_visitor_reports_select on public.om_visitor_reports
   using (reporter_id in (select public.my_accounts()) or public.is_supervisor());
-alter policy site_presence_events_select on public.site_presence_events
-  using (user_id in (select public.my_accounts()) or public.is_auditor());
-alter policy location_pings_select on public.location_pings
-  using (user_id in (select public.my_accounts()) or public.is_supervisor());
+-- (Presence events and location pings stay per ACCOUNT: the person's history covers her reports and their files, her month,
+-- her blockers and her visitors, and never where she was.)
 
 -- can_read_visitor_report
 create or replace function public.can_read_visitor_report(p_report_id uuid)
@@ -2399,8 +2484,11 @@ begin
   end if;
 
   return query
-  with people as (
-    select a.user_id as person, public.account_name(public.account_meta(u.id, u.raw_app_meta_data), u.email) as name, p.code
+  with assigned as (
+    select a.user_id as person, public.account_name(public.account_meta(u.id, u.raw_app_meta_data), u.email) as name, p.code,
+           -- One row per PERSON: her accounts (phone, joined email) are one, and the row is the phone she holds now.
+           coalesce((select b.person_id from public.person_accounts b where b.account_id = a.user_id), a.user_id) as who,
+           case when exists (select 1 from public.people pp where pp.user_id = a.user_id) then 0 else 1 end as rank
     from public.project_assignments a
     join auth.users u on u.id = a.user_id
     join public.projects p on p.id = a.project_id
@@ -2408,6 +2496,11 @@ begin
       and p.active
       and not p.is_test
       and public.account_meta(u.id, u.raw_app_meta_data) ->> 'role' in ('residente', 'lider_regional', 'admin')
+  ),
+  people as (
+    select distinct on (x.who) x.person, x.name, x.code
+    from assigned x
+    order by x.who, x.rank, x.person
   ),
   -- Each day and moment someone reported in, on a real project, once.
   -- (Read through the accounts of the person of each one: what she sent from another phone counts as hers.)

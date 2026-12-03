@@ -8,6 +8,8 @@ const MESSAGES = {
   [LinkOutcome.PERSON_NOT_FOUND]: 'Esa persona no existe.',
   [LinkOutcome.UNKNOWN_ACCOUNT]: 'No hay una cuenta con ese correo.',
   [LinkOutcome.ACCOUNT_TAKEN]: 'Esa cuenta ya está unida a otra persona.',
+  [LinkOutcome.NOT_ALLOWED]:
+    'Esa cuenta no se puede unir: debe tener el correo confirmado y el mismo cargo que la persona.',
 } as const satisfies Record<Exclude<LinkOutcome, LinkOutcome.LINKED>, string>
 
 /**
@@ -26,7 +28,9 @@ export default defineEventHandler(async (event) => {
   if (outcome === LinkOutcome.PERSON_NOT_FOUND || outcome === LinkOutcome.UNKNOWN_ACCOUNT) {
     throw apiError('NOT_FOUND', MESSAGES[outcome])
   }
-  if (outcome === LinkOutcome.ACCOUNT_TAKEN) throw apiError('CONFLICT', MESSAGES[outcome])
+  if (outcome === LinkOutcome.ACCOUNT_TAKEN || outcome === LinkOutcome.NOT_ALLOWED) {
+    throw apiError('CONFLICT', MESSAGES[outcome])
+  }
 
   setResponseStatus(event, 204)
   return null

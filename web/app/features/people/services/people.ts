@@ -61,6 +61,14 @@ export class PeopleService extends BaseService {
     return this.api<null>(this.personPath(personId, 'link-account'), { method: 'POST', body: { email } })
   }
 
+  /** Takes an email account away from the person (the office); `reason` is required once she has activated. */
+  unlinkAccount(personId: string, email: string, reason?: string) {
+    return this.api<null>(this.personPath(personId, 'unlink-account'), {
+      method: 'POST',
+      body: reason ? { email, reason } : { email },
+    })
+  }
+
   loadAccessSwitch() {
     return this.api<AccessSwitch>(PeopleEndpoint.ACCESS_SWITCH)
   }

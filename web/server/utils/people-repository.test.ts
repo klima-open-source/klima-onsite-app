@@ -19,6 +19,7 @@ import {
   resetAccess,
   retirePerson,
   setAccessEnabled,
+  unlinkPersonAccount,
 } from './people-repository'
 
 // The calls to the database's functions of people: what is sent (the caller's own token, the names of the arguments),
@@ -492,5 +493,24 @@ describe('joining an email account', () => {
     expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
       body: { p_rows: [{ email: 'uno@prueba.test' }, { email: null }] },
     })
+  })
+})
+
+describe('taking an email account away', () => {
+  it('sends the person, the email and the reason (or none), and reads what became of it', async () => {
+    fetcher.mockResolvedValue('desunida')
+
+    expect(await unlinkPersonAccount(event, PROJECT_ID, 'persona@prueba.test', 'Correo equivocado')).toBe('desunida')
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/unlink_person_account')
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      body: { p_person_id: PROJECT_ID, p_email: 'persona@prueba.test', p_reason: 'Correo equivocado' },
+    })
+    await unlinkPersonAccount(event, PROJECT_ID, 'persona@prueba.test', undefined)
+    expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ body: { p_reason: null } })
+  })
+
+  it('refuses an outcome it does not know', async () => {
+    fetcher.mockResolvedValue('quien sabe')
+    await expect(unlinkPersonAccount(event, PROJECT_ID, 'persona@prueba.test', undefined)).rejects.toThrow()
   })
 })
