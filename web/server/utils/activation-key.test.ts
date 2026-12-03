@@ -11,9 +11,10 @@ describe('newActivationKey', () => {
     }
   })
 
-  it('does not repeat, and every position uses every digit (no digit is favoured)', () => {
+  it('hardly repeats, and every position uses every digit (no digit is favoured)', () => {
     const keys = Array.from({ length: 4000 }, () => newActivationKey())
-    expect(new Set(keys).size).toBe(4000)
+    // 4000 draws out of 10^8 collide about once in twelve runs (the birthday bound): a few repeats are chance, many are a bug.
+    expect(new Set(keys).size).toBeGreaterThan(3990)
     for (let position = 0; position < 8; position++) {
       const seen = new Map<string, number>()
       for (const key of keys) seen.set(key[position]!, (seen.get(key[position]!) ?? 0) + 1)
