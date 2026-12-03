@@ -11,6 +11,9 @@ import addFrame from './[id]/frames.post'
 import createPoint from './index.post'
 import editPoint from './[id].put'
 import today from './today.get'
+import frames from './[id]/frames.get'
+import image from '../photo-frames/[id]/image.get'
+import republish from '../photo-frames/[id]/republish.post'
 
 // What the routes of «Foto del día» ask of the caller and do with what she sends: the permission each needs, that
 // a photo is stored without where it was taken, that the phone's clock is corrected, and that posting the frame to
@@ -22,6 +25,11 @@ const repository = vi.hoisted(() => ({
   createPoint: vi.fn<typeof Photos.createPoint>(),
   editPoint: vi.fn<typeof Photos.editPoint>(),
   listTodayPoints: vi.fn<typeof Photos.listTodayPoints>(),
+  listFrames: vi.fn<typeof Photos.listFrames>(),
+  findFramePath: vi.fn<typeof Photos.findFramePath>(),
+  downloadPhoto: vi.fn<typeof Photos.downloadPhoto>(),
+  findPublishable: vi.fn<typeof Photos.findPublishable>(),
+  reopenPublication: vi.fn<typeof Photos.reopenPublication>(),
 }))
 vi.mock('~~/server/utils/photos-repository', () => repository)
 
@@ -38,6 +46,10 @@ let body: unknown = null
 vi.stubGlobal('readMultipartFormData', async () => parts)
 vi.stubGlobal('readBody', async () => body)
 vi.stubGlobal('setResponseStatus', () => {})
+const headers: Record<string, string> = {}
+vi.stubGlobal('setResponseHeader', (_event: unknown, name: string, value: string) => {
+  headers[name] = value
+})
 
 const PROJECT = '2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091'
 const POINT = '30000000-0000-4000-8000-000000000001'
@@ -88,6 +100,9 @@ beforeEach(() => {
     gaveUp: false,
   })
   publisher.publishFrameAndCatchUp.mockResolvedValue()
+  repository.setReference.mockResolvedValue()
+  repository.reopenPublication.mockResolvedValue()
+  for (const name of Object.keys(headers)) Reflect.deleteProperty(headers, name)
 })
 
 describe('permissions', () => {
@@ -103,6 +118,9 @@ describe('permissions', () => {
     expect(await asked(addFrame, { id: POINT })).toBe('photos:capture')
     expect(await asked(createPoint)).toBe('photos:create')
     expect(await asked(editPoint, { id: POINT })).toBe('photos:manage')
+    expect(await asked(frames, { id: POINT })).toBe('photos:watch')
+    expect(await asked(image, { id: FRAME })).toBe('photos:watch')
+    expect(await asked(republish, { id: FRAME })).toBe('photos:manage')
   })
 })
 
@@ -156,6 +174,28 @@ describe('POST /api/photo-points/:id/frames', () => {
     await addFrame(event)
 
     expect(repository.setReference).toHaveBeenCalledWith(event, POINT, FRAME)
+  })
+
+  it('a refusal of the reference never makes the phone think the photo was not sent', async () => {
+    parts = frameParts({ useAsReference: 'true' })
+    repository.setReference.mockRejectedValue(new Error('No puedes cambiar la referencia.'))
+    const { event } = eventFor(UserRole.SAFETY_OFFICER, { id: POINT })
+
+    await expect(addFrame(event)).resolves.toBeNull()
+
+    expect(repository.addFrame).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalled()
+    expect(after.afterResponse).toHaveBeenCalledTimes(1)
+  })
+
+  it('a frame stored by an earlier try, no longer readable by her, is answered stored and posts nothing', async () => {
+    parts = frameParts()
+    repository.addFrame.mockResolvedValue(null)
+    const { event } = eventFor(UserRole.RESIDENT, { id: POINT })
+
+    await expect(addFrame(event)).resolves.toBeNull()
+
+    expect(after.afterResponse).not.toHaveBeenCalled()
   })
 
   it('leaves the reference alone when nobody asked', async () => {
@@ -253,5 +293,74 @@ describe('PUT /api/photo-points/:id', () => {
     body = { retired: true }
     await editPoint(event)
     expect(repository.editPoint).toHaveBeenCalledWith(event, POINT, { retired: true })
+  })
+})
+
+describe('GET /api/photo-points/:id/frames', () => {
+  it('pages by the cursor the page before gave, never by a count', async () => {
+    repository.listFrames.mockResolvedValue({ items: [], hasMore: false, next: null })
+    const { event } = eventFor(UserRole.COORDINATOR, { id: POINT })
+    const cursor = `2026-12-03T12:00:00+00:00|${FRAME}`
+    vi.stubGlobal('getQuery', () => ({ limit: '50', after: cursor }))
+
+    await frames(event)
+
+    expect(repository.listFrames).toHaveBeenCalledWith(event, POINT, { limit: 50, after: cursor })
+  })
+
+  it('refuses a cursor that is not one, and an offset is not a way in', async () => {
+    const { event } = eventFor(UserRole.COORDINATOR, { id: POINT })
+    vi.stubGlobal('getQuery', () => ({ after: 'x"),or=(id.gt.0' }))
+    await expect(frames(event)).rejects.toMatchObject({ statusCode: 400 })
+
+    vi.stubGlobal('getQuery', () => ({ offset: '5' }))
+    await frames(event)
+    expect(repository.listFrames).toHaveBeenLastCalledWith(event, POINT, { limit: 100 })
+  })
+})
+
+describe('GET /api/photo-frames/:id/image', () => {
+  it('serves the photo rewritten without metadata, and lets the browser keep it', async () => {
+    repository.findFramePath.mockResolvedValue('obra/punto/frame-x.jpg')
+    repository.downloadPhoto.mockResolvedValue(new Blob(['jpg']))
+    const { event } = eventFor(UserRole.COORDINATOR, { id: FRAME })
+
+    await image(event)
+
+    // `downloadPhoto` is what rewrites it (its own test); the route never reads the bytes any other way.
+    expect(repository.downloadPhoto).toHaveBeenCalledWith(event, 'obra/punto/frame-x.jpg')
+    expect(headers['content-type']).toBe('image/jpeg')
+    expect(headers['cache-control']).toBe('private, max-age=31536000, immutable')
+  })
+
+  it('a frame she does not read is not found', async () => {
+    repository.findFramePath.mockResolvedValue(null)
+    const { event } = eventFor(UserRole.COORDINATOR, { id: FRAME })
+
+    await expect(image(event)).rejects.toMatchObject({ statusCode: 404 })
+    expect(repository.downloadPhoto).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/photo-frames/:id/republish', () => {
+  it('reopens the frame and posts it after the answer', async () => {
+    repository.findPublishable.mockResolvedValue({
+      id: FRAME, projectId: PROJECT, takenAt: '2026-12-03T12:00:00.000Z', takerName: 'Ana', pointName: 'Entrada',
+      storagePath: 'x', threadId: '1', firstOfDay: true, published: false, gaveUp: false,
+    })
+    const { event } = eventFor(UserRole.ADMIN, { id: FRAME })
+
+    await expect(republish(event)).resolves.toBeNull()
+
+    expect(repository.reopenPublication).toHaveBeenCalledWith(event, FRAME)
+    expect(after.afterResponse).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refusal of the database (not an admin) is the answer, and nothing is posted', async () => {
+    repository.reopenPublication.mockRejectedValue(new Error('refused'))
+    const { event } = eventFor(UserRole.ADMIN, { id: FRAME })
+
+    await expect(republish(event)).rejects.toThrow('refused')
+    expect(after.afterResponse).not.toHaveBeenCalled()
   })
 })

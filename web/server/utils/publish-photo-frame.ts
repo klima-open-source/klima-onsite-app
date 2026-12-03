@@ -6,7 +6,8 @@
  * caller wins), posted, then marked. A claim older than 5 minutes — the caller died — may be taken again; that is
  * the one gap: a post Discord took whose mark never landed can be posted again after the claim goes stale, and
  * `messageNonce` (which Discord remembers for a few minutes) only covers the retry inside that time. A frame that
- * failed 5 times is set aside by the database and no longer retried.
+ * failed 5 times is set aside by the database and no longer retried; an admin may reopen it
+ * (`reopen_photo_frame_publication`, recorded). A claim is released only when the post itself failed.
  *
  * It never fails the upload that started it (`afterResponse`). A frame that did not go out stays unpublished, and
  * the next frame of the obra tries the pending ones again, a few at a time, the least tried first. There is no
@@ -51,6 +52,7 @@ export async function publishFrame(event: H3Event, frame: PublishableFrame): Pro
   if (!isDiscordConfigured(event) || frame.threadId === null) return FramePublishOutcome.NO_CHANNEL
   if (!(await claimPublication(event, frame.id))) return FramePublishOutcome.NOT_CLAIMED
 
+  let posted = false
   try {
     const photo = await downloadPhoto(event, frame.storagePath)
     const sent = await postToThread(
@@ -60,13 +62,17 @@ export async function publishFrame(event: H3Event, frame: PublishableFrame): Pro
       [{ filename: 'foto-del-dia.jpg', data: photo }],
       `photo-frame:${frame.id}`,
     )
+    posted = true
     await markFramePublished(event, frame.id, sent.id)
     return FramePublishOutcome.PUBLISHED
   } catch (err) {
-    // Gives the claim back so the next try need not wait for it to go stale; the attempt stays counted.
-    await releasePublication(event, frame.id).catch((releaseError: unknown) => {
-      logger.error('photos', releaseError)
-    })
+    // A post that failed gives its claim back, so the next try need not wait for it to go stale (the attempt stays
+    // counted). One that DID go out but could not be marked keeps it: the next caller must not post it again.
+    if (!posted) {
+      await releasePublication(event, frame.id).catch((releaseError: unknown) => {
+        logger.error('photos', releaseError)
+      })
+    }
     throw err
   }
 }

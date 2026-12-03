@@ -133,6 +133,14 @@ describe('publishing a frame', () => {
     expect(photos.releasePublication).toHaveBeenCalledWith(event, 'frame-1')
   })
 
+  it('a post that went out but could not be marked keeps its claim: nobody posts it again', async () => {
+    photos.markFramePublished.mockRejectedValue(new Error('database down'))
+
+    await expect(publishFrame(event, frame())).rejects.toThrow('database down')
+    expect(discord.postToThread).toHaveBeenCalledTimes(1)
+    expect(photos.releasePublication).not.toHaveBeenCalled()
+  })
+
   it('a claim that cannot be given back never hides why the post failed', async () => {
     discord.postToThread.mockRejectedValue(new Error('discord down'))
     photos.releasePublication.mockRejectedValue(new Error('database down'))

@@ -56,6 +56,16 @@ export function photoPointFramesPath(pointId: string): string {
   return `${photoPointPath(pointId)}/frames`
 }
 
+/** The photo of one frame, served rewritten without metadata and kept by the browser (a frame's photo never changes). */
+export function photoFrameImagePath(frameId: string): string {
+  return `/api/photo-frames/${encodeURIComponent(frameId)}/image`
+}
+
+/** «Publicar de nuevo»: the admin reopens a frame that was set aside. */
+export function photoFrameRepublishPath(frameId: string): string {
+  return `/api/photo-frames/${encodeURIComponent(frameId)}/republish`
+}
+
 export function photoPointReferencePath(pointId: string): string {
   return `${photoPointPath(pointId)}/reference`
 }

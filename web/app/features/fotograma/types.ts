@@ -51,6 +51,15 @@ export interface PhotoFrame {
   publishedAt: string | null
   /** It waited in the phone's outbox: its time is the phone's word, and it never counted as today's. */
   late: boolean
-  /** Where the photo is read from, for a while: a signed address of the storage. */
+  /** Where the photo is read from: this server, which serves it without metadata. */
   imageUrl: string
+  /** Set aside after failing to be posted (or too old to be posted): an admin may reopen it. */
+  gaveUp: boolean
+}
+
+/** A page of frames, oldest first: `next` is where the following page begins (a cursor), null at the end. */
+export interface FramePage {
+  items: PhotoFrame[]
+  hasMore: boolean
+  next: string | null
 }

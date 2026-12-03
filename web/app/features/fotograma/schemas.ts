@@ -58,3 +58,11 @@ export const PhotosPageQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(PHOTOS_PAGE_SIZE).default(PHOTOS_PAGE_SIZE),
   offset: z.coerce.number().int().min(0).default(0),
 })
+
+/** Where a page of frames begins: the capture time and id of the last frame read, as the server gave it. */
+const FRAME_CURSOR = /^[0-9TZ:.+-]{10,40}\|[0-9a-fA-F-]{36}$/
+
+export const FramesPageQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(PHOTOS_PAGE_SIZE).default(PHOTOS_PAGE_SIZE),
+  after: z.string().regex(FRAME_CURSOR, 'Posición inválida.').optional(),
+})

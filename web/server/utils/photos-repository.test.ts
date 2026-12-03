@@ -13,6 +13,7 @@ import {
   downloadPhoto,
   editPoint,
   findUnpublished,
+  reopenPublication,
   listFrames,
   listPoints,
   listTodayPoints,
@@ -165,13 +166,14 @@ describe('a new frame', () => {
   }
 
   it('is stored in the point\'s folder and goes in through its function: the day, the author and the cover are the database\'s to say', async () => {
-    answers([{ project_id: PROJECT, retired_at: null }], null, null, [saved])
+    answers(false, [{ project_id: PROJECT, retired_at: null }], null, null, [saved])
 
     const published = await addFrame(event, POINT, frame)
 
-    expect(call(1).path).toBe(`/object/photo-day/${path}`)
-    expect(call(2).path).toBe('/rpc/add_photo_frame')
-    expect(call(2).request?.body).toEqual({
+    expect(call(0).path).toBe('/rpc/photo_frame_is_mine')
+    expect(call(2).path).toBe(`/object/photo-day/${path}`)
+    expect(call(3).path).toBe('/rpc/add_photo_frame')
+    expect(call(3).request?.body).toEqual({
       p_id: FRAME,
       p_point_id: POINT,
       p_framing: 'same',
@@ -182,18 +184,18 @@ describe('a new frame', () => {
   })
 
   it('a point the caller does not read is not found, and a retired one says so, with its reason', async () => {
-    answers([])
+    answers(false, [])
     await expect(addFrame(event, POINT, frame)).rejects.toMatchObject({
       statusCode: 404,
       data: { payload: { reason: PhotoRefusal.NOT_FOUND } },
     })
 
-    answers([{ project_id: PROJECT, retired_at: '2026-12-01T00:00:00+00:00' }])
+    answers(false, [{ project_id: PROJECT, retired_at: '2026-12-01T00:00:00+00:00' }])
     await expect(addFrame(event, POINT, frame)).rejects.toMatchObject({
       statusCode: 400,
       data: { payload: { reason: PhotoRefusal.POINT_RETIRED } },
     })
-    expect(supabaseRequest).toHaveBeenCalledTimes(1)
+    expect(supabaseRequest).toHaveBeenCalledTimes(2)
   })
 
   it.each([
@@ -202,17 +204,38 @@ describe('a new frame', () => {
     ['point_retired', PhotoRefusal.POINT_RETIRED],
     ['photo_missing', PhotoRefusal.INVALID_PHOTO],
   ])('the database\'s «%s» reaches the phone as a typed reason, and the file it uploaded goes', async (detail, reason) => {
-    answers([{ project_id: PROJECT, retired_at: null }], null, refusal('22023', 'Palabras de la función.', detail), null)
+    answers(false, [{ project_id: PROJECT, retired_at: null }], null, refusal('22023', 'Palabras de la función.', detail), null)
 
     await expect(addFrame(event, POINT, frame)).rejects.toMatchObject({
       statusCode: 400,
       data: { message: 'Palabras de la función.', payload: { reason } },
     })
-    expect(call(3).request?.method).toBe('DELETE')
+    expect(call(4).request?.method).toBe('DELETE')
+  })
+
+  it('a retry of a frame already stored and hers is answered «stored» before the point is looked at: it survives the point being retired or her being moved', async () => {
+    // The first try got through and its answer was lost; meanwhile the point was retired and she was moved to
+    // another obra, so she can read neither the point nor, now, her own frame.
+    answers(true, [])
+
+    expect(await addFrame(event, POINT, frame)).toBeNull()
+
+    expect(supabaseRequest).toHaveBeenCalledTimes(2)
+    expect(call(0).path).toBe('/rpc/photo_frame_is_mine')
+    expect(call(1).path).toBe('/photo_frames')
+    // Nothing about the point was asked, nothing was uploaded, nothing was written.
+    expect(supabaseRequest.mock.calls.map(([, , path]) => path)).not.toContain('/photo_points')
+    expect(supabaseRequest.mock.calls.map(([, , path]) => path)).not.toContain('/rpc/add_photo_frame')
+  })
+
+  it('the same retry, with the frame still readable, hands it on to be posted', async () => {
+    answers(true, [saved])
+
+    expect(await addFrame(event, POINT, frame)).toMatchObject({ id: FRAME, firstOfDay: true })
   })
 
   it('a person who may not send is forbidden, with the reason, and nothing says whether the id exists', async () => {
-    answers([{ project_id: PROJECT, retired_at: null }], null, refusal('42501', 'x', undefined, 403), null)
+    answers(false, [{ project_id: PROJECT, retired_at: null }], null, refusal('42501', 'x', undefined, 403), null)
 
     await expect(addFrame(event, POINT, frame)).rejects.toMatchObject({
       statusCode: 403,
@@ -222,7 +245,7 @@ describe('a new frame', () => {
 })
 
 describe('reading and changing', () => {
-  const row = (id: string, storage = `${PROJECT}/${POINT}/frame-${id}.jpg`) => ({
+  const row = (id: string) => ({
     id,
     point_id: POINT,
     taken_on: '2026-12-03',
@@ -232,33 +255,49 @@ describe('reading and changing', () => {
     first_of_day: true,
     published_at: null,
     late: false,
-    storage_path: storage,
+    publish_gave_up_at: null,
   })
 
-  it('a page of frames says whether there is more, and carries a signed address for each photo', async () => {
-    answers(
-      [row('a'), row('b'), row('c')],
-      [
-        { path: `${PROJECT}/${POINT}/frame-a.jpg`, signedURL: '/object/sign/photo-day/a.jpg?token=t1' },
-        { path: `${PROJECT}/${POINT}/frame-b.jpg`, signedURL: '/object/sign/photo-day/b.jpg?token=t2' },
-      ],
-    )
+  it('a page of frames says whether there is more, and where the next one begins', async () => {
+    answers([row('a'), row('b'), row('c')])
 
-    const page = await listFrames(event, POINT, { limit: 2, offset: 0 })
+    const page = await listFrames(event, POINT, { limit: 2 })
 
     expect(page.items.map((item) => item.id)).toEqual(['a', 'b'])
-    expect(page.items[0]?.imageUrl).toBe('https://supabase.test/storage/v1/object/sign/photo-day/a.jpg?token=t1')
+    expect(page.items[0]?.imageUrl).toBe('/api/photo-frames/a/image')
     expect(page.hasMore).toBe(true)
-    expect(call(0).request?.query).toMatchObject({ limit: 3, offset: 0, order: 'taken_at.asc,id.asc' })
-    // One signing call for the page, with a lifetime, never one per frame.
-    expect(call(1).path).toBe('/object/sign/photo-day')
-    expect(call(1).request?.body).toMatchObject({ expiresIn: 3600, paths: [`${PROJECT}/${POINT}/frame-a.jpg`, `${PROJECT}/${POINT}/frame-b.jpg`] })
+    expect(page.next).toBe('2026-12-03T12:00:00+00:00|b')
+    expect(call(0).request?.query).toMatchObject({ limit: 3, order: 'taken_at.asc,id.asc' })
+    expect(call(0).request?.query).not.toHaveProperty('offset')
+    // No signing at all: the photo is read from this server, rewritten without metadata.
+    expect(supabaseRequest).toHaveBeenCalledTimes(1)
   })
 
-  it('a frame whose photo cannot be signed is not drawn', async () => {
-    answers([row('a'), row('b')], [{ path: `${PROJECT}/${POINT}/frame-a.jpg`, signedURL: '/x?token=t' }, { path: `${PROJECT}/${POINT}/frame-b.jpg`, signedURL: null }])
+  it('the next page begins right after the cursor, whatever came in between', async () => {
+    answers([])
 
-    expect((await listFrames(event, POINT, { limit: 10, offset: 0 })).items.map((item) => item.id)).toEqual(['a'])
+    await listFrames(event, POINT, { limit: 2, after: '2026-12-03T12:00:00.123456+00:00|40000000-0000-4000-8000-000000000009' })
+
+    expect(call(0).request?.query).toMatchObject({
+      or: '(taken_at.gt."2026-12-03T12:00:00.123456+00:00",and(taken_at.eq."2026-12-03T12:00:00.123456+00:00",id.gt.40000000-0000-4000-8000-000000000009))',
+    })
+  })
+
+  it('the last page has no next, and every row read is shown: no frame is dropped, so no page repeats', async () => {
+    answers([row('a'), row('b')])
+
+    const page = await listFrames(event, POINT, { limit: 2 })
+
+    expect(page).toMatchObject({ hasMore: false, next: null })
+    expect(page.items).toHaveLength(2)
+  })
+
+  it('a frame set aside shows it, for the admin to reopen', async () => {
+    answers([{ ...row('a'), publish_gave_up_at: '2026-12-03T12:00:00+00:00' }, row('b')])
+
+    const page = await listFrames(event, POINT, { limit: 5 })
+
+    expect(page.items.map((item) => item.gaveUp)).toEqual([true, false])
   })
 
   it('a page of points carries its obra', async () => {
@@ -304,6 +343,15 @@ describe('publishing', () => {
       publish_gave_up_at: 'is.null',
       order: 'publish_attempts.asc,taken_at.asc',
     })
+  })
+
+  it('reopening a frame is the database\'s function, nothing more', async () => {
+    answers(null)
+
+    await reopenPublication(event, FRAME)
+
+    expect(call(0).path).toBe('/rpc/reopen_photo_frame_publication')
+    expect(call(0).request?.body).toEqual({ p_frame_id: FRAME })
   })
 
   it('a claim is the database\'s answer, nothing more', async () => {

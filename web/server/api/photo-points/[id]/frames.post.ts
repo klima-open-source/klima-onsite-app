@@ -41,15 +41,23 @@ export default defineEventHandler(async (event) => {
   })
 
   // The resident asked for this photo to be the reference: the database lets only her (or an admin) do it. The
-  // same request sent again does it again, harmlessly.
-  if (frame.useAsReference) await setReference(event, pointId, saved.id)
-
-  afterResponse(
-    event,
-    publishFrameAndCatchUp(event, saved).catch((err: unknown) => {
+  // same request sent again does it again, harmlessly. The frame is stored whatever happens here: a refusal of
+  // the reference is logged, and never makes the phone think the photo was not sent.
+  if (frame.useAsReference) {
+    await setReference(event, pointId, frame.id).catch((err: unknown) => {
       logger.error('photos', err)
-    }),
-  )
+    })
+  }
+
+  // Null: stored by an earlier try and not readable by her any more — nothing left to post from here.
+  if (saved) {
+    afterResponse(
+      event,
+      publishFrameAndCatchUp(event, saved).catch((err: unknown) => {
+        logger.error('photos', err)
+      }),
+    )
+  }
 
   setResponseStatus(event, 204)
   return null

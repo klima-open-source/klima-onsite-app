@@ -11,11 +11,11 @@
 import type { H3Event } from 'h3'
 import type { Page } from '~/features/assignments/types'
 import type { NewPhotoPoint, PhotoPointEdit } from '~/features/fotograma/schemas'
-import type { PhotoFrame, PhotoPoint, TodayPhotoPoints } from '~/features/fotograma/types'
+import type { FramePage, PhotoPoint, TodayPhotoPoints } from '~/features/fotograma/types'
 import { FetchError } from 'ofetch'
 import { z } from 'zod'
 import { logger } from '~/core/logger'
-import { PhotoRefusal } from '~/features/fotograma/rules'
+import { photoFrameImagePath, PhotoRefusal } from '~/features/fotograma/rules'
 import { PhotoFraming } from '~/features/fotograma/types'
 import { PHOTO_MIME } from '~/features/reports/media'
 import { apiError } from '~~/server/utils/api-error'
@@ -29,9 +29,6 @@ import {
 /** The photos of this feature: their own bucket, with policies that mirror the tables'. */
 const PHOTO_BUCKET = 'photo-day'
 
-/** How long the signed address of a photo works: long enough to watch the fotograma, short enough to expire. */
-const SIGNED_URL_SECONDS = 3600
-
 enum Table {
   POINTS = '/photo_points',
   FRAMES = '/photo_frames',
@@ -41,6 +38,8 @@ enum Rpc {
   MY_POINTS = '/rpc/my_photo_points',
   CREATE_POINT = '/rpc/create_photo_point',
   ADD_FRAME = '/rpc/add_photo_frame',
+  FRAME_IS_MINE = '/rpc/photo_frame_is_mine',
+  REOPEN_PUBLICATION = '/rpc/reopen_photo_frame_publication',
   SET_REFERENCE = '/rpc/set_photo_point_reference',
   CLAIM_PUBLICATION = '/rpc/claim_photo_frame_publication',
   RELEASE_PUBLICATION = '/rpc/release_photo_frame_claim',
@@ -99,7 +98,7 @@ const FrameRowSchema = z.object({
   first_of_day: z.boolean(),
   published_at: z.string().nullable(),
   late: z.boolean(),
-  storage_path: z.string(),
+  publish_gave_up_at: z.string().nullable(),
 })
 
 const PATH_ONLY = z.array(z.object({ path: z.string() }))
@@ -117,8 +116,6 @@ const PublishableRowSchema = z.object({
   point: z.object({ name: z.string() }),
   project: z.object({ discord_thread_id: z.string().nullable() }),
 })
-
-const SignedUrlsSchema = z.array(z.object({ path: z.string(), signedURL: z.string().nullable().optional() }))
 
 export interface PublishableFrame {
   id: string
@@ -202,7 +199,7 @@ export async function listTodayPoints(event: H3Event): Promise<TodayPhotoPoints>
 
 const POINT_COLUMNS = 'id,project_id,name,hint,created_at,retired_at,project:projects(code,name)'
 const FRAME_COLUMNS =
-  'id,point_id,taken_on,taken_at,taker_name,framing,first_of_day,published_at,late,storage_path'
+  'id,point_id,taken_on,taken_at,taker_name,framing,first_of_day,published_at,late,publish_gave_up_at'
 
 /** The points of the obras the caller reads, by obra and age; a page of `limit`. */
 export async function listPoints(
@@ -235,68 +232,47 @@ export async function listPoints(
 }
 
 /**
- * Signed addresses for photos of the bucket, read with the caller's session: Storage signs only what she may read.
- * The photo is then read from the storage itself, cached by the browser, instead of through this server at every
- * step of the player. A path Storage would not sign has no address.
+ * The frames of a point, oldest first, a page after the cursor `after` (the last frame of the page before). The
+ * cursor is the capture time and id of the last row READ, not the last one shown: the next page begins right after
+ * it, whatever happens to the rows in between, so a page is never read twice and never skipped. The photo of each
+ * frame is read from this server, which serves it without metadata.
  */
-export async function signPhotoUrls(event: H3Event, paths: string[]): Promise<Map<string, string>> {
-  if (paths.length === 0) return new Map()
-  const answer = await supabaseRequest(event, SupabaseApi.STORAGE, `/object/sign/${PHOTO_BUCKET}`, {
-    method: 'POST',
-    body: { expiresIn: SIGNED_URL_SECONDS, paths },
-  })
-  const base = useRuntimeConfig(event).supabaseUrl
-  const signed = new Map<string, string>()
-  for (const item of SignedUrlsSchema.parse(answer)) {
-    if (item.signedURL) signed.set(item.path, `${base}${SupabaseApi.STORAGE}${item.signedURL}`)
-  }
-  return signed
-}
-
-/** The frames of a point, oldest first; a page of `limit`, each with a signed address for its photo. */
 export async function listFrames(
   event: H3Event,
   pointId: string,
-  page: { limit: number; offset: number },
-): Promise<Page<PhotoFrame>> {
+  page: { limit: number; after?: string },
+): Promise<FramePage> {
+  const query: Record<string, string | number> = {
+    select: FRAME_COLUMNS,
+    point_id: `eq.${pointId}`,
+    order: 'taken_at.asc,id.asc',
+    limit: page.limit + 1,
+  }
+  if (page.after !== undefined) {
+    const [takenAt = '', id = ''] = page.after.split('|')
+    query.or = `(taken_at.gt."${takenAt}",and(taken_at.eq."${takenAt}",id.gt.${id}))`
+  }
   const rows = z.array(FrameRowSchema).parse(
-    await supabaseRequest(event, SupabaseApi.REST, Table.FRAMES, {
-      query: {
-        select: FRAME_COLUMNS,
-        point_id: `eq.${pointId}`,
-        order: 'taken_at.asc,id.asc',
-        limit: page.limit + 1,
-        offset: page.offset,
-      },
-    }),
+    await supabaseRequest(event, SupabaseApi.REST, Table.FRAMES, { query }),
   )
-  const shown = rows.slice(0, page.limit)
-  const urls = await signPhotoUrls(
-    event,
-    shown.map((row) => row.storage_path),
-  )
+  const read = rows.slice(0, page.limit)
+  const last = read.at(-1)
   return {
-    // A frame whose photo cannot be signed (the file is gone) is not drawn: the player would show a hole.
-    items: shown.flatMap((row) => {
-      const imageUrl = urls.get(row.storage_path)
-      return imageUrl === undefined
-        ? []
-        : [
-            {
-              id: row.id,
-              pointId: row.point_id,
-              takenOn: row.taken_on,
-              takenAt: row.taken_at,
-              takerName: row.taker_name,
-              framing: row.framing,
-              firstOfDay: row.first_of_day,
-              publishedAt: row.published_at,
-              late: row.late,
-              imageUrl,
-            },
-          ]
-    }),
+    items: read.map((row) => ({
+      id: row.id,
+      pointId: row.point_id,
+      takenOn: row.taken_on,
+      takenAt: row.taken_at,
+      takerName: row.taker_name,
+      framing: row.framing,
+      firstOfDay: row.first_of_day,
+      publishedAt: row.published_at,
+      late: row.late,
+      imageUrl: photoFrameImagePath(row.id),
+      gaveUp: row.publish_gave_up_at !== null,
+    })),
     hasMore: rows.length > page.limit,
+    next: last && rows.length > page.limit ? `${last.taken_at}|${last.id}` : null,
   }
 }
 
@@ -304,6 +280,14 @@ export async function listFrames(
 export async function findReferencePath(event: H3Event, pointId: string): Promise<string | null> {
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.POINTS, {
     query: { select: 'path:reference_path', id: `eq.${pointId}`, limit: 1 },
+  })
+  return PATH_ONLY.parse(rows)[0]?.path ?? null
+}
+
+/** Where a frame's photo is, or null when the caller does not read the frame. */
+export async function findFramePath(event: H3Event, frameId: string): Promise<string | null> {
+  const rows = await supabaseRequest(event, SupabaseApi.REST, Table.FRAMES, {
+    query: { select: 'path:storage_path', id: `eq.${frameId}`, limit: 1 },
   })
   return PATH_ONLY.parse(rows)[0]?.path ?? null
 }
@@ -403,10 +387,23 @@ export interface NewFrame {
 
 /**
  * Stores a frame's photo and the frame. Safe to repeat: the same id of the same person is the same frame, answered
- * as stored. The day, the author and whether it covers its day are the database's decision (a frame sent online
+ * as stored before anything about the point is looked at (so a retry survives the point being retired, or the person
+ * being moved). Null when it was stored already and the caller can no longer read it. The day, the author and whether it covers its day are the database's decision (a frame sent online
  * counts at the server's time; one that waited, at the phone's). A refusal removes the file.
  */
-export async function addFrame(event: H3Event, pointId: string, frame: NewFrame): Promise<PublishableFrame> {
+export async function addFrame(
+  event: H3Event,
+  pointId: string,
+  frame: NewFrame,
+): Promise<PublishableFrame | null> {
+  // First of all: is it already stored, and mine? Then this is a retry after a lost answer, and the answer is «stored»
+  // — whatever happened to the point or to her place on the obra since. Nothing else is asked, nothing is uploaded.
+  const stored = await supabaseRequest(event, SupabaseApi.REST, Rpc.FRAME_IS_MINE, {
+    method: 'POST',
+    body: { p_id: frame.id },
+  })
+  if (z.boolean().parse(stored)) return findPublishable(event, frame.id)
+
   const point = await findPoint(event, pointId)
   if (!point) throw apiError('NOT_FOUND', 'No encontramos este punto de foto.', undefined, { reason: PhotoRefusal.NOT_FOUND })
   if (point.retired_at !== null) {
@@ -494,6 +491,14 @@ export async function claimPublication(event: H3Event, frameId: string): Promise
     body: { p_frame_id: frameId },
   })
   return z.boolean().parse(answer)
+}
+
+/** An admin reopens a frame that was set aside (recorded in the database). */
+export async function reopenPublication(event: H3Event, frameId: string): Promise<void> {
+  await supabaseRequest(event, SupabaseApi.REST, Rpc.REOPEN_PUBLICATION, {
+    method: 'POST',
+    body: { p_frame_id: frameId },
+  })
 }
 
 /** Gives a claim back after a post that failed. */
