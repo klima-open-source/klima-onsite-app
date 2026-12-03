@@ -44,8 +44,8 @@ describe('the kind and the account of a session', () => {
   it('a profile saved before the account existed has none: unknown, never an error', () => {
     expect(accountOf(profile(USER))).toBeNull();
     expect(accountOf(profile(USER, null))).toBeNull();
-    expect(accountOf(profile(USER, AccountStatus.PENDING))).toBe(
-      AccountStatus.PENDING,
+    expect(accountOf(profile(USER, AccountStatus.ACTIVE))).toBe(
+      AccountStatus.ACTIVE,
     );
   });
 

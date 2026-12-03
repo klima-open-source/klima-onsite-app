@@ -31,6 +31,8 @@ import FacialGate from '../facial/FacialGate';
 import FacialNavigator from '../facial/navigation/FacialNavigator';
 import type { RootStackParams } from '../facial/navigation/types';
 import { useDeviceSignOut } from '../onsite/account/DeviceSignOutSheet';
+import { endedLine } from '../onsite/account/entry-form';
+import { endReasonOf } from '../onsite/auth/session-kind';
 import { FirstTimeScreen, LoginScreen } from '../onsite/account/EntryScreens';
 import { canOpenInSession, homeScreen } from '../onsite/auth/access';
 import {
@@ -71,6 +73,7 @@ import {
   decideEntry,
   endedAccountOf,
   routeAfterSessionChange,
+  routingStatusOf,
 } from './entry';
 import { shellStripFor, ShellStripKind } from './strip';
 import { STRIP_TEXTS } from './texts';
@@ -221,9 +224,10 @@ function AsistenciaRoute({
           reportScreen: state.profile.client.reportScreen,
         })
       : null;
-  const strip = shellStripFor({ facialRoute, session: state.status, home });
+  const routing = routingStatusOf(state);
+  const strip = shellStripFor({ facialRoute, session: routing, home });
   const toKlima = () => resetTo(ShellRoute.KLIMA);
-  const hasSession = state.status !== SessionStatus.SIGNED_OUT;
+  const hasSession = routing !== SessionStatus.SIGNED_OUT;
   const backLabel =
     home === OnsiteScreen.TABLERO
       ? STRIP_TEXTS.backToBoard
@@ -305,8 +309,12 @@ function CedulaRoute({ navigation }: ShellProps<ShellRoute.CEDULA>) {
   return (
     <LoginScreen
       {...entryLinks(navigation)}
-      // The server ended this phone's own account (it moved, or it was retired): the screen says so.
-      replaced={endedAccountOf(state)}
+      // The phone's own account no longer holds her (another phone, restored, retired): the screen says why.
+      ended={
+        endedAccountOf(state)
+          ? endedLine(state.profile ? endReasonOf(state.profile) : null)
+          : null
+      }
       onFirstTime={() => navigation.navigate(ShellRoute.PRIMERA_VEZ)}
     />
   );
@@ -345,7 +353,7 @@ function KlimaContent({
   navigation,
   signOut,
 }: ShellProps<ShellRoute.KLIMA> & { signOut: () => Promise<void> }) {
-  const { state } = useSession();
+  const { state, renewSession } = useSession();
   const attendance = useAttendance();
   const presence = usePresenceIntro();
   // The home's hold, passed on to the farm-entry record: while a capture is under way
@@ -439,6 +447,11 @@ function KlimaContent({
         signIn: email =>
           navigation.navigate(ShellRoute.ENTRAR, email ? { email } : undefined),
         activate: () => navigation.navigate(ShellRoute.CEDULA),
+        askAgain: async () => {
+          // The person may have been assigned a project, or had the report turned on: both come with a renewal and a new ask.
+          await renewSession();
+          projectView.askAgain();
+        },
         signOut,
         openDiagnostics: __DEV__
           ? () => navigation.navigate(ShellRoute.DIAGNOSTICO)
@@ -464,7 +477,9 @@ export default function RootNavigator(): React.JSX.Element {
   const attendance = useAttendance();
   const [entered, setEntered] = useState(false);
   const ready =
-    entered || state.status !== SessionStatus.SIGNED_OUT || attendance.settled;
+    entered ||
+    routingStatusOf(state) !== SessionStatus.SIGNED_OUT ||
+    attendance.settled;
   useEffect(() => {
     if (ready) setEntered(true);
   }, [ready]);
@@ -597,7 +612,7 @@ function Shell(): React.JSX.Element {
   // attendance — never after the person did anything.
   useEffect(() => {
     if (
-      state.status !== SessionStatus.SIGNED_OUT ||
+      routingStatusOf(state) !== SessionStatus.SIGNED_OUT ||
       !faceProfiles ||
       attendance.firstReadUnknown !== true ||
       lateRedirected.current ||
@@ -611,23 +626,24 @@ function Shell(): React.JSX.Element {
       lateRedirected.current = true;
       resetTo(ShellRoute.ASISTENCIA);
     }
-  }, [state.status, faceProfiles, attendance.firstReadUnknown]);
+  }, [state, faceProfiles, attendance.firstReadUnknown]);
 
-  const previous = useRef(state.status);
+  const routingStatus = routingStatusOf(state);
+  const previous = useRef(routingStatus);
   useEffect(() => {
     const from = previous.current;
-    previous.current = state.status;
+    previous.current = routingStatus;
     if (!navigationRef.isReady()) return;
     const root = navigationRef.getRootState();
     const target = routeAfterSessionChange({
       from,
-      to: state.status,
+      to: routingStatus,
       current: root.routes[root.index].name as ShellRoute,
       hasFacialProfiles: (faceProfiles ?? 0) > 0,
       signInEditing: signInEditing.current,
     });
     if (target) resetTo(target);
-  }, [state.status, faceProfiles]);
+  }, [routingStatus, faceProfiles]);
 
   // Restoring: try again on foreground, and every few seconds a bounded number of times
   // (the signal may be back — but a profile that keeps coming back malformed must not

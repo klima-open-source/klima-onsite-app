@@ -31,7 +31,7 @@ jest.mock('@react-navigation/native', () => ({
 
 const CEDULA_TYPED = '1.098.765.432';
 const CEDULA_DIGITS = '1098765432';
-const KEY = '482916';
+const KEY = '48291637';
 const PIN = '7391';
 const IDENTITY = {
   personaId: 4,
@@ -56,6 +56,7 @@ function json(status: number, body: unknown): Response {
   });
 }
 
+let deviceAnswer: (path: string) => Response;
 const calls: Array<{ path: string; body: Record<string, unknown> | null }> = [];
 let answer: (path: string) => Response;
 
@@ -64,25 +65,36 @@ beforeEach(async () => {
   (Keychain as unknown as { __reset(): void }).__reset();
   await AsyncStorage.clear();
   await AsyncStorage.setItem('klima-onsite:installed', '1');
-  answer = () =>
-    json(200, {
-      user: {
-        id: 'u-1',
-        email: '',
-        name: 'Juan Pérez',
-        role: UserRole.STOREKEEPER,
-        avatar: null,
-        created_at: '2026-12-04T00:00:00Z',
-        updated_at: '2026-12-04T00:00:00Z',
-        nativeReport: true,
-      },
-      session: { accessToken: jwt(), refreshToken: 'refresh-1' },
-      client: {
-        reportScreen: true,
-        minVersion: null,
-        account: AccountStatus.ACTIVE,
-      },
-    });
+  deviceAnswer = path => answer(path);
+  answer = path => {
+    const user = {
+      id: 'u-1',
+      email: '',
+      name: 'Juan Pérez',
+      role: path.endsWith('/device') ? '' : UserRole.STOREKEEPER,
+      avatar: null,
+      created_at: '2026-12-04T00:00:00Z',
+      updated_at: '2026-12-04T00:00:00Z',
+      nativeReport: true,
+      personId: 'person-4',
+    };
+    const client = {
+      reportScreen: true,
+      minVersion: null,
+      account: path.endsWith('/device')
+        ? AccountStatus.UNCLAIMED
+        : AccountStatus.ACTIVE,
+      endReason: null,
+    };
+    // The phone's own account first, with its session; the entry answers who she is, with no session.
+    return path.endsWith('/device')
+      ? json(200, {
+          user,
+          session: { accessToken: jwt(), refreshToken: 'refresh-1' },
+          client,
+        })
+      : json(200, { user, client });
+  };
   global.fetch = jest.fn(async (input: unknown, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     calls.push({
@@ -135,7 +147,7 @@ async function firstTime(onEntered = jest.fn()) {
     </SessionProvider>,
   );
   await flushAll();
-  act(() => field(r, 'Clave temporal').props.onChangeText(KEY));
+  act(() => field(r, 'Clave temporal (8 números)').props.onChangeText(KEY));
   act(() => field(r, 'PIN').props.onChangeText(PIN));
   act(() => field(r, 'Repite tu PIN').props.onChangeText(PIN));
   act(() =>
@@ -155,11 +167,7 @@ async function firstTime(onEntered = jest.fn()) {
 async function login(onEntered = jest.fn()) {
   const r = render(
     <SessionProvider>
-      <LoginScreen
-        {...links(onEntered)}
-        replaced={false}
-        onFirstTime={jest.fn()}
-      />
+      <LoginScreen {...links(onEntered)} ended={null} onFirstTime={jest.fn()} />
     </SessionProvider>,
   );
   await flushAll();
@@ -173,7 +181,7 @@ describe('the whole entry, from the profile of attendance to a session', () => {
   it('opening the screens asks nothing of the server and creates nothing', async () => {
     const r = render(
       <SessionProvider>
-        <LoginScreen {...links()} replaced={false} onFirstTime={jest.fn()} />
+        <LoginScreen {...links()} ended={null} onFirstTime={jest.fn()} />
       </SessionProvider>,
     );
     await flushAll();
@@ -191,6 +199,7 @@ describe('the whole entry, from the profile of attendance to a session', () => {
     const onEntered = jest.fn();
     await firstTime(onEntered);
     expect(calls).toEqual([
+      { path: '/api/auth/native/device', body: {} },
       {
         path: '/api/auth/native/activate',
         body: {
@@ -213,6 +222,7 @@ describe('the whole entry, from the profile of attendance to a session', () => {
     const onEntered = jest.fn();
     await login(onEntered);
     expect(calls).toEqual([
+      { path: '/api/auth/native/device', body: {} },
       {
         path: '/api/auth/native/cedula-login',
         body: { cedula: CEDULA_DIGITS, pin: PIN },
@@ -241,9 +251,16 @@ describe('the whole entry, from the profile of attendance to a session', () => {
   it('nor after a login, nor after every kind of refusal', async () => {
     for (const make of [
       () =>
-        json(401, {
-          status: 'UNAUTHORIZED',
+        json(403, {
+          status: 'FORBIDDEN',
           message: 'Credenciales incorrectas.',
+          payload: { reason: 'invalid_credentials' },
+        }),
+      () =>
+        json(403, {
+          status: 'FORBIDDEN',
+          message: 'Acceso bloqueado.',
+          payload: { reason: 'reset_required' },
         }),
       () =>
         json(429, {
@@ -262,7 +279,7 @@ describe('the whole entry, from the profile of attendance to a session', () => {
           message: 'Elige un PIN menos fácil de adivinar.',
         }),
     ]) {
-      answer = make;
+      answer = path => (path.endsWith('/device') ? deviceAnswer(path) : make());
       (logger.error as jest.Mock).mockClear();
       await AsyncStorage.clear();
       const r = await login();
@@ -275,18 +292,64 @@ describe('the whole entry, from the profile of attendance to a session', () => {
   });
 
   it('a lockout is said and the phone does not try again by itself', async () => {
-    answer = () =>
-      json(429, {
-        status: 'CONFLICT',
-        message: 'Demasiados intentos.',
-        payload: { retryAfterSeconds: 900 },
-      });
+    const real = answer;
+    answer = path =>
+      path.endsWith('/device')
+        ? real(path)
+        : json(429, {
+            status: 'CONFLICT',
+            message: 'Demasiados intentos.',
+            payload: { retryAfterSeconds: 900 },
+          });
     const r = await login();
     expect(textsOf(r)).toContain(
-      'Demasiados intentos. Intenta de nuevo en 15 min.',
+      'Este teléfono se bloqueó un rato por demasiados intentos. Intenta de nuevo en 15 min.',
     );
-    expect(calls).toHaveLength(1);
+    expect(calls.map(c => c.path)).toEqual([
+      '/api/auth/native/device',
+      '/api/auth/native/cedula-login',
+    ]);
     await flushAll();
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a wrong PIN is exactly one request to the entry, keeps the phone’s account (no storage of the PIN), and the next try reuses it', async () => {
+    const real = answer;
+    let wrong = true;
+    answer = path =>
+      !path.endsWith('/device') && wrong
+        ? json(403, {
+            status: 'FORBIDDEN',
+            message: 'Credenciales incorrectas.',
+            payload: { reason: 'invalid_credentials' },
+          })
+        : real(path);
+    const r = await login();
+    expect(calls.map(c => c.path)).toEqual([
+      '/api/auth/native/device',
+      '/api/auth/native/cedula-login',
+    ]);
+    // The account that was made survives the failure, in the Keychain, idle.
+    expect(
+      (Keychain as unknown as { __slot(s: string): unknown }).__slot(
+        SESSION_KEYCHAIN_SERVICE,
+      ),
+    ).toBeDefined();
+    wrong = false;
+    act(() => field(r, 'PIN').props.onChangeText(PIN));
+    await flushAll();
+    // The button ignores a second tap that comes at once: the person types again, which takes longer.
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_000);
+    press(r, 'ENTRAR');
+    await flushAll();
+    expect(calls.map(c => c.path)).toEqual([
+      '/api/auth/native/device',
+      '/api/auth/native/cedula-login',
+      '/api/auth/native/cedula-login',
+    ]);
+    const kept = await everythingKept();
+    for (const secret of SECRETS)
+      expect([secret, kept.includes(secret)]).toEqual([secret, false]);
+    jest.restoreAllMocks();
   });
 });

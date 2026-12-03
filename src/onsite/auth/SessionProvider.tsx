@@ -30,6 +30,8 @@ export interface SessionContextValue {
   provisional: boolean;
   api: OnsiteApi;
   signIn(email: string, password: string): Promise<void>;
+  /** Renews the session now: the role, the person, the screens turned on. */
+  renewSession(): Promise<void>;
   /** Enters with a cédula (`AuthService.enterWithCedula`); only when the person asks, never at start. */
   enterWithCedula(entry: CedulaEntry): Promise<void>;
   /** May take up to ~16 s on a bad connection (see `SIGN_OUT_REMOTE_TIMEOUT_MS`): show progress. */
@@ -147,6 +149,9 @@ export function SessionProvider(props: {
     },
     [service],
   );
+  const renewSession = useCallback(async () => {
+    await service.refresh();
+  }, [service]);
   const signOut = useCallback(() => service.signOut(), [service]);
   const retryRestore = useCallback(() => service.retryRestore(), [service]);
   const epoch = useCallback(() => service.epoch(), [service]);
@@ -159,6 +164,7 @@ export function SessionProvider(props: {
         api,
         signIn,
         enterWithCedula,
+        renewSession,
         signOut,
         retryRestore,
         epoch,
@@ -169,6 +175,7 @@ export function SessionProvider(props: {
       api,
       signIn,
       enterWithCedula,
+      renewSession,
       signOut,
       retryRestore,
       epoch,

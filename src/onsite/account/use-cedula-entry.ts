@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
+import { activationKeyDigitsOf } from '~/features/auth/activation-key';
 import { normalizeCedula } from '~/features/auth/cedula';
 import { isEasyPin } from '~/features/auth/pin';
 import { CedulaEntryKind } from '../auth/auth-service';
@@ -61,7 +62,6 @@ export interface EntryController {
   reload(): void;
 }
 
-const MAX_KEY_DIGITS = 16;
 const MAX_CEDULA_CHARS = 16;
 
 /**
@@ -87,6 +87,8 @@ export function useCedulaEntry(
   const [consentRequired, setConsentRequired] = useState(false);
   const [busy, setBusy] = useState(false);
   const lockedUntil = useRef(0);
+  /** The server asks for an authorization this app does not hold: nothing more is sent until it is updated. */
+  const needsUpdate = useRef(false);
   const sending = useRef(false);
   const mounted = useRef(true);
   const latest = useRef({ deps, profile, form, consentRequired, onEntered });
@@ -151,6 +153,10 @@ export function useCedulaEntry(
     });
     setProblems(found);
     if (hasProblems(found)) return;
+    if (needsUpdate.current) {
+      setNotice({ failure: EntryFailure.UPDATE_REQUIRED, minutes: null });
+      return;
+    }
     const wait = lockedUntil.current - current.now();
     if (wait > 0) {
       setNotice({
@@ -185,7 +191,7 @@ export function useCedulaEntry(
           ? {
               kind: CedulaEntryKind.ACTIVATE,
               cedula,
-              key: typed.key.trim(),
+              key: typed.key,
               pin: typed.pin,
               consentVersion: current.consent.version,
               claimantPersonaId: identity.personaId,
@@ -202,13 +208,19 @@ export function useCedulaEntry(
       try {
         await current.enter(entry);
       } catch (err) {
-        const problem = entryProblemOf(err);
+        let problem = entryProblemOf(err);
         if (problem.retryAfterSeconds !== null) {
           lockedUntil.current =
             current.now() + problem.retryAfterSeconds * 1_000;
         }
         if (problem.failure === EntryFailure.CONSENT_REQUIRED) {
-          setConsentRequired(true);
+          if (problem.requiredConsent === current.consent.version) {
+            setConsentRequired(true);
+          } else {
+            // The text this app holds is not the one the server asks for: only an update can show it. No loop, no new try.
+            problem = { ...problem, failure: EntryFailure.UPDATE_REQUIRED };
+            needsUpdate.current = true;
+          }
         }
         if (mounted.current) {
           // What was secret is not kept for another try: the person types it again.
@@ -243,7 +255,7 @@ export function useCedulaEntry(
     busy,
     setCedula: value =>
       edit({ cedula: digitsOf(value, MAX_CEDULA_CHARS) }, 'cedula'),
-    setKey: value => edit({ key: digitsOf(value, MAX_KEY_DIGITS) }, 'key'),
+    setKey: value => edit({ key: activationKeyDigitsOf(value) }, 'key'),
     setPin: value => edit({ pin: digitsOf(value, MAX_PIN_DIGITS) }, 'pin'),
     setPinRepeat: value =>
       edit({ pinRepeat: digitsOf(value, MAX_PIN_DIGITS) }, 'pinRepeat'),

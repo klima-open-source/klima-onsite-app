@@ -30,6 +30,12 @@ export interface TokenSource {
    * else's token.
    */
   epoch(): number;
+  /**
+   * Whose a token's `sub` is, as the key everything personal is kept under: the person the account holds, for a
+   * phone's own account; the `sub` itself for anyone else. A call meant for one person (`sentAs`) is checked
+   * against this, so a report goes out under any account that person holds, and under nobody else's.
+   */
+  ownerOf?(sub: string): string;
 }
 
 export interface OnsiteRequest {
@@ -174,7 +180,7 @@ export function createOnsiteApi(deps: {
       if (typeof sub !== 'string') {
         throw new AppError('UNAUTHORIZED', MESSAGE_TOKEN_UNREADABLE);
       }
-      if (sub !== init.sentAs) {
+      if ((tokens.ownerOf?.(sub) ?? sub) !== init.sentAs) {
         throw new AppError('UNAUTHORIZED', MESSAGE_NOT_THEIR_SESSION);
       }
     };

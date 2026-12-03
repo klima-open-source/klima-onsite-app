@@ -76,7 +76,7 @@ async function typeFirst(
   } = {},
 ) {
   await act(async () => {
-    t.ctl().setKey(patch.key ?? '482916');
+    t.ctl().setKey(patch.key ?? '48291637');
     t.ctl().setPin(patch.pin ?? '7391');
     t.ctl().setPinRepeat(patch.repeat ?? patch.pin ?? '7391');
     t.ctl().setConsent(patch.consent ?? true);
@@ -140,7 +140,7 @@ describe('entering with a cédula and a PIN', () => {
     expect(t.deps.enter).toHaveBeenCalledWith({
       kind: CedulaEntryKind.ACTIVATE,
       cedula: '1098765432',
-      key: '482916',
+      key: '48291637',
       pin: '7391',
       consentVersion: '2026-12-03',
       claimantPersonaId: 7,
@@ -207,7 +207,7 @@ describe('entering with a cédula and a PIN', () => {
   it('wrong credentials say one neutral thing, empty the secret fields and keep the cédula', async () => {
     const t = setup(EntryMode.FIRST_TIME, {
       enter: jest.fn(async () => {
-        throw refusal(401);
+        throw refusal(403, { reason: 'invalid_credentials' });
       }),
     });
     await flush();
@@ -294,7 +294,7 @@ describe('entering with a cédula and a PIN', () => {
   it('a login the server answers with a changed authorization asks to accept it, and then sends the version', async () => {
     const enter = jest
       .fn()
-      .mockRejectedValueOnce(refusal(409, { requiredConsent: '2026-12-10' }))
+      .mockRejectedValueOnce(refusal(409, { requiredConsent: '2026-12-03' }))
       .mockResolvedValue(undefined);
     const t = setup(EntryMode.LOGIN, { enter });
     await flush();
@@ -358,7 +358,7 @@ describe('entering with a cédula and a PIN', () => {
     await typeFirst(t);
     await send(t);
     const held = JSON.stringify({ ...t.ctl(), consent: undefined });
-    for (const secret of ['1098765432', '1.098.765.432', '482916', '7391']) {
+    for (const secret of ['1098765432', '1.098.765.432', '48291637', '7391']) {
       expect(held).not.toContain(secret);
     }
   });
@@ -368,9 +368,95 @@ describe('entering with a cédula and a PIN', () => {
     await flush();
     await act(async () => {
       t.ctl().setPin('12ab34-5678 9');
-      t.ctl().setKey('48 29-16x');
+      t.ctl().setKey('48 29-16x37 99');
     });
     expect(t.ctl().form.pin).toBe('12345678');
-    expect(t.ctl().form.key).toBe('482916');
+    expect(t.ctl().form.key).toBe('48291637');
+  });
+
+  it('a credential closed after ten failures says to ask for a reset, with no timer: pressing again asks again, and says the same', async () => {
+    const enter = jest.fn(async () => {
+      throw refusal(403, { reason: 'reset_required' });
+    });
+    const t = setup(EntryMode.LOGIN, { enter });
+    await flush();
+    await typeLogin(t);
+    await send(t);
+    expect(t.ctl().notice).toEqual({
+      failure: EntryFailure.RESET_REQUIRED,
+      minutes: null,
+    });
+    await typeLogin(t);
+    await send(t);
+    expect(enter).toHaveBeenCalledTimes(2);
+    expect(t.ctl().notice?.failure).toBe(EntryFailure.RESET_REQUIRED);
+  });
+
+  it('a limit on new phones’ accounts is a wait too: no storm, and the person is told it is the phones, not her', async () => {
+    const enter = jest.fn(async () => {
+      throw new AppError('CONFLICT', undefined, {
+        context: {
+          method: 'POST',
+          url: 'https://x.test/api/auth/native/device',
+          httpStatus: 429,
+          payload: { retryAfterSeconds: 120 },
+        },
+      });
+    });
+    const t = setup(EntryMode.LOGIN, { enter });
+    await flush();
+    await typeLogin(t);
+    await send(t);
+    expect(t.ctl().notice).toEqual({
+      failure: EntryFailure.DEVICE_BUSY,
+      minutes: 2,
+    });
+    await typeLogin(t);
+    await send(t);
+    expect(enter).toHaveBeenCalledTimes(1);
+  });
+
+  it('the service not answering is said as that, once, and a signal is never blamed', async () => {
+    const enter = jest.fn(async () => {
+      throw new AppError('NETWORK', undefined, {
+        context: {
+          method: 'POST',
+          url: 'https://x.test/api/auth/native/cedula-login',
+          httpStatus: 503,
+        },
+      });
+    });
+    const t = setup(EntryMode.LOGIN, { enter });
+    await flush();
+    await typeLogin(t);
+    await send(t);
+    expect(t.ctl().notice?.failure).toBe(EntryFailure.SERVER_DOWN);
+  });
+
+  it('an authorization the server asks for that this app does not hold is «Actualiza la app»: no loop, no request after the first', async () => {
+    const enter = jest.fn(async () => {
+      throw refusal(409, { requiredConsent: '2027-01-15' });
+    });
+    const t = setup(EntryMode.LOGIN, { enter });
+    await flush();
+    await typeLogin(t);
+    await send(t);
+    expect(t.ctl().notice?.failure).toBe(EntryFailure.UPDATE_REQUIRED);
+    expect(t.ctl().consentNeeded).toBe(false);
+    for (let i = 0; i < 5; i += 1) {
+      await typeLogin(t);
+      await send(t);
+    }
+    expect(enter).toHaveBeenCalledTimes(1);
+    expect(t.ctl().notice?.failure).toBe(EntryFailure.UPDATE_REQUIRED);
+  });
+
+  it('the temporary key is checked as eight digits before anything is asked', async () => {
+    const t = setup(EntryMode.FIRST_TIME);
+    await flush();
+    await typeFirst(t, { key: '4829' });
+    await send(t);
+    expect(t.ctl().problems.key).toBe('La clave temporal son 8 números.');
+    expect(t.deps.enter).not.toHaveBeenCalled();
   });
 });

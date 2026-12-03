@@ -26,7 +26,9 @@ import { createAttendanceBridge } from '../../facial/bridge';
 import { isConnected, onConnectivityRegained } from '../../platform/net-state';
 import { randomUuid } from '../../platform/polyfills';
 import { filesReadable } from '../../platform/protected-data';
+import { logger } from '~/core/logger';
 import { SessionStatus } from '../auth/auth-service';
+import { ownerKeyOf } from '../auth/session-kind';
 import { useSession } from '../auth/SessionProvider';
 import { bogotaDay } from '../version';
 import { createAttendanceSender } from './attendance-sender';
@@ -48,7 +50,12 @@ export function OutboxProvider(props: {
   const { state, api, epoch } = useSession();
   // Only a live session sends: an expired one has no token, a restoring one no person yet.
   const ownerId =
-    state.status === SessionStatus.SIGNED_IN ? state.profile.user.id : null;
+    state.status === SessionStatus.SIGNED_IN ? ownerKeyOf(state.profile) : null;
+  // What a phone's account kept under its own id (before the server said which person it holds) is hers: adopted once.
+  const adopt =
+    state.status === SessionStatus.SIGNED_IN && state.profile.user.personId
+      ? { from: state.profile.user.id, to: state.profile.user.personId }
+      : null;
   const owner = useRef(ownerId);
 
   const [controller] = useState(() =>
@@ -79,6 +86,22 @@ export function OutboxProvider(props: {
     owner.current = ownerId;
     controller.sessionChanged();
   }, [controller, ownerId]);
+
+  const adoptFrom = adopt?.from;
+  const adoptTo = adopt?.to;
+  useEffect(() => {
+    if (adoptFrom === undefined || adoptTo === undefined) return;
+    try {
+      openOutboxDb()
+        .store.adoptOwner(adoptFrom, adoptTo)
+        .then(moved => {
+          if (moved > 0) controller.sessionChanged();
+        })
+        .catch(err => logger.error('outbox', err));
+    } catch (err) {
+      logger.error('outbox', err);
+    }
+  }, [controller, adoptFrom, adoptTo]);
 
   useEffect(() => {
     controller.attach();
@@ -117,7 +140,8 @@ export interface OutboxView {
 /** What the screens show of the outbox, and the two ways they ask it to send. */
 export function useOutbox(): OutboxView {
   const controller = useContext(OutboxContext);
-  if (!controller) throw new Error('useOutbox needs an OutboxProvider above it.');
+  if (!controller)
+    throw new Error('useOutbox needs an OutboxProvider above it.');
   const snapshot = useSyncExternalStore(
     controller.subscribe,
     controller.snapshot,

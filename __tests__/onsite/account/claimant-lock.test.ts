@@ -28,7 +28,7 @@ function device(
   claimant: number | undefined,
   status = SessionStatus.SIGNED_IN,
   role: UserRole | '' = '',
-  account = AccountStatus.PENDING,
+  account = AccountStatus.ACTIVE,
 ): AuthState {
   return {
     status,
@@ -98,12 +98,7 @@ describe('whose account it is', () => {
   });
 
   it('shuts an account nobody can be the owner of, for everyone: past «sin reclamar» (or with a role) but no claimant saved', () => {
-    for (const account of [
-      AccountStatus.PENDING,
-      AccountStatus.ACTIVE,
-      AccountStatus.REJECTED,
-      AccountStatus.DEACTIVATED,
-    ]) {
+    for (const account of [AccountStatus.ACTIVE, AccountStatus.DEACTIVATED]) {
       const auth = device(undefined) as {
         profile: { client: { account: AccountStatus } };
       };

@@ -481,7 +481,7 @@ describe('the phone’s own account in the entry decision', () => {
       const email = profileFor(role, true, null);
       const withAccount: CachedProfile = {
         ...email,
-        client: { ...email.client, account: AccountStatus.PENDING },
+        client: { ...email.client, account: AccountStatus.DEACTIVATED },
       };
       expect(decide(signedIn(withAccount), 1)).toEqual(
         decide(signedIn(email), 1),

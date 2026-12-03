@@ -40,7 +40,10 @@ import type { Jornada } from '../../day/month-overtime';
 import { ChangePinSheet } from '../account/ChangePinSheet';
 import { ClaimantLock } from '../account/claimant-lock';
 import { FirstTimeView, LoginView } from '../account/EntryView';
-import { EMPTY_ENTRY_FORM, EntryStage } from '../account/entry-form';
+import { EMPTY_ENTRY_FORM, endedLine, EntryStage } from '../account/entry-form';
+import { AccountEndReason } from '~/features/people/types';
+import { NoProjectScreen } from '../home/NoProjectScreen';
+import { CHANGE_PIN_TEXTS } from '../account/texts';
 import type { EntryForm, EntryNotice } from '../account/entry-form';
 import { LockedView } from '../account/LockedView';
 import { EntryFailure } from '../auth/entry-failure';
@@ -119,14 +122,14 @@ function login(
     consentNeeded?: boolean;
     notice?: EntryNotice | null;
     form?: EntryForm;
-    replaced?: boolean;
+    ended?: string | null;
   } = {},
 ): React.JSX.Element {
-  const { replaced, ...controller } = patch;
+  const { ended, ...controller } = patch;
   return (
     <LoginView
       controller={{ ...SAMPLE_ENTRY_CONTROLLER, ...controller }}
-      replaced={replaced === true}
+      ended={ended ?? null}
       onFirstTime={noop}
       onBack={noop}
       onOpenAttendance={noop}
@@ -754,8 +757,53 @@ const STATES: ReadonlyArray<{
       }),
   },
   {
+    title: 'Entrar a reportar · acceso bloqueado, hay que restablecerlo',
+    render: () =>
+      login({
+        notice: { failure: EntryFailure.RESET_REQUIRED, minutes: null },
+      }),
+  },
+  {
+    title: 'Entrar a reportar · muchos teléfonos entrando',
+    render: () =>
+      login({ notice: { failure: EntryFailure.DEVICE_BUSY, minutes: 5 } }),
+  },
+  {
+    title: 'Entrar a reportar · la activación de cuentas no está disponible',
+    render: () =>
+      login({
+        notice: { failure: EntryFailure.DEVICE_UNAVAILABLE, minutes: null },
+      }),
+  },
+  {
+    title: 'Entrar a reportar · el servicio no responde',
+    render: () =>
+      login({ notice: { failure: EntryFailure.SERVER_DOWN, minutes: null } }),
+  },
+  {
+    title: 'Entrar a reportar · actualiza la app',
+    render: () =>
+      login({
+        consentNeeded: true,
+        notice: { failure: EntryFailure.UPDATE_REQUIRED, minutes: null },
+      }),
+  },
+  {
     title: 'Entrar a reportar · entraste en otro teléfono',
-    render: () => login({ replaced: true }),
+    render: () => login({ ended: endedLine(AccountEndReason.OTHER_PHONE) }),
+  },
+  {
+    title: 'Entrar a reportar · te restablecieron el acceso',
+    render: () => login({ ended: endedLine(AccountEndReason.ACCESS_RESTORED) }),
+  },
+  {
+    title: 'Entrar a reportar · tu acceso ya no está activo',
+    render: () =>
+      login({ ended: endedLine(AccountEndReason.NO_LONGER_ACTIVE) }),
+  },
+  {
+    title: 'Entrar a reportar · el motivo no se sabe',
+    render: () => login({ ended: endedLine(null) }),
   },
   {
     title: 'Entrar a reportar · sin marca de hoy',
@@ -800,6 +848,38 @@ const STATES: ReadonlyArray<{
   {
     title: 'Primera vez · todavía no disponible (autorización sin terminar)',
     render: () => firstTime({ stage: EntryStage.UNAVAILABLE }),
+  },
+  {
+    title: 'Primera vez · acceso bloqueado, hay que restablecerlo',
+    render: () =>
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.RESET_REQUIRED, minutes: null },
+      }),
+  },
+  {
+    title: 'Cambiar mi PIN · acceso bloqueado, hay que restablecerlo',
+    render: () => (
+      <ChangePinSheet
+        open
+        onClose={noop}
+        controller={{
+          form: { current: '', next: '', repeat: '' },
+          problems: {},
+          message: CHANGE_PIN_TEXTS.resetRequired,
+          done: false,
+          busy: false,
+          set: noop,
+          submit: noopAsync,
+        }}
+      />
+    ),
+  },
+  {
+    title: 'Todavía no tienes obra asignada',
+    render: () => (
+      <NoProjectScreen onAskAgain={noopAsync} onMarkAttendance={noop} />
+    ),
   },
   {
     title: 'Cambiar mi PIN',

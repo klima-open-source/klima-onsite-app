@@ -56,6 +56,7 @@ const ALLOWED: ReadonlyMap<string, string> = new Map([
     'check the phone signal',
   ],
   ['Hay datos que revisar.', 'check the form'],
+  ['Revisar de nuevo', 'asks again for her own project: the person checks her own assignment, nobody is looked at'],
   [
     'No se pudo enviar el aviso. Revisa tu conexión e inténtalo de nuevo.',
     'check the connection',

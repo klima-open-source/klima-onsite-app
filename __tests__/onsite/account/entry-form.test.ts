@@ -14,6 +14,7 @@ import {
   profileOf,
 } from '../../../src/onsite/account/entry-form';
 import type { EntryForm } from '../../../src/onsite/account/entry-form';
+import { ENTRY_FAILURE_TEXTS } from '../../../src/onsite/account/texts';
 import type { LinkIdentity } from '../../../src/onsite/account/link-identity';
 import { isPinFormat } from '~/features/auth/pin';
 import { digitsOf } from '../../../src/onsite/account/pin-rules';
@@ -26,7 +27,7 @@ const IDENTITY: LinkIdentity = {
 };
 const FIRST: EntryForm = {
   cedula: '',
-  key: '482916',
+  key: '48291637',
   pin: '2468',
   pinRepeat: '2468',
   consent: true,
@@ -101,6 +102,19 @@ describe('the entry form', () => {
         readable,
       ).consent,
     ).toBeDefined();
+  });
+
+  it('the temporary key is eight digits, typed with or without the group, and anything else is said before asking', () => {
+    for (const key of ['48291637', '4829 1637']) {
+      expect(
+        entryProblems(EntryMode.FIRST_TIME, { ...FIRST, key }, readable).key,
+      ).toBeUndefined();
+    }
+    for (const key of ['4829163', '482916370', 'K7M2QX9A']) {
+      expect(
+        entryProblems(EntryMode.FIRST_TIME, { ...FIRST, key }, readable).key,
+      ).toBe('La clave temporal son 8 números.');
+    }
   });
 
   it('a cédula typed is judged by the shared normalizeCedula', () => {
@@ -189,10 +203,41 @@ describe('what a failed attempt says', () => {
 
   it('a lockout says the minutes, in hours past two', () => {
     expect(line(EntryMode.LOGIN, EntryFailure.LOCKED, 900)).toBe(
-      'Demasiados intentos. Intenta de nuevo en 15 min.',
+      'Este teléfono se bloqueó un rato por demasiados intentos. Intenta de nuevo en 15 min.',
     );
     expect(line(EntryMode.LOGIN, EntryFailure.LOCKED, 3 * 3600)).toBe(
-      'Demasiados intentos. Intenta de nuevo en 3 h.',
+      'Este teléfono se bloqueó un rato por demasiados intentos. Intenta de nuevo en 3 h.',
+    );
+  });
+
+  it('a lockout is the phone’s wait: it never says the person is blocked, and has no «restablezcan» hint', () => {
+    const text = line(EntryMode.LOGIN, EntryFailure.LOCKED, 900);
+    expect(text).toContain('teléfono');
+    expect(text.toLowerCase()).not.toContain('tu acceso');
+    expect(ENTRY_FAILURE_TEXTS.lockedHint).not.toContain('restablezca');
+    expect(ENTRY_FAILURE_TEXTS.lockedHint).toContain('solo este teléfono');
+  });
+
+  it('a closed credential says to ask to restore the access, with no minutes in it', () => {
+    const text = line(EntryMode.LOGIN, EntryFailure.RESET_REQUIRED);
+    expect(text).toBe(
+      'Acceso bloqueado. Pídele a tu residente o a la oficina que restablezca tu acceso.',
+    );
+    expect(text).not.toMatch(/\d|min/);
+  });
+
+  it('the service not answering is not the signal, and a lost activation answer guides: «si ya elegiste tu PIN, entra con él»', () => {
+    expect(line(EntryMode.LOGIN, EntryFailure.SERVER_DOWN)).toContain(
+      'no es tu señal',
+    );
+    expect(line(EntryMode.LOGIN, EntryFailure.SERVER_DOWN)).not.toContain(
+      'necesitas señal',
+    );
+    expect(line(EntryMode.FIRST_TIME, EntryFailure.CREDENTIALS)).toContain(
+      'Si ya elegiste tu PIN, entra con él',
+    );
+    expect(line(EntryMode.LOGIN, EntryFailure.CREDENTIALS)).toContain(
+      'perfil de asistencia',
     );
   });
 

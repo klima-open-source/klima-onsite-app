@@ -27,6 +27,7 @@ import {
   TextTone,
 } from '../../ui/tokens';
 import { LandingKind } from '../auth/access';
+import { SessionKind, sessionKind } from '../auth/session-kind';
 import { STORE_URL } from '../config/store';
 import { menuItems, MenuDestination, MenuEntry } from '../menu/menu';
 import { useMenuSelect } from '../menu/use-menu-select';
@@ -48,6 +49,7 @@ import type { HomeProject } from './my-project';
 import { ReporterHome } from './ReporterHome';
 import type { HomeNavigation } from './ReporterHome';
 import { UpdateSheet } from './UpdateSheet';
+import { NoProjectScreen } from './NoProjectScreen';
 import { UseWebScreen } from './UseWebScreen';
 import { useSignOutState } from './sign-out';
 import { useHeldWhileReporting } from './use-my-project';
@@ -67,6 +69,11 @@ export interface KlimaActions {
    * whose it was, so the email form alone would be a dead end for her).
    */
   activate?: () => void;
+  /**
+   * Asks again for what the person lacks (her project, the screens turned on for her): the way out of «Todavía no tienes
+   * obra asignada», for a person who has no web to go to.
+   */
+  askAgain?: () => Promise<void>;
   signOut(): Promise<void>;
   /** Development builds only: the engine checks. */
   openDiagnostics?: () => void;
@@ -373,6 +380,15 @@ export function KlimaCasa(props: KlimaCasaProps): React.JSX.Element {
               </View>
             )}
           </ScrollView>
+        ) : user && sessionKind({ user }) === SessionKind.DEVICE ? (
+          // No web account to send her to: she asks, and asks again here.
+          <NoProjectScreen
+            attendanceDisabled={signOut.signingOut}
+            onAskAgain={actions.askAgain ?? (async () => undefined)}
+            onMarkAttendance={() =>
+              actions.openAttendance(MenuEntry.MY_ATTENDANCE)
+            }
+          />
         ) : (
           <UseWebScreen
             attendanceDisabled={signOut.signingOut}

@@ -13,7 +13,15 @@ import type {
   KeyValueStore,
   ProfileCache,
 } from './profile-cache';
-import { readAccount, SessionKind, sessionKind } from './session-kind';
+import {
+  isEndedDevice,
+  isIdleDevice as isIdleDeviceProfile,
+  ownerKeyOf,
+  readAccount,
+  readEndReason,
+  SessionKind,
+  sessionKind,
+} from './session-kind';
 import type { StoredTokens, TokenVault } from './session-store';
 
 export enum SessionStatus {
@@ -79,6 +87,7 @@ enum AuthEndpoint {
   LOGIN = '/api/auth/native/login',
   REFRESH = '/api/auth/native/refresh',
   LOGOUT = '/api/auth/native/logout',
+  DEVICE = '/api/auth/native/device',
   ACTIVATE = '/api/auth/native/activate',
   CEDULA_LOGIN = '/api/auth/native/cedula-login',
 }
@@ -172,6 +181,7 @@ function parseProfile(raw: unknown): Pick<CachedProfile, 'user' | 'client'> {
     client: {
       ...(client as unknown as NativeClientConfig),
       account: readAccount(client.account),
+      endReason: readEndReason(client.endReason),
     },
   };
 }
@@ -828,27 +838,97 @@ export function createAuthService(deps: {
     return profile;
   }
 
+  /** The session of the phone's own account that is held and can be used, or null. */
+  function heldDevice(): CachedProfile | null {
+    return state.status === SessionStatus.SIGNED_IN &&
+      sessionKind(state.profile) === SessionKind.DEVICE
+      ? state.profile
+      : null;
+  }
+
+  /**
+   * The bearer token of the phone's own account: the held one (renewed if it is about to expire), or, when there is
+   * none, a new account (`/device`). The account is kept across failed attempts and reused by every later one; it is
+   * made only when the person presses the button, never at start.
+   */
+  async function deviceToken(): Promise<string> {
+    if (heldDevice()) {
+      let tokens = await guarded(currentTokens);
+      if (tokens && isExpired(tokens.accessToken, Date.now())) {
+        await refresh().catch(() => undefined);
+        tokens = heldDevice() ? await guarded(currentTokens) : null;
+      }
+      if (tokens) return tokens.accessToken;
+    }
+    await establish(AuthEndpoint.DEVICE, {});
+    const tokens = await guarded(currentTokens);
+    if (!tokens) throw malformed();
+    return tokens.accessToken;
+  }
+
   async function performEnterWithCedula(
     entry: CedulaEntry,
   ): Promise<CachedProfile> {
-    // Only a phone with no session, or whose own account the server ended, enters: an email session (open,
-    // restoring or expired) is someone's and her outbox's, and a live account is left first.
-    const open =
-      state.status === SessionStatus.SIGNED_IN ||
+    // Only a phone with no session, or whose own account is idle or ended, enters: an email session (open,
+    // restoring or expired) is someone's and her outbox's, and an account that holds a person is left first.
+    const live = heldDevice();
+    const blocked =
       state.status === SessionStatus.RESTORING ||
+      (state.status === SessionStatus.SIGNED_IN &&
+        (live === null ||
+          !(isIdleDeviceProfile(live) || isEndedDevice(live)))) ||
       (state.status === SessionStatus.EXPIRED &&
         state.profile !== null &&
         sessionKind(state.profile) === SessionKind.EMAIL);
-    if (open) throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
+    if (blocked) throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
     const { claimantPersonaId, ...credentials } = entry;
     const { kind, ...body } = credentials;
-    return establish(
+    const endpoint =
       kind === CedulaEntryKind.ACTIVATE
         ? AuthEndpoint.ACTIVATE
-        : AuthEndpoint.CEDULA_LOGIN,
-      body,
-      claimantPersonaId,
-    );
+        : AuthEndpoint.CEDULA_LOGIN;
+    const started = generation;
+    const send = (accessToken: string) =>
+      post(endpoint, { body, accessToken, timeoutMs: AUTH_REQUEST_TIMEOUT_MS });
+    let raw: unknown;
+    try {
+      raw = await send(await deviceToken());
+    } catch (err) {
+      // A 401 is «no valid session» — the phone's account is gone (revoked, or never took): one new one, and once.
+      if (
+        !(err instanceof AppError) ||
+        err.context?.httpStatus !== HTTP_UNAUTHORIZED
+      ) {
+        throw err;
+      }
+      await establish(AuthEndpoint.DEVICE, {});
+      const tokens = await guarded(currentTokens);
+      if (!tokens) throw malformed();
+      raw = await send(tokens.accessToken);
+    }
+    // The answer is who the account is now (her role, her person, her state); the session is the one already held.
+    const { user, client: config } = parseProfile(raw);
+    if (started !== generation && !heldDevice()) {
+      throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
+    }
+    return writeProfile({ user, client: config, claimantPersonaId });
+  }
+
+  /** Saves the profile the session stands behind and shows it, unless a sign-in or sign-out got in first. */
+  async function writeProfile(
+    next: Omit<CachedProfile, 'savedAt'>,
+  ): Promise<CachedProfile> {
+    const asked = generation;
+    const profile: CachedProfile = {
+      ...next,
+      savedAt: new Date().toISOString(),
+    };
+    profileTruth = profile;
+    await profiles
+      .write(profile, asked)
+      .catch(err => logger.error('auth', err));
+    if (asked === generation) emit(signedIn(profile));
+    return profile;
   }
 
   async function performSignOut(): Promise<void> {
@@ -887,6 +967,13 @@ export function createAuthService(deps: {
 
   return {
     epoch: () => generation,
+
+    ownerOf(sub) {
+      const current = state.profile;
+      return current !== null && current.user.id === sub
+        ? ownerKeyOf(current) ?? sub
+        : sub;
+    },
 
     async accessToken() {
       const started = generation;

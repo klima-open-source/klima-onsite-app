@@ -1,5 +1,6 @@
 import { landingFor, LandingKind } from '../onsite/auth/access';
 import { SessionStatus } from '../onsite/auth/auth-service';
+import { isEndedDevice, isIdleDevice } from '../onsite/auth/session-kind';
 import { SessionKind, sessionKind } from '../onsite/auth/session-kind';
 import type { AuthState } from '../onsite/auth/auth-service';
 import { nativeHome } from '../onsite/navigation/native-screens';
@@ -21,9 +22,7 @@ export function firstRoute(state: {
   /** The expired session was the phone's own account's. */
   endedAccount?: boolean;
 }): ShellRoute {
-  if (state.session === SessionStatus.EXPIRED && state.endedAccount) {
-    return ShellRoute.CEDULA;
-  }
+  if (state.endedAccount) return ShellRoute.CEDULA;
   switch (state.session) {
     case SessionStatus.SIGNED_IN:
     case SessionStatus.EXPIRED:
@@ -36,13 +35,27 @@ export function firstRoute(state: {
   }
 }
 
-/** Whether the session the server ended was a phone's own account's (her profile says: no email). */
+/**
+ * Whether the phone's own account no longer holds her person: the server ended its session, or it answered a renewal
+ * with an account that lost her (she entered on another phone, her access was restored, she was retired). The
+ * session itself is kept (nothing was revoked): entering again takes it over.
+ */
 export function endedAccountOf(auth: AuthState): boolean {
-  return (
-    auth.status === SessionStatus.EXPIRED &&
-    auth.profile !== null &&
-    sessionKind(auth.profile) === SessionKind.DEVICE
-  );
+  if (auth.profile === null) return false;
+  if (auth.status === SessionStatus.EXPIRED) {
+    return sessionKind(auth.profile) === SessionKind.DEVICE;
+  }
+  return auth.status === SessionStatus.SIGNED_IN && isEndedDevice(auth.profile);
+}
+
+/**
+ * The status the shell routes by. A phone's own account that no person has entered with is made only to count the
+ * attempts: for where the app opens, who may go where and the strip, it is no session.
+ */
+export function routingStatusOf(auth: AuthState): SessionStatus {
+  return auth.status === SessionStatus.SIGNED_IN && isIdleDevice(auth.profile)
+    ? SessionStatus.SIGNED_OUT
+    : auth.status;
 }
 
 export interface EntryDecision {
@@ -67,7 +80,7 @@ export function decideEntry(state: {
 }): EntryDecision {
   const { auth } = state;
   const route = firstRoute({
-    session: auth.status,
+    session: routingStatusOf(auth),
     hasFacialProfiles: (state.faceProfiles ?? 0) > 0,
     endedAccount: endedAccountOf(auth),
   });

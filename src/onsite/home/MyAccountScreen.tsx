@@ -141,20 +141,24 @@ export function MyAccountView(props: {
           { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
         ]}
       >
-        <Card
-          variant={CardVariant.PLAIN}
-          title={user.name ?? (user.email || undefined)}
-        >
-          {user.name ? (
-            <JText
-              role={TextRole.BODY}
-              tone={CARD_TEXT[CardVariant.PLAIN].body}
+        {user.name ?? (user.email || null) ? (
+          <>
+            <Card
+              variant={CardVariant.PLAIN}
+              title={user.name ?? user.email}
             >
-              {user.email}
-            </JText>
-          ) : null}
-        </Card>
-        <View style={styles.gap} />
+              {user.name && user.email ? (
+                <JText
+                  role={TextRole.BODY}
+                  tone={CARD_TEXT[CardVariant.PLAIN].body}
+                >
+                  {user.email}
+                </JText>
+              ) : null}
+            </Card>
+            <View style={styles.gap} />
+          </>
+        ) : null}
         {project ? (
           <>
             <Card variant={CardVariant.PLAIN} title={MY_RECORD_TEXTS.project}>

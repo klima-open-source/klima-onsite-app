@@ -56,11 +56,15 @@ type Handlers = Partial<
   Record<'onBack' | 'onOpenAttendance' | 'onOffice' | 'onFirstTime', jest.Mock>
 >;
 
-function login(c: EntryController, h: Handlers = {}, replaced = false) {
+function login(
+  c: EntryController,
+  h: Handlers = {},
+  ended: string | null = null,
+) {
   return render(
     <LoginView
       controller={c}
-      replaced={replaced}
+      ended={ended}
       onFirstTime={h.onFirstTime ?? jest.fn()}
       onBack={h.onBack ?? jest.fn()}
       onOpenAttendance={h.onOpenAttendance ?? jest.fn()}
@@ -139,7 +143,7 @@ describe('«Entrar a reportar»', () => {
     expect(h.onOffice).toHaveBeenCalledTimes(1);
     press(r, 'Olvidé mi PIN');
     expect(textsOf(r)).toContain(
-      'Pídele a tu residente o a la oficina que restablezca tu acceso. Te darán una clave temporal.',
+      'Pídele a tu residente o a la oficina que restablezca tu acceso. Te darán una clave temporal de 8 números.',
     );
   });
 
@@ -153,8 +157,8 @@ describe('«Entrar a reportar»', () => {
     expect(textsOf(r)).toEqual(
       expect.arrayContaining([
         'Escribe tu PIN.',
-        'Demasiados intentos. Intenta de nuevo en 15 min.',
-        'Si no lo recuerdas, pídele a tu residente o a la oficina que restablezca tu acceso.',
+        'Este teléfono se bloqueó un rato por demasiados intentos. Intenta de nuevo en 15 min.',
+        'Es solo este teléfono: tu acceso sigue igual.',
       ]),
     );
   });
@@ -171,9 +175,13 @@ describe('«Entrar a reportar»', () => {
   });
 
   it('a replaced or retired account says so above the form, with ENTRAR again', () => {
-    const r = login(controller(), {}, true);
+    const r = login(
+      controller(),
+      {},
+      'Entraste en otro teléfono. Este ya no tiene acceso.',
+    );
     expect(textsOf(r)).toContain(
-      'Entraste en otro teléfono, o tu acceso se desactivó. Este ya no tiene acceso. Si es un error, habla con la oficina.',
+      'Entraste en otro teléfono. Este ya no tiene acceso.',
     );
     expect(hasButton(r, 'ENTRAR')).toBe(true);
   });
@@ -249,10 +257,16 @@ describe('«Primera vez»', () => {
         'Elige tu PIN',
       ]),
     );
-    for (const label of ['Clave temporal', 'PIN', 'Repite tu PIN']) {
+    for (const label of [
+      'Clave temporal (8 números)',
+      'PIN',
+      'Repite tu PIN',
+    ]) {
       expect(field(r, label).props.keyboardType).toBe('number-pad');
     }
-    expect(field(r, 'Clave temporal').props.secureTextEntry).toBe(false);
+    expect(field(r, 'Clave temporal (8 números)').props.secureTextEntry).toBe(
+      false,
+    );
     expect(field(r, 'PIN').props.secureTextEntry).toBe(true);
     expect(field(r, 'Repite tu PIN').props.secureTextEntry).toBe(true);
     expect(buttonLabels(r)).toEqual(expect.arrayContaining(['ACTIVAR']));

@@ -108,15 +108,53 @@ describe('the development gallery', () => {
         'PIN',
       ]),
     );
-    expect(shown('Entrar a reportar · la cédula del perfil no se lee (se escribe)')).toContain('Cédula');
+    expect(
+      shown('Entrar a reportar · la cédula del perfil no se lee (se escribe)'),
+    ).toContain('Cédula');
     expect(shown('Entrar a reportar · cédula o PIN incorrectos')).toContain(
-      'La cédula o el PIN no son correctos. Si te equivocas varias veces, se bloquea un rato.',
+      'La cédula o el PIN no son correctos. Verifica que la cédula de tu perfil de asistencia sea la de tu registro. Si te equivocas varias veces, este teléfono se bloquea un rato.',
     );
     expect(shown('Entrar a reportar · bloqueado por intentos')).toEqual(
       expect.arrayContaining([
-        'Demasiados intentos. Intenta de nuevo en 15 min.',
-        'Si no lo recuerdas, pídele a tu residente o a la oficina que restablezca tu acceso.',
+        'Este teléfono se bloqueó un rato por demasiados intentos. Intenta de nuevo en 15 min.',
+        'Es solo este teléfono: tu acceso sigue igual.',
       ]),
+    );
+    expect(
+      shown('Entrar a reportar · acceso bloqueado, hay que restablecerlo'),
+    ).toContain(
+      'Acceso bloqueado. Pídele a tu residente o a la oficina que restablezca tu acceso.',
+    );
+    expect(shown('Entrar a reportar · muchos teléfonos entrando')).toContain(
+      'Hay muchos teléfonos entrando ahora. Intenta de nuevo en 5 min.',
+    );
+    expect(
+      shown('Entrar a reportar · la activación de cuentas no está disponible'),
+    ).toContain(
+      'La activación de cuentas no está disponible por ahora. Intenta más tarde.',
+    );
+    expect(shown('Entrar a reportar · el servicio no responde')).toContain(
+      'El servicio no está respondiendo. Intenta de nuevo en un momento; no es tu señal.',
+    );
+    expect(shown('Entrar a reportar · actualiza la app')).toContain(
+      'Actualiza la app para continuar.',
+    );
+    expect(shown('Entrar a reportar · te restablecieron el acceso')).toContain(
+      'La oficina o tu residente restableció tu acceso. Entra otra vez con tu cédula y tu PIN, o con la clave temporal si te dieron una.',
+    );
+    expect(shown('Entrar a reportar · tu acceso ya no está activo')).toContain(
+      'Tu acceso ya no está activo. Si es un error, habla con la oficina.',
+    );
+    expect(shown('Entrar a reportar · el motivo no se sabe')).toContain(
+      'Este teléfono ya no tiene acceso: entraste en otro teléfono, o tu acceso cambió. Si es un error, habla con la oficina.',
+    );
+    expect(
+      shown('Cambiar mi PIN · acceso bloqueado, hay que restablecerlo'),
+    ).toContain(
+      'Tu PIN está bloqueado. Pídele a tu residente o a la oficina que restablezca tu acceso.',
+    );
+    expect(shown('Todavía no tienes obra asignada')).toContain(
+      'Revisar de nuevo',
     );
     expect(shown('Entrar a reportar · todavía no disponible')).toContain(
       'Entrar con cédula todavía no está disponible. Intenta más tarde.',
@@ -128,31 +166,56 @@ describe('the development gallery', () => {
       'La autorización de datos cambió. Léela y acéptala para entrar.',
     );
     expect(shown('Entrar a reportar · entraste en otro teléfono')).toContain(
-      'Entraste en otro teléfono, o tu acceso se desactivó. Este ya no tiene acceso. Si es un error, habla con la oficina.',
+      'Entraste en otro teléfono. Este ya no tiene acceso.',
     );
-    expect(shown('Entrar a reportar · sin marca de hoy')).toContain('Marca tu entrada primero');
-    expect(shown('Entrar a reportar · sin perfil de asistencia')).toContain('Primero tu asistencia');
+    expect(shown('Entrar a reportar · sin marca de hoy')).toContain(
+      'Marca tu entrada primero',
+    );
+    expect(shown('Entrar a reportar · sin perfil de asistencia')).toContain(
+      'Primero tu asistencia',
+    );
     expect(shown('Primera vez')).toEqual(
-      expect.arrayContaining([BANNER, 'Clave temporal', 'Elige tu PIN', 'Repite tu PIN']),
+      expect.arrayContaining([
+        BANNER,
+        'Clave temporal (8 números)',
+        'Elige tu PIN',
+        'Repite tu PIN',
+      ]),
     );
-    expect(shown('Primera vez · PIN demasiado fácil')).toContain('Elige un PIN menos fácil de adivinar');
+    expect(shown('Primera vez · PIN demasiado fácil')).toContain(
+      'Elige un PIN menos fácil de adivinar',
+    );
     expect(shown('Primera vez · clave o cédula incorrectas')).toContain(
-      'La cédula o la clave no son correctas. Si te equivocas varias veces, se bloquea un rato.',
+      'La cédula o la clave temporal no son correctas. Si ya elegiste tu PIN, entra con él. Si te equivocas varias veces, este teléfono se bloquea un rato.',
     );
-    expect(shown('Primera vez · todavía no disponible (autorización sin terminar)')).toContain('Se abre pronto');
+    expect(
+      shown('Primera vez · todavía no disponible (autorización sin terminar)'),
+    ).toContain('Se abre pronto');
     expect(shown('Cambiar mi PIN')).toEqual(
-      expect.arrayContaining(['PIN de ahora', 'PIN nuevo', 'Repite el PIN nuevo']),
+      expect.arrayContaining([
+        'PIN de ahora',
+        'PIN nuevo',
+        'Repite el PIN nuevo',
+      ]),
     );
-    expect(shown('Cuenta de otra persona (otro perfil tiene el teléfono)')).toContain(
+    expect(
+      shown('Cuenta de otra persona (otro perfil tiene el teléfono)'),
+    ).toContain(
       'Esta cuenta es de Persona de prueba. Para abrirla, esa persona debe marcar con su cara.',
     );
-    expect(shown('Cuenta de otra persona · sin poder comprobar quién eres')).toContain(
+    expect(
+      shown('Cuenta de otra persona · sin poder comprobar quién eres'),
+    ).toContain(
       'No pudimos comprobar quién eres. Abre la asistencia e inténtalo de nuevo.',
     );
     expect(
       shown('Cuenta de otra persona · su perfil ya no está en el teléfono'),
-    ).toContain('La persona que entró en esta cuenta ya no está en este teléfono.');
-    expect(shown('Cuenta de otra persona · no se sabe quién la activó')).toContain(
+    ).toContain(
+      'La persona que entró en esta cuenta ya no está en este teléfono.',
+    );
+    expect(
+      shown('Cuenta de otra persona · no se sabe quién la activó'),
+    ).toContain(
       'No sabemos quién entró en esta cuenta en este teléfono. Para usarla, sal de ella y entra otra vez con tu cédula y tu PIN.',
     );
     expect(
@@ -474,12 +537,10 @@ describe('the development gallery', () => {
     expect(
       shown('Antes de empezar · mientras usas la app').join(' '),
     ).toContain('mientras usas la app');
-    expect(shown('Antes de empezar · el paso de ajustes (Android 11+)')).toEqual(
-      expect.arrayContaining([BANNER, 'CONTINUAR']),
-    );
     expect(
-      shown('Qué registra la app · registro de ingreso activado'),
-    ).toEqual(
+      shown('Antes de empezar · el paso de ajustes (Android 11+)'),
+    ).toEqual(expect.arrayContaining([BANNER, 'CONTINUAR']));
+    expect(shown('Qué registra la app · registro de ingreso activado')).toEqual(
       expect.arrayContaining([
         BANNER,
         'Registro de ingreso a las minigranjas',
@@ -490,7 +551,9 @@ describe('the development gallery', () => {
       expect.arrayContaining([BANNER, 'Apagado. Toca para activarlo.']),
     );
     expect(
-      shown('Qué registra la app · registro de ingreso sin permiso de ubicación'),
+      shown(
+        'Qué registra la app · registro de ingreso sin permiso de ubicación',
+      ),
     ).toEqual(
       expect.arrayContaining([
         BANNER,

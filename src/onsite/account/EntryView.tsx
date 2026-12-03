@@ -7,6 +7,10 @@ import {
   StyleSheet,
   View,
 } from 'react-native';
+import {
+  ACTIVATION_KEY_DIGITS,
+  formatActivationKey,
+} from '~/features/auth/activation-key';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   BigActionButton,
@@ -31,7 +35,6 @@ import { ENTRY_STAGE_TEXTS, ENTRY_TEXTS } from './texts';
 import type { EntryController } from './use-cedula-entry';
 
 const MAX_CEDULA_CHARS = 16;
-const MAX_KEY_DIGITS = 16;
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
@@ -71,6 +74,8 @@ export interface EntryViewProps {
   onBack: () => void;
   onOpenAttendance: () => void;
   onOffice: () => void;
+  /** «ACTUALIZAR», when the server asks for an authorization this app does not hold. */
+  onUpdate?: () => void;
 }
 
 /** Why the form is not there yet, and the one thing to do about it (attendance works whatever the answer). */
@@ -244,7 +249,8 @@ function CedulaBlock(props: EntryViewProps): React.JSX.Element | null {
  */
 export function LoginView(
   props: EntryViewProps & {
-    replaced: boolean;
+    /** This phone's account ended: what to say above the form (`endedLine`); null when it did not. */
+    ended: string | null;
     onFirstTime: () => void;
   },
 ): React.JSX.Element {
@@ -255,7 +261,7 @@ export function LoginView(
       title={ENTRY_TEXTS.loginTitle}
       mode={EntryMode.LOGIN}
       view={props}
-      banner={props.replaced ? ENTRY_TEXTS.replaced : undefined}
+      banner={props.ended ?? undefined}
     >
       <JText role={TextRole.BODY} tone={TextTone.SOFT}>
         {ENTRY_TEXTS.loginSubtitle}
@@ -345,7 +351,8 @@ export function FirstTimeView(props: EntryViewProps): React.JSX.Element {
         label={ENTRY_TEXTS.keyLabel}
         value={c.form.key}
         onChange={c.setKey}
-        maxLength={MAX_KEY_DIGITS}
+        maxLength={ACTIVATION_KEY_DIGITS + 1}
+        display={formatActivationKey}
         problem={c.problems.key}
         editable={!c.busy}
       />
@@ -383,7 +390,11 @@ export function FirstTimeView(props: EntryViewProps): React.JSX.Element {
         onChange={c.setConsent}
       />
       {c.notice ? (
-        <NoticeCard mode={EntryMode.FIRST_TIME} notice={c.notice} />
+        <NoticeCard
+          mode={EntryMode.FIRST_TIME}
+          notice={c.notice}
+          onUpdate={props.onUpdate}
+        />
       ) : null}
       <View style={styles.submit}>
         <BigActionButton
