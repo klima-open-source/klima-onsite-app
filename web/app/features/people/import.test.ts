@@ -3,6 +3,7 @@ import {
   blocksImport,
   chunkRows,
   countOutcomes,
+  emailFailures,
   failedOutcomes,
   IMPORT_CHUNK_SIZE,
   ImportProblem,
@@ -12,7 +13,7 @@ import {
   roleOfJobTitle,
   sendableRows,
 } from '~/features/people/import'
-import { ClaimableRole, ImportOutcome } from '~/features/people/types'
+import { ClaimableRole, ImportOutcome, LinkOutcome } from '~/features/people/types'
 
 const SOLE = { id: '2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091', code: 'SOLE', name: 'Solé' }
 
@@ -59,6 +60,7 @@ describe('parsePastedRows', () => {
         cedula: '1000000001',
         jobTitle: 'Almacenista',
         projectCode: 'SOLE',
+        email: '',
       },
       {
         number: 2,
@@ -67,18 +69,50 @@ describe('parsePastedRows', () => {
         cedula: '1000000002',
         jobTitle: 'Operario',
         projectCode: '',
+        email: '',
       },
     ])
   })
 
   it('a short row leaves the missing cells empty', () => {
     expect(parsePastedRows('Persona Prueba')).toEqual([
-      { number: 1, name: 'Persona Prueba', company: '', cedula: '', jobTitle: '', projectCode: '' },
+      { number: 1, name: 'Persona Prueba', company: '', cedula: '', jobTitle: '', projectCode: '', email: '' },
     ])
   })
 
   it('nothing pasted, no rows', () => {
     expect(parsePastedRows('  \n\n')).toEqual([])
+  })
+})
+
+describe('the email column', () => {
+  it('the sixth cell is the email account she already has, and goes with the row only when there is one', () => {
+    const rows = previewRows(
+      parsePastedRows(
+        'Persona Prueba\tEmpresa Falsa\t1000000001\tResidente\tSOLE\t persona@prueba.test \nOtra Prueba\tEmpresa Falsa\t1000000002\tResidente\tSOLE',
+      ),
+      [SOLE],
+    )
+
+    expect(rows[0]).toMatchObject({ email: 'persona@prueba.test' })
+    expect(sendableRows(rows).map(({ row }) => row.email)).toEqual(['persona@prueba.test', undefined])
+    expect('email' in sendableRows(rows)[1]!.row).toBe(false)
+  })
+
+  it('keeps what became of the email next to the row, and names the ones that were not joined', () => {
+    const chunk = [10, 11, 12].map((number) => ({
+      number,
+      row: { cedula: '1000000001', name: 'Persona Prueba', company: 'Empresa Falsa', role: ClaimableRole.RESIDENT },
+    }))
+    const outcomes = outcomesOfChunk(chunk, [
+      { index: 0, outcome: ImportOutcome.CREATED, emailOutcome: LinkOutcome.LINKED },
+      { index: 1, outcome: ImportOutcome.CREATED, emailOutcome: LinkOutcome.UNKNOWN_ACCOUNT },
+      { index: 2, outcome: ImportOutcome.CREATED },
+    ])
+
+    expect(outcomes[1]).toEqual({ number: 11, outcome: ImportOutcome.CREATED, emailOutcome: LinkOutcome.UNKNOWN_ACCOUNT })
+    expect(outcomes[2]).toEqual({ number: 12, outcome: ImportOutcome.CREATED })
+    expect(emailFailures(outcomes)).toEqual([outcomes[1]])
   })
 })
 

@@ -117,6 +117,14 @@ export enum ImportOutcome {
   INVALID_DATA = 'datos_invalidos',
 }
 
+/** What joining a person to an email account answers (`link_outcome`). */
+export enum LinkOutcome {
+  LINKED = 'unida',
+  PERSON_NOT_FOUND = 'persona_no_encontrada',
+  UNKNOWN_ACCOUNT = 'cuenta_desconocida',
+  ACCOUNT_TAKEN = 'cuenta_ya_unida',
+}
+
 /** A row of the office's list as it travels: the cédula as digits, the role already mapped from the job title. */
 export interface ImportRow {
   cedula: string
@@ -125,12 +133,16 @@ export interface ImportRow {
   role: ClaimableRole
   /** Absent when the project is unknown or none was given: the person is imported without one. */
   projectId?: string
+  /** The email account she already has, to join to her: absent when the row has none. */
+  email?: string
 }
 
 export interface ImportResult {
   /** The row's place in the list that was sent, from 0. */
   index: number
   outcome: ImportOutcome
+  /** What became of the row's email, only when it had one. */
+  emailOutcome?: LinkOutcome
 }
 
 /** What `POST /api/people/import` answers: one result per row, in order. */

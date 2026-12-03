@@ -54,6 +54,7 @@ import { UserRole } from '~/types/user'
  * - `people:retire` — end a person's role. The database allows a resident only her own storekeepers.
  * - `people:reinstate` — give a retired person her role back: the office.
  * - `people:move` — move a person to another project: the office.
+ * - `people:link` — join a person to the email account she already has, so her history follows her: the office.
  * - `people:settings` — open and close the way in with cédula and PIN for everyone: the office.
  */
 export type Permission =
@@ -79,6 +80,7 @@ export type Permission =
   | 'people:retire'
   | 'people:reinstate'
   | 'people:move'
+  | 'people:link'
   | 'people:settings'
 
 export const ROLE_LABELS: Record<UserRole, string> = {
@@ -165,6 +167,7 @@ export const ROLE_PERMISSIONS = {
     'people:retire',
     'people:reinstate',
     'people:move',
+    'people:link',
     'people:settings',
   ],
   [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,

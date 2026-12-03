@@ -5,6 +5,7 @@ import ActivationKeyDialog from '~/features/people/components/ActivationKeyDialo
 import {
   ACCESS_STATUS_LABELS,
   eventLine,
+  linkSummary,
   moveSummary,
   needsAttention,
   PEOPLE_TEXTS,
@@ -131,6 +132,15 @@ onMounted(() => {
           >
             {{ PEOPLE_TEXTS.move }}
           </Button>
+          <Button
+            v-if="isOffice"
+            type="button"
+            variant="outline"
+            class="h-12 text-base"
+            @click="flow.askLink(person)"
+          >
+            {{ PEOPLE_TEXTS.link }}
+          </Button>
         </div>
       </li>
     </ul>
@@ -203,6 +213,30 @@ onMounted(() => {
             {{ project.name }}
           </NativeSelectOption>
         </NativeSelect>
+      </label>
+    </ConfirmDialog>
+
+    <ConfirmDialog
+      :open="flow.link.target !== null"
+      :title="PEOPLE_TEXTS.linkTitle"
+      :description="flow.link.target ? linkSummary(flow.link.target) : ''"
+      :confirm-label="PEOPLE_TEXTS.linkConfirm"
+      :busy="flow.link.busy"
+      :confirm-disabled="flow.linkEmail.trim() === ''"
+      :error="flow.link.error?.message"
+      @confirm="flow.linkAccount"
+      @cancel="flow.link.cancel"
+    >
+      <label class="flex flex-col gap-1 text-sm font-medium">
+        {{ PEOPLE_TEXTS.linkEmail }}
+        <Input
+          v-model="flow.linkEmail"
+          type="email"
+          inputmode="email"
+          autocomplete="off"
+          class="h-12"
+          :disabled="flow.link.busy"
+        />
       </label>
     </ConfirmDialog>
 

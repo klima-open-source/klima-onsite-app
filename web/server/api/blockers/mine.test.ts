@@ -15,6 +15,7 @@ import mine from './mine.get'
 // `access.sql` (block 152).
 
 const repository = vi.hoisted(() => ({
+  listMyAccountIds: vi.fn<typeof ReportsRepository.listMyAccountIds>(),
   listMyBlockers: vi.fn<typeof ReportsRepository.listMyBlockers>(),
 }))
 vi.mock('~~/server/utils/reports-repository', () => repository)
@@ -24,6 +25,7 @@ vi.stubGlobal('getQuery', () => query)
 
 const ANA = '00000000-0000-4000-8000-00000000000a'
 const BETO = '00000000-0000-4000-8000-00000000000b'
+const OLD_PHONE = '00000000-0000-4000-8000-0000000000a1'
 
 const PAGE: Page<MyBlocker> = {
   items: [
@@ -53,6 +55,7 @@ function eventAs(id: string, role = UserRole.RESIDENT) {
 
 beforeEach(() => {
   query = {}
+  repository.listMyAccountIds.mockReset().mockResolvedValue([ANA, OLD_PHONE])
   repository.listMyBlockers.mockReset()
   repository.listMyBlockers.mockResolvedValue(PAGE)
 })
@@ -80,7 +83,7 @@ describe('GET /api/blockers/mine', () => {
     await mine(eventAs(ANA))
 
     expect(repository.listMyBlockers).toHaveBeenCalledTimes(1)
-    expect(repository.listMyBlockers.mock.calls[0]?.[1]).toBe(ANA)
+    expect(repository.listMyBlockers.mock.calls[0]?.[1]).toEqual([ANA, OLD_PHONE])
     expect(JSON.stringify(repository.listMyBlockers.mock.calls[0]?.slice(1))).not.toContain(BETO)
   })
 

@@ -9,6 +9,7 @@ function serviceWith(overrides: Record<string, unknown> = {}) {
     retire: vi.fn().mockResolvedValue(null),
     reinstate: vi.fn().mockResolvedValue(null),
     move: vi.fn().mockResolvedValue(null),
+    linkAccount: vi.fn().mockResolvedValue(null),
     resetAccess: vi.fn().mockResolvedValue({ activationKey: '48291637' }),
     ...overrides,
   }
@@ -113,5 +114,40 @@ describe('usePeopleOfProject', () => {
     await flow.moveToProject()
     expect(service.move).toHaveBeenCalledExactlyOnceWith(person().id, 'otra-obra')
     expect(flow.notice).toBe('Movida de obra: Luis Gómez.')
+  })
+})
+
+describe('joining an email account', () => {
+  it('asks first, sends the email only after the confirmation, says so and reads the list again', async () => {
+    const { service, typed } = serviceWith()
+    const flow = usePeopleOfProject(undefined, typed)
+
+    flow.askLink(person())
+    flow.linkEmail = ' persona@prueba.test '
+    expect(service.linkAccount).not.toHaveBeenCalled()
+    await flow.linkAccount()
+
+    expect(service.linkAccount).toHaveBeenCalledExactlyOnceWith(person().id, 'persona@prueba.test')
+    expect(flow.link.target).toBeNull()
+    expect(flow.linkEmail).toBe('')
+    expect(flow.notice).toContain('Luis Gómez')
+    expect(service.listPeople).toHaveBeenCalled()
+  })
+
+  it('does nothing with no email, and keeps the question open with the server’s words when it refuses', async () => {
+    const { service, typed } = serviceWith({
+      linkAccount: vi.fn().mockRejectedValue(new Error('No hay una cuenta con ese correo.')),
+    })
+    const flow = usePeopleOfProject(undefined, typed)
+    flow.askLink(person())
+
+    await flow.linkAccount()
+    expect(service.linkAccount).not.toHaveBeenCalled()
+
+    flow.linkEmail = 'nadie@prueba.test'
+    await flow.linkAccount()
+    expect(flow.link.error?.message).toBe('No hay una cuenta con ese correo.')
+    expect(flow.link.target).not.toBeNull()
+    expect(flow.notice).toBeNull()
   })
 })

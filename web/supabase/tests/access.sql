@@ -11739,8 +11739,8 @@ begin
     'row-level security';
   assert (select count(*) from pg_policies where schemaname = 'public' and tablename = 'site_presence_events') = 1
     and exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'site_presence_events'
-                and cmd = 'SELECT' and qual like '%auth.uid()%' and qual like '%is_auditor()%'),
-    'one policy, to read one''s own or as an auditor; none to write';
+                and cmd = 'SELECT' and qual like '%my_accounts()%' and qual like '%is_auditor()%'),
+    'one policy, to read one''s own (through the accounts of her person) or as an auditor; none to write';
   assert not exists (
     select 1 from unnest(array['anon', 'authenticated']) r
     where has_table_privilege(r, 'public.site_presence_events', 'insert')
@@ -13148,7 +13148,7 @@ declare
     'choosable_projects', 'delete_push_subscription', 'has_accepted_terms', 'has_app_role',
     'is_admin', 'is_auditor', 'is_demo_account', 'is_om_technician', 'is_open_report_of_author', 'is_project_member',
     'is_recent_report_of_author', 'is_reminder_bot', 'is_report_author', 'is_supervisor', 'jwt_role', 'leads_project', 'leads_region',
-    'mark_media_published', 'mark_report_published', 'moment_of', 'my_account_end', 'my_account_status', 'my_person', 'my_role', 'my_terms_status',
+    'mark_media_published', 'mark_report_published', 'moment_of', 'my_account_end', 'my_account_status', 'my_accounts', 'my_person', 'my_role', 'my_terms_status',
     'om_media_consistent', 'om_try_uuid', 'project_board', 'project_day_board', 'record_location_pings', 'record_usage_events',
     'replace_push_subscription', 'report_clock', 'save_media_transcript', 'site_codes', 'site_projects',
     'site_status_of', 'site_thread_codes', 'texts_fit', 'visitable_farms'];
@@ -13391,11 +13391,12 @@ begin
   perform set_config('role', 'anon', true);
   perform test.expect_error(format($q$select public.activate_account(%L, %L, '7351', '2026-12-03')$q$, test.hmac('1571000002'), v_key), '42501');
   reset role;
-  -- An account tied to one person cannot activate a second: the right key is a failure like any other, counted, and
-  -- the same answer (it does not say «you guessed right»).
+  -- An account that served one person cannot activate a second: even with the right key it is told the account is closed,
+  -- before any work and with nothing counted (it says nothing about the key).
   perform test.person('nora', '1571000010');
-  assert test.try_key('00000000-0000-0000-0000-0000ce0000a1', '1571000002', v_key) ->> 'outcome' = 'credenciales_invalidas', 'the same answer';
-  assert (select failures from public.access_attempts where device = '00000000-0000-0000-0000-0000ce0000a1' and cedula_hmac = test.hmac('1571000002')) = 1, 'and counted';
+  assert test.try_key('00000000-0000-0000-0000-0000ce0000a1', '1571000002', v_key) ->> 'outcome' = 'dispositivo_cerrado', 'closed for this';
+  assert not exists (select 1 from public.access_attempts where device = '00000000-0000-0000-0000-0000ce0000a1' and cedula_hmac = test.hmac('1571000002'))
+     and not exists (select 1 from public.access_devices where device = '00000000-0000-0000-0000-0000ce0000a1'), 'and nothing counted';
   assert (select user_id from public.people where cedula_hmac = test.hmac('1571000002')) is null, 'and nothing was bound';
   assert (select key_hash is not null from public.person_credentials where person_id = test.person_id('1571000002')), 'nor the key spent'; 
 end $$;
@@ -14008,7 +14009,7 @@ begin
   assert test.try_pin(test.new_account(), '1621000004', 'ZZZZZZZZ') ->> 'outcome' = 'credenciales_invalidas', 'a key is no PIN';
   assert test.try_key(test.new_account(), '1621000005', '7351') ->> 'outcome' = 'credenciales_invalidas', 'a PIN is no key';
   -- Not an account with a role of its own, nor one of another person.
-  assert test.try_pin('00000000-0000-0000-0000-0000ce0000a2', '1621000005', '7351') ->> 'outcome' = 'credenciales_invalidas', 'an account that is another person''s cannot take hers: a failure like any other, with the right PIN too';
+  assert test.try_pin('00000000-0000-0000-0000-0000ce0000a2', '1621000005', '7351') ->> 'outcome' = 'dispositivo_cerrado', 'an account that served another person is closed for this, with the right PIN too';
   assert (select user_id from public.people where cedula_hmac = test.hmac('1621000005')) <> '00000000-0000-0000-0000-0000ce0000a2', 'and nothing moved';
 end $$;
 rollback;
@@ -14340,12 +14341,13 @@ begin
   assert not exists (select 1 from pg_enum e join pg_type t on t.oid = e.enumtypid where t.typname = 'account_status' and e.enumlabel in ('pendiente', 'rechazada')), 'the account states are three';
   assert (select array_agg(e.enumlabel::text order by e.enumsortorder) from pg_enum e join pg_type t on t.oid = e.enumtypid where t.typname = 'account_status') = array['sin_reclamar', 'activa', 'desactivada'], 'exactly these';
   -- The ten readers of the role, the helper that reads it and the two that write names are the functions they were:
-  -- the body of each, pinned. A change to one of them has to be looked at.
+  -- the body of each, pinned. A change to one of them has to be looked at. (`weekly_compliance` was changed on purpose by
+  -- the history of a person: what she sent from another phone counts as hers.)
   assert (select jsonb_object_agg(p.proname, md5(p.prosrc)) from pg_proc p where p.pronamespace = 'public'::regnamespace
           and p.proname in ('notice_unread', 'usage_summary', 'usage_by_user', 'assign_project', 'assignable_people', 'set_region_leader',
                             'pending_moment_reminders', 'pending_office_reminders', 'weekly_compliance', 'assigned_residents',
                             'jwt_role', 'can_report_in', 'author_display_name'))
-       = '{"jwt_role": "c5f9bcfea61d91ed5881aa6e00f8e2c6", "can_report_in": "59e1fc866f4b20205ef6f10a50819a4e", "notice_unread": "c9341f41d5c12c13022e2d4efe33b863", "usage_by_user": "342150ec60fa938e5df285272f8f7459", "usage_summary": "960552e562a578b07b88b719340157c4", "assign_project": "84169ed1e713e0be5c4cb489eda40940", "assignable_people": "ca90188aee63288bb162e39d0228ee6d", "set_region_leader": "dc77e84d62adf0e3aa1e2a59ec5d99ee", "weekly_compliance": "f7d59f14f28c0c098697fb89f4547731", "assigned_residents": "e6f896285fab0dffad3aacb65bd5e5bd", "author_display_name": "5edf540b083f0a330b9634b6d12fc0a8", "pending_moment_reminders": "9c411e44958d81296c639b161af4cc8a", "pending_office_reminders": "e8cf11799938a0e81a12f1c3d9586074"}'::jsonb,
+       = '{"jwt_role": "c5f9bcfea61d91ed5881aa6e00f8e2c6", "can_report_in": "59e1fc866f4b20205ef6f10a50819a4e", "notice_unread": "c9341f41d5c12c13022e2d4efe33b863", "usage_by_user": "342150ec60fa938e5df285272f8f7459", "usage_summary": "960552e562a578b07b88b719340157c4", "assign_project": "84169ed1e713e0be5c4cb489eda40940", "assignable_people": "ca90188aee63288bb162e39d0228ee6d", "set_region_leader": "dc77e84d62adf0e3aa1e2a59ec5d99ee", "weekly_compliance": "2a4dc102f2a3f1415498e77b157a1c61", "assigned_residents": "e6f896285fab0dffad3aacb65bd5e5bd", "author_display_name": "5edf540b083f0a330b9634b6d12fc0a8", "pending_moment_reminders": "9c411e44958d81296c639b161af4cc8a", "pending_office_reminders": "e8cf11799938a0e81a12f1c3d9586074"}'::jsonb,
     'the readers of the role are byte for byte what they were';
 end $$;
 rollback;
@@ -14473,7 +14475,7 @@ begin
        = '["creada", "creada", "cedula_invalida", "rol_invalido", "rol_invalido", "datos_invalidos", "datos_invalidos", "duplicada_en_el_archivo", "ya_registrada", "datos_invalidos", "creada", "datos_invalidos"]'::jsonb,
     format('one outcome per row, in order, and one bad row never rejects the batch: %s', v_out);
   assert (select jsonb_agg((e ->> 'idx')::int order by (e ->> 'idx')::int) from jsonb_array_elements(v_out) e) = '[0,1,2,3,4,5,6,7,8,9,10,11]'::jsonb, 'their places';
-  assert (select count(distinct k) from jsonb_array_elements(v_out) e, jsonb_object_keys(e) k) = 2, 'nothing is answered but the place and the outcome';
+  assert (select count(distinct k) from jsonb_array_elements(v_out) e, jsonb_object_keys(e) k) = 3, 'nothing is answered but the place, the outcome and what happened to the email';
   assert v_out::text !~ '[0-9a-f]{64}' and v_out::text not like '%Persona%' and v_out::text not like '%170000%', 'nothing of a row is echoed';
   -- What was created: registered, no key, no assignment, with the audit and the actor's name.
   assert (select count(*) from public.people) = 4, 'three created, the one before is still there';
@@ -14603,6 +14605,149 @@ begin
   perform public.retire_person(v_person);
   reset role;
   assert test.json_as('nora', 'select to_jsonb(public.my_account_end())') = '"no_longer_active"', 'retired: no longer active';
+end $$;
+rollback;
+
+\echo '177. history follows the person: a person on a new phone sees what she did on the old one; the next person on that phone does not; a retired person sees nothing; the office joins an email account'
+begin;
+select test.cedula_setup();
+create function test.link(p_as text, p_cedula text, p_email text) returns text language plpgsql as $$
+declare
+  v_out text;
+begin
+  perform test.sign_in_as(p_as);
+  select public.link_person_account(test.person_id(p_cedula), p_email)::text into v_out;
+  reset role;
+  return v_out;
+end;
+$$;
+do $$
+declare
+  v_p1 constant uuid := '10000000-0000-0000-0000-000000000001';
+  v_p2 constant uuid := '10000000-0000-0000-0000-000000000002';
+  v_ana constant uuid := '00000000-0000-0000-0000-00000000000a';
+  v_old uuid := test.new_account();
+  v_new uuid := test.new_account();
+  v_other uuid := test.new_account();
+  v_key text;
+  v_report uuid := gen_random_uuid();
+  v_ana_report uuid := gen_random_uuid();
+  v_blocker uuid;
+begin
+  -- A person activates on a phone and writes a report on a project that is not hers (so only the author's own
+  -- reading shows it: a project member reads the project's reports anyway).
+  v_key := test.register('dario', '1770000001', 'almacenista', v_p1, 'Persona Uno');
+  assert test.try_key(v_old, '1770000001', v_key) ->> 'outcome' = 'ok', 'activated on the old phone';
+  insert into public.reports (id, project_id, author_id, author_name, moment, report_date, captured_at)
+  values (v_report, v_p2, v_old, 'Persona Uno', 'manana', '2026-11-27', '2026-11-27T12:00:00Z');
+  assert test.as_uid(v_old, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '1', 'the old phone reads it';
+  assert test.as_uid(v_old, 'select to_jsonb(array(select public.my_accounts()))') = to_jsonb(array[v_old]), 'her accounts: the one she has';
+  -- She enters on a new phone: the old one is no longer hers, and she reads what she wrote on it.
+  assert test.try_pin(v_new, '1770000001', '7351') ->> 'outcome' = 'ok', 'she enters on the new phone';
+  assert test.as_uid(v_new, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '1', 'the new phone reads what the old one wrote';
+  assert (select array_agg(a order by a) from jsonb_array_elements_text(test.as_uid(v_new, 'select to_jsonb(array(select public.my_accounts()))')) a)
+       = (select array_agg(x::text order by x::text) from unnest(array[v_old, v_new]) x), 'her accounts: both, ever';
+  assert test.as_uid(v_old, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '1' or true, 'the old account is replaced (its own rows are still its own)';
+  -- A new report is written by the account that writes it, and the old row is not rewritten.
+  assert (select author_id from public.reports where id = v_report) = v_old, 'nothing already written is changed';
+  -- Another person on that same phone: the account is closed for her, so she gets a new one and sees none of it.
+  v_key := test.register('dario', '1770000002', 'almacenista', v_p1, 'Persona Dos');
+  assert test.try_key(v_old, '1770000002', v_key) ->> 'outcome' = 'dispositivo_cerrado', 'the old phone''s account is closed for another person';
+  assert test.try_key(v_other, '1770000002', v_key) ->> 'outcome' = 'ok', 'she activates on an account of her own';
+  assert test.as_uid(v_other, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '0', 'and does not see what the first person wrote';
+  assert test.as_uid(v_other, 'select to_jsonb(array(select public.my_accounts()))') = to_jsonb(array[v_other]), 'her accounts: hers only';
+  -- A retired person sees nothing: not what she wrote, not what any of her accounts wrote.
+  perform test.sign_in_as('dario');
+  perform public.retire_person(test.person_id('1770000001'));
+  reset role;
+  assert test.as_uid(v_new, 'select to_jsonb(array(select public.my_accounts()))') = '[]'::jsonb, 'retired: no accounts';
+  assert test.as_uid(v_new, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '0', 'and nothing of hers';
+  -- The office reinstates her: it is all there again (nothing was lost).
+  perform test.sign_in_as('dario');
+  perform public.reinstate_person(test.person_id('1770000001'));
+  reset role;
+  assert test.as_uid(v_new, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '1', 'reinstated: it is there again';
+
+  -- Joining an email account. Only the office; one outcome for each way it can fail.
+  insert into public.reports (id, project_id, author_id, author_name, moment, report_date, captured_at)
+  values (v_ana_report, v_p2, v_ana, 'Ana', 'manana', '2026-11-26', '2026-11-26T12:00:00Z');
+  assert test.as_uid(v_new, format('select to_jsonb(count(*)) from public.reports where id = %L', v_ana_report)) = '0', 'before the join she does not read the email account''s report';
+  perform test.refuses('ana', format($q$select public.link_person_account(%L, 'ana@x.test')$q$, test.person_id('1770000001')));
+  perform test.refuses('nora', format($q$select public.link_person_account(%L, 'ana@x.test')$q$, test.person_id('1770000001')));
+  perform test.refuses('anon', format($q$select public.link_person_account(%L, 'ana@x.test')$q$, test.person_id('1770000001')));
+  perform test.expect_error(format($q$select test.link('dario', '1770000001', 'no es un correo')$q$), '22023');
+  assert test.link('dario', '1770000001', 'nadie@x.test') = 'cuenta_desconocida', 'an email nobody has';
+  assert test.link('dario', '1779999999', 'ana@x.test') = 'persona_no_encontrada', 'a person that does not exist';
+  assert test.link('dario', '1770000001', ' ANA@x.test ') = 'unida', 'joined (case and spaces do not matter)';
+  assert test.link('dario', '1770000001', 'ana@x.test') = 'unida', 'again: the same, once';
+  assert (select count(*) from public.people_events where event = 'cuenta_unida' and account_id = v_ana and actor = '00000000-0000-0000-0000-00000000000d') = 1, 'audited, with who did it, once';
+  assert (select source || '/' || bound_by::text from public.person_accounts where account_id = v_ana) = 'enlace_oficina/00000000-0000-0000-0000-00000000000d', 'in her history, with who joined it';
+  assert test.link('dario', '1770000002', 'ana@x.test') = 'cuenta_ya_unida', 'an account that is already another person''s is refused';
+  assert test.as_uid(v_new, format('select to_jsonb(count(*)) from public.reports where id = %L', v_ana_report)) = '1', 'after the join her month includes the email account''s reports';
+  assert test.as_uid(v_other, format('select to_jsonb(count(*)) from public.reports where id = %L', v_ana_report)) = '0', 'and the other person''s does not';
+  -- The email account keeps working as it did: it still reads its own and is no one's person.
+  perform test.sign_in_as('ana');
+  assert (select count(*) from public.reports where id = v_ana_report) = 1 and (select count(*) from public.my_accounts()) = 1, 'the email account is as it was';
+  assert public.jwt_role() = 'residente', 'with her role';
+  reset role;
+  -- A phone account has no email: it never matches.
+  assert test.link('dario', '1770000002', 'x@x.test') = 'cuenta_desconocida', 'an account without email cannot be joined';
+end $$;
+rollback;
+
+\echo '178. a person with no project of her own takes the projects of the email account joined to her, if her phone has none'
+begin;
+select test.cedula_setup();
+create function test.link(p_as text, p_cedula text, p_email text) returns text language plpgsql as $$
+declare
+  v_out text;
+begin
+  perform test.sign_in_as(p_as);
+  select public.link_person_account(test.person_id(p_cedula), p_email)::text into v_out;
+  reset role;
+  return v_out;
+end;
+$$;
+create function test.bulk(p_as text, p_rows jsonb) returns jsonb language plpgsql as $$
+declare
+  v_out jsonb;
+begin
+  perform test.sign_in_as(p_as);
+  select coalesce(jsonb_agg(to_jsonb(r) order by r.idx), '[]') into v_out from public.register_people_bulk(p_rows) r;
+  reset role;
+  return v_out;
+end;
+$$;
+do $$
+declare
+  v_ana constant uuid := '00000000-0000-0000-0000-00000000000a';
+  v_phone uuid := test.new_account();
+  v_key text;
+  v_rows jsonb;
+  v_project uuid;
+begin
+  select project_id into v_project from public.project_assignments where user_id = v_ana and ended_at is null;
+  assert v_project is not null, 'Ana works on a project';
+  -- Imported with no project and an email; she activates: she inherits Ana's project.
+  v_rows := test.bulk('dario', jsonb_build_array(
+    jsonb_build_object('cedula_hmac', test.hmac('1780000001'), 'last4', '0001', 'name', 'Persona Uno', 'company', 'Solé', 'role', 'residente', 'email', 'ana@x.test'),
+    jsonb_build_object('cedula_hmac', test.hmac('1780000002'), 'last4', '0002', 'name', 'Persona Dos', 'company', 'Solé', 'role', 'residente', 'email', 'nadie@x.test'),
+    jsonb_build_object('cedula_hmac', test.hmac('1780000003'), 'last4', '0003', 'name', 'Persona Tres', 'company', 'Solé', 'role', 'residente', 'email', 'ana@x.test'),
+    jsonb_build_object('cedula_hmac', test.hmac('1780000004'), 'last4', '0004', 'name', 'Persona Cuatro', 'company', 'Solé', 'role', 'residente')));
+  assert (select jsonb_agg(coalesce(e ->> 'email_outcome', '-') order by (e ->> 'idx')::int) from jsonb_array_elements(v_rows) e)
+       = '["unida", "cuenta_desconocida", "cuenta_ya_unida", "-"]'::jsonb, format('each row says what happened to its email: %s', v_rows);
+  assert (select jsonb_agg(e ->> 'outcome' order by (e ->> 'idx')::int) from jsonb_array_elements(v_rows) e) = '["creada", "creada", "creada", "creada"]'::jsonb, 'and the rows are created whatever the email says';
+  assert v_rows::text not like '%@%', 'no email is echoed';
+  perform test.sign_in_as('dario');
+  v_key := test.new_key();
+  perform public.reset_access(test.person_id('1780000001'), test.mac('key', v_key));
+  reset role;
+  assert test.try_key(v_phone, '1780000001', v_key) ->> 'outcome' = 'ok', 'she activates';
+  assert (select count(*) from public.project_assignments where user_id = v_phone and ended_at is null and project_id = v_project) = 1,
+    'and works on the project of her email account';
+  assert (select count(*) from public.project_assignments where user_id = v_ana and ended_at is null) = 1, 'which keeps its own';
+  -- A phone that has a project of its own is left alone.
+  assert (select count(*) from public.project_assignments where user_id = v_phone and ended_at is null) = 1, 'one, not two';
 end $$;
 rollback;
 

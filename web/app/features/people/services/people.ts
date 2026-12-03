@@ -56,6 +56,11 @@ export class PeopleService extends BaseService {
     return this.api<null>(this.personPath(personId, 'move'), { method: 'POST', body: { projectId } })
   }
 
+  /** Joins the person to the email account she already has (the office): her history is then read from both. */
+  linkAccount(personId: string, email: string) {
+    return this.api<null>(this.personPath(personId, 'link-account'), { method: 'POST', body: { email } })
+  }
+
   loadAccessSwitch() {
     return this.api<AccessSwitch>(PeopleEndpoint.ACCESS_SWITCH)
   }

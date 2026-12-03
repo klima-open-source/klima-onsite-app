@@ -1,6 +1,6 @@
 import type { NewPerson, RegisteredPerson } from '~/features/people/types'
 import { ImportProblem } from '~/features/people/import'
-import { AccessEventKind, AccessStatus, ClaimableRole, ImportOutcome } from '~/features/people/types'
+import { AccessEventKind, AccessStatus, ClaimableRole, ImportOutcome, LinkOutcome } from '~/features/people/types'
 
 export const ROLE_OPTION_LABELS: Record<ClaimableRole, string> = {
   [ClaimableRole.RESIDENT]: 'Residente',
@@ -109,6 +109,12 @@ export const PEOPLE_TEXTS = {
   retiredNotice: (name: string) => `Retirada: ${name}.`,
   reinstatedNotice: (name: string) => `Reintegrada: ${name}.`,
   movedNotice: (name: string) => `Movida de obra: ${name}.`,
+  link: 'Unir con cuenta de correo',
+  linkTitle: 'Unir con cuenta de correo',
+  linkConfirm: 'SÍ, UNIR',
+  linkEmail: 'Correo de su cuenta',
+  linkedNotice: (name: string) => `Unida con su cuenta de correo: ${name}.`,
+  importEmailFailedTitle: 'Filas cuyo correo no se unió (la persona sí quedó registrada)',
 
   accessLoadError: 'No pudimos cargar el ajuste.',
   accessLabel: 'Permitir el acceso por cédula y PIN',
@@ -124,8 +130,8 @@ export const PEOPLE_TEXTS = {
   switchSaved: 'Ajuste guardado.',
 
   importDescription:
-    'Pega las filas copiadas de la hoja de cálculo, con las columnas en este orden: nombre, empresa, cédula, cargo y, si lo tiene, código de la obra. Nadie recibe clave: se entrega una por una, con «Restablecer acceso».',
-  importPlaceholder: 'Persona Prueba\tEmpresa Falsa\t1000000001\tAlmacenista\tSOLE',
+    'Pega las filas copiadas de la hoja de cálculo, con las columnas en este orden: nombre, empresa, cédula, cargo y, si lo tiene, código de la obra y el correo de la cuenta que ya tiene (para unirla a la persona). Nadie recibe clave: se entrega una por una, con «Restablecer acceso».',
+  importPlaceholder: 'Persona Prueba\tEmpresa Falsa\t1000000001\tAlmacenista\tSOLE\tcorreo@ejemplo.test',
   importTextLabel: 'Filas del listado',
   importPreview: 'Vista previa',
   importColumnNumber: 'Fila',
@@ -162,6 +168,18 @@ export function retireSummary(person: RegisteredPerson): string {
 
 export function reinstateSummary(person: RegisteredPerson): string {
   return `Vas a reintegrar a ${person.name} como ${ROLE_OPTION_LABELS[person.role].toLowerCase()}. Recupera su obra y, si nunca activó, necesita una clave nueva.`
+}
+
+/** What the office is told before joining a person to the account she has with an email. */
+export function linkSummary(person: RegisteredPerson): string {
+  return `Vas a unir a ${person.name} con la cuenta de correo que ya tiene. Sus reportes de esa cuenta y de sus teléfonos se verán juntos; la cuenta de correo sigue funcionando igual.`
+}
+
+export const LINK_OUTCOME_LABELS: Record<LinkOutcome, string> = {
+  [LinkOutcome.LINKED]: 'Unida.',
+  [LinkOutcome.PERSON_NOT_FOUND]: 'La persona no existe.',
+  [LinkOutcome.UNKNOWN_ACCOUNT]: 'No hay una cuenta con ese correo.',
+  [LinkOutcome.ACCOUNT_TAKEN]: 'Esa cuenta ya está unida a otra persona.',
 }
 
 export function moveSummary(person: RegisteredPerson, projectName: string): string {

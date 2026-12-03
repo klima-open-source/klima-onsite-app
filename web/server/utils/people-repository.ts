@@ -16,6 +16,7 @@ import {
   AccessStatus,
   ClaimableRole,
   ImportOutcome,
+  LinkOutcome,
   PersonStatus,
   RegisterOutcome,
 } from '~/features/people/types'
@@ -30,6 +31,7 @@ enum Rpc {
   RETIRE_PERSON = '/rpc/retire_person',
   REINSTATE_PERSON = '/rpc/reinstate_person',
   MOVE_PERSON = '/rpc/move_person',
+  LINK_PERSON_ACCOUNT = '/rpc/link_person_account',
   SET_CEDULA_ACCESS = '/rpc/set_cedula_access',
 }
 
@@ -166,7 +168,11 @@ export async function registerPerson(event: H3Event, input: RegisterInput): Prom
   }
 }
 
-const ImportRowSchema = z.object({ idx: z.number().int(), outcome: z.enum(ImportOutcome) })
+const ImportRowSchema = z.object({
+  idx: z.number().int(),
+  outcome: z.enum(ImportOutcome),
+  email_outcome: z.enum(LinkOutcome).nullish(),
+})
 
 /** A row of the office's list as the route read it: the digest of the cédula, or null when it is no cédula. */
 interface ImportRow {
@@ -176,6 +182,8 @@ interface ImportRow {
   company: string
   role: string
   projectId: string | undefined
+  /** The email account the row says she already has, when it says one. */
+  email?: string | undefined
 }
 
 /**
@@ -196,12 +204,17 @@ export async function registerPeopleBulk(
         company: row.company,
         role: row.role,
         project_id: row.projectId ?? null,
+        email: row.email ?? null,
       })),
     }),
   )
   return answer
     .toSorted((a, b) => a.idx - b.idx)
-    .map((row) => ({ index: row.idx, outcome: row.outcome }))
+    .map((row) => ({
+      index: row.idx,
+      outcome: row.outcome,
+      ...(row.email_outcome ? { emailOutcome: row.email_outcome } : {}),
+    }))
 }
 
 /**
@@ -308,6 +321,20 @@ export async function movePerson(
   projectId: string,
 ): Promise<void> {
   await call(event, Rpc.MOVE_PERSON, { p_person_id: personId, p_project_id: projectId })
+}
+
+const LinkOutcomeSchema = z.enum(LinkOutcome)
+
+/**
+ * Joins a person to the email account she already has (the office): from then on what that account did is hers too
+ * and her phone's history is read next to it. Says what happened: the route turns a failure into its own words.
+ */
+export async function linkPersonAccount(
+  event: H3Event,
+  personId: string,
+  email: string,
+): Promise<LinkOutcome> {
+  return LinkOutcomeSchema.parse(await call(event, Rpc.LINK_PERSON_ACCOUNT, { p_person_id: personId, p_email: email }))
 }
 
 // ─── The kill switch ─────────────────────────────────────────────────────────

@@ -8,10 +8,12 @@ import {
   AccessStatus,
   ClaimableRole,
   ImportOutcome,
+  LinkOutcome,
 } from '~/features/people/types'
 import { UserRole } from '~/types/user'
 import { createPermissionGuard } from '~~/server/utils/guard'
 import reinstate from './[id]/reinstate.post'
+import linkAccount from './[id]/link-account.post'
 import move from './[id]/move.post'
 import resetAccess from './[id]/reset-access.post'
 import retire from './[id]/retire.post'
@@ -33,6 +35,7 @@ const repository = vi.hoisted(() => ({
   retirePerson: vi.fn<typeof PeopleRepository.retirePerson>(),
   reinstatePerson: vi.fn<typeof PeopleRepository.reinstatePerson>(),
   movePerson: vi.fn<typeof PeopleRepository.movePerson>(),
+  linkPersonAccount: vi.fn<typeof PeopleRepository.linkPersonAccount>(),
   loadAccessSwitch: vi.fn<typeof PeopleRepository.loadAccessSwitch>(),
   setAccessEnabled: vi.fn<typeof PeopleRepository.setAccessEnabled>(),
 }))
@@ -174,6 +177,16 @@ describe('who is let through each door', () => {
     ['POST retire', retire, PERSON, RESIDENT_AND_OFFICE, () => undefined],
     ['POST reinstate', reinstate, PERSON, OFFICE, () => undefined],
     ['POST move', move, PERSON, OFFICE, () => (body = { projectId: PROJECT })],
+    [
+      'POST link-account',
+      linkAccount,
+      PERSON,
+      OFFICE,
+      () => {
+        body = { email: 'persona@prueba.test' }
+        repository.linkPersonAccount.mockResolvedValue(LinkOutcome.LINKED)
+      },
+    ],
     ['GET access', getAccess, undefined, OFFICE, () => undefined],
     ['PUT access', putAccess, undefined, OFFICE, () => (body = { enabled: true })],
   ]
@@ -526,6 +539,71 @@ describe('retiring, reinstating and moving', () => {
 
     expect(await statusOf(() => reinstate(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
     expect(await statusOf(() => move(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
+  })
+})
+
+describe('POST /api/people/[id]/link-account', () => {
+  it('joins the person to the email account and answers with nothing', async () => {
+    repository.linkPersonAccount.mockResolvedValue(LinkOutcome.LINKED)
+    body = { email: '  Persona@Prueba.test ' }
+    const event = eventFor(UserRole.ADMIN, PERSON)
+
+    await expect(linkAccount(event)).resolves.toBeNull()
+    expect(repository.linkPersonAccount).toHaveBeenCalledExactlyOnceWith(event, PERSON, 'Persona@Prueba.test')
+    expect(setResponseStatus).toHaveBeenCalledWith(event, 204)
+  })
+
+  it.each([
+    [LinkOutcome.UNKNOWN_ACCOUNT, 404, 'No hay una cuenta con ese correo.'],
+    [LinkOutcome.PERSON_NOT_FOUND, 404, 'Esa persona no existe.'],
+    [LinkOutcome.ACCOUNT_TAKEN, 409, 'Esa cuenta ya está unida a otra persona.'],
+  ])('says %s in its own words and with its own status', async (outcome, status, message) => {
+    repository.linkPersonAccount.mockResolvedValue(outcome)
+    body = { email: 'persona@prueba.test' }
+
+    expect(await refusal(() => linkAccount(eventFor(UserRole.ADMIN, PERSON)))).toMatchObject({
+      status,
+      data: { message },
+    })
+  })
+
+  it('refuses what is not an email or not a person, before the database sees it', async () => {
+    for (const bad of [{ email: 'sin arroba' }, { email: '' }, {}, null]) {
+      body = bad
+      expect(await statusOf(() => linkAccount(eventFor(UserRole.ADMIN, PERSON)))).toBe(400)
+    }
+    body = { email: 'persona@prueba.test' }
+    expect(await statusOf(() => linkAccount(eventFor(UserRole.ADMIN, 'no es un id')))).toBe(400)
+    expect(repository.linkPersonAccount).not.toHaveBeenCalled()
+  })
+
+  it('a resident never joins accounts', async () => {
+    body = { email: 'persona@prueba.test' }
+    expect(await statusOf(() => linkAccount(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
+  })
+})
+
+describe('the import and the email of a row', () => {
+  it('passes the email of a row to the repository and gives back what became of it, only for the rows that had one', async () => {
+    repository.registerPeopleBulk.mockResolvedValue([
+      { index: 0, outcome: ImportOutcome.CREATED, emailOutcome: LinkOutcome.UNKNOWN_ACCOUNT },
+      { index: 1, outcome: ImportOutcome.CREATED },
+    ])
+    body = {
+      rows: [
+        { cedula: '52123456', name: 'Persona Uno', company: 'Solé', role: 'residente', email: 'uno@prueba.test' },
+        { cedula: '73519264', name: 'Persona Dos', company: 'Solé', role: 'residente' },
+      ],
+    }
+
+    const answer = await importPeople(eventFor(UserRole.ADMIN))
+
+    expect(answer.results).toEqual([
+      { index: 0, outcome: 'creada', emailOutcome: 'cuenta_desconocida' },
+      { index: 1, outcome: 'creada' },
+    ])
+    expect(repository.registerPeopleBulk.mock.calls[0]?.[1][0]).toMatchObject({ email: 'uno@prueba.test' })
+    expect(repository.registerPeopleBulk.mock.calls[0]?.[1][1]).toMatchObject({ email: undefined })
   })
 })
 

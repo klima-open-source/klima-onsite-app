@@ -10,6 +10,7 @@ import {
 } from '~/features/people/types'
 import {
   listPeople,
+  linkPersonAccount,
   loadAccessSwitch,
   movePerson,
   registerPeopleBulk,
@@ -446,5 +447,50 @@ describe('the kill switch', () => {
       '/rest/v1/rpc/set_cedula_access',
       expect.objectContaining({ body: { p_enabled: true } }),
     ])
+  })
+})
+
+describe('joining an email account', () => {
+  it('sends the person and the email, and reads what became of it', async () => {
+    fetcher.mockResolvedValue('unida')
+
+    expect(await linkPersonAccount(event, PROJECT_ID, 'persona@prueba.test')).toBe('unida')
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/link_person_account')
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      headers: expect.objectContaining({ Authorization: 'Bearer user-token' }),
+      body: { p_person_id: PROJECT_ID, p_email: 'persona@prueba.test' },
+    })
+  })
+
+  it('refuses an outcome it does not know', async () => {
+    fetcher.mockResolvedValue('quien sabe')
+    await expect(linkPersonAccount(event, PROJECT_ID, 'persona@prueba.test')).rejects.toThrow()
+  })
+
+  it('tells «only the office» in the database’s words', async () => {
+    fetcher.mockRejectedValue(failure(403, { code: '42501', message: 'Solo la oficina une cuentas.' }))
+    expect(await refusalOf(() => linkPersonAccount(event, PROJECT_ID, 'persona@prueba.test'))).toMatchObject({
+      status: 403,
+      data: { message: 'Solo la oficina une cuentas.' },
+    })
+  })
+
+  it('reads what became of a row’s email in an import, when it had one', async () => {
+    fetcher.mockResolvedValue([
+      { idx: 0, outcome: 'creada', email_outcome: 'cuenta_ya_unida' },
+      { idx: 1, outcome: 'creada', email_outcome: null },
+    ])
+    const answer = await registerPeopleBulk(event, [
+      { cedulaDigest: 'a'.repeat(64), cedulaLast4: '7890', name: 'Persona Uno', company: 'Solé', role: 'residente', projectId: undefined, email: 'uno@prueba.test' },
+      { cedulaDigest: 'b'.repeat(64), cedulaLast4: '7891', name: 'Persona Dos', company: 'Solé', role: 'residente', projectId: undefined },
+    ])
+
+    expect(answer).toEqual([
+      { index: 0, outcome: 'creada', emailOutcome: 'cuenta_ya_unida' },
+      { index: 1, outcome: 'creada' },
+    ])
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      body: { p_rows: [{ email: 'uno@prueba.test' }, { email: null }] },
+    })
   })
 })

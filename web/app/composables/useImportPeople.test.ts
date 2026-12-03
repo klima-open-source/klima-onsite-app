@@ -50,6 +50,7 @@ describe('useImportPeople', () => {
     expect(flow.summary).toEqual({
       counts: [{ outcome: ImportOutcome.CREATED, count: 301 }],
       failed: [],
+      emailFailed: [],
       skipped: 0,
     })
     expect(flow.text).toBe('')

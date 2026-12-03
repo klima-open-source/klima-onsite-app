@@ -5,6 +5,7 @@ import { normalizeError } from '~/core/errors'
 import {
   chunkRows,
   countOutcomes,
+  emailFailures,
   failedOutcomes,
   outcomesOfChunk,
   parsePastedRows,
@@ -41,7 +42,12 @@ export function useImportPeople(
   const summary = computed(() =>
     outcomes.value === null
       ? null
-      : { counts: countOutcomes(outcomes.value), failed: failedOutcomes(outcomes.value), skipped: skipped.value },
+      : {
+          counts: countOutcomes(outcomes.value),
+          failed: failedOutcomes(outcomes.value),
+          emailFailed: emailFailures(outcomes.value),
+          skipped: skipped.value,
+        },
   )
 
   function chooseRole(number: number, role: ClaimableRole | null) {

@@ -13,6 +13,7 @@ import mine from './mine.get'
 // person read is `access.sql` (her own reports wherever she sent them from, block 47).
 
 const repository = vi.hoisted(() => ({
+  listMyAccountIds: vi.fn<typeof ReportsRepository.listMyAccountIds>(),
   listMyMonthAssignments: vi.fn<typeof ReportsRepository.listMyMonthAssignments>(),
   listMyMonthReports: vi.fn<typeof ReportsRepository.listMyMonthReports>(),
 }))
@@ -23,6 +24,7 @@ vi.stubGlobal('getQuery', () => query)
 
 const ANA = '00000000-0000-4000-8000-00000000000a'
 const BETO = '00000000-0000-4000-8000-00000000000b'
+const OLD_PHONE = '00000000-0000-4000-8000-0000000000a1'
 
 const SINCE_NOVEMBER: AssignedSpan = {
   from: '2026-11-20T13:00:00+00:00',
@@ -53,6 +55,7 @@ beforeEach(() => {
   query = {}
   // Wednesday 2 December 2026, 4 p.m. in Bogotá.
   vi.useFakeTimers({ now: new Date('2026-12-02T16:00:00-05:00') })
+  repository.listMyAccountIds.mockReset().mockResolvedValue([ANA, OLD_PHONE])
   repository.listMyMonthAssignments.mockReset().mockResolvedValue([SINCE_NOVEMBER])
   repository.listMyMonthReports.mockReset().mockResolvedValue([])
 })
@@ -76,14 +79,14 @@ describe('GET /api/reports/on-time/mine', () => {
     expect(event.context.requirePermission).toHaveBeenCalledWith('reports:create')
   })
 
-  it('whose numbers comes from the session, never from the request', async () => {
+  it('whose numbers comes from the session — every account of hers —, never from the request', async () => {
     query = { userId: BETO, author_id: BETO, user: BETO, person: BETO }
 
     await mine(eventAs(ANA))
 
     for (const read of [repository.listMyMonthAssignments, repository.listMyMonthReports]) {
       expect(read).toHaveBeenCalledTimes(1)
-      expect(read.mock.calls[0]?.[1]).toBe(ANA)
+      expect(read.mock.calls[0]?.[1]).toEqual([ANA, OLD_PHONE])
       expect(JSON.stringify(read.mock.calls[0]?.slice(1))).not.toContain(BETO)
     }
   })
