@@ -318,6 +318,82 @@ $$;
 revoke execute on function public.inventory_balances(uuid, integer, integer) from public, anon;
 grant execute on function public.inventory_balances(uuid, integer, integer) to authenticated;
 
+-- ─── The doors the server uses ───────────────────────────────────────────────
+
+-- Saves what the model proposed for a dictation, and marks the dictation read, in ONE transaction: a retry after a lost
+-- answer can never leave proposals twice. Security INVOKER: the policies decide, so a person saves only into her own
+-- dictation. A dictation already read, or not hers, saves nothing and answers 0 — the same answer for both.
+create function public.save_inventory_proposals(p_dictation_id uuid, p_movements jsonb) returns integer
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_project uuid;
+  v_spoken timestamptz;
+  v_saved integer;
+begin
+  select d.project_id, d.spoken_at into v_project, v_spoken
+  from public.inventory_dictations d
+  where d.id = p_dictation_id and d.read_at is null and d.created_by in (select public.my_accounts());
+  if v_project is null then
+    return 0;
+  end if;
+
+  insert into public.inventory_movements (
+    id, project_id, dictation_id, kind, adjust_direction, item_name, item_key, quantity, unit, unit_other, place, note, spoken_at
+  )
+  select m.id, v_project, p_dictation_id, m.kind, m.adjust_direction, m.item_name, m.item_key, m.quantity, m.unit,
+         m.unit_other, m.place, m.note, v_spoken
+  from jsonb_to_recordset(coalesce(p_movements, '[]'::jsonb)) as m (
+    id uuid, kind public.inventory_kind, adjust_direction public.inventory_adjust_direction, item_name text,
+    item_key text, quantity numeric, unit public.inventory_unit, unit_other text, place text, note text
+  );
+  get diagnostics v_saved = row_count;
+
+  update public.inventory_dictations set read_at = public.report_clock() where id = p_dictation_id;
+  return v_saved;
+end;
+$$;
+
+revoke execute on function public.save_inventory_proposals(uuid, jsonb) from public, anon;
+grant execute on function public.save_inventory_proposals(uuid, jsonb) to authenticated;
+
+-- «Confirmar»: the proposals the person kept, with the edits she made (the whole movement as she left it), and the
+-- ones she threw away, all or nothing. Answers the ids confirmed NOW: a proposal already decided (a retry) is left as it
+-- is and not answered. Security INVOKER: only her own proposals move, and the trigger above decides what may change.
+create function public.confirm_inventory_movements(p_confirm jsonb, p_discard uuid[]) returns setof uuid
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_edit record;
+  v_id uuid;
+begin
+  for v_edit in
+    select * from jsonb_to_recordset(coalesce(p_confirm, '[]'::jsonb)) as e (
+      id uuid, kind public.inventory_kind, adjust_direction public.inventory_adjust_direction, item_name text,
+      item_key text, quantity numeric, unit public.inventory_unit, unit_other text, place text
+    )
+  loop
+    update public.inventory_movements m
+    set kind = v_edit.kind, adjust_direction = v_edit.adjust_direction, item_name = v_edit.item_name,
+        item_key = v_edit.item_key, quantity = v_edit.quantity, unit = v_edit.unit, unit_other = v_edit.unit_other,
+        place = v_edit.place, status = 'confirmado'
+    where m.id = v_edit.id and m.status = 'propuesto' and m.created_by in (select public.my_accounts())
+    returning m.id into v_id;
+    if found then
+      return next v_id;
+    end if;
+  end loop;
+
+  update public.inventory_movements m set status = 'descartado'
+  where m.id = any (coalesce(p_discard, '{}'::uuid[])) and m.status = 'propuesto' and m.created_by in (select public.my_accounts());
+end;
+$$;
+
+revoke execute on function public.confirm_inventory_movements(jsonb, uuid[]) from public, anon;
+grant execute on function public.confirm_inventory_movements(jsonb, uuid[]) to authenticated;
+
 -- ─── The link to the platform's SKUs ─────────────────────────────────────────
 
 -- Where the mapping between OUR item key and the platform's SKU belongs (docs/inventario-conector.md). Empty today.

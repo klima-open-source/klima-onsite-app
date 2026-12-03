@@ -13144,7 +13144,7 @@ declare
   -- (is she someone?), compute from their arguments, or act on rows that are only ever the caller's own.
   v_harmless constant text[] := array[
     'approved_name', 'approved_role', 'assigned_residents', 'author_display_name', 'can_read_visitor_report',
-    'can_move_inventory', 'can_read_inventory', 'inventory_balances', 'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_publish_photo_frame', 'can_set_photo_point', 'can_take_photo_frame', 'cedula_access_open', 'can_write_visit', 'can_write_visitor_report',
+    'can_move_inventory', 'can_read_inventory', 'confirm_inventory_movements', 'inventory_balances', 'save_inventory_proposals', 'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_publish_photo_frame', 'can_set_photo_point', 'can_take_photo_frame', 'cedula_access_open', 'can_write_visit', 'can_write_visitor_report',
     'choosable_projects', 'delete_push_subscription', 'has_accepted_terms', 'has_app_role',
     'is_admin', 'is_assigned_to_project', 'is_auditor', 'is_demo_account', 'is_om_technician', 'is_open_report_of_author', 'is_project_member',
     'is_recent_report_of_author', 'is_reminder_bot', 'is_report_author', 'is_supervisor', 'keys_given_today', 'jwt_role', 'leads_project', 'leads_region',
@@ -16057,6 +16057,94 @@ begin
   perform test.refuses('dario', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'cable', ' ')$q$, v_proj), '23514');
 
   assert (select count(*) from public.inventory_movements where created_by = '00000000-0000-0000-0000-000000001402') = 6, 'six rows are luis''s: the rest is rosa''s';
+end $$;
+rollback;
+
+\echo '188. inventario hablado: the proposals of a dictation are saved once, whole, and only into her own dictation; confirming applies her edits for her own proposals and nothing else'
+begin;
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by)
+select u.id, u.name, '10000000-0000-0000-0000-000000001401', '00000000-0000-0000-0000-00000000000d'
+from (values ('00000000-0000-0000-0000-000000001402'::uuid, 'Luis Almacén'), ('00000000-0000-0000-0000-000000001401'::uuid, 'Sara Seguridad')) u (id, name)
+where not exists (select 1 from public.project_assignments a where a.user_id = u.id and a.ended_at is null);
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000001881', 'omar@x.test', '{"role":"almacenista","name":"Omar Almacén"}');
+insert into test.people (name, id, role, meta) values ('omar', '00000000-0000-0000-0000-000000001881', 'almacenista', '{}');
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by)
+values ('00000000-0000-0000-0000-000000001881', 'Omar Almacén', '10000000-0000-0000-0000-000000001402', '00000000-0000-0000-0000-00000000000d');
+
+do $$
+declare
+  v_proj constant uuid := '10000000-0000-0000-0000-000000001401';
+  v_d1 constant uuid := '50000000-0000-0000-0000-000000018801';
+  v_ids uuid[] := array['60000000-0000-0000-0000-000000018801', '60000000-0000-0000-0000-000000018802', '60000000-0000-0000-0000-000000018803']::uuid[];
+  v_json jsonb;
+  v_n integer;
+  v_confirmed uuid[];
+  v_answer jsonb;
+begin
+  perform test.sign_in_as('luis');
+  insert into public.inventory_dictations (id, project_id, transcript, spoken_at) values (v_d1, v_proj, 'llegaron 40 paneles y unos cables', '2026-11-28 10:00:00+00');
+  reset role;
+  v_json := jsonb_build_array(
+    jsonb_build_object('id', v_ids[1], 'kind', 'entrada', 'item_name', 'paneles', 'item_key', 'panel', 'quantity', 40, 'unit', 'unidad'),
+    jsonb_build_object('id', v_ids[2], 'kind', 'entrada', 'item_name', 'cables', 'item_key', 'cable', 'quantity', null, 'unit', 'otro', 'unit_other', 'cuñete'),
+    jsonb_build_object('id', v_ids[3], 'kind', 'ajuste', 'adjust_direction', 'resta', 'item_name', 'palas', 'item_key', 'pala', 'quantity', 2, 'unit', 'unidad', 'place', 'mesa 3'));
+
+  -- Not hers: another obra's storekeeper, an SST and the admin save nothing into it, and are told the same as a dictation already read.
+  assert test.json_as('omar', format($q$select to_jsonb(public.save_inventory_proposals(%L, %L::jsonb))$q$, v_d1, v_json)) = '0', 'another obra saves nothing';
+  assert test.json_as('sara', format($q$select to_jsonb(public.save_inventory_proposals(%L, %L::jsonb))$q$, v_d1, v_json)) = '0', 'nor an SST';
+  assert test.json_as('dario', format($q$select to_jsonb(public.save_inventory_proposals(%L, %L::jsonb))$q$, v_d1, v_json)) = '0', 'nor the admin';
+  assert (select count(*) from public.inventory_movements where dictation_id = v_d1) = 0 and (select read_at from public.inventory_dictations where id = v_d1) is null, 'and the dictation is still unread';
+
+  -- Hers: all the proposals at once, and the dictation is read.
+  assert test.json_as('luis', format($q$select to_jsonb(public.save_inventory_proposals(%L, %L::jsonb))$q$, v_d1, v_json)) = '3', 'three proposals saved';
+  assert (select count(*) from public.inventory_movements where dictation_id = v_d1 and status = 'propuesto' and created_by = '00000000-0000-0000-0000-000000001402') = 3, 'all proposals, hers';
+  assert (select read_at = '2026-11-28 12:00:00+00' from public.inventory_dictations where id = v_d1), 'the dictation is read';
+  assert (select quantity is null and unit_other = 'cuñete' from public.inventory_movements where id = v_ids[2]), 'a proposal without a number stays without one';
+  -- A retry after a lost answer saves nothing more.
+  assert test.json_as('luis', format($q$select to_jsonb(public.save_inventory_proposals(%L, %L::jsonb))$q$, v_d1, v_json)) = '0', 'a retry is a no-op';
+  assert (select count(*) from public.inventory_movements where dictation_id = v_d1) = 3, 'still three';
+  -- A proposal the table refuses refuses them all.
+  perform test.sign_in_as('luis');
+  insert into public.inventory_dictations (id, project_id, transcript, spoken_at) values ('50000000-0000-0000-0000-000000018802', v_proj, 'x', now());
+  reset role;
+  perform test.refuses('luis', format($q$select public.save_inventory_proposals('50000000-0000-0000-0000-000000018802', %L::jsonb)$q$,
+    jsonb_build_array(jsonb_build_object('id', gen_random_uuid(), 'kind', 'entrada', 'item_name', 'ok', 'item_key', 'ok', 'quantity', 1, 'unit', 'unidad'),
+                      jsonb_build_object('id', gen_random_uuid(), 'kind', 'entrada', 'item_name', 'mal', 'item_key', 'mal', 'quantity', -1, 'unit', 'unidad'))), '23514');
+  assert (select count(*) from public.inventory_movements where dictation_id = '50000000-0000-0000-0000-000000018802') = 0, 'none of them was kept';
+  assert (select read_at from public.inventory_dictations where id = '50000000-0000-0000-0000-000000018802') is null, 'and the dictation was not marked read';
+
+  -- Confirming: only hers; the edits are applied (the number she filled in, the unit she chose); a discard is a discard.
+  assert test.json_as('omar', format($q$select to_jsonb(array(select public.confirm_inventory_movements(%L::jsonb, array[%L]::uuid[])))$q$,
+    jsonb_build_array(jsonb_build_object('id', v_ids[1], 'kind', 'entrada', 'item_name', 'paneles', 'item_key', 'panel', 'quantity', 40, 'unit', 'unidad')), v_ids[3])) = '[]', 'another obra confirms and discards nothing';
+  assert test.json_as('sara', format($q$select to_jsonb(array(select public.confirm_inventory_movements(%L::jsonb, '{}')))$q$,
+    jsonb_build_array(jsonb_build_object('id', v_ids[1], 'kind', 'entrada', 'item_name', 'paneles', 'item_key', 'panel', 'quantity', 40, 'unit', 'unidad')))) = '[]', 'an SST cannot confirm';
+  assert (select count(*) from public.inventory_movements where dictation_id = v_d1 and status = 'propuesto') = 3, 'nothing moved';
+
+  v_answer := test.json_as('luis', format($q$select to_jsonb(array(select public.confirm_inventory_movements(%L::jsonb, array[%L]::uuid[])))$q$,
+    jsonb_build_array(
+      jsonb_build_object('id', v_ids[1], 'kind', 'entrada', 'item_name', 'Paneles solares', 'item_key', 'panel solar', 'quantity', 40, 'unit', 'unidad'),
+      jsonb_build_object('id', v_ids[2], 'kind', 'entrada', 'item_name', 'cables', 'item_key', 'cable', 'quantity', 6, 'unit', 'otro', 'unit_other', 'cuñete')),
+    v_ids[3]));
+  select array_agg(x::uuid order by o) into v_confirmed from jsonb_array_elements_text(v_answer) with ordinality as t(x, o);
+  assert v_confirmed = array[v_ids[1], v_ids[2]], 'the two she kept are answered';
+  assert (select status = 'confirmado' and item_name = 'Paneles solares' and quantity = 40 from public.inventory_movements where id = v_ids[1]), 'her edit of the name is applied';
+  assert (select status = 'confirmado' and quantity = 6 from public.inventory_movements where id = v_ids[2]), 'the number she filled in is applied';
+  assert (select status from public.inventory_movements where id = v_ids[3]) = 'descartado', 'the third was discarded';
+  -- A retry decides nothing again and answers nothing.
+  assert test.json_as('luis', format($q$select to_jsonb(array(select public.confirm_inventory_movements(%L::jsonb, array[%L]::uuid[])))$q$,
+    jsonb_build_array(jsonb_build_object('id', v_ids[1], 'kind', 'entrada', 'item_name', 'otro nombre', 'item_key', 'otro', 'quantity', 99, 'unit', 'unidad')), v_ids[3])) = '[]', 'a retry answers nothing';
+  assert (select quantity from public.inventory_movements where id = v_ids[1]) = 40, 'and edits nothing of what is confirmed';
+  -- A confirmation with no number is refused, and so is all of it.
+  perform test.sign_in_as('luis');
+  insert into public.inventory_movements (id, project_id, kind, item_name, item_key, quantity, unit, spoken_at)
+  values ('60000000-0000-0000-0000-000000018809', v_proj, 'entrada', 'palas', 'pala', null, 'unidad', now());
+  reset role;
+  perform test.refuses('luis', $q$select public.confirm_inventory_movements('[{"id":"60000000-0000-0000-0000-000000018809","kind":"entrada","item_name":"palas","item_key":"pala","quantity":null,"unit":"unidad"}]'::jsonb, '{}')$q$, '23514');
+  assert (select status from public.inventory_movements where id = '60000000-0000-0000-0000-000000018809') = 'propuesto', 'still a proposal';
+  -- The doors are the signed-in people's: anon calls neither.
+  perform test.refuses('anon', $q$select public.save_inventory_proposals(gen_random_uuid(), '[]')$q$);
+  perform test.refuses('anon', $q$select public.confirm_inventory_movements('[]', '{}')$q$);
 end $$;
 rollback;
 
