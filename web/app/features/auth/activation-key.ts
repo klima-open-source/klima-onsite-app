@@ -2,7 +2,7 @@
  * What the temporary key is, in one place: the server makes it, the web shows it and the phone takes it. Eight digits
  * — a number pad has no letters, and the person types it from a sheet or a voice — shown in two groups of four
  * (`1234 5678`). What is typed is read as digits only: spaces, hyphens and anything else a person adds between
- * the groups are ignored. 10^8 combinations, bound by the lockout on the server (ten failures close the key) and
+ * the groups are ignored. 10^8 combinations, bound by the lockout on the server (thirty failures close the key) and
  * by its seven days.
  */
 

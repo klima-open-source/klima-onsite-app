@@ -78,7 +78,7 @@ están arreglados en el código y no se afirma que hayan pasado una tercera lect
 6. La escalera de bloqueo no se olvidaba justo después de su último paso (la limpieza usaba la hora del último fallo y no la
    del fin del bloqueo): ahora cuenta desde el FIN del bloqueo, y la prueba reproduce la geometría real del fallo.
 7. Tope **por dispositivo**, sea cual sea la cédula: 6 fallos en 24 horas lo ponen en la escalera y 20 en total lo cierran para
-   siempre (403 `device_closed`); se comprueba antes de cualquier `crypt`, candado o escritura.
+   siempre (403 `device_closed`); se comprueba antes de cualquier `crypt` y de cualquier escritura (en `activate` y `cedula-login` después del candado de la huella de esa cédula, que se toma primero).
 8. El contador de una persona conocida **no se olvida por tiempo** (solo un acierto suyo o un restablecimiento lo borra); la clave
    de 8 números tiene su propio tope (30) y activar también limpia el del PIN.
 9. La base guarda `bcrypt(huella-de-cédula : huella-del-secreto)`; solo entran cuentas de dispositivo (anónimas); una cuenta que ya
@@ -86,13 +86,16 @@ están arreglados en el código y no se afirma que hayan pasado una tercera lect
    es el mismo y la importación toma los suyos ordenados.
 10. `POST /api/auth/native/device` no crea cuentas mientras el interruptor esté apagado.
 
-**`/device` y las ráfagas (requisito de despliegue, decidido a propósito).** La ruta no tiene un límite propio: un contador en
-memoria no sirve en Vercel (cada instancia tiene el suyo). Antes de encender el interruptor hay que hacer **una** de dos cosas:
-**A)** una regla de límite de tasa del WAF de Vercel sobre `/api/auth/native/device` (por IP del cliente), o **B)** que el teléfono
-cree su cuenta anónima directamente contra Supabase (`signInAnonymously`), para que GoTrue vea la IP del teléfono y no la del
-servidor. **Si no se hace ninguna:** la entrada sigue siendo segura, pero un tercero puede agotar la cuota anónima (que se cuenta por
-la IP del servidor, una para todos los teléfonos) y **ningún teléfono nuevo podrá activarse ni entrar mientras dure**, y el proyecto
-acumula cuentas anónimas. Detalle en `web/docs/operacion.md`, «Acceso por cédula y PIN: encendido», punto 3.
+**El requisito de despliegue: el límite de inicios de sesión anónimos de Supabase (y su CAPTCHA).** La llave pública de Supabase está en la
+app: cualquiera puede llamar directo al registro anónimo de GoTrue, con el interruptor apagado o encendido. **Lo único que acota
+cuántas cuentas anónimas se crean es la configuración de Supabase** (límite por IP y CAPTCHA): fijarla es el requisito. La ruta
+`/api/auth/native/device` no tiene límite propio (un contador en memoria no sirve en Vercel) y se niega (503) a crear cuentas con el
+interruptor apagado, lo que solo cierra esa ruta. Como por ella quien llama a GoTrue es el servidor, hay **una sola cuota para todos
+los teléfonos** y un tercero puede agotarla: ningún teléfono nuevo podría activarse ni entrar mientras dure. Para repartirla: **A)** una
+regla de límite de tasa del WAF de Vercel sobre las rutas de entrada (20 por 10 minutos por IP, el número de `operacion.md`), o **B)**
+que el teléfono cree su cuenta anónima directo contra Supabase (`signInAnonymously`): es un cambio en la app, y entonces `/device`,
+el interruptor y su CAPTCHA dejan de proteger la creación de cuentas (queda solo el CAPTCHA de Supabase). Detalle en
+`web/docs/operacion.md`, «Acceso por cédula y PIN: encendido», punto 3.
 
 Contrato con el teléfono, tal como queda: el teléfono pide primero su cuenta (`/api/auth/native/device`); `activate` y
 `cedula-login` exigen esa sesión y responden `{ user, client }` sin sesión nueva; un fallo de credenciales es 403
@@ -102,17 +105,19 @@ sirvió a otra persona) es 403 `device_closed` —el teléfono descarta esa cuen
 **Límites conocidos** (verificados leyendo el código, no resueltos):
 
 - **El historial sigue a la persona, no al teléfono, para lo que ella lee de lo suyo.** Sus reportes (y sus archivos), «Mi mes»
-  y el conteo de reportes a tiempo, «Lo que pediste», lo que la presencia le muestra de vuelta, sus visitantes y la tabla de la semana
+  y el conteo de reportes a tiempo, «Lo que pediste», sus visitantes y la tabla de la semana
   se leen por **todas las cuentas que alguna vez fueron suyas** (`person_accounts`, `my_accounts()`): un teléfono nuevo ve lo del
   anterior; la persona que use después ese mismo teléfono **no** (esa cuenta se cierra para ella y recibe una propia); una persona
-  retirada no ve nada, ni lo que escribió. Lo que se **escribe** sigue a nombre de la cuenta que lo escribió (no se reescribe
+  retirada no ve nada, ni lo que escribió (ni ninguna de sus cuentas de teléfono: solo una cuenta de correo que la oficina unió y que sigue siendo su acceso por correo conserva lo suyo). **Los eventos de presencia y la ubicación NO siguen a la persona:** son por cuenta, a propósito (adivinar un PIN no da el rastro de dónde estuvo). Lo que se **escribe** sigue a nombre de la cuenta que lo escribió (no se reescribe
   historia). **Lo que sigue siendo por cuenta:** publicar o revisar un reporte solo lo hace la cuenta que lo escribió (un reporte que
   quedó sin publicar en un teléfono viejo no se publica desde el nuevo); los avisos se envían a la cuenta que tenía la asignación en
-  ese momento; los términos de presencia se aceptan por cuenta; y la tabla de la semana puede mostrar dos filas de la misma persona si
-  su cuenta de correo y su teléfono tienen obra asignada a la vez. Los reportes sin enviar que queden en el teléfono viejo no salen de
+  ese momento; los términos de presencia se aceptan por cuenta; y la tabla de la semana muestra **una fila por persona** (la del teléfono que tiene ahora); quien entra por la cuenta de correo de una persona
+  unida no aparece como «yo» en esa tabla. Los reportes sin enviar que queden en el teléfono viejo no salen de
   ahí mientras su cuenta esté sin rol. Una cuenta de correo que la oficina une a una persona («Unir con cuenta de correo» en
-  «Personas», o la columna de correo del listado) aporta sus filas a lo «mío» de la persona y sigue funcionando igual; no hereda lo
-  que la persona hace desde el teléfono, y la persona sin obra propia toma la de esa cuenta al activar.
+  «Personas», o la columna de correo del listado) solo se acepta si tiene el correo **confirmado**, no es anónima y su cargo es **el mismo** que
+  el de la persona (residente, SST o almacenista: nunca administrador, líder, oficina, robot ni técnico); se puede quitar («Quitar cuenta de correo»,
+  sola mientras la persona no haya activado; con un motivo escrito si ya activó). Aporta sus filas a lo «mío» de la persona y sigue funcionando igual; no hereda lo
+  que la persona hace desde el teléfono, y la persona sin obra propia toma las obras activas y reales de esa cuenta al activar (con la oficina como quien las asignó y su origen anotado). Lo heredado no se deshace al quitar la cuenta.
 - **Términos de presencia.** Quien entra con cédula no tiene dónde aceptar los términos del registro de llegada (solo se
   aceptan en la web con correo). El servidor responde `sin_terminos` y el teléfono pausa ese registro hasta el próximo
   arranque en frío, sin error y sin reintentos. Decidir con jurídica dónde se aceptan es del dueño.
@@ -164,7 +169,8 @@ correo. Los residentes que solo tienen cédula (sin correo) siguen sin poder usa
 ## Lo que el dueño todavía debe decidir o hacer
 
 - Activar el inicio de sesión anónimo en Supabase y fijar su límite; crear y custodiar `NUXT_CEDULA_PEPPER`; y antes de encender el interruptor, **decidir cómo se limitan las ráfagas de `/device`**: regla de límite de tasa en el WAF de Vercel (A) o que el teléfono cree su cuenta anónima directo contra Supabase (B) — ver «`/device` y las ráfagas» arriba.
-- **El área legal debe confirmar la versión 2 del texto de O&M (`2026-12-03`, `web/app/features/terms/text.ts`) antes de encender O&M.** No trae NIT, correo de datos ni dirección de la política: si los quiere en el texto, es una versión 3 con su propia migración.
+- **El área legal debe confirmar la versión 2 del texto de O&M (`2026-12-03`, `web/app/features/terms/text.ts`) antes de encender O&M — y `20261203010000_terms_v2` NO se aplica hasta que lo confirme:** esa migración publica una fila que vuelve inmutable un texto que jurídica todavía no ha confirmado (si cambia una palabra después, hay que hacer una versión 3). Fuera de eso la migración es independiente del resto (solo inserta una fila en `terms_versions`, y no hace nada si la tabla no existe). El texto no trae NIT, correo de datos ni dirección de la política: si los quiere, es una versión 3 con su propia migración.
+- **Cuántos números debe tener el PIN para entrar en un teléfono nuevo (decisión del dueño).** Hoy son 4 a 8 y quien lo adivina recibe el rol y la historia de la persona (reportes, visitantes, mes). La cuenta de la revisión: 10 intentos por persona en total, sin olvido por tiempo; para un PIN de 4 números elegido por una persona (los fáciles ya se rechazan) la probabilidad de acierto es del orden de **1 a 3 %** por persona, y rociando una nómina de 300 cédulas se esperan de 3 a 9 cuentas tomadas (cada una cuesta una cuenta anónima). Opciones: exigir **6 números** al menos para entrar en un teléfono nuevo, o poner **una espera o un aviso** (a la persona y a la oficina) antes de que la cuenta nueva reciba la historia. Mientras no se decida, queda como está.
 - Agregar al listado de personal el código de obra de cada persona, y decidir si los ingenieros de proyectos reportan.
 - Confirmar el festivo del 9 de julio en el conteo de reportes a tiempo y los 15 días de gracia de `can_report_in`.
 - Las condiciones previas de los cinco puntos del audio (instructivo, paso 1.1).

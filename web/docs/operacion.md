@@ -676,7 +676,7 @@ tanda), sola, en su propia transacción, como las demás y **fuera de hora pico*
    acierto o un restablecimiento), así que el tope de 24 horas no se reinicia. **Tope total por dispositivo, sea cual sea la
    cédula y la credencial:** 6 fallos en 24 horas lo ponen en la escalera (15 min, doblando) y **20 fallos en total sin un acierto
    lo cierran para siempre** (403 `device_closed`: el teléfono tiene que descartar esa cuenta y pedir una nueva; un acierto borra
-   la cuenta del dispositivo); se comprueba **antes** de cualquier `crypt`, candado o escritura. Además, contra una misma
+   la cuenta del dispositivo); se comprueba antes de cualquier `crypt` y de cualquier escritura; en `activate` y `cedula-login` el candado de la huella de esa cédula se toma antes (un dispositivo cerrado que martilla una misma cédula hace cola en ese candado, sin gastar un `crypt`). Además, contra una misma
    cédula, desde cualquier dispositivo y sin un acierto en medio: **10 fallos de PIN o 30 de clave (la clave son 8 números)
    cierran esa credencial**: el PIN hasta que el residente o la oficina restablezca a la persona, y la clave se invalida hasta que
    se emita una nueva (403 «Acceso bloqueado. Pide que te lo restablezcan.»). **Ese contador de una persona conocida NO se olvida
@@ -737,23 +737,25 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
    dispositivo, credencial cerrada) responden **sin gastar un `crypt`** (cost 10, ≈ 60 ms); el punto de registro anónimo de GoTrue
    se puede llamar directo con la llave pública y solo da cuentas sin rol, que no leen ni escriben nada.
 
-   **`/device` y las ráfagas: requisito del despliegue (no resuelto en el código, a propósito).** La ruta `POST /api/auth/native/device`
-   no está detrás de ningún límite propio: sin sesión, cualquiera puede llamarla, y cada llamada crea una cuenta anónima en
-   Supabase. Lo que existe: (a) **se niega a crear cuentas mientras el interruptor `cedula_access_enabled` esté apagado** (responde 503;
-   una vía cerrada no llena el proyecto de cuentas); (b) el límite de GoTrue para anónimos, que se cuenta por **la IP de este
-   servidor** (una sola cuota para todos los teléfonos), así que un atacante puede **agotarla y dejar a los teléfonos legítimos sin
-   cuenta nueva** (429) — no abre nada, pero niega el servicio. Un contador en memoria dentro de la función no sirve en Vercel
-   (cada instancia tiene el suyo y se reinicia), y por eso no se puso. **Lo que hay que hacer antes de encender el interruptor,
-   una de dos:**
-   - **Opción A, recomendada y la más barata:** una **regla de límite de tasa del WAF de Vercel** sobre la ruta
-     `/api/auth/native/device` (por IP del cliente, p. ej. 10 por minuto y 60 por hora; ver `vercel firewall`). Es la única que ve la IP
-     real del teléfono.
-   - **Opción B:** que **el teléfono cree su cuenta anónima directamente contra Supabase** (`signInAnonymously` con la llave
-     pública) en vez de pasar por este servidor: GoTrue ve entonces la IP del teléfono y la cuota es por teléfono, no global. Es un
-     cambio en la app, no en el servidor.
-   **Si no se hace ninguna:** la entrada sigue siendo segura (una cuenta anónima no puede nada y cada cédula tiene su tope total),
-   pero un tercero puede agotar la cuota anónima y **ningún teléfono nuevo podrá activarse ni entrar mientras dure el ataque**, y
-   el proyecto acumulará cuentas anónimas (la limpieza manual de más abajo). Decidirlo antes del piloto es del dueño.
+   **El requisito del despliegue: el límite de inicios de sesión anónimos de Supabase (y su CAPTCHA).** La llave pública de Supabase
+   está dentro de la app, así que **cualquiera puede llamar directo al registro anónimo de GoTrue** (`POST /auth/v1/signup`) mientras
+   «Allow anonymous sign-ins» esté activo, con el interruptor de cédula apagado o encendido: nada de este servidor lo cubre. **Lo único
+   que acota cuántas cuentas anónimas se crean es la configuración de Supabase** («Rate limit for anonymous users», por IP de quien
+   llama, y el CAPTCHA si se enciende): fijarla es el requisito, y es del dueño. Además, `POST /api/auth/native/device` (la ruta de este
+   servidor que crea la cuenta del teléfono) **no tiene límite propio** —un contador en memoria no sirve en Vercel: cada instancia
+   tiene el suyo y se reinicia— y sí se **niega (503) a crear cuentas mientras el interruptor `cedula_access_enabled` esté apagado**,
+   lo que solo cierra esa ruta, no el registro directo. Como la cuota de GoTrue se cuenta por la IP de quien llama y por esta ruta
+   quien llama es el servidor, **una sola cuota sirve a todos los teléfonos y un tercero puede agotarla** (429) y dejar sin cuenta
+   nueva a los teléfonos legítimos: no abre nada, niega el servicio. Para repartirla, una de dos:
+   - **Opción A, la más barata:** una **regla de límite de tasa del WAF de Vercel** (ver `vercel firewall`) sobre las tres rutas de
+     entrada, con el número del punto 4 de abajo. Es la única que ve la IP real del teléfono por esta ruta.
+   - **Opción B:** que **el teléfono cree su cuenta anónima directamente contra Supabase** (`signInAnonymously` con la llave pública):
+     GoTrue ve la IP del teléfono y la cuota es por teléfono, no global. **Costos:** es un cambio en la app, no en el servidor; y
+     entonces `/device`, el interruptor y el CAPTCHA por este servidor **dejan de proteger la creación de cuentas** (el 503 con el
+     interruptor apagado ya no frena nada): queda solo el CAPTCHA de Supabase, si se enciende, y el límite por IP de GoTrue.
+   **Si no se hace ninguna cosa de esas** (ni el límite de Supabase fijado a propósito): la entrada sigue siendo segura (una cuenta
+   anónima no puede nada y cada cédula tiene su tope total), pero se pueden crear cuentas sin freno, o agotar la cuota y **ningún
+   teléfono nuevo podrá activarse ni entrar mientras dure**; el proyecto acumulará cuentas anónimas (limpieza manual, abajo).
    **Limpieza (las cuentas anónimas sin dueño se acumulan en `auth.users`; también las de teléfonos reemplazados):** no hay
    limpieza automática; manual, como operador, en el editor SQL, fuera de hora pico y cada cierto tiempo (primero contar, luego
    borrar). Una cuenta con historial de obra (`project_assignments`) no se puede borrar y se deja:
@@ -763,10 +765,11 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
    where u.is_anonymous and u.created_at < now() - interval '14 days'
      and coalesce(u.raw_app_meta_data ->> 'role', '') = ''
      and not exists (select 1 from public.people p where p.user_id = u.id)
-     and not exists (select 1 from public.project_assignments a where a.user_id = u.id);
+     and not exists (select 1 from public.project_assignments a where a.user_id = u.id)
+     and not exists (select 1 from public.person_accounts b where b.account_id = u.id);
    -- el mismo `where` en un `delete from auth.users u where …` cuando el conteo sea el esperado.
    ```
-4. **Regla del WAF de Vercel:** 20 llamadas por 10 minutos por IP a `/api/auth/native/device`, `/activate` y `/cedula-login` (una
+4. **Regla del WAF de Vercel (el único número):** 20 llamadas por 10 minutos por IP a `/api/auth/native/device`, `/activate` y `/cedula-login` (una
    cuadrilla en la misma antena comparte IP; si estorba, se sube sin publicar versión). El servidor **no tiene limitador propio**
    (la aplicación no tiene ninguno que reutilizar): lo acotan el WAF, los límites de Supabase y, en la base, el bloqueo por
    dispositivo y por cédula.
@@ -813,6 +816,8 @@ Para tener a toda la gente registrada **antes** de que nadie abra la app. Es un 
 su propia conexión a la base; no pasa por la API y ninguna función suya está a disposición de ningún rol de la API (ni siquiera
 `service_role`). Registra a cada persona como `registrada`, **sin clave** (las claves se entregan una por una con «Restablecer
 acceso»), con las mismas reglas que «Importar listado» de «Personas».
+
+El script **no pone la cadena de conexión en ningún argumento de proceso** (la separa y se la pasa a `psql` por el entorno, junto con nada más: ni la pimienta) y, si la base responde con un error, imprime **solo su clase** (`SQLSTATE …`) y el lote y la fila donde pasó, nunca las líneas de detalle (que pueden traer una fila). Si un lote falla, imprime antes lo que ya se confirmó; volver a correrlo no repite nada.
 
 Antes: la migración `20261203000000_cedula_accounts` aplicada (si falta, el script lo dice y no hace nada) y las dos variables en
 **tu terminal**, nunca en el chat ni en un archivo (el script no las imprime ni las escribe):
