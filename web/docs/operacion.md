@@ -1155,3 +1155,29 @@ Dos mensajes listos para reenviar, antes de las 6:00 a. m.
   hilo de Discord de una obra se siguen cambiando en Supabase.
 - **Revisión con Claude:** necesita señal. Sin ella el reporte se guarda y se envía igual, y se
   revisa después; nunca se bloquea.
+
+## «Cómo va la obra» (rama aparte `cronograma-avance`, no incluida en la entrega)
+
+Solo si esta rama se publica. Lleva **una migración**, `20261203030000_solarverso_report` (dos columnas en `projects` y
+dos funciones), con las reglas de siempre: **sola, en su propia llamada y su propia transacción**, con
+`set local lock_timeout = '3s';` primero. Va después de `20261203021000` (no depende de las de cédula; sí de
+`is_admin` e `is_reminder_bot`, ya aplicadas).
+
+- **Orden.** Lo preferible es aplicarla **antes** de publicar el código. No es obligatorio: sin ella, la ruta
+  `GET /api/projects/:id/schedule` responde solo con el hito (sin actividades ni suministros) y deja una línea en el log
+  (`cronograma`: «20261203030000_solarverso_report is not applied»); la tarea diaria no puede pedir los reportes, lo
+  registra y la copia de proyectos sigue igual. Nada falla con un 500.
+- **Comprobar que quedó:** `select to_regclass('public.projects') is not null and exists (select 1 from information_schema.columns where table_name = 'projects' and column_name = 'solarverso_report');`
+- **Permiso de la cuenta de servicio de Solarverso.** El reporte se lee con la misma cuenta que lee la lista
+  (`solarversoUsername`), y hay que confirmar que puede leer `/project/:id/activities/report_project/`. Cómo saberlo en el
+  log de la tarea de las 4:00 (ámbito `cronograma`):
+  - **Una sola línea** con un error 401/403 (o `403`/`401` en la respuesta) y ninguna otra de reportes: la cuenta está
+    rechazada. La tarea para al primer rechazo y no vuelve a iniciar sesión; ninguna obra tendrá actividades ni
+    suministros hasta que Solarverso le dé el permiso.
+  - Varias líneas `404`, una por obra: esas obras no existen allí; las otras sí se leen.
+  - «Out of time for the reports: N obras wait for tomorrow»: Solarverso estuvo lenta; se agota a los 120 s y mañana
+    empiezan las obras con el reporte más viejo.
+  - «Solarverso sent no usable report» o «kept the previous»: el reporte llegó vacío o con la forma cambiada; la obra
+    conserva el anterior con su fecha.
+  - Ninguna línea `cronograma`: todo se leyó.
+

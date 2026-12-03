@@ -280,3 +280,20 @@ reproductor en un navegador.
 - Arquitectura del servidor: `web/docs/ARCHITECTURE.md`. Operación: `web/docs/operacion.md`.
 - Antes de compilar una versión para tiendas: `npm run check:release` (falla nombrando los dos valores del texto de
   consentimiento que debe dar el área legal).
+
+## «Cómo va la obra» — rama aparte `cronograma-avance`, no incluida en la entrega
+
+Nada de esto está en la rama de la entrega: vive en `cronograma-avance` y se decide aparte. Una tarjeta en la casa del
+residente, el SST y el almacenista, y una pantalla, que cuentan en palabras cómo va la obra frente al cronograma de
+Solarverso («Cableado: va atrás», «En marcha: Cimentaciones»; al almacenista, el próximo suministro con fecha). Solo
+lectura: nada se escribe en Solarverso.
+
+- **Qué lleva:** `GET /api/projects/:id/schedule` (permiso `schedule:read`), la migración
+  `20261203030000_solarverso_report` (**sola, antes del código**; ver `web/docs/operacion.md`), una lectura diaria extra
+  del reporte de cada obra en construcción con gente, y la tarjeta y pantalla del teléfono con su copia por persona.
+- **Condición de Solarverso:** la cuenta de servicio debe poder leer `/project/:id/activities/report_project/`. No se
+  comprobó (se leyó con el permiso de otro usuario). Si se la rechazan, la tarea lo anota en el log (`cronograma`) y la
+  tarjeta solo muestra el hito en curso.
+- **No verificado:** la forma real del reporte más allá de la ilustrada, un teléfono real, el tiempo de Solarverso frente
+  al límite de la tarea.
+
