@@ -13121,11 +13121,11 @@ declare
   -- (is she someone?), compute from their arguments, or act on rows that are only ever the caller's own.
   v_harmless constant text[] := array[
     'approved_name', 'approved_role', 'assigned_residents', 'author_display_name', 'can_read_visitor_report',
-    'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_set_photo_point', 'can_take_photo_frame', 'can_write_visit', 'can_write_visitor_report',
+    'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_publish_photo_frame', 'can_set_photo_point', 'can_take_photo_frame', 'can_write_visit', 'can_write_visitor_report',
     'choosable_projects', 'delete_push_subscription', 'has_accepted_terms', 'has_app_role',
     'is_admin', 'is_assigned_to_project', 'is_auditor', 'is_demo_account', 'is_om_technician', 'is_open_report_of_author', 'is_project_member',
     'is_recent_report_of_author', 'is_reminder_bot', 'is_report_author', 'is_supervisor', 'jwt_role', 'leads_project', 'leads_region',
-    'mark_media_published', 'mark_report_published', 'moment_of', 'my_account_status', 'my_photo_points', 'my_role', 'owns_photo_object', 'my_terms_status',
+    'mark_media_published', 'mark_report_published', 'moment_of', 'my_account_status', 'my_photo_points', 'my_role', 'owns_photo_object', 'photo_frame_is_mine', 'my_terms_status',
     'om_media_consistent', 'om_try_uuid', 'project_board', 'project_day_board', 'record_location_pings', 'record_usage_events',
     'replace_push_subscription', 'report_clock', 'save_media_transcript', 'site_codes', 'site_projects',
     'site_status_of', 'site_thread_codes', 'texts_fit', 'visitable_farms'];
@@ -14557,8 +14557,13 @@ begin
   perform test.new_frame('sara', v_f1, v_proj, v_p1, '2026-11-28 11:50:00+00');
   assert (select count(*) from public.photo_frames where point_id = v_p1) = 4, 'the same frame twice is one frame';
   -- The same id by someone else is the same refusal as a point she may not use: nothing says it exists.
-  perform test.refuses('luis', test.frame_call(v_f1, v_proj, v_p1, '2026-11-28 11:50:00+00'));
-  perform test.refuses('luis', test.frame_call(v_f1, v_proj, v_p2, '2026-11-28 11:50:00+00'));
+  perform test.refuses('luis', test.frame_call(v_f1, v_proj, v_p1, '2026-11-28 11:50:00+00'), '22023');
+  perform test.refuses('luis', test.frame_call(v_f1, v_proj, v_p2, '2026-11-28 11:50:00+00'), '22023');
+  assert (select detail from test.message_detail_of('luis', test.frame_call(v_f1, v_proj, v_p1, '2026-11-28 11:50:00+00'))) = 'photo_missing', 'the same answer as a photo that is not hers';
+  -- Whether a frame is already stored and hers is asked apart: hers yes, someone else''s no, and nothing else is said.
+  assert test.json_as('sara', format($q$select to_jsonb(public.photo_frame_is_mine(%L))$q$, v_f1)) = 'true'::jsonb, 'her own frame';
+  assert test.json_as('luis', format($q$select to_jsonb(public.photo_frame_is_mine(%L))$q$, v_f1)) = 'false'::jsonb, 'not someone else''s';
+  assert test.json_as('luis', format($q$select to_jsonb(public.photo_frame_is_mine(%L))$q$, v_f5)) = 'false'::jsonb, 'nor an id that is not there';
   perform test.refuses('beni', test.frame_call(v_f1, v_proj, v_p1, '2026-11-28 11:50:00+00'));
 
   perform test.refuses('beni', test.frame_call(v_f5, v_proj, v_p1, '2026-11-28 11:50:00+00'));
@@ -14641,6 +14646,12 @@ begin
   assert test.json_as('luis', format($q$select to_jsonb(public.claim_photo_frame_publication(%L))$q$, v_f2)) = 'false'::jsonb, 'a frame that does not cover its day is never claimed';
   perform set_config('klima.test_now', '2026-11-28 12:06:00+00', true);
   assert test.json_as('luis', format($q$select to_jsonb(public.claim_photo_frame_publication(%L))$q$, v_f1)) = 'true'::jsonb, 'a claim older than 5 minutes is taken again';
+  -- Only whoever holds the claim releases it or marks the frame.
+  perform test.sign_in_as('sara');
+  perform public.release_photo_frame_claim(v_f1);
+  perform public.mark_photo_frame_published(v_f1, '1600000000000000009');
+  reset role;
+  assert (select publish_claimed_by = '00000000-0000-0000-0000-000000001402' and published_at is null from public.photo_frames where id = v_f1), 'someone else neither releases nor marks';
   perform test.refuses('luis', format($q$select public.mark_photo_frame_published(%L, 'no es un id')$q$, v_f1));
   perform test.refuses('beni', format($q$select public.mark_photo_frame_published(%L, '1600000000000000001')$q$, v_f1));
   perform test.sign_in_as('luis');
@@ -14665,6 +14676,19 @@ begin
   assert public.claim_photo_frame_publication(v_f3) = false, 'the sixth is refused';
   reset role;
   assert (select publish_gave_up_at is not null from public.photo_frames where id = v_f3), 'and the frame is set aside';
+  -- An admin reopens a frame that was set aside, and it is recorded; nobody else does.
+  perform test.refuses('rosa', format($q$select public.reopen_photo_frame_publication(%L)$q$, v_f3));
+  perform test.refuses('luis', format($q$select public.reopen_photo_frame_publication(%L)$q$, v_f3));
+  perform test.refuses('beni', format($q$select public.reopen_photo_frame_publication(%L)$q$, v_f3));
+  perform test.refuses('anon', format($q$select public.reopen_photo_frame_publication(%L)$q$, v_f3));
+  perform test.sign_in_as('dario');
+  perform public.reopen_photo_frame_publication(v_f3);
+  perform public.reopen_photo_frame_publication(v_f1);
+  reset role;
+  assert (select publish_gave_up_at is null and publish_attempts = 0 and publish_reopened_by = '00000000-0000-0000-0000-00000000000d'
+                 and publish_reopened_at is not null from public.photo_frames where id = v_f3), 'reopened, with the count at zero, by whom and when';
+  assert (select publish_reopened_at is null from public.photo_frames where id = v_f1), 'a frame that was not set aside is left as it is';
+  assert test.json_as('dario', format($q$select to_jsonb(public.claim_photo_frame_publication(%L))$q$, v_f3)) = 'true'::jsonb, 'and the admin can post it now';
   perform set_config('klima.test_now', '2026-11-28 12:00:00+00', true);
 
   -- A retired point keeps its frames, accepts no new ones, and makes room for another.
@@ -14691,6 +14715,7 @@ begin
   assert test.count_as('luis', 'select count(*) from storage.objects where bucket_id = ''photo-day''') = 0, 'no file';
   perform test.refuses('luis', test.frame_call('40000000-0000-0000-0000-0000000172fe', v_proj, v_p1, '2026-11-28 11:50:00+00'));
   perform test.refuses('luis', format($q$insert into storage.objects (bucket_id, name, owner_id) values ('photo-day', %L, '00000000-0000-0000-0000-000000001402')$q$, test.photo_path(v_proj, v_p1, 'frame', '40000000-0000-0000-0000-0000000172fe')));
+  assert test.json_as('luis', format($q$select to_jsonb(public.photo_frame_is_mine(%L))$q$, v_f2)) = 'true'::jsonb, 'a retry of her own frame is still hers after she was moved';
   perform test.new_point('ana', v_magangue, '30000000-0000-0000-0000-000000017299', 'Magangué');
   assert test.count_as('lina', 'select count(*) from public.photo_points') = 0, 'a regional leader of the region reads no point';
   assert test.count_as('lina', 'select count(*) from storage.objects where bucket_id = ''photo-day''') = 0, 'nor a file';

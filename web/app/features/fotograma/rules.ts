@@ -1,4 +1,4 @@
-/** What «Foto del día» allows. The database holds the same limits (`20261203010000_photo_of_the_day`). */
+/** What «Foto del día» allows. The database holds the same limits (`20261203020000_photo_of_the_day`). */
 export const PHOTO_POINT_NAME_MAX = 40
 export const PHOTO_POINT_HINT_MAX = 80
 /** Frames and points listed per request. */

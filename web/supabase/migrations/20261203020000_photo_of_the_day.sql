@@ -4,7 +4,7 @@
 -- WHAT IS STORED. A point (`photo_points`): up to 3 active ones per project, each with a name, an optional hint, and
 -- the path of its reference photo. A frame (`photo_frames`): one photo of a point, with who took it and when. A frame
 -- records project, point, person, time and the file: NO coordinate. The files live in their own bucket, `photo-day`
--- (`20261203011000_photo_of_the_day_storage`), whose policies mirror the table policies exactly: no grace period, no
+-- (`20261203021000_photo_of_the_day_storage`), whose policies mirror the table policies exactly: no grace period, no
 -- terrain, no leader. The server rewrites every photo without metadata before it stores it (`photo-privacy.ts`) and
 -- again before it serves or posts it; the database cannot read bytes, so what it guarantees is who may write and
 -- read, and that a row only ever names an object the caller put in that project's folder.
@@ -64,6 +64,18 @@ $$;
 
 revoke execute on function public.can_take_photo_frame(uuid) from public, anon;
 grant execute on function public.can_take_photo_frame(uuid) to authenticated;
+
+-- Who may publish a frame to the obra's thread: whoever may take frames there, and an admin (who reopens a frame that
+-- was set aside).
+create function public.can_publish_photo_frame(p_project_id uuid) returns boolean
+language sql stable
+set search_path = ''
+as $$
+  select public.is_admin() or public.can_take_photo_frame(p_project_id)
+$$;
+
+revoke execute on function public.can_publish_photo_frame(uuid) from public, anon;
+grant execute on function public.can_publish_photo_frame(uuid) to authenticated;
 
 -- Who creates points and changes their reference: the project's resident, or an admin.
 create function public.can_set_photo_point(p_project_id uuid) returns boolean
@@ -214,6 +226,11 @@ create table public.photo_frames (
   publish_attempts smallint not null default 0,
   -- Set aside: no longer retried (too many failures, or too old to be posted).
   publish_gave_up_at timestamptz,
+  -- Who holds the claim: only she may release it or mark the frame.
+  publish_claimed_by uuid,
+  -- An admin reopened a frame that was set aside: recorded, never undone.
+  publish_reopened_at timestamptz,
+  publish_reopened_by uuid references auth.users (id),
   discord_message_id text,
   published_at timestamptz,
   foreign key (point_id, project_id) references public.photo_points (id, project_id),
@@ -229,6 +246,7 @@ create unique index photo_frames_first_of_day_idx on public.photo_frames (point_
 create index photo_frames_point_taken_idx on public.photo_frames (point_id, taken_at);
 create index photo_frames_project_idx on public.photo_frames (project_id);
 create index photo_frames_taken_by_idx on public.photo_frames (taken_by);
+create index photo_frames_reopened_by_idx on public.photo_frames (publish_reopened_by) where publish_reopened_by is not null;
 -- The ones still to post.
 create index photo_frames_unpublished_idx on public.photo_frames (project_id, publish_attempts, taken_at)
   where first_of_day and published_at is null and publish_gave_up_at is null;
@@ -242,6 +260,20 @@ create policy photo_frames_select on public.photo_frames for select to authentic
 
 revoke all on public.photo_frames from public, anon, authenticated;
 grant select on public.photo_frames to authenticated;
+
+-- Whether this frame id is already stored AND is the caller's: the server asks it before anything else, so a retry
+-- after a lost answer is answered «already stored» even if the person was moved or the point retired meanwhile. It
+-- says nothing about anyone else's frames.
+create function public.photo_frame_is_mine(p_id uuid) returns boolean
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select exists (select 1 from public.photo_frames f where f.id = p_id and f.taken_by = auth.uid())
+$$;
+
+revoke execute on function public.photo_frame_is_mine(uuid) from public, anon;
+grant execute on function public.photo_frame_is_mine(uuid) to authenticated;
 
 -- Adds a frame whose photo the caller already uploaded (`<project>/<point>/frame-<id>.jpg`). A resident, SST or
 -- storekeeper assigned to the project. The day, the author and whether it covers its day are decided here (see the
@@ -272,7 +304,8 @@ begin
     if exists (select 1 from public.photo_frames f where f.id = p_id and f.taken_by = v_uid and f.point_id = p_point_id) then
       return;
     end if;
-    raise exception 'No puedes mandar fotos a este punto.' using errcode = '42501';
+    -- The same answer as a photo that is not hers: nothing says whether the id is taken.
+    raise exception 'La foto no está subida.' using errcode = '22023', detail = 'photo_missing';
   end if;
   if v_retired is not null then
     raise exception 'Este punto de foto ya no está activo.' using errcode = '22023', detail = 'point_retired';
@@ -377,11 +410,11 @@ declare
   v_claimed integer;
 begin
   select f.project_id into v_project from public.photo_frames f where f.id = p_frame_id;
-  if v_project is null or not public.can_take_photo_frame(v_project) then
+  if v_project is null or not public.can_publish_photo_frame(v_project) then
     raise exception 'No puedes publicar esta foto.' using errcode = '42501';
   end if;
   update public.photo_frames
-  set publish_claimed_at = v_now, publish_attempts = publish_attempts + 1
+  set publish_claimed_at = v_now, publish_claimed_by = auth.uid(), publish_attempts = publish_attempts + 1
   where id = p_frame_id and first_of_day and published_at is null and publish_gave_up_at is null
     and publish_attempts < 5
     and (publish_claimed_at is null or publish_claimed_at < v_now - interval '5 minutes');
@@ -408,17 +441,19 @@ declare
   v_project uuid;
 begin
   select f.project_id into v_project from public.photo_frames f where f.id = p_frame_id;
-  if v_project is null or not public.can_take_photo_frame(v_project) then
+  if v_project is null or not public.can_publish_photo_frame(v_project) then
     raise exception 'No puedes publicar esta foto.' using errcode = '42501';
   end if;
-  update public.photo_frames set publish_claimed_at = null where id = p_frame_id and published_at is null;
+  -- Only whoever holds the claim gives it back.
+  update public.photo_frames set publish_claimed_at = null, publish_claimed_by = null
+  where id = p_frame_id and published_at is null and publish_claimed_by = auth.uid();
 end;
 $$;
 
 revoke execute on function public.release_photo_frame_claim(uuid) from public, anon;
 grant execute on function public.release_photo_frame_claim(uuid) to authenticated;
 
--- Notes that a frame went out to Discord: only a frame whose claim is held, and only a message id as Discord
+-- Notes that a frame went out to Discord: only by the one who holds its claim, and only a message id as Discord
 -- writes them. Once.
 create function public.mark_photo_frame_published(p_frame_id uuid, p_message_id text) returns void
 language plpgsql
@@ -429,14 +464,37 @@ declare
   v_project uuid;
 begin
   select f.project_id into v_project from public.photo_frames f where f.id = p_frame_id;
-  if v_project is null or not public.can_take_photo_frame(v_project) or p_message_id !~ '^[0-9]{5,25}$' then
+  if v_project is null or not public.can_publish_photo_frame(v_project) or p_message_id !~ '^[0-9]{5,25}$' then
     raise exception 'No puedes marcar esta foto.' using errcode = '42501';
   end if;
+  -- Only a frame whose claim the caller holds.
   update public.photo_frames
-  set discord_message_id = p_message_id, published_at = public.report_clock(), publish_claimed_at = null
-  where id = p_frame_id and first_of_day and published_at is null and publish_claimed_at is not null;
+  set discord_message_id = p_message_id, published_at = public.report_clock(), publish_claimed_at = null,
+      publish_claimed_by = null
+  where id = p_frame_id and first_of_day and published_at is null and publish_claimed_by = auth.uid();
 end;
 $$;
 
 revoke execute on function public.mark_photo_frame_published(uuid, text) from public, anon;
 grant execute on function public.mark_photo_frame_published(uuid, text) to authenticated;
+
+-- Reopens a frame that was set aside (it failed 5 times, or it was too old to be posted): an admin's decision, and
+-- recorded. The count starts again; the next frame of the obra, or the admin's own request, posts it.
+create function public.reopen_photo_frame_publication(p_frame_id uuid) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Solo un administrador puede publicar de nuevo.' using errcode = '42501';
+  end if;
+  update public.photo_frames
+  set publish_gave_up_at = null, publish_attempts = 0, publish_claimed_at = null, publish_claimed_by = null,
+      publish_reopened_at = public.report_clock(), publish_reopened_by = auth.uid()
+  where id = p_frame_id and first_of_day and published_at is null and publish_gave_up_at is not null;
+end;
+$$;
+
+revoke execute on function public.reopen_photo_frame_publication(uuid) from public, anon;
+grant execute on function public.reopen_photo_frame_publication(uuid) to authenticated;

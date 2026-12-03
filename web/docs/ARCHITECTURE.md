@@ -624,7 +624,7 @@ otra cosa). No se graba la pantalla.
 Cada día se le pide a la gente de una obra **una** foto desde el mismo lugar, para que con las semanas los cuadros armen un
 fotograma de la construcción. No frena ni retrasa ningún reporte ni la asistencia.
 
-- **Datos** (`20261203010000_photo_of_the_day`, `20261203011000_photo_of_the_day_storage`): `photo_points` (hasta 3 activos por
+- **Datos** (`20261203020000_photo_of_the_day`, `20261203021000_photo_of_the_day_storage`): `photo_points` (hasta 3 activos por
   obra: nombre de 40 letras, pista de 80, foto de referencia, `retired_at`) y `photo_frames` (punto, día de Bogotá, quién,
   cuándo, encuadre `same`/`different`, si es el primero del día, si llegó tarde y el estado de su publicación). Se escriben solo
   por `create_photo_point` y `add_photo_frame`; las fotos viven en su propio depósito `photo-day`, con políticas iguales a las de

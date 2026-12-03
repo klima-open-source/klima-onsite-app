@@ -672,7 +672,7 @@ tanda), sola, en su propia transacción, como las demás y **fuera de hora pico*
 10. **Prueba de la tarea (en el proyecto de pruebas, no en producción):** que una persona activada tenga rol sin token nuevo y
     que quien entró en otro teléfono deje al anterior sin rol y sin obra al instante.
 
-### 11. La foto del día (`20261203010000_photo_of_the_day` y `20261203011000_photo_of_the_day_storage`)
+### 11. La foto del día (`20261203020000_photo_of_the_day` y `20261203021000_photo_of_the_day_storage`)
 
 Una foto al día de cada punto de la obra, desde el mismo lugar, para armar el avance como un fotograma. Van **después** del
 paso 10 (usan `jwt_role`, `author_display_name`, `report_clock`, `is_admin` e `is_supervisor`), cada una **sola, en su propia

@@ -14,7 +14,7 @@
 --   * write a frame: whoever may take frames in that project (`can_take_photo_frame`), into an active point;
 --   * write a reference: whoever may create points there (`can_set_photo_point`: the resident, an admin);
 --   * delete: only the uploader's own file that no row names (the cleanup after the database refused a frame).
--- Never overwritten: there is no update policy. It needs `20261203010000_photo_of_the_day` (the functions) and
+-- Never overwritten: there is no update policy. It needs `20261203020000_photo_of_the_day` (the functions) and
 -- `om_try_uuid` (`20261202029000`).
 
 set local lock_timeout = '3s';
