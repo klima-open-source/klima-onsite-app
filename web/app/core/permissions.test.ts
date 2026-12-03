@@ -409,15 +409,4 @@ describe('the people permissions', () => {
       expect(held(role as string)).toEqual([])
     }
   })
-
-  it('the two temporary ones of the claim queue are held by the same two roles and nobody else', () => {
-    for (const permission of ['people:approve', 'people:code'] as const) {
-      for (const role of Object.values(UserRole)) {
-        expect(hasPermission(ROLE_PERMISSIONS, role, permission)).toBe(
-          role === UserRole.ADMIN || role === UserRole.RESIDENT,
-        )
-      }
-      expect(hasPermission(ROLE_PERMISSIONS, '', permission)).toBe(false)
-    }
-  })
 })

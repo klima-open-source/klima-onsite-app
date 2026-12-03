@@ -1,107 +1,63 @@
 import { describe, expect, it } from 'vitest'
 import {
-  approveSummary,
-  cannotDecideNote,
-  CLAIM_LIMIT_LABELS,
-  claimNotes,
-  elapsedSince,
+  eventLine,
+  moveSummary,
+  needsAttention,
   PEOPLE_TEXTS,
-  reinstateSummary,
-  retireSummary,
+  registerSummary,
+  resetSummary,
 } from '~/features/people/labels'
-import { claim, person } from '~/features/people/test-fixtures'
-import { ClaimableRole, ClaimKind } from '~/features/people/types'
+import { person } from '~/features/people/test-fixtures'
+import { AccessEventKind, AccessStatus, ClaimableRole } from '~/features/people/types'
 
-describe('the approver’s texts', () => {
-  it('restates who, what role and where before approving', () => {
-    expect(approveSummary(claim(), ClaimableRole.STOREKEEPER)).toBe(
-      'Vas a aprobar a Juan Pérez como almacenista de Solé. Podrá enviar reportes de esta obra.',
-    )
-    expect(approveSummary(claim(), ClaimableRole.SAFETY_OFFICER)).toContain('como sst de Solé')
+const NOW = new Date('2026-12-10T12:00:00Z')
+
+describe('the texts of «Personas»', () => {
+  it('restates who and what before registering', () => {
+    expect(
+      registerSummary(
+        { projectId: 'x', cedula: '1234567', name: 'Juan Pérez', company: 'Klima', role: ClaimableRole.STOREKEEPER },
+        'Solé',
+      ),
+    ).toBe('Vas a registrar a Juan Pérez (cédula 1234567) como almacenista de Solé.')
   })
 
-  it('names the person in every confirmation', () => {
-    expect(retireSummary(person())).toContain('Luis Gómez')
-    expect(reinstateSummary(person())).toContain('Luis Gómez')
+  it('says what restoring access does, and says PIN', () => {
+    expect(resetSummary(person())).toContain('Su PIN actual deja de servir y este teléfono pierde el acceso.')
+    expect(moveSummary(person(), 'Otra')).toContain('a Otra')
   })
 
-  it('puts a badge for each thing the approver must weigh, and none for a plain claim', () => {
-    expect(claimNotes(claim())).toEqual([])
-    const badges = claimNotes(
-      claim({
-        duplicatePending: true,
-        nameDiffers: true,
-        personOrphaned: true,
-        kind: ClaimKind.PHONE_CHANGE,
-      }),
-    ).map(({ badge }) => badge)
-    expect(badges).toEqual([
-      PEOPLE_TEXTS.badgeDuplicate,
-      PEOPLE_TEXTS.badgeNameDiffers,
-      PEOPLE_TEXTS.badgeOrphaned,
-      PEOPLE_TEXTS.kindPhoneChange,
-    ])
-  })
-
-  it('says how long ago in plain Spanish', () => {
-    const now = new Date('2026-12-03T15:00:00Z')
-    expect(elapsedSince('2026-12-03T14:59:50Z', now)).toBe('Hace un momento')
-    expect(elapsedSince('2026-12-03T14:40:00Z', now)).toBe('Hace 20 min')
-    expect(elapsedSince('2026-12-03T12:00:00Z', now)).toBe('Hace 3 h')
-    expect(elapsedSince('2026-12-02T14:00:00Z', now)).toBe('Hace 1 día')
-    expect(elapsedSince('2026-11-30T14:00:00Z', now)).toBe('Hace 3 días')
-  })
-
-  it('says what a phone change really does: the person moves to this phone and keeps her role', () => {
-    const change = claim({ kind: ClaimKind.PHONE_CHANGE, cedulaLinked: true, effectiveRole: ClaimableRole.STOREKEEPER })
-    expect(approveSummary(change, ClaimableRole.RESIDENT)).toBe(
-      'Vas a pasar a Juan Pérez a este teléfono. Sigue como almacenista de Solé.',
+  it('hands the key over in person, once, with seven days and the PIN', () => {
+    expect(PEOPLE_TEXTS.keyInstruction).toBe(
+      'Entrégale esta clave en persona. Sirve una sola vez y vence en 7 días. Con ella entra por primera vez y elige su PIN.',
     )
   })
 
-  it('describes the limits as the database applies them', () => {
-    expect(CLAIM_LIMIT_LABELS.retentionDays.label).toBe(
-      'Días que se guardan los datos de una solicitud rechazada o vencida',
-    )
-    expect(CLAIM_LIMIT_LABELS.retentionDays.hint).toBe(
-      'Pasado este plazo se borran de esa solicitud el nombre, la empresa y la cédula (su huella).',
-    )
-    expect(CLAIM_LIMIT_LABELS.maxClaimsPerDigestAccountDay.label).toBe(
-      'Solicitudes por teléfono con la misma cédula en 24 horas',
-    )
-    expect(CLAIM_LIMIT_LABELS.maxClaimsPerDigestAccountDay.hint).toContain('No se cuenta entre teléfonos distintos')
+  it('names the prerequisites before the switch is turned on', () => {
+    expect(PEOPLE_TEXTS.accessOnWarning).toContain('texto de autorización de datos')
+    expect(PEOPLE_TEXTS.accessOnWarning).toContain('cuentas sin correo')
+    expect(PEOPLE_TEXTS.accessOnWarning).toContain('Acceso por cédula')
   })
 
-  it('names what must be ready before the claims are opened', () => {
-    expect(PEOPLE_TEXTS.claimsOpenOpenWarning).toContain('autorización de datos')
-    expect(PEOPLE_TEXTS.claimsOpenOpenWarning).toContain('CAPTCHA')
-    expect(PEOPLE_TEXTS.claimsOpenOpenWarning).toContain('Acceso por cédula: encendido')
+  it('reads the latest event, or says there is none', () => {
+    expect(eventLine(person())).toBe('Sin novedades.')
+    expect(
+      eventLine(person({ lastEvent: { kind: AccessEventKind.NEW_PHONE, at: '2026-12-03T15:00:00Z' } })),
+    ).toMatch(/^Entró en otro teléfono el .+\.$/)
   })
 
-  it('tells a lost rotation that the previous code may no longer work', () => {
-    expect(PEOPLE_TEXTS.codeRotateFailed).toContain('código anterior ya no funcione')
+  it('flags a recent new phone or lockout and any blocked person, and nothing else', () => {
+    const recent = '2026-12-08T10:00:00Z'
+    const old = '2026-11-20T10:00:00Z'
+    expect(needsAttention(person({ lastEvent: { kind: AccessEventKind.NEW_PHONE, at: recent } }), NOW)).toBe(true)
+    expect(needsAttention(person({ lastEvent: { kind: AccessEventKind.LOCKED, at: recent } }), NOW)).toBe(true)
+    expect(needsAttention(person({ lastEvent: { kind: AccessEventKind.NEW_PHONE, at: old } }), NOW)).toBe(false)
+    expect(needsAttention(person({ lastEvent: { kind: AccessEventKind.ACTIVATED, at: recent } }), NOW)).toBe(false)
+    expect(needsAttention(person({ status: AccessStatus.BLOCKED }), NOW)).toBe(true)
+    expect(needsAttention(person(), NOW)).toBe(false)
   })
 
-  it('shows the server’s reason in place of the buttons, or a plain line without one', () => {
-    const reason = 'Esa persona ya está registrada. Lo resuelve la oficina.'
-    expect(cannotDecideNote(claim({ canDecide: false, cannotDecideReason: reason }))).toBe(reason)
-    expect(cannotDecideNote(claim({ canDecide: false, heldForOffice: true }))).toBe('La decide la oficina')
-    expect(cannotDecideNote(claim({ canDecide: false }))).toBe('No la puedes decidir tú')
-  })
-
-  it('writes the count in the tab and the nav entry only once it is known', () => {
-    expect(PEOPLE_TEXTS.tabPendingCount(null)).toBe('Por aprobar')
-    expect(PEOPLE_TEXTS.tabPendingCount(4)).toBe('Por aprobar · 4')
-    expect(PEOPLE_TEXTS.navPending(4)).toBe('Personas por aprobar · 4')
-  })
-
-  it('says who changed the settings last, and when nobody did', () => {
-    expect(PEOPLE_TEXTS.lastChange('Karol', '3/12/2026')).toBe('Último cambio: Karol, 3/12/2026.')
-    expect(PEOPLE_TEXTS.lastChange(null, null)).toBe('Nadie ha cambiado estos ajustes todavía.')
-  })
-
-  it('names the list for who reads it: storekeepers for a resident, people for the office', () => {
-    expect(PEOPLE_TEXTS.tabStorekeepers).toBe('Almacenistas de mi obra')
-    expect(PEOPLE_TEXTS.tabPeople).toBe('Personas')
+  it('never says «contraseña»', () => {
+    expect(JSON.stringify(PEOPLE_TEXTS).toLowerCase()).not.toContain('contraseña')
   })
 })

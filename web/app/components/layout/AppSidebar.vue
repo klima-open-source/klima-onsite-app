@@ -3,9 +3,7 @@ import type { SidebarProps } from '~/components/ui/sidebar'
 import { useSidebar } from '~/components/ui/sidebar'
 import type { NavGroup } from '~/components/layout/NavMain.vue'
 import { APP_BRANDING } from '~/config/app'
-import type { NavigationItem } from '~/config/navigation'
-import { NAVIGATION_GROUP_LABELS, NAVIGATION_ITEMS, NavigationGroup, PEOPLE_PATH } from '~/config/navigation'
-import { PEOPLE_TEXTS } from '~/features/people/labels'
+import { NAVIGATION_GROUP_LABELS, NAVIGATION_ITEMS, NavigationGroup } from '~/config/navigation'
 import { ROLE_LABELS } from '~/config/permissions'
 
 const props = withDefaults(defineProps<SidebarProps>(), { collapsible: 'icon' })
@@ -13,11 +11,6 @@ const props = withDefaults(defineProps<SidebarProps>(), { collapsible: 'icon' })
 const { user, can } = useAuth()
 const { isMobile, openMobile, setOpenMobile } = useSidebar()
 const authEnabled = useRuntimeConfig().public.authEnabled
-const { total: pending, refresh: refreshPending } = usePendingClaimsCount()
-
-onMounted(() => {
-  if (can('people:approve')) void refreshPending()
-})
 
 // Presentation only — hiding a link is not access control. The route middleware
 // enforces it. With auth off there is no user and therefore no role, so
@@ -27,11 +20,6 @@ const visibleItems = computed(() =>
   authEnabled ? NAVIGATION_ITEMS.filter((item) => can(item.requiredPermission)) : NAVIGATION_ITEMS,
 )
 
-/** The people entry carries how many claims wait, once known: «Personas por aprobar · 2». */
-function titleOf(item: NavigationItem): string {
-  return item.to === PEOPLE_PATH && pending.value ? PEOPLE_TEXTS.navPending(pending.value) : item.title
-}
-
 // Derived from the enum, so a new group needs no change here — only its entry in
 // NavigationGroup and its label. Groups with nothing visible are dropped.
 const navGroups = computed<NavGroup[]>(() =>
@@ -40,7 +28,7 @@ const navGroups = computed<NavGroup[]>(() =>
       label: NAVIGATION_GROUP_LABELS[group],
       items: visibleItems.value
         .filter((item) => item.group === group)
-        .map((item) => ({ title: titleOf(item), icon: item.icon, url: item.to })),
+        .map((item) => ({ title: item.title, icon: item.icon, url: item.to })),
     }))
     .filter((group) => group.items.length > 0),
 )

@@ -55,8 +55,6 @@ import { UserRole } from '~/types/user'
  * - `people:reinstate` — give a retired person her role back: the office.
  * - `people:move` — move a person to another project: the office.
  * - `people:settings` — open and close the way in with cédula and PIN for everyone: the office.
- * - `people:approve`, `people:code` — TEMPORARY. The claim queue they guarded is gone; the web page and the field menu
- *   still ask for them until they are reworked for registering people. No handler asks for them. Remove with that rework.
  */
 export type Permission =
   | 'projects:read'
@@ -82,8 +80,6 @@ export type Permission =
   | 'people:reinstate'
   | 'people:move'
   | 'people:settings'
-  | 'people:approve'
-  | 'people:code'
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.ADMIN]: 'Ingeniero de proyectos',
@@ -170,8 +166,6 @@ export const ROLE_PERMISSIONS = {
     'people:reinstate',
     'people:move',
     'people:settings',
-    'people:approve',
-    'people:code',
   ],
   [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,
   [UserRole.QUALITY]: OFFICE_READER_PERMISSIONS,
@@ -201,8 +195,6 @@ export const ROLE_PERMISSIONS = {
     'people:register',
     'people:reset',
     'people:retire',
-    'people:approve',
-    'people:code',
   ],
   // Never sees a project, a report or the board: only the visits it makes, the visitors it
   // reports at a farm, its own farm entries, and the terms those rest on.
@@ -270,7 +262,7 @@ export const AUTH_ROUTE_PERMISSIONS = {
   '/oficina': 'notices:read',
   '/uso': 'usage:read',
   '/asignaciones': 'assignments:manage',
-  // The approvers' page: who asks to come in, who works on the project, its code and (the office) the settings.
-  // Its sections hide by their own permission (retire, code, settings); the endpoints ask again.
+  // Whoever registers people: register a person, see the people of the project and (the office) the settings.
+  // Its sections hide by their own permission (retire, settings, import); the endpoints ask again.
   '/personas': 'people:register',
 } as const satisfies Record<string, Permission>

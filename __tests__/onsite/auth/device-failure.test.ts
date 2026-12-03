@@ -1,8 +1,6 @@
 /**
  * @jest-environment node
  */
-import fs from 'fs';
-import path from 'path';
 import { AppError } from '~/core/errors';
 import {
   DEFAULT_RETRY_AFTER_SECONDS,
@@ -83,12 +81,10 @@ describe('why the phone’s own account was not created', () => {
     );
   });
 
-  // TEMPORARY (cédula y PIN): the device route whose phrase this reads is gone from the server; the phone is reworked
-  // for the new way in and this test goes with it.
-  it.skip('the typed 503 «Todavía no se reciben solicitudes» is «closed», and the phrase is still the server’s', () => {
+  it('the typed 503 «Todavía no se reciben solicitudes» is «closed»; any other 503 is «unavailable»', () => {
     const closed = new AppError(
       'SERVER_ERROR',
-      'Todavía no se reciben solicitudes. Intenta más adelante.',
+      DEVICE_CLOSED_PHRASE,
       {
         context: { method: 'POST', url: '/device', httpStatus: 503 },
       },
@@ -97,21 +93,5 @@ describe('why the phone’s own account was not created', () => {
     expect(deviceProblemOf(refusal('SERVER_ERROR', 503)).failure).toBe(
       DeviceFailure.UNAVAILABLE,
     );
-    const server = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        '..',
-        '..',
-        '..',
-        'web',
-        'server',
-        'api',
-        'auth',
-        'native',
-        'device.post.ts',
-      ),
-      'utf8',
-    );
-    expect(server).toContain(DEVICE_CLOSED_PHRASE);
   });
 });

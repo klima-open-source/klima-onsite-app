@@ -1,13 +1,10 @@
 /**
  * @jest-environment node
  */
-import fs from 'fs';
-import path from 'path';
 import { AccountStatus, ClaimableRole } from '~/features/people/types';
 import {
   ClaimRefusal,
   createClaimGateway,
-  SERVER_PHRASES,
 } from '../../../src/onsite/account/claim-gateway';
 import type { ClaimRequest } from '../../../src/onsite/account/claim-gateway';
 import { createOnsiteApi } from '../../../src/onsite/net/api';
@@ -143,27 +140,6 @@ describe('the claim gateway', () => {
       received: false,
       refusal: ClaimRefusal.OFFLINE,
     });
-  });
-
-  // TEMPORARY (cédula y PIN): the claim route this reads (`claim-outcome.ts`) is gone from the server; the phone is
-  // reworked for the new way in and this test goes with the claim gateway.
-  it.skip('every sentence it tells refusals apart by is still the server’s (the table of the claim route)', () => {
-    const server = fs.readFileSync(
-      path.resolve(
-        __dirname,
-        '..',
-        '..',
-        '..',
-        'web',
-        'server',
-        'utils',
-        'claim-outcome.ts',
-      ),
-      'utf8',
-    );
-    for (const phrase of Object.values(SERVER_PHRASES)) {
-      expect([phrase, server.includes(phrase)]).toEqual([phrase, true]);
-    }
   });
 
   it('cancels the pending claim with a JSON body (the route asks for one)', async () => {
