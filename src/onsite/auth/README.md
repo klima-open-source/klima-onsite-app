@@ -78,7 +78,7 @@ pantallas. Entrar exige una marca de hoy: marcar necesita la cara.
   (409 con `payload.requiredConsent`; si no es la versión que trae esta app, «Actualiza la app»), cuenta terminada con su motivo, sin perfil o sin
   marca de hoy. «Todavía no tienes obra asignada» (`NoProjectScreen`) cuando la persona está ligada pero sin asignación.
 - **La clave temporal** son 8 números (se muestran en dos grupos de 4 y se envían sin separador).
-- La autorización (`consent.ts`) trae `{CORREO_DATOS}` y `{URL_POLITICA}` sin llenar: mientras quede algo sin terminar, «Primera vez» dice «Se abre
+- La autorización (`consent.ts`, versión `2026-12-03`) ya trae el correo de datos (`info@sole.tech`) y la política (`sole.tech`, que se abre en `https://sole.tech`); si algún día queda algo sin terminar (una llave, un corchete, un marcador), «Primera vez» dice «Se abre
   pronto» y no deja aceptar nada. Al publicar el texto, cambiar la versión y la expectativa de `consent.test.ts`.
 
 ## Sin comprobar
@@ -119,14 +119,13 @@ respuesta del intento.
 - **«Eliminar mi cuenta»** (Mi cuenta, al final, solo cuenta del teléfono): explica qué pasa, pide confirmar y manda
   `POST /api/auth/native/delete-request` (sin cuerpo; 200 `{ requestedAt }`, idempotente; 403 si la cuenta no está ligada). Solo se guarda el día,
   por persona (`delete-request-store.ts`), y desde ahí la fila se cambia por «Solicitud enviada el …»; el teléfono no la cancela, la oficina se encarga.
-- **Texto de autorización**: sigue cerrado mientras falten `{CORREO_DATOS}` y `{URL_POLITICA}` (legal los da; nada se inventa).
+- **Texto de autorización**: completo desde el 3 de diciembre (el dueño dio `info@sole.tech` y `sole.tech`); el área legal aún debe leerlo entero. La compuerta que cierra «Primera vez» ante un texto con llaves sigue y se prueba con un texto de ejemplo.
   `consentMissingValues` los nombra y una corrida de salida con `KLIMA_REQUIRE_CONSENT=1` falla diciendo cuáles faltan.
 
 ## Ronda de relectura
 
-- **Antes de cualquier compilación de release: `npm run check:release`.** Sale con error, nombrando `{CORREO_DATOS}` y `{URL_POLITICA}`, mientras el texto de
-  autorización de `consent.ts` no esté completo; con el texto completo sale en 0. **No está en `npm run verify`**: este sigue en verde mientras jurídica no
-  responde y «Primera vez» queda cerrada a propósito.
+- **Antes de cualquier compilación de release: `npm run check:release`.** Sale con error, nombrando lo que falte (`{CORREO_DATOS}`, `{URL_POLITICA}`…), si el texto de
+  autorización de `consent.ts` no está completo; hoy está completo y sale en 0. **No está en `npm run verify`**.
 - **El candado nunca desmonta la casa por una relectura**: la deja montada bajo una cubierta opaca (el estado, la navegación y una grabación sobreviven) y solo
   la desmonta una lectura que SALIÓ BIEN y dice que el perfil es de otra persona o ya no está. Una lectura que falla muestra «No pudimos comprobar quién usa este
   teléfono» con «Reintentar» y se reintenta sola con retroceso (2, 5, 15 y luego 30 s), sin rendirse. Volver al primer plano no relee antes de

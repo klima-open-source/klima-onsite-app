@@ -28,6 +28,8 @@ export const ENTRY_TEXTS = {
   markAttendance: 'MARCAR ASISTENCIA',
   consentCheck: 'Autorizo el uso de mis datos para darme la cuenta.',
   consentRead: 'Leer la autorización',
+  /** The visible text of the policy link (it opens https://sole.tech). */
+  consentPolicy: 'sole.tech',
   consentTitle: 'Autorización de datos',
   consentVersion: 'Versión',
   readingIdentity: 'Buscando tu perfil de asistencia…',

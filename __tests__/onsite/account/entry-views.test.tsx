@@ -453,3 +453,29 @@ describe('a wait and a closed access', () => {
     expect(field(r, 'PIN').props.keyboardType).toBe('number-pad');
   });
 });
+
+describe('the policy link of the authorization', () => {
+  it('the text says «sole.tech» as plain text, and a button of the same words opens https://sole.tech', () => {
+    const { ACCOUNT_CONSENT } = require('../../../src/onsite/account/consent');
+    const open = jest
+      .spyOn(require('react-native').Linking, 'openURL')
+      .mockResolvedValue(true);
+    const r = first(controller({ consent: ACCOUNT_CONSENT }));
+    press(r, 'Leer la autorización');
+    expect(textsOf(r).join(' ')).toContain('info@sole.tech');
+    expect(textsOf(r).join(' ')).toContain(
+      'Política de tratamiento de datos: sole.tech.',
+    );
+    press(r, 'sole.tech');
+    expect(open).toHaveBeenCalledWith('https://sole.tech');
+    open.mockRestore();
+  });
+
+  it('a text with no policy link offers no button', () => {
+    const r = first(
+      controller({ consent: { version: 'v', text: 'Autorizo.' } }),
+    );
+    press(r, 'Leer la autorización');
+    expect(hasButton(r, 'sole.tech')).toBe(false);
+  });
+});

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useRef, useState } from 'react';
 import {
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -191,6 +192,11 @@ export function DigitsField(props: {
 }
 
 /** The authorization: an explicit tick, and its text and version one tap away. */
+/** Opens the policy site where the phone can; a failure to open is not an error the person can use. */
+function openPolicy(url: string): void {
+  Linking.openURL(url).catch(() => undefined);
+}
+
 export function ConsentBlock(props: {
   consent: AccountConsent;
   accepted: boolean;
@@ -239,6 +245,14 @@ export function ConsentBlock(props: {
             {`${ENTRY_TEXTS.consentVersion} ${props.consent.version}`}
           </JText>
         </ScrollView>
+        {props.consent.policyUrl ? (
+          <BigActionButton
+            label={ENTRY_TEXTS.consentPolicy}
+            variant={ButtonVariant.QUIET}
+            size={ButtonSize.L}
+            onPress={() => openPolicy(props.consent.policyUrl as string)}
+          />
+        ) : null}
       </Sheet>
     </>
   );

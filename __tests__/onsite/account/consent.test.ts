@@ -11,8 +11,26 @@ const finished = (text: string) =>
   consentIsReady({ version: '2026-12-03', text });
 
 describe('the authorization is offered only when legal has finished it', () => {
-  it('the draft as it is today is NOT ready: when legal fills it in, this expectation changes with the version', () => {
-    expect(consentIsReady(ACCOUNT_CONSENT)).toBe(false);
+  // A text still to be filled in, as a fixture: the gate logic is the same whatever the real text says.
+  const WITH_PLACEHOLDERS = {
+    version: '2026-12-03',
+    text: 'Puedo escribir a {CORREO_DATOS} y leer {URL_POLITICA}.',
+  };
+
+  it('a text that still has its placeholders is NOT ready, and says which are missing', () => {
+    expect(consentIsReady(WITH_PLACEHOLDERS)).toBe(false);
+    expect(consentMissingValues(WITH_PLACEHOLDERS)).toEqual([
+      '{CORREO_DATOS}',
+      '{URL_POLITICA}',
+    ]);
+  });
+
+  it('the text the app carries is complete: the owner gave the contact and the policy site, and nothing is left to fill', () => {
+    expect(consentIsReady(ACCOUNT_CONSENT)).toBe(true);
+    expect(consentMissingValues(ACCOUNT_CONSENT)).toEqual([]);
+    expect(ACCOUNT_CONSENT.text).toContain('info@sole.tech');
+    expect(ACCOUNT_CONSENT.text).toContain('sole.tech.');
+    expect(ACCOUNT_CONSENT.policyUrl).toBe('https://sole.tech');
   });
 
   it.each([
@@ -40,11 +58,7 @@ describe('the authorization is offered only when legal has finished it', () => {
 });
 
 describe('what is still missing is named, never invented', () => {
-  it('lists the two values legal has to give, as they are written in the text', () => {
-    expect(consentMissingValues(ACCOUNT_CONSENT)).toEqual([
-      '{CORREO_DATOS}',
-      '{URL_POLITICA}',
-    ]);
+  it('lists nothing for a text with nothing to fill', () => {
     expect(
       consentMissingValues({ version: 'v', text: 'persona@example.com' }),
     ).toEqual([]);
