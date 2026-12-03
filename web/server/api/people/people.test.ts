@@ -12,6 +12,7 @@ import {
   UnlinkOutcome,
 } from '~/features/people/types'
 import { UserRole } from '~/types/user'
+import { apiError } from '~~/server/utils/api-error'
 import { createPermissionGuard } from '~~/server/utils/guard'
 import reinstate from './[id]/reinstate.post'
 import linkAccount from './[id]/link-account.post'
@@ -43,6 +44,9 @@ const repository = vi.hoisted(() => ({
   setAccessEnabled: vi.fn<typeof PeopleRepository.setAccessEnabled>(),
 }))
 vi.mock('~~/server/utils/people-repository', () => repository)
+
+const canary = vi.hoisted(() => ({ requirePepperCanary: vi.fn() }))
+vi.mock('~~/server/utils/pepper-canary', () => canary)
 
 const logged = vi.hoisted(() => ({ error: vi.fn(() => 'logged') }))
 vi.mock('~/core/logger', () => ({ logger: logged }))
@@ -657,6 +661,23 @@ describe('the import and the email of a row', () => {
     ])
     expect(repository.registerPeopleBulk.mock.calls[0]?.[1][0]).toMatchObject({ email: 'uno@prueba.test' })
     expect(repository.registerPeopleBulk.mock.calls[0]?.[1][1]).toMatchObject({ email: undefined })
+  })
+})
+
+describe('a server whose pepper is not the database\'s', () => {
+  it('registers, imports and hands out keys for nobody: it fails closed before the database is asked', async () => {
+    const mismatch = apiError('SERVER_ERROR', 'pepper')
+    canary.requirePepperCanary.mockRejectedValue(mismatch)
+    body = REGISTER_BODY
+
+    expect(await statusOf(() => register(eventFor(UserRole.ADMIN)))).toBe(500)
+    body = { rows: [{ cedula: '52123456', name: 'Ana Pérez', company: 'Solé', role: 'almacenista' }] }
+    expect(await statusOf(() => importPeople(eventFor(UserRole.ADMIN)))).toBe(500)
+    expect(await statusOf(() => resetAccess(eventFor(UserRole.ADMIN, PERSON)))).toBe(500)
+    expect(repository.registerPerson).not.toHaveBeenCalled()
+    expect(repository.registerPeopleBulk).not.toHaveBeenCalled()
+    expect(repository.resetAccess).not.toHaveBeenCalled()
+    canary.requirePepperCanary.mockReset()
   })
 })
 

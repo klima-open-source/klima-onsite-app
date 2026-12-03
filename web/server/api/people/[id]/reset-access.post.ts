@@ -1,6 +1,7 @@
 import { newActivationKey } from '~~/server/utils/activation-key'
 import { credentialMac, SecretKind } from '~~/server/utils/cedula'
 import { noStore } from '~~/server/utils/native-client'
+import { requirePepperCanary } from '~~/server/utils/pepper-canary'
 import { resetAccess } from '~~/server/utils/people-repository'
 import { requireIdParam } from '~~/server/utils/request'
 
@@ -15,6 +16,7 @@ export default defineEventHandler(async (event): Promise<{ activationKey: string
   event.context.requirePermission('people:reset')
 
   const personId = requireIdParam(event)
+  await requirePepperCanary(event)
   const activationKey = newActivationKey()
   await resetAccess(event, personId, credentialMac(event, SecretKind.KEY, activationKey))
 

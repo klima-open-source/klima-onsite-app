@@ -5,6 +5,7 @@ import { conflictError } from '~~/server/utils/api-error'
 import { newActivationKey } from '~~/server/utils/activation-key'
 import { cedulaDigest, credentialMac, SecretKind } from '~~/server/utils/cedula'
 import { noStore } from '~~/server/utils/native-client'
+import { requirePepperCanary } from '~~/server/utils/pepper-canary'
 import { registerPerson } from '~~/server/utils/people-repository'
 import { parseOrRefuse, requireJson, requireUser } from '~~/server/utils/request'
 
@@ -21,6 +22,7 @@ export default defineEventHandler(async (event): Promise<RegisteredAccess> => {
   requireJson(event)
   const body = parseOrRefuse(RegisterSchema, await readBody(event))
   const { digest, last4 } = cedulaDigest(event, body.cedula)
+  await requirePepperCanary(event)
 
   // The server makes the key and the database only ever sees its digest: the key is in this answer and nowhere else.
   const activationKey = newActivationKey()

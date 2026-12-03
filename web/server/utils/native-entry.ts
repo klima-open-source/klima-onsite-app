@@ -19,6 +19,7 @@ import {
   nativeClientConfig,
   noStore,
 } from '~~/server/utils/native-client'
+import { requirePepperCanary } from '~~/server/utils/pepper-canary'
 import { requireAccessToken, requireUser } from '~~/server/utils/request'
 
 export async function enterAsDevice(
@@ -28,6 +29,7 @@ export async function enterAsDevice(
 ): Promise<NativeEntryResponse> {
   const device = requireUser(event)
   const accessToken = requireAccessToken(event)
+  await requirePepperCanary(event)
 
   let result: AccessResult
   try {

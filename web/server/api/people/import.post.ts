@@ -1,6 +1,7 @@
 import type { ImportReport } from '~/features/people/types'
 import { ImportSchema } from '~/features/people/schemas'
 import { tryCedulaDigest } from '~~/server/utils/cedula'
+import { requirePepperCanary } from '~~/server/utils/pepper-canary'
 import { registerPeopleBulk } from '~~/server/utils/people-repository'
 import { parseOrRefuse, requireJson } from '~~/server/utils/request'
 
@@ -17,6 +18,7 @@ export default defineEventHandler(async (event): Promise<ImportReport> => {
 
   requireJson(event)
   const { rows } = parseOrRefuse(ImportSchema, await readBody(event))
+  await requirePepperCanary(event)
 
   const results = await registerPeopleBulk(
     event,

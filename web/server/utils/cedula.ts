@@ -12,7 +12,7 @@ import { logger } from '~/core/logger'
 import { normalizeCedula } from '~/features/auth/cedula'
 import { isEasyPin } from '~/features/auth/pin'
 import { apiError } from '~~/server/utils/api-error'
-import { digestOfCedula, MIN_CEDULA_PEPPER_LENGTH } from '~~/server/utils/cedula-digest'
+import { digestOfCedula, MIN_CEDULA_PEPPER_LENGTH, pepperCanary } from '~~/server/utils/cedula-digest'
 
 const MESSAGE_INVALID = 'La cédula no es válida.'
 const MESSAGE_NOT_READY = 'El servidor no está listo para recibir solicitudes. Intenta más tarde.'
@@ -84,4 +84,9 @@ export enum SecretKind {
  */
 export function credentialMac(event: H3Event, kind: SecretKind, secret: string): string {
   return createHmac('sha256', pepperOf(event)).update(`${kind}:${secret}`).digest('hex')
+}
+
+/** The canary of the server's own pepper, to be checked against the database's (`requirePepperCanary`). */
+export function pepperCanaryOf(event: H3Event): string {
+  return pepperCanary(pepperOf(event))
 }

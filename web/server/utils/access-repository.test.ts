@@ -167,3 +167,19 @@ describe('whether the way in is open (no session: the public key)', () => {
     expect(await isCedulaAccessOpen(noSession)).toBe(false)
   })
 })
+
+describe('the pepper canary', () => {
+  it('sends only the canary and reads ok or mismatch; a database without the function has nobody to mismatch', async () => {
+    const { checkPepper } = await import('./access-repository')
+    fetcher.mockResolvedValue('ok')
+    expect(await checkPepper(event, 'd'.repeat(64))).toBe('ok')
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/access_check_pepper')
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ body: { p_mac: 'd'.repeat(64) } })
+
+    fetcher.mockResolvedValue('mismatch')
+    expect(await checkPepper(event, 'd'.repeat(64))).toBe('mismatch')
+
+    fetcher.mockRejectedValue(failure(404, { code: 'PGRST202', message: 'Could not find the function' }))
+    expect(await checkPepper(event, 'd'.repeat(64))).toBe('ok')
+  })
+})

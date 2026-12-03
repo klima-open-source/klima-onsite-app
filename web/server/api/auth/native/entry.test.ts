@@ -13,6 +13,8 @@ import cedulaLogin from './cedula-login.post'
 // every credential failure is one status and one body, and nothing sensitive goes where it should not.
 
 const access = vi.hoisted(() => ({ activateAccount: vi.fn(), signInWithCedula: vi.fn() }))
+const canary = vi.hoisted(() => ({ requirePepperCanary: vi.fn() }))
+vi.mock('~~/server/utils/pepper-canary', () => canary)
 vi.mock('~~/server/utils/access-repository', () => access)
 
 const account = vi.hoisted(() => ({ accountOf: vi.fn() }))

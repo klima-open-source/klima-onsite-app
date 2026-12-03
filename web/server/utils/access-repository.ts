@@ -23,6 +23,7 @@ enum Rpc {
   SIGN_IN_WITH_CEDULA = '/rpc/sign_in_with_cedula',
   CHANGE_PIN = '/rpc/change_pin',
   ACCESS_OPEN = '/rpc/cedula_access_open',
+  CHECK_PEPPER = '/rpc/access_check_pepper',
 }
 
 /** What every entry answers: an outcome, how long to wait when it is a lock, and the consent text to accept. */
@@ -136,4 +137,15 @@ export async function isCedulaAccessOpen(event: H3Event): Promise<boolean> {
     tolerate: isMissingFunction,
   })
   return answer === true
+}
+
+/** Whether the database's canary agrees with this server's pepper (`ok`), or says the pepper is another one (`mismatch`). */
+export async function checkPepper(event: H3Event, canary: string): Promise<'ok' | 'mismatch'> {
+  const answer = await supabaseRequest(event, SupabaseApi.REST, Rpc.CHECK_PEPPER, {
+    method: 'POST',
+    body: { p_mac: canary },
+    // A database that does not have it yet has no people to mismatch.
+    tolerate: isMissingFunction,
+  })
+  return answer === 'mismatch' ? 'mismatch' : 'ok'
 }

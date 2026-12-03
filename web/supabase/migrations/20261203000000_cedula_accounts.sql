@@ -62,7 +62,8 @@ create type public.claimable_role as enum ('residente', 'sst', 'almacenista');
 create type public.account_status as enum ('sin_reclamar', 'activa', 'desactivada');
 create type public.person_event as enum (
   'registrada', 'activada', 'clave_restablecida', 'pin_cambiado', 'entro_en_otro_telefono', 'bloqueada', 'movida',
-  'retirada', 'reinstalada', 'borrada', 'cuenta_unida', 'cuenta_desunida'
+  'retirada', 'reinstalada', 'borrada', 'cuenta_unida', 'cuenta_desunida', 'datos_corregidos', 'cargo_cambiado',
+  'eliminacion_solicitada'
 );
 -- What the entry functions answer instead of raising, so that a failed attempt is counted and kept.
 create type public.access_outcome as enum (
@@ -79,7 +80,7 @@ create type public.unlink_outcome as enum ('desunida', 'persona_no_encontrada', 
 create type public.register_outcome as enum ('registrada', 'ya_registrada');
 -- What the office's bulk import answers for each row, in order. Nothing of the row is answered but its place.
 create type public.import_outcome as enum (
-  'creada', 'ya_registrada', 'duplicada_en_el_archivo', 'cedula_invalida', 'rol_invalido', 'datos_invalidos'
+  'creada', 'actualizada', 'ya_registrada', 'duplicada_en_el_archivo', 'cedula_invalida', 'rol_invalido', 'datos_invalidos'
 );
 
 -- ─── Tables ──────────────────────────────────────────────────────────────────
@@ -131,11 +132,16 @@ create table public.people (
   retired_by uuid references auth.users (id) on delete set null,
   -- Set when the office blanks a person who never activated: her name is gone and her digest replaced.
   erased_at timestamptz,
+  -- When she asked, from the app, for her account to be deleted: set once by herself, never by anyone else, and ended by erasing.
+  deletion_requested_at timestamptz,
   constraint people_retired_check check ((status = 'retirado') = (retired_at is not null))
 );
 create index people_created_by_idx on public.people (created_by);
 create index people_retired_by_idx on public.people (retired_by);
 create index people_project_idx on public.people (project_id);
+create index people_status_idx on public.people (status);
+create index people_role_idx on public.people (role);
+create index people_name_idx on public.people (lower(full_name) text_pattern_ops);
 
 -- The secrets of a person: the hash of her PIN and of her outstanding one-time key. NO grant to any API role.
 create table public.person_credentials (
@@ -215,6 +221,18 @@ create table public.person_accounts (
 );
 create index person_accounts_person_idx on public.person_accounts (person_id);
 alter table public.person_accounts enable row level security;
+
+-- A canary for the pepper: one row holding the HMAC, under the pepper, of a fixed public string. Whoever uses the pepper first
+-- (a route that registers a person, or the owner's loader) writes it; every later use — the routes and the loader — checks
+-- it. A server with another pepper than the one that registered the people would make digests that never match anybody:
+-- the routes then fail closed with an operational error and the loader stops, and the pepper itself is never shown.
+create table public.access_pepper_canary (
+  id boolean primary key default true check (id),
+  mac text not null check (mac ~ '^[0-9a-f]{64}$'),
+  set_at timestamptz not null default now()
+);
+alter table public.access_pepper_canary enable row level security;
+revoke all on public.access_pepper_canary from public, anon, authenticated;
 
 -- What happened to a person, as it happened.
 create table public.people_events (
@@ -705,6 +723,35 @@ $$;
 
 revoke execute on function public.cedula_access_open() from public;
 grant execute on function public.cedula_access_open() to anon, authenticated;
+
+-- Checks the canary: `ok` when it agrees (or when it was just written), `mismatch` when the pepper is not the one the people
+-- were registered with. Only the office, a resident or the database's owner (no session) write the first one; an account of a
+-- phone only checks. Nothing but a yes or a no leaves.
+create function public.access_check_pepper(p_mac text) returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_mac text;
+begin
+  if not public.access_mac_ok(p_mac) then
+    raise exception 'La solicitud está incompleta.' using errcode = '22023';
+  end if;
+  select c.mac into v_mac from public.access_pepper_canary c;
+  if not found then
+    if auth.uid() is not null and public.jwt_role() not in ('admin', 'residente') then
+      return 'ok';
+    end if;
+    insert into public.access_pepper_canary (mac) values (p_mac) on conflict (id) do nothing;
+    select c.mac into v_mac from public.access_pepper_canary c;
+  end if;
+  return case when v_mac = p_mac then 'ok' else 'mismatch' end;
+end;
+$$;
+
+revoke execute on function public.access_check_pepper(text) from public, anon;
+grant execute on function public.access_check_pepper(text) to authenticated;
 
 -- Takes the lock of a person's access: the SAME advisory lock, in the same order, as every entry (`access_verify`).
 -- Every function that changes a person — retire, reinstate, reset, move, erase, register — calls this first and uses the
@@ -1285,6 +1332,19 @@ $$;
 
 revoke execute on function public.access_count_issue() from public, anon, authenticated;
 
+-- How many keys the caller handed out in the last day, and the cap: the screen warns when it is near.
+create function public.keys_given_today() returns table (used integer, cap integer)
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select (select count(*)::integer from public.access_issues i where i.actor = auth.uid() and i.issued_at > now() - interval '1 day'), 100
+  where auth.uid() is not null and public.jwt_role() in ('admin', 'residente')
+$$;
+
+revoke execute on function public.keys_given_today() from public, anon;
+grant execute on function public.keys_given_today() to authenticated;
+
 -- Registers a person for a project with the digest of her ONE-TIME KEY (8 characters the server made, shown once to the
 -- one who registers her and never seen here), kept only as a salted bcrypt hash of that digest, valid 7 days, single use. A cédula that is already a person is NOT registered again: it answers
 -- `ya_registrada`, with the project and status only for the office (a resident sees them only when it is her own
@@ -1422,7 +1482,11 @@ grant execute on function public.reset_access(uuid, text) to authenticated;
 -- storekeepers of the project she works on today, registered or active, not the retired; the office, every person.
 -- `can_retire` says whether the caller may retire her (and reset her); the last security event says whether someone
 -- entered on another phone or the person was locked out by failed attempts, so an intrusion is noticed. Never the digest. Names first, a page at a time.
-create function public.people_of_my_project(p_limit integer, p_offset integer)
+create function public.people_of_my_project(
+  p_limit integer, p_offset integer,
+  p_search text default null, p_status public.person_status default null,
+  p_role public.claimable_role default null, p_project uuid default null
+)
 returns table (
   id uuid,
   full_name text,
@@ -1447,7 +1511,9 @@ returns table (
   can_move boolean,
   -- An email account joined to her, and whether it no longer matches (not confirmed, or no longer her field role).
   has_linked_email boolean,
-  linked_email_mismatch boolean
+  linked_email_mismatch boolean,
+  -- When she asked, from the app, for her account to be deleted.
+  deletion_requested_at timestamptz
 )
 language plpgsql stable
 security definer
@@ -1472,7 +1538,8 @@ begin
     public.jwt_role() = 'admin' and x.status <> 'retirado',
     exists (select 1 from public.person_accounts b where b.person_id = x.id and b.source = 'enlace_oficina'),
     exists (select 1 from public.person_accounts b where b.person_id = x.id and b.source = 'enlace_oficina'
-            and not public.access_linked_valid(b.account_id, x.role))
+            and not public.access_linked_valid(b.account_id, x.role)),
+    x.deletion_requested_at
   from public.people x
   left join public.projects pr on pr.id = x.project_id
   left join lateral (
@@ -1483,6 +1550,13 @@ begin
     order by e.created_at desc limit 1
   ) ev on true
   where x.erased_at is null
+    and (nullif(btrim(p_search), '') is null
+         or lower(x.full_name) like lower(btrim(p_search)) || '%'
+         or lower(x.full_name) like '% ' || lower(btrim(p_search)) || '%'
+         or x.cedula_last4 = btrim(p_search))
+    and (p_status is null or x.status = p_status)
+    and (p_role is null or x.role = p_role)
+    and (p_project is null or x.project_id = p_project)
     and (public.jwt_role() = 'admin'
          or (x.status <> 'retirado' and x.role = 'almacenista'
              and exists (select 1 from public.project_assignments mine
@@ -1493,8 +1567,8 @@ begin
 end;
 $$;
 
-revoke execute on function public.people_of_my_project(integer, integer) from public, anon;
-grant execute on function public.people_of_my_project(integer, integer) to authenticated;
+revoke execute on function public.people_of_my_project(integer, integer, text, public.person_status, public.claimable_role, uuid) from public, anon;
+grant execute on function public.people_of_my_project(integer, integer, text, public.person_status, public.claimable_role, uuid) to authenticated;
 
 -- ─── Joining an email account to a person ───────────────────────────────────
 
@@ -1762,22 +1836,25 @@ set search_path = ''
 as $$
 declare
   v_person public.people;
-  v_used boolean;
 begin
   if not public.is_admin() then
     raise exception 'Solo la oficina borra a una persona.' using errcode = '42501';
   end if;
   v_person := public.access_lock_person(p_person_id);
-  select c.pin_set_at is not null into v_used from public.person_credentials c where c.person_id = p_person_id;
-  if v_person.id is null or v_person.erased_at is not null or v_used then
-    raise exception 'Solo se borra a una persona que nunca activó su cuenta.' using errcode = '22023';
+  if v_person.id is null or v_person.erased_at is not null then
+    raise exception 'Esa persona no existe o ya fue borrada.' using errcode = '22023';
   end if;
+  -- What goes: her name, her company, her cédula (the digest and the last four), her PIN and her key, her place on the
+  -- project and the tie of her phone (the person is retired). What stays, on purpose: the reports, photos and visit
+  -- records she wrote (under the name they were signed with, and kept for the time the terms say), the audit of what
+  -- was done to her record, and her phone's anonymous account, which holds no role.
   update public.people
   set full_name = 'Borrado', company = 'Borrado', cedula_last4 = '0000',
       cedula_hmac = encode(sha256(extensions.gen_random_bytes(32)), 'hex'),
-      status = 'retirado', retired_at = coalesce(retired_at, now()), retired_by = coalesce(retired_by, auth.uid()), erased_at = now()
+      status = 'retirado', retired_at = coalesce(retired_at, now()), retired_by = coalesce(retired_by, auth.uid()), erased_at = now(),
+      deletion_requested_at = null
   where id = v_person.id;
-  update public.person_credentials set key_hash = null, key_expires_at = null where person_id = v_person.id;
+  update public.person_credentials set key_hash = null, key_expires_at = null, pin_hash = null where person_id = v_person.id;
   insert into public.people_events (person_id, event, actor, actor_name)
   values (v_person.id, 'borrada', auth.uid(), left(public.author_display_name(), 120));
 end;
@@ -1785,6 +1862,75 @@ $$;
 
 revoke execute on function public.erase_person(uuid) from public, anon;
 grant execute on function public.erase_person(uuid) to authenticated;
+
+-- The person asks, from the app, for her account to be deleted. Only the account bound to her can ask, and nothing is
+-- deleted by this: it leaves a request the office sees, the first time stamped and the same answer on every repeat.
+create function public.request_my_deletion() returns timestamptz
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_person public.people;
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null or not public.access_is_device() then
+    raise exception 'Inicia sesión.' using errcode = '42501';
+  end if;
+  select * into v_person from public.people p where p.user_id = v_uid and p.status = 'activo';
+  if not found then
+    raise exception 'Esta cuenta no está ligada a una persona activa.' using errcode = '42501';
+  end if;
+  perform public.access_lock_person(v_person.id);
+  select * into v_person from public.people p where p.id = v_person.id for update;
+  if v_person.user_id is distinct from v_uid or v_person.status <> 'activo' then
+    raise exception 'Esta cuenta no está ligada a una persona activa.' using errcode = '42501';
+  end if;
+  if v_person.deletion_requested_at is null then
+    update public.people set deletion_requested_at = clock_timestamp() where id = v_person.id
+    returning deletion_requested_at into v_person.deletion_requested_at;
+    insert into public.people_events (person_id, event, actor, actor_name, account_id)
+    values (v_person.id, 'eliminacion_solicitada', v_uid, left(v_person.full_name, 120), v_uid);
+  end if;
+  return v_person.deletion_requested_at;
+end;
+$$;
+
+revoke execute on function public.request_my_deletion() from public, anon;
+grant execute on function public.request_my_deletion() to authenticated;
+
+-- Corrects the role of a person who has not activated yet (the office only, audited): a wrong one is no longer a reason to
+-- register her again, which her cédula forbids. Once she has activated, her role is not changed from here.
+create function public.change_person_role(p_person_id uuid, p_role public.claimable_role) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_person public.people;
+begin
+  if auth.uid() is null or not public.is_admin() then
+    raise exception 'Solo la oficina cambia el cargo.' using errcode = '42501';
+  end if;
+  v_person := public.access_lock_person(p_person_id);
+  if v_person.id is null or v_person.erased_at is not null then
+    raise exception 'Esa persona no existe.' using errcode = '22023';
+  end if;
+  if v_person.status <> 'registrada' then
+    raise exception 'El cargo solo se cambia a quien todavía no activó su cuenta.' using errcode = '22023';
+  end if;
+  if v_person.role = p_role then
+    return;
+  end if;
+  update public.people set role = p_role where id = v_person.id;
+  insert into public.people_events (person_id, event, actor, actor_name, note)
+  values (v_person.id, 'cargo_cambiado', auth.uid(), left(public.author_display_name(), 120),
+          format('de %s a %s', v_person.role, p_role));
+end;
+$$;
+
+revoke execute on function public.change_person_role(uuid, public.claimable_role) from public, anon;
+grant execute on function public.change_person_role(uuid, public.claimable_role) to authenticated;
 
 -- ─── The import ──────────────────────────────────────────────────────────────
 
@@ -1812,6 +1958,8 @@ declare
   v_project uuid;
   v_seen text[] := '{}';
   v_id uuid;
+  v_old_name text;
+  v_old_status public.person_status;
   v_email text;
 begin
   if p_rows is null or jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) > c_max_rows then
@@ -1874,9 +2022,16 @@ begin
     v_seen := v_seen || v_hmac;
 
     perform pg_advisory_xact_lock(hashtextextended('access:' || v_hmac, 0));
-    select x.id into v_id from public.people x where x.cedula_hmac = v_hmac;
+    select x.id, x.full_name, x.status into v_id, v_old_name, v_old_status from public.people x where x.cedula_hmac = v_hmac;
     if v_id is not null then
       outcome := 'ya_registrada';
+      -- A name corrected in the list updates a person who has not activated yet; one who has is never changed by a load.
+      if v_old_status = 'registrada' and v_old_name <> v_name then
+        update public.people set full_name = v_name where id = v_id;
+        insert into public.people_events (person_id, event, actor, actor_name, note)
+        values (v_id, 'datos_corregidos', p_actor, p_actor_name, 'nombre corregido por el listado');
+        outcome := 'actualizada';
+      end if;
       if v_email is not null then
         email_outcome := public.access_link_account(v_id, v_email, p_actor, p_actor_name);
       end if;
@@ -1946,8 +2101,8 @@ begin
   insert into public.people_maintenance_loads (rows_received, created, already_registered, refused)
   select jsonb_array_length(p_rows),
          count(*) filter (where e ->> 'outcome' = 'creada'),
-         count(*) filter (where e ->> 'outcome' = 'ya_registrada'),
-         count(*) filter (where e ->> 'outcome' not in ('creada', 'ya_registrada'))
+         count(*) filter (where e ->> 'outcome' in ('ya_registrada', 'actualizada')),
+         count(*) filter (where e ->> 'outcome' not in ('creada', 'ya_registrada', 'actualizada'))
   from jsonb_array_elements(v_all) e;
   return query
   select (e ->> 'idx')::integer, (e ->> 'outcome')::public.import_outcome, (e ->> 'email_outcome')::public.link_outcome
@@ -1963,6 +2118,7 @@ begin
     revoke execute on function public.maintenance_register_people(jsonb) from service_role;
     revoke execute on function public.access_register_rows(jsonb, uuid, text) from service_role;
     revoke all on public.people_maintenance_loads from service_role;
+    revoke all on public.access_pepper_canary from service_role;
   end if;
 end
 $$;

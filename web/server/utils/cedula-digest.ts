@@ -24,3 +24,8 @@ export function digestOfCedula(
     last4: digits.slice(-LAST_DIGITS_SHOWN),
   }
 }
+
+/** What the canary row holds: the HMAC of a fixed, public string under the pepper (see `access_check_pepper`). */
+export function pepperCanary(pepper: string): string {
+  return createHmac('sha256', pepper).update('klima-onsite:pepper-canary:v1').digest('hex')
+}
