@@ -136,7 +136,22 @@ async function everythingKept(): Promise<string> {
   return JSON.stringify({
     storage: entries,
     keychain: slot,
-    logged: (logger.error as jest.Mock).mock.calls,
+    // An Error's message, stack and cause are not enumerable: they are written out so that a secret in one would show.
+    logged: (logger.error as jest.Mock).mock.calls.map(call =>
+      call.map((arg: unknown) =>
+        arg instanceof Error
+          ? {
+              ...Object.fromEntries(
+                Object.getOwnPropertyNames(arg).map(name => [
+                  name,
+                  String((arg as unknown as Record<string, unknown>)[name]),
+                ]),
+              ),
+              cause: String((arg as { cause?: unknown }).cause),
+            }
+          : arg,
+      ),
+    ),
   });
 }
 
