@@ -146,6 +146,27 @@ const MIGRATIONS: readonly Migration[] = [
       'ALTER TABLE photo_frame_queue ADD COLUMN use_as_reference INTEGER NOT NULL DEFAULT 0',
     ],
   },
+  {
+    // «Inventario hablado» (`src/onsite/inventory/`). A recording of stock movements waiting to go out, with the person
+    // it was made for: the queue is the person's, and a recording only ever goes out with that person's session — the
+    // frames' rule. The audio is a file in the outbox's folder (`rel_path`, relative to the documents folder); the
+    // columns are the fact and nothing else: who, when it was said, where the file is — never a position, and never
+    // what was said (nothing is transcribed on the phone). `refused_reason` is a `DictationRefusal` value, set when the
+    // server said no for good: the recording stays, with the reason, until the person lets it go.
+    version: 5,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS dictation_queue (
+        id          TEXT PRIMARY KEY,
+        owner_id    TEXT NOT NULL,
+        spoken_at   TEXT NOT NULL,
+        rel_path    TEXT NOT NULL,
+        mime        TEXT NOT NULL,
+        size_bytes  INTEGER NOT NULL CHECK (size_bytes > 0),
+        refused_reason TEXT
+      )`,
+      'CREATE INDEX IF NOT EXISTS dictation_queue_owner_idx ON dictation_queue (owner_id, spoken_at)',
+    ],
+  },
 ];
 
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

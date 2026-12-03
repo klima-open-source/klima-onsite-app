@@ -22,6 +22,7 @@
  * during a run, it runs once more after it, however many asked.
  */
 import { AppError, normalizeError } from '~/core/errors';
+import type { ErrorCode } from '~/core/errors';
 import { logger } from '~/core/logger';
 import type {
   OutboxEntry,
@@ -36,6 +37,10 @@ import {
 } from '~/features/reports/outbox';
 import { createCoalescingRunner } from '~/features/reports/sync-lock';
 import type { OnsiteApi, TokenSource } from '../net/api';
+import { createDictationGateway } from '../inventory/dictation-gateway';
+import type { DictationGateway } from '../inventory/dictation-gateway';
+import type { DictationQueue } from '../inventory/dictation-queue';
+import { sendQueuedDictations } from '../inventory/dictation-sender';
 import type { FramesQueue } from '../photo-day/frames-queue';
 import { sendQueuedFrames } from '../photo-day/frames-sender';
 import { createFrameGateway } from '../photo-day/photo-gateway';
@@ -93,6 +98,11 @@ export interface OutboxDb {
    * check before every call — after the reports, and never hold one back. Absent where nothing sends frames.
    */
   frames?: FramesQueue;
+  /**
+   * The recordings of «Inventario hablado» waiting to go out. They ride this run as the frames do — the same lease,
+   * the same person, the same check before every call — and never hold a report back. Absent where nothing sends them.
+   */
+  dictations?: DictationQueue;
 }
 
 /** How a run ended. Whatever `error` says, it means "retry later". */
@@ -197,6 +207,19 @@ function checkedFramesBeforeEachCall(
   };
 }
 
+/** The dictation gateway, with the same check before every call as the reports'. */
+function checkedDictationsBeforeEachCall(
+  gateway: DictationGateway,
+  check: () => void,
+): DictationGateway {
+  return {
+    async uploadDictation(dictation, file) {
+      check();
+      await gateway.uploadDictation(dictation, file);
+    },
+  };
+}
+
 /**
  * Prunes, then sends. Takes the fenced view only: every write of a run must
  * check, in its own transaction, that the run still holds the lease.
@@ -255,7 +278,7 @@ export function createOnsiteRunner(deps: OnsiteRunnerDeps): OnsiteRunner {
     outbox: OutboxDb,
     ownerId: string,
   ): Promise<RunOutcome> {
-    const { lease, store, files, frames } = outbox;
+    const { lease, store, files, frames, dictations } = outbox;
     const { holder } = deps;
     const epoch = deps.tokens.epoch();
     const run = new AbortController();
@@ -308,6 +331,8 @@ export function createOnsiteRunner(deps: OnsiteRunnerDeps): OnsiteRunner {
         }),
         beforeEachCall,
       );
+      /** Why the spoken inventory stopped, when it did: it asks for another pass as a report that did not go does. */
+      let dictationsStoppedBy: ErrorCode | null = null;
       const sendEverything = async (): Promise<SyncResult> => {
         const reports = await pruneAndSend(
           view,
@@ -332,6 +357,24 @@ export function createOnsiteRunner(deps: OnsiteRunnerDeps): OnsiteRunner {
             ),
           });
         }
+        // The spoken inventory goes last, for this person only, and only while the connection holds: it waits on a
+        // server that reads the audio, and nothing else waits for it.
+        if (dictations && reports.stoppedBy === null) {
+          const sentDictations = await sendQueuedDictations({
+            queue: dictations.forOwner(ownerId),
+            files,
+            gateway: checkedDictationsBeforeEachCall(
+              createDictationGateway({
+                api: deps.api,
+                sizeOfUri: uri => files.sizeOfUri(uri),
+                signal: run.signal,
+                sentAs: ownerId,
+              }),
+              beforeEachCall,
+            ),
+          });
+          dictationsStoppedBy = sentDictations.stoppedBy;
+        }
         return reports;
       };
       const result = await Promise.race([sendEverything(), tooLong]);
@@ -339,7 +382,10 @@ export function createOnsiteRunner(deps: OnsiteRunnerDeps): OnsiteRunner {
         ownerId,
         skipped: null,
         result,
-        error: result.stoppedBy ? new AppError(result.stoppedBy) : null,
+        error:
+          result.stoppedBy ?? dictationsStoppedBy
+            ? new AppError(result.stoppedBy ?? dictationsStoppedBy ?? 'UNKNOWN')
+            : null,
       };
     } catch (err) {
       // The shared logic rejects when even its note of the failure could not

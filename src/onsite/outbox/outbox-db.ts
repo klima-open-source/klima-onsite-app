@@ -7,6 +7,7 @@
  */
 import { openOnsiteDb } from './db';
 import { createOnsiteFiles } from './files';
+import { createDictationQueue } from '../inventory/dictation-queue';
 import { createFramesQueue } from '../photo-day/frames-queue';
 import { createSqliteLease } from './lease';
 import type { OutboxDb } from './runner';
@@ -20,5 +21,6 @@ export function openOutboxDb(): OutboxDb {
     lease: createSqliteLease(db),
     files,
     frames: createFramesQueue(db),
+    dictations: createDictationQueue(db),
   };
 }
