@@ -25,3 +25,8 @@ export function reportPublishPath(reportId: string): string {
 export function reportReviewPath(reportId: string): string {
   return `${ReportsEndpoint.REPORTS}/${reportId}/review`
 }
+
+/** `GET`: how the obra stands against its schedule. */
+export function projectSchedulePath(projectId: string): string {
+  return `${ReportsEndpoint.PROJECTS}/${projectId}/schedule`
+}

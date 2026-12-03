@@ -31,6 +31,7 @@ import type {
 import type {
   FieldStatus,
   OperatingFarmItem,
+  ProjectSchedule,
   SolarversoProject,
   SolarversoSyncItem,
 } from '~/features/schedule/types'
@@ -56,6 +57,7 @@ import {
   SiteStatus,
   VarianceReason,
 } from '~/features/reports/types'
+import { scheduleOf } from '~/features/schedule/progress'
 import { logIfCapped } from '~~/server/utils/capacity'
 import { apiError } from '~~/server/utils/api-error'
 import {
@@ -1401,6 +1403,40 @@ export async function loadSolarversoSnapshots(
     else logger.error('solarverso', snapshot.error)
   }
   return { projects, syncedAt: lastRead[0]?.solarverso_synced_at ?? null }
+}
+
+const ProjectScheduleRowSchema = z.object({
+  id: z.string(),
+  solarverso_snapshot: z.unknown(),
+  solarverso_synced_at: z.string().nullable(),
+})
+
+/**
+ * How one obra stands against its schedule, from the copy of Solarverso the daily job left on its row, with the day
+ * that copy was read: never a call to Solarverso. Read with the caller's rights, so an obra she does not follow
+ * comes back as no row, and that is null here: «not yours» and «not there» are the same answer. An obra without a
+ * copy yet answers an empty schedule. A copy that no longer fits is dropped and logged, as an empty one.
+ */
+export async function loadProjectSchedule(
+  event: H3Event,
+  projectId: string,
+): Promise<ProjectSchedule | null> {
+  const rows = z.array(ProjectScheduleRowSchema).parse(
+    await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
+      query: {
+        select: 'id,solarverso_snapshot,solarverso_synced_at',
+        id: `eq.${projectId}`,
+        limit: 1,
+      },
+    }),
+  )
+  const row = rows[0]
+  if (!row) return null
+
+  const snapshot = SnapshotSchema.safeParse(row.solarverso_snapshot)
+  if (snapshot.success) return scheduleOf(row.id, snapshot.data, row.solarverso_synced_at)
+  if (row.solarverso_snapshot !== null) logger.error('solarverso', snapshot.error)
+  return scheduleOf(row.id, null, null)
 }
 
 // ─── Reminders on the phone ──────────────────────────────────────────────────

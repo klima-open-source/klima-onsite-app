@@ -15845,4 +15845,49 @@ begin
 end $$;
 rollback;
 
+-- «Cómo va la obra» reads the copy of Solarverso on the project row, with the caller's rights: no new table, no new
+-- policy. The copy is the person's own obra's, and nobody else's.
+\echo 'The schedule of an obra is read only by whoever follows it'
+begin;
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-00000000c701', 'cro1@x.test', '{"role":"residente","name":"Cro Uno"}'),
+  ('00000000-0000-0000-0000-00000000c702', 'cro2@x.test', '{"role":"residente","name":"Cro Dos"}'),
+  ('00000000-0000-0000-0000-00000000c703', 'cro3@x.test', '{"role":"admin","name":"Cro Admin"}');
+insert into public.projects (id, code, name, solarverso_id, solarverso_snapshot, solarverso_synced_at) values
+  ('10000000-0000-0000-0000-00000000c701', 'C701', 'Obra con cronograma uno', 97001,
+   '{"id":97001,"progress":61.5,"nextMilestone":{"name":"Hincado","progress":40,"expectedProgress":60}}', '2031-01-01 04:00:00+00'),
+  ('10000000-0000-0000-0000-00000000c702', 'C702', 'Obra con cronograma dos', 97002,
+   '{"id":97002,"progress":10,"nextMilestone":null}', '2031-01-01 04:00:00+00');
+insert into public.project_assignments (user_id, user_name, project_id) values
+  ('00000000-0000-0000-0000-00000000c701', 'Cro Uno', '10000000-0000-0000-0000-00000000c701'),
+  ('00000000-0000-0000-0000-00000000c702', 'Cro Dos', '10000000-0000-0000-0000-00000000c702');
+
+select test.sign_in('00000000-0000-0000-0000-00000000c701', 'residente');
+do $$
+begin
+  assert (select solarverso_snapshot -> 'nextMilestone' ->> 'name' from public.projects where code = 'C701') = 'Hincado',
+    'a resident reads the copy of her own obra';
+  assert (select solarverso_synced_at from public.projects where code = 'C701') = '2031-01-01 04:00:00+00',
+    'with the day it was read';
+  assert (select count(*) from public.projects where id = '10000000-0000-0000-0000-00000000c702') = 0,
+    'and the row of an obra that is not hers does not come back at all';
+end $$;
+
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000c702', 'residente');
+do $$
+begin
+  assert (select count(*) from public.projects where id = '10000000-0000-0000-0000-00000000c701') = 0,
+    'the resident of the other obra reads nothing of the first one''s schedule';
+  assert (select count(*) from public.projects where code = 'C702') = 1, 'and still her own';
+end $$;
+
+reset role;
+select test.sign_in('00000000-0000-0000-0000-00000000c703', 'admin');
+do $$
+begin
+  assert (select count(*) from public.projects where code in ('C701', 'C702')) = 2, 'an admin reads both';
+end $$;
+rollback;
+
 \echo 'ALL ACCESS CHECKS PASSED'

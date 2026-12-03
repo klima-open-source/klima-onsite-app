@@ -63,6 +63,9 @@ import { UserRole } from '~/types/user'
  * - `photos:create` — create a photo point of an obra, and change its reference photo: the obra's resident and the
  *   office's admin. The database checks it again.
  * - `photos:manage` — rename or retire a photo point: the admin.
+ * - `schedule:read` — read how one's obra stands against its schedule (the copy of Solarverso the app keeps): the
+ *   roles that see an obra. The database decides WHICH obra (RLS on `projects`: the one assigned, the region led, or all
+ *   for the office).
  * - `photos:watch` — the fotograma: the frames of every point of the obras one follows, in order: the office and
  *   the resident of the obra.
  */
@@ -97,6 +100,7 @@ export type Permission =
   | 'photos:create'
   | 'photos:manage'
   | 'photos:watch'
+  | 'schedule:read'
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.ADMIN]: 'Ingeniero de proyectos',
@@ -124,6 +128,7 @@ const SITE_REPORTER_PERMISSIONS = [
   'presence:write',
   'photos:read',
   'photos:capture',
+  'schedule:read',
 ] as const satisfies readonly Permission[]
 
 /**
@@ -145,6 +150,7 @@ const OFFICE_READER_PERMISSIONS = [
   'presence:write',
   'photos:read',
   'photos:watch',
+  'schedule:read',
 ] as const satisfies readonly Permission[]
 
 /**
@@ -193,6 +199,7 @@ export const ROLE_PERMISSIONS = {
     'photos:create',
     'photos:manage',
     'photos:watch',
+    'schedule:read',
   ],
   [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,
   [UserRole.QUALITY]: OFFICE_READER_PERMISSIONS,
@@ -209,6 +216,7 @@ export const ROLE_PERMISSIONS = {
     'terms:accept',
     'visitors:report',
     'presence:write',
+    'schedule:read',
   ],
   [UserRole.RESIDENT]: [
     'projects:read',
@@ -226,6 +234,7 @@ export const ROLE_PERMISSIONS = {
     'photos:capture',
     'photos:create',
     'photos:watch',
+    'schedule:read',
   ],
   // Never sees a project, a report or the board: only the visits it makes, the visitors it
   // reports at a farm, its own farm entries, and the terms those rest on.

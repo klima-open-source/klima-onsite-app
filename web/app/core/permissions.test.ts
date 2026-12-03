@@ -98,12 +98,15 @@ describe('hasPermission', () => {
 })
 
 describe('the O&M permissions', () => {
-  // `presence:write` is every role's, the `people:` ones the approvers' and the `photos:` ones the obra's: each has its own block.
+  // `presence:write` is every role's, the `people:` ones the approvers', the `photos:` ones and `schedule:read` the obra's: each has its own block.
   const granted = (role: UserRole) =>
     [...ROLE_PERMISSIONS[role]]
       .filter(
         (permission) =>
-          permission !== 'presence:write' && !permission.startsWith('people:') && !permission.startsWith('photos:'),
+          permission !== 'presence:write' &&
+          permission !== 'schedule:read' &&
+          !permission.startsWith('people:') &&
+          !permission.startsWith('photos:'),
       )
       .toSorted()
 
@@ -202,6 +205,7 @@ describe('the visitors permissions', () => {
             !permission.startsWith('visitors:') &&
             !permission.startsWith('presence:') &&
             !permission.startsWith('photos:') &&
+            permission !== 'schedule:read' &&
             !permission.startsWith('people:'),
         )
         .toSorted()
@@ -279,6 +283,8 @@ describe('the SST and the storekeeper', () => {
     // The photo of the day: both are asked for it, neither creates a point.
     'photos:read',
     'photos:capture',
+    // How the obra stands against its schedule.
+    'schedule:read',
   ].toSorted()
 
   it.each([UserRole.SAFETY_OFFICER, UserRole.STOREKEEPER])('%s holds exactly what reporting on a project needs', (role) => {
@@ -454,6 +460,15 @@ describe('the photo of the day permissions', () => {
     [UserRole.COORDINATOR, 'photos:read', true],
     [UserRole.OM_TECHNICIAN, 'photos:read', false],
     [UserRole.REGIONAL_LEADER, 'photos:read', false],
+    // How the obra stands against its schedule: whoever sees an obra (the database picks which), never an O&M technician.
+    [UserRole.RESIDENT, 'schedule:read', true],
+    [UserRole.SAFETY_OFFICER, 'schedule:read', true],
+    [UserRole.STOREKEEPER, 'schedule:read', true],
+    [UserRole.REGIONAL_LEADER, 'schedule:read', true],
+    [UserRole.ADMIN, 'schedule:read', true],
+    [UserRole.COORDINATOR, 'schedule:read', true],
+    [UserRole.QUALITY, 'schedule:read', true],
+    [UserRole.OM_TECHNICIAN, 'schedule:read', false],
   ]
 
   it.each(matrix)('%s %s the permission %s', (role, permission, expected) => {
@@ -461,7 +476,7 @@ describe('the photo of the day permissions', () => {
   })
 
   it('an unknown role holds none of them', () => {
-    for (const permission of ['photos:read', 'photos:capture', 'photos:create', 'photos:manage', 'photos:watch'] as const) {
+    for (const permission of ['photos:read', 'photos:capture', 'photos:create', 'photos:manage', 'photos:watch', 'schedule:read'] as const) {
       expect(hasPermission(ROLE_PERMISSIONS, 'jefe_de_algo', permission)).toBe(false)
     }
   })

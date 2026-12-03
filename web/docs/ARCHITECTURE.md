@@ -463,6 +463,7 @@ escribir. Una cuenta nueva no tiene rol y no puede hacer nada. Un solo rol por c
 | `usage:write`                     |     x     |       x        |           x           |   x   | Registrar cómo se usa la app (`POST /api/usage`)                                        |
 | `usage:read`                      |           |                |           x           |   x   | Ver cómo se usa la app (`/uso`)                                                         |
 | `assignments:manage`              |           |                |                       |   x   | Asignar obras, regionales de obra y regionales de líder (`/asignaciones`)               |
+| `schedule:read`                   |     x     |       x        |           x           |   x   | Cómo va la obra frente a su cronograma (`GET /api/projects/:id/schedule`)               |
 
 El SST y el almacenista tienen exactamente `projects:read`, `reports:create`, `ranking:read`,
 `notices:read`, `usage:write`, `terms:accept` y `presence:write`: lo de un residente menos los
@@ -528,6 +529,17 @@ residentes nunca hablan con Solarverso y la app nunca lo espera para dejar repor
   (`assigned_residents`; todos los demás asignados cuentan como antes): una obra con solo SST o
   almacenista sigue «sin residente»; el último
   reporte es de obra y los pendientes del SST no cuentan como problemas.
+- **«Cómo va la obra»** (solo lectura): `GET /api/projects/:id/schedule` (`schedule:read`) responde,
+  desde la misma copia —nunca llama a Solarverso—, el avance general de la obra y, por hito, lo
+  hecho y lo esperado con su diferencia y un estado (`MilestoneStatus`: adelante, al día, atrás, sin
+  plan). Al día es ±3 puntos (`ON_TRACK_TOLERANCE_POINTS`); un hito sin valor esperado es «sin plan»,
+  nunca «atrás». Los hitos salen del más atrasado al más adelantado, y los «sin plan» al final. La
+  fecha es la de la última copia de **esa** obra (`solarverso_synced_at`). La base decide qué obra
+  puede leer cada quien (RLS de `projects`): una que no es suya responde 404, igual que una que no
+  existe. **Lo que hoy trae la copia es solo el hito en curso (`next_milestone`)**, no la lista de
+  hitos: la lista tendrá más de uno el día que la lectura de Solarverso traiga todos, sin cambiar el
+  contrato. El teléfono lo muestra en una tarjeta de la casa y en su pantalla
+  (`src/onsite/schedule/`); con datos de más de 3 días dice la fecha tal cual.
 - Solarverso devuelve también cédulas y correos de personas; el parser los descarta y nunca llegan
   a la base.
 

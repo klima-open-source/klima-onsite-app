@@ -13,7 +13,7 @@ import {
   VarianceReason,
 } from '~/features/reports/types'
 import { compareSchedule } from '~/features/schedule/compare'
-import { ScheduleAlertKind } from '~/features/schedule/types'
+import { MilestoneStatus, ScheduleAlertKind } from '~/features/schedule/types'
 import {
   findOpenBlockerReasons,
   findOpenBlockers,
@@ -29,6 +29,7 @@ import {
   loadDayBoard,
   loadFieldStatus,
   loadProjectDay,
+  loadProjectSchedule,
   loadSolarversoSnapshots,
   rowsOfLastRead,
 } from '~~/server/utils/reports-repository'
@@ -787,5 +788,86 @@ describe('what is hers follows her person: the accounts of the session', () => {
 
     expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({ author_id: 'in.(a,b)' })
     expect(supabaseRequest.mock.calls[1]![3]?.query).toMatchObject({ user_id: 'in.(a,b)' })
+  })
+})
+
+describe('loadProjectSchedule', () => {
+  const PROJECT = '2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091'
+  const SYNCED = '2026-12-02T09:00:00+00:00'
+  const snapshot = (nextMilestone: unknown) => ({
+    id: 197,
+    name: 'Magangué Occidente',
+    code: '0054',
+    discordThreadId: null,
+    site: null,
+    state: 'Construcción',
+    phase: null,
+    progress: 61.5,
+    fpoSchedule: null,
+    fpoContract: null,
+    contractDelayDays: null,
+    nextMilestone,
+    supplies: [],
+    pendingProcedures: [],
+  })
+  const row = (solarverso_snapshot: unknown, solarverso_synced_at: string | null = SYNCED) => [
+    { id: PROJECT, solarverso_snapshot, solarverso_synced_at },
+  ]
+
+  it('asks for that one obra with the caller\'s rights, and no more than its row', async () => {
+    supabaseRequest.mockResolvedValue(row(snapshot(null)))
+    await loadProjectSchedule(event, PROJECT)
+
+    expect(supabaseRequest.mock.calls[0]![3]?.query).toEqual({
+      select: 'id,solarverso_snapshot,solarverso_synced_at',
+      id: `eq.${PROJECT}`,
+      limit: 1,
+    })
+  })
+
+  it('reads the milestone and the day of the copy from the row', async () => {
+    supabaseRequest.mockResolvedValue(
+      row(snapshot({ name: 'Hincado', progress: 40, expectedProgress: 60, plannedEnd: null, isDelayed: true })),
+    )
+
+    expect(await loadProjectSchedule(event, PROJECT)).toEqual({
+      projectId: PROJECT,
+      progress: 61.5,
+      syncedAt: SYNCED,
+      milestones: [{ name: 'Hincado', progress: 40, expected: 60, delta: -20, status: MilestoneStatus.BEHIND }],
+    })
+  })
+
+  it('a milestone without an expected value is no_plan, never behind', async () => {
+    supabaseRequest.mockResolvedValue(
+      row(snapshot({ name: 'Hincado', progress: 0, expectedProgress: null, plannedEnd: null, isDelayed: false })),
+    )
+
+    const schedule = await loadProjectSchedule(event, PROJECT)
+    expect(schedule?.milestones[0]).toMatchObject({ delta: null, status: MilestoneStatus.NO_PLAN })
+  })
+
+  it('is null when the database shows the caller no row: an obra that is not hers', async () => {
+    supabaseRequest.mockResolvedValue([])
+    expect(await loadProjectSchedule(event, PROJECT)).toBeNull()
+  })
+
+  it('an obra Solarverso was never read for answers an empty schedule with no date', async () => {
+    supabaseRequest.mockResolvedValue(row(null, null))
+
+    expect(await loadProjectSchedule(event, PROJECT)).toEqual({
+      projectId: PROJECT,
+      progress: null,
+      milestones: [],
+      syncedAt: null,
+    })
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
+  it('a copy that no longer fits is logged and answers as empty, not as a failure', async () => {
+    supabaseRequest.mockResolvedValue(row({ id: 'x' }))
+
+    expect(await loadProjectSchedule(event, PROJECT)).toMatchObject({ milestones: [], syncedAt: null })
+    expect(logger.error).toHaveBeenCalledWith('solarverso', expect.any(Error))
   })
 })
