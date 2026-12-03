@@ -34,6 +34,7 @@ import type {
   ProjectSchedule,
   SolarversoProject,
   SolarversoReport,
+  SolarversoReportTarget,
   SolarversoSyncItem,
 } from '~/features/schedule/types'
 import { z } from 'zod'
@@ -1298,19 +1299,23 @@ export async function applyOperatingFarms(
 }
 
 /**
- * The projects of Solarverso worth asking the report of: under construction and with someone assigned, by
- * Solarverso id. Only an admin's token, or the robot's (`token`), gets an answer.
+ * The projects of Solarverso worth asking the report of: under construction and with someone assigned, the one with
+ * the oldest report first, each with how many activities its report has. Only an admin's token, or the robot's
+ * (`token`), gets an answer.
  */
-export async function listSolarversoReportTargets(event: H3Event, token?: string): Promise<number[]> {
+export async function listSolarversoReportTargets(
+  event: H3Event,
+  token?: string,
+): Promise<SolarversoReportTarget[]> {
   const rows = await supabaseRequest(event, SupabaseApi.REST, Rpc.SOLARVERSO_REPORT_TARGETS, {
     method: 'POST',
     accessToken: token,
     body: {},
   })
   return z
-    .array(z.object({ solarverso_id: z.number() }))
+    .array(z.object({ solarverso_id: z.number(), previous_activities: z.number() }))
     .parse(rows)
-    .map((row) => row.solarverso_id)
+    .map((row) => ({ solarversoId: row.solarverso_id, previousActivities: row.previous_activities }))
 }
 
 /**
@@ -1443,12 +1448,19 @@ export async function loadSolarversoSnapshots(
   return { projects, syncedAt: lastRead[0]?.solarverso_synced_at ?? null }
 }
 
+const SCHEDULE_COLUMNS = 'id,solarverso_snapshot,solarverso_synced_at'
+const REPORT_COLUMNS = 'solarverso_report,solarverso_report_at'
+
+/** The first answer without the report columns is logged; module state is fine here: it holds no user's data. */
+let reportColumnsMissingLogged = false
+
 const ProjectScheduleRowSchema = z.object({
   id: z.string(),
   solarverso_snapshot: z.unknown(),
   solarverso_synced_at: z.string().nullable(),
-  solarverso_report: z.unknown(),
-  solarverso_report_at: z.string().nullable(),
+  // Absent when the migration that adds them is not applied yet.
+  solarverso_report: z.unknown().optional(),
+  solarverso_report_at: z.string().nullable().optional(),
 })
 
 /** What `solarverso_report` holds: a `SolarversoReport`, as the parser reduced it. */
@@ -1469,28 +1481,38 @@ export async function loadProjectSchedule(
   event: H3Event,
   projectId: string,
 ): Promise<ProjectSchedule | null> {
-  const rows = z.array(ProjectScheduleRowSchema).parse(
-    await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
-      query: {
-        select: 'id,solarverso_snapshot,solarverso_synced_at,solarverso_report,solarverso_report_at',
-        id: `eq.${projectId}`,
-        limit: 1,
-      },
-    }),
-  )
+  const query = { id: `eq.${projectId}`, limit: 1 }
+  // Code deployed before its migration answers with the milestone alone, and says so once.
+  let answer = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
+    query: { select: `${SCHEDULE_COLUMNS},${REPORT_COLUMNS}`, ...query },
+    tolerate: isMissingColumn,
+  })
+  if (answer === null) {
+    if (!reportColumnsMissingLogged) {
+      reportColumnsMissingLogged = true
+      logger.error(
+        'cronograma',
+        new Error('The schedule reads without the project report: 20261203030000_solarverso_report is not applied.'),
+      )
+    }
+    answer = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
+      query: { select: SCHEDULE_COLUMNS, ...query },
+    })
+  }
+  const rows = z.array(ProjectScheduleRowSchema).parse(answer)
   const row = rows[0]
   if (!row) return null
 
   const snapshot = SnapshotSchema.safeParse(row.solarverso_snapshot)
   if (!snapshot.success && row.solarverso_snapshot !== null) logger.error('solarverso', snapshot.error)
   const report = ReportSchema.safeParse(row.solarverso_report)
-  if (!report.success && row.solarverso_report !== null) logger.error('solarverso', report.error)
+  if (!report.success && row.solarverso_report != null) logger.error('solarverso', report.error)
 
   return scheduleOf(
     row.id,
     snapshot.success ? snapshot.data : null,
     snapshot.success ? row.solarverso_synced_at : null,
-    report.success && row.solarverso_report_at !== null
+    report.success && typeof row.solarverso_report_at === 'string'
       ? { report: report.data, readAt: row.solarverso_report_at }
       : null,
   )

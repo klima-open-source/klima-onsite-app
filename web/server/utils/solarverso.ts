@@ -17,9 +17,13 @@ import type {
 import { z } from 'zod'
 import { logger } from '~/core/logger'
 import { siteOf } from '~/features/reports/location'
+import { isCalendarDay } from '~/features/schedule/progress'
 
 /** Solarverso answers slowly or not at all some days; nothing here may wait forever. */
 const SOLARVERSO_TIMEOUT_MS = 20_000
+
+/** One report is a small answer: it gets less time than the list, so a slow Solarverso cannot eat the day's budget. */
+export const REPORT_TIMEOUT_MS = 8_000
 
 enum SolarversoPath {
   PROJECTS = '/solarverse/project_management/v2/',
@@ -176,21 +180,31 @@ function tokenLifetime(jwt: string): number {
 }
 
 /** GET with the account's token, signing in again once if Solarverso refuses it. */
-async function get(event: H3Event, url: string): Promise<unknown> {
+async function get(
+  event: H3Event,
+  url: string,
+  options: { timeoutMs?: number; signAgain?: boolean } = {},
+): Promise<unknown> {
+  const { timeoutMs = SOLARVERSO_TIMEOUT_MS, signAgain = true } = options
   const request = (bearer: string) =>
     $fetch<unknown>(url, {
       baseURL: useRuntimeConfig(event).solarversoApiUrl,
       headers: { Authorization: `Bearer ${bearer}` },
-      signal: AbortSignal.timeout(SOLARVERSO_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     })
 
   try {
     return await request(await accessToken(event))
   } catch (err) {
-    const status = (err as { response?: { status?: number } }).response?.status
-    if (status !== 401 && status !== 403) throw err
+    if (!signAgain || !isSolarversoRefusal(err)) throw err
     return request(await accessToken(event, true))
   }
+}
+
+/** Solarverso refused the account: 401 or 403. */
+export function isSolarversoRefusal(err: unknown): boolean {
+  const status = (err as { response?: { status?: number } }).response?.status
+  return status === 401 || status === 403
 }
 
 /**
@@ -235,6 +249,8 @@ const NAME_MAX = 120
 const EDT_MAX = 24
 const SUPPLY_TEXT_MAX = 240
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}/
+/** Line breaks, tabs and the marks that turn text around: a supply is one line. */
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g
 const EDT_PATTERN = /^\d+(\.\d+)*$/
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -244,7 +260,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Trimmed and cut to `max`; null when it is not text or is empty. */
 function capped(value: unknown, max: number): string | null {
   if (typeof value !== 'string') return null
-  const text = value.trim().slice(0, max).trim()
+  const text = value.replace(CONTROL_CHARACTERS, ' ').trim().slice(0, max).trim()
   return text === '' ? null : text
 }
 
@@ -286,29 +302,33 @@ function toActivities(groups: unknown): ScheduleActivity[] {
 function toSupplies(supplies: unknown): ScheduleSupply[] {
   if (!isRecord(supplies)) return []
   const rows: ScheduleSupply[] = []
-  for (const [key, value] of Object.entries(supplies).slice(0, MAX_SUPPLIES)) {
+  for (const [key, value] of Object.entries(supplies)) {
     const name = capped(key, NAME_MAX)
     const text = capped(value, SUPPLY_TEXT_MAX)
     if (name !== null && text !== null) rows.push({ name, text })
   }
-  return rows.sort((a, b) => a.name.localeCompare(b.name, 'es'))
+  return rows.sort((a, b) => a.name.localeCompare(b.name, 'es')).slice(0, MAX_SUPPLIES)
 }
 
 /**
  * Solarverso's project report, reduced to what the app shows. Every part is read on its own and one that does not fit
- * is left out, so an odd report never throws; null only when there is no `result` to read at all. The engineering
- * group, the procedures, the policies and the evidence link are not read.
+ * is left out, so an odd report never throws. It is null when there is no `result` to read, and when what was read is
+ * nothing useful (no construction activity, no supply and no operation date): such a report must not replace one that
+ * was good. The engineering group, the procedures, the policies and the evidence link are not read.
  */
 export function parseProjectReport(raw: unknown): SolarversoReport | null {
   if (!isRecord(raw) || !isRecord(raw.result)) return null
   const { result } = raw
-  const day = typeof result.fpo === 'string' ? DAY_PATTERN.exec(result.fpo.trim())?.[0] : undefined
-  return {
-    plannedOperationDate: day ?? null,
+  const prefix = typeof result.fpo === 'string' ? DAY_PATTERN.exec(result.fpo.trim())?.[0] : undefined
+  const report: SolarversoReport = {
+    plannedOperationDate: prefix !== undefined && isCalendarDay(prefix) ? prefix : null,
     progress: percentOf(result.project_progress),
     activities: toActivities(result.activities_percentage),
     supplies: toSupplies(result.supplies),
   }
+  const useful =
+    report.activities.length > 0 || report.supplies.length > 0 || report.plannedOperationDate !== null
+  return useful ? report : null
 }
 
 /**
@@ -319,5 +339,11 @@ export async function fetchSolarversoReport(
   event: H3Event,
   solarversoId: number,
 ): Promise<SolarversoReport | null> {
-  return parseProjectReport(await get(event, `${SolarversoPath.PROJECT}${solarversoId}${REPORT_PATH_TAIL}`))
+  // No second sign-in on a refusal: the daily job reads it as «this account may not», not as an expired token.
+  return parseProjectReport(
+    await get(event, `${SolarversoPath.PROJECT}${solarversoId}${REPORT_PATH_TAIL}`, {
+      timeoutMs: REPORT_TIMEOUT_MS,
+      signAgain: false,
+    }),
+  )
 }

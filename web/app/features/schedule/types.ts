@@ -39,6 +39,12 @@ export interface ScheduleSupply {
   text: string
 }
 
+/** An obra the daily job asks the project report of, with how many activities its report already has. */
+export interface SolarversoReportTarget {
+  solarversoId: number
+  previousActivities: number
+}
+
 /**
  * What Solarverso's project report says, reduced to what the app shows: the construction activities in the order of
  * their breakdown number (the engineering ones are left out), the supplies by name, the overall progress and the

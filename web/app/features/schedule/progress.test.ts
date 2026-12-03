@@ -1,7 +1,7 @@
 import type { SolarversoProject } from '~/features/schedule/types'
 import { describe, expect, it } from 'vitest'
 import { MilestoneStatus } from '~/features/schedule/types'
-import { milestoneStatus, mostBehindFirst, ON_TRACK_TOLERANCE_POINTS, scheduleOf } from './progress'
+import { isCalendarDay, milestoneStatus, mostBehindFirst, ON_TRACK_TOLERANCE_POINTS, scheduleOf } from './progress'
 
 function snapshot(overrides: Partial<SolarversoProject> = {}): SolarversoProject {
   return {
@@ -167,5 +167,21 @@ describe('scheduleOf', () => {
     const schedule = scheduleOf('p1', null, null, { report: REPORT, readAt: SYNCED })
     expect(schedule).toMatchObject({ progress: 32.5, milestones: [], syncedAt: SYNCED })
     expect(schedule.activities).toHaveLength(1)
+  })
+})
+
+describe('isCalendarDay', () => {
+  it.each([
+    ['2026-12-04', true],
+    ['2028-02-29', true],
+    ['2026-02-29', false],
+    ['2026-02-30', false],
+    ['2026-13-45', false],
+    ['2026-00-10', false],
+    ['2026-12-4', false],
+    ['2026-12-04T10:00', false],
+    ['', false],
+  ])('%j is %s', (value, expected) => {
+    expect(isCalendarDay(value)).toBe(expected)
   })
 })

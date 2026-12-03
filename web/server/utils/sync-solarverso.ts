@@ -9,6 +9,7 @@ import type {
   OperatingFarmItem,
   SolarversoProject,
   SolarversoReport,
+  SolarversoReportTarget,
   SolarversoSyncItem,
   SolarversoSyncResult,
 } from '~/features/schedule/types'
@@ -20,7 +21,7 @@ import {
   applySolarversoSync,
   listSolarversoReportTargets,
 } from '~~/server/utils/reports-repository'
-import { fetchSolarversoReport, listSolarversoProjects } from '~~/server/utils/solarverso'
+import { fetchSolarversoReport, isSolarversoRefusal, listSolarversoProjects } from '~~/server/utils/solarverso'
 
 const BAD_GATEWAY = 502
 
@@ -49,24 +50,88 @@ function toOperatingFarm(project: SolarversoProject): OperatingFarmItem {
 }
 
 /**
- * The report of every project under construction with someone assigned, one call each in turn: the copy is daily and
- * the list is a few dozen. A report that fails (refused, not found, slow) is logged and skipped, so the obra keeps the
- * one it had; and nothing here may fail the sync, whose copy of the projects already stands.
+ * The reports part of the daily job has its own clock. The cron route may run 300 s (`maxDuration`); the project
+ * sync before it (a few pages of the list at up to 20 s each) and ending the robot's session after it need well under
+ * a minute, so the reports get 120 s: past that no new call is made, and one already started ends within its own 8 s
+ * (`REPORT_TIMEOUT_MS`). That leaves about 170 s of margin under the limit.
+ */
+const REPORTS_BUDGET_MS = 120_000
+/** Calls in flight at once: Solarverso is slow, not fragile, and the account is one. */
+const REPORTS_CONCURRENCY = 3
+/** Reports are handed to the database this many at a time, so a late stop loses nothing already read. */
+const REPORTS_BATCH = 5
+/** An obra whose report had at least this many activities and now has none is a report gone wrong, not a finished work. */
+const SHRINK_GUARD_ACTIVITIES = 5
+
+/** Whether a report may replace the one the obra has: not one that shrank to nothing. */
+function replacesPrevious(report: SolarversoReport, target: SolarversoReportTarget): boolean {
+  return !(target.previousActivities >= SHRINK_GUARD_ACTIVITIES && report.activities.length === 0)
+}
+
+/**
+ * The report of every project under construction with someone assigned, the one with the oldest report first, three at
+ * a time within a total time budget, handed to the database in batches as they come. What does not come — a report
+ * that fails, is refused, is empty or shrank to nothing — is logged (`cronograma`) and not sent, so the obra keeps the
+ * one it had with its date. The account being refused (401/403) stops the calls at once, with one line in the log.
+ * Nothing here may fail the sync, whose copy of the projects already stands.
  */
 async function syncReports(event: H3Event, token?: string): Promise<void> {
+  const pending: Array<{ solarversoId: number; report: SolarversoReport }> = []
+  const flush = async () => {
+    const batch = pending.splice(0)
+    if (batch.length === 0) return
+    try {
+      await applySolarversoReports(event, batch, token)
+    } catch (err) {
+      logger.error('cronograma', err)
+    }
+  }
+
+  let refused = false
+  const deadline = Date.now() + REPORTS_BUDGET_MS
+  let queue: SolarversoReportTarget[] = []
   try {
-    const reports: Array<{ solarversoId: number; report: SolarversoReport }> = []
-    for (const solarversoId of await listSolarversoReportTargets(event, token)) {
+    queue = await listSolarversoReportTargets(event, token)
+
+    const readOne = async (target: SolarversoReportTarget) => {
       try {
-        const report = await fetchSolarversoReport(event, solarversoId)
-        if (report) reports.push({ solarversoId, report })
+        const report = await fetchSolarversoReport(event, target.solarversoId)
+        if (report === null) {
+          logger.error('cronograma', new Error(`Solarverso sent no usable report for ${target.solarversoId}.`))
+        } else if (!replacesPrevious(report, target)) {
+          logger.error(
+            'cronograma',
+            new Error(`The report of ${target.solarversoId} came without activities and had ${target.previousActivities}: kept the previous.`),
+          )
+        } else {
+          pending.push({ solarversoId: target.solarversoId, report })
+          if (pending.length >= REPORTS_BATCH) await flush()
+        }
       } catch (err) {
-        logger.error('cronograma', err)
+        // Only the first refusal is a line of its own: the rest would say the same.
+        if (!isSolarversoRefusal(err)) logger.error('cronograma', err)
+        else if (!refused) {
+          refused = true
+          logger.error('cronograma', err)
+        }
       }
     }
-    if (reports.length > 0) await applySolarversoReports(event, reports, token)
+    const next = () => (refused || Date.now() >= deadline ? undefined : queue.shift())
+    const worker = async () => {
+      for (let target = next(); target; target = next()) await readOne(target)
+    }
+
+    // The first call goes alone: an account that is refused is found out with one attempt, not three.
+    const first = next()
+    if (first) await readOne(first)
+    await Promise.all(Array.from({ length: REPORTS_CONCURRENCY }, worker))
+    if (!refused && queue.length > 0) {
+      logger.error('cronograma', new Error(`Out of time for the reports: ${queue.length} obras wait for tomorrow.`))
+    }
   } catch (err) {
     logger.error('cronograma', err)
+  } finally {
+    await flush()
   }
 }
 

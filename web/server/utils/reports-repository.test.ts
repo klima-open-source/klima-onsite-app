@@ -29,6 +29,7 @@ import {
   loadDayBoard,
   loadFieldStatus,
   loadProjectDay,
+  listSolarversoReportTargets,
   loadProjectSchedule,
   loadSolarversoSnapshots,
   rowsOfLastRead,
@@ -881,6 +882,21 @@ describe('loadProjectSchedule', () => {
     expect(schedule?.milestones[0]).toMatchObject({ plannedEnd: '2026-12-10', projectedEnd: null, delayed: false })
   })
 
+  it('code deployed before its migration answers with the milestone alone, logging it once and never failing', async () => {
+    supabaseRequest.mockImplementation(async (_event, _api, _path, request) =>
+      request?.query?.select?.toString().includes('solarverso_report') ? null : row(snapshot(null)),
+    )
+    vi.mocked(logger.error).mockClear()
+
+    const first = await loadProjectSchedule(event, PROJECT)
+    await loadProjectSchedule(event, PROJECT)
+
+    expect(first).toMatchObject({ progress: 61.5, activities: [], syncedAt: SYNCED })
+    const logged = vi.mocked(logger.error).mock.calls.filter(([scope]) => scope === 'cronograma')
+    expect(logged.length).toBeLessThanOrEqual(1)
+    expect(supabaseRequest.mock.calls.some(([, , , request]) => request?.tolerate !== undefined)).toBe(true)
+  })
+
   it('a report that no longer fits is logged and left out; the rest still answers', async () => {
     supabaseRequest.mockResolvedValue(row(snapshot(null), SYNCED, { activities: 'x' }, SYNCED))
 
@@ -923,5 +939,19 @@ describe('loadProjectSchedule', () => {
 
     expect(await loadProjectSchedule(event, PROJECT)).toMatchObject({ milestones: [], syncedAt: null })
     expect(logger.error).toHaveBeenCalledWith('solarverso', expect.any(Error))
+  })
+})
+
+describe('listSolarversoReportTargets', () => {
+  it('reads the obras in the order the database gives, with the activities each already has', async () => {
+    supabaseRequest.mockResolvedValue([
+      { solarverso_id: 30, previous_activities: 0 },
+      { solarverso_id: 10, previous_activities: 12 },
+    ])
+    expect(await listSolarversoReportTargets(event, 'robot-token')).toEqual([
+      { solarversoId: 30, previousActivities: 0 },
+      { solarversoId: 10, previousActivities: 12 },
+    ])
+    expect(supabaseRequest.mock.calls[0]![3]).toMatchObject({ accessToken: 'robot-token' })
   })
 })

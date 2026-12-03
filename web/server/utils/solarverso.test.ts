@@ -1,6 +1,6 @@
 import type { H3Event } from 'h3'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { compareEdt, fetchSolarversoReport, parseProjectReport } from '~~/server/utils/solarverso'
+import { compareEdt, fetchSolarversoReport, isSolarversoRefusal, parseProjectReport } from '~~/server/utils/solarverso'
 
 // The shape of the report as Solarverso answered it (values illustrative); everything else is made up to be odd.
 const REPORT = {
@@ -95,8 +95,49 @@ describe('parseProjectReport', () => {
 
   it('a part of the wrong type is left out, the others stay, and nothing throws', () => {
     expect(
-      parseProjectReport({ result: { fpo: 5, project_progress: 'x', supplies: [], activities_percentage: 'x' } }),
-    ).toEqual({ plannedOperationDate: null, progress: null, activities: [], supplies: [] })
+      parseProjectReport({ result: { fpo: 5, project_progress: 'x', supplies: { A: 'x' }, activities_percentage: 'x' } }),
+    ).toEqual({ plannedOperationDate: null, progress: null, activities: [], supplies: [{ name: 'A', text: 'x' }] })
+  })
+
+  it('a report that comes to nothing useful (no activity, no supply, no date) is null: it must not replace a good one', () => {
+    expect(
+      parseProjectReport({ result: { fpo: 5, project_progress: 40, supplies: [], activities_percentage: 'x' } }),
+    ).toBeNull()
+    // The group renamed, or its percentages as text: the activities vanish and nothing else is there.
+    expect(
+      parseProjectReport({
+        result: {
+          project_progress: 40,
+          activities_percentage: [{ title: 'Construcción', items: [{ name: 'A', percentage: 5, edt: '1' }] }],
+        },
+      }),
+    ).toBeNull()
+    expect(
+      parseProjectReport({
+        result: { activities_percentage: [{ title: 'Estado de construcción', items: [{ name: 'A', percentage: '5' }] }] },
+      }),
+    ).toBeNull()
+    // One useful part is enough.
+    expect(parseProjectReport({ result: { fpo: '2027-03-04' } })?.plannedOperationDate).toBe('2027-03-04')
+  })
+
+  it('an operation date that does not exist is left out', () => {
+    expect(parseProjectReport({ result: { fpo: '2026-99-99', supplies: { A: 'x' } } })?.plannedOperationDate).toBeNull()
+    expect(parseProjectReport({ result: { fpo: '2026-02-30', supplies: { A: 'x' } } })?.plannedOperationDate).toBeNull()
+  })
+
+  it('line breaks, tabs and text-turning marks in a supply become spaces: it is one line', () => {
+    const report = parseProjectReport({
+      result: { supplies: { 'Pane\nles': 'En zona\tfranca\r\nllegada\u202e 2026-12-04' } },
+    })
+    expect(report?.supplies).toEqual([{ name: 'Pane les', text: 'En zona franca  llegada  2026-12-04' }])
+  })
+
+  it('keeps the supplies that sort first when there are more than it keeps, not the ones listed first', () => {
+    const supplies = Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`Z${String(70 - i).padStart(2, '0')}`, 'x']))
+    const report = parseProjectReport({ result: { supplies } })
+    expect(report?.supplies).toHaveLength(60)
+    expect(report?.supplies[0]?.name).toBe('Z01')
   })
 
   it.each([[null], [undefined], ['x'], [[]], [{}], [{ result: null }], [{ result: [] }]])(
@@ -141,6 +182,22 @@ describe('fetchSolarversoReport', () => {
       baseURL: 'https://solarverso.test/api',
       headers: { Authorization: 'Bearer token' },
     })
+  })
+
+  it('asks with 8 seconds and, refused, does not sign in again: one call, one error', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    fetcher.mockImplementation(async (url: string) => {
+      if (url === 'https://solarverso.test/auth') return { access: 'token' }
+      throw Object.assign(new Error('403'), { response: { status: 403 } })
+    })
+
+    await expect(fetchSolarversoReport({} as H3Event, 197)).rejects.toThrow('403')
+
+    expect(fetcher.mock.calls.filter(([url]) => String(url).includes('report_project'))).toHaveLength(1)
+    expect(timeout).toHaveBeenCalledWith(8_000)
+    expect(isSolarversoRefusal(Object.assign(new Error('x'), { response: { status: 401 } }))).toBe(true)
+    expect(isSolarversoRefusal(Object.assign(new Error('x'), { response: { status: 404 } }))).toBe(false)
+    timeout.mockRestore()
   })
 
   it('lets a refusal throw, for the sync to log and keep what it had', async () => {

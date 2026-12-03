@@ -10,7 +10,7 @@ set local lock_timeout = '3s';
 -- WHO. No new table and no new policy: reading is the `projects_select` policy it already has (the obra's people, the
 -- region's leader, the office); writing is only through `apply_solarverso_reports`, for the admin and the robot, like
 -- `apply_solarverso_sync`. `solarverso_report_targets` says which obras are worth the call: under construction and with
--- someone assigned.
+-- someone assigned, with how many activities each already has, oldest report first.
 alter table public.projects
   add column solarverso_report jsonb check (jsonb_typeof(solarverso_report) = 'object'),
   add column solarverso_report_at timestamptz,
@@ -18,7 +18,7 @@ alter table public.projects
     check ((solarverso_report is null) = (solarverso_report_at is null));
 
 create function public.solarverso_report_targets()
-returns table (solarverso_id integer)
+returns table (solarverso_id integer, previous_activities integer)
 language plpgsql
 stable
 security definer
@@ -29,7 +29,9 @@ begin
     raise exception 'Solo un administrador o el robot lee qué obras piden el reporte de Solarverso.' using errcode = '42501';
   end if;
   return query
-    select p.solarverso_id
+    select p.solarverso_id,
+           case when jsonb_typeof(p.solarverso_report -> 'activities') = 'array'
+                then jsonb_array_length(p.solarverso_report -> 'activities') else 0 end
     from public.projects p
     where p.active
       and p.under_construction
@@ -38,7 +40,8 @@ begin
         select 1 from public.project_assignments a
         where a.project_id = p.id and a.ended_at is null
       )
-    order by p.solarverso_id;
+    -- The oldest report first (never read before all): a day that runs out of time never starves the same obras.
+    order by p.solarverso_report_at nulls first, p.solarverso_id;
 end;
 $$;
 
@@ -76,6 +79,9 @@ begin
        or jsonb_typeof(v_item -> 'solarversoId') is distinct from 'number'
        or jsonb_typeof(v_item -> 'report') is distinct from 'object' then
       raise exception 'Reporte de Solarverso mal formado.' using errcode = '22023';
+    end if;
+    if pg_column_size(v_item -> 'report') > 262144 then
+      raise exception 'Reporte de Solarverso demasiado grande.' using errcode = '22023';
     end if;
     update public.projects p
     set solarverso_report = v_item -> 'report',

@@ -13,6 +13,15 @@ export const ON_TRACK_TOLERANCE_POINTS = 3
 /** A copy of Solarverso older than this many days is said with its date, not as «the data». */
 export const SCHEDULE_STALE_AFTER_DAYS = 3
 
+/** A `YYYY-MM-DD` that exists in the calendar: `2026-13-45` and `2026-02-30` do not. */
+export function isCalendarDay(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return false
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])]
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+}
+
 /** Sorts the most behind first; a milestone with nothing to compare goes after every one that has. */
 const NO_DELTA_LAST = Number.POSITIVE_INFINITY
 

@@ -15911,10 +15911,34 @@ do $$
 begin
   assert (select array_agg(solarverso_id) from public.solarverso_report_targets() where solarverso_id between 97011 and 97013)
     = array[97011], 'the robot is told only the work under construction that has someone assigned';
+  assert (select previous_activities from public.solarverso_report_targets() where solarverso_id = 97011) = 0,
+    'with no activities yet';
   assert (select updated from public.apply_solarverso_reports('[
       {"solarversoId":97011,"report":{"plannedOperationDate":"2027-03-04","progress":30,"activities":[{"name":"Cimentaciones","edt":"6.1.6","progress":39}],"supplies":[]}},
       {"solarversoId":99999999,"report":{}}
     ]')) = 1, 'a report goes to its obra; an id no obra has is skipped';
+end $$;
+reset role;
+-- The oldest report first, never-read before all, and how many activities each has.
+insert into public.projects (id, code, name, solarverso_id, under_construction, solarverso_report, solarverso_report_at) values
+  ('10000000-0000-0000-0000-00000000c714', 'C714', 'Con reporte viejo', 97014, true,
+   '{"activities":[{},{},{}],"supplies":[]}', '2000-01-01 00:00:00+00'),
+  ('10000000-0000-0000-0000-00000000c715', 'C715', 'Con reporte nuevo', 97015, true,
+   '{"activities":[],"supplies":[]}', '2030-01-01 00:00:00+00');
+insert into public.project_assignments (user_id, user_name, project_id) values
+  ('00000000-0000-0000-0000-00000000c713', 'Crr Admin', '10000000-0000-0000-0000-00000000c714'),
+  ('00000000-0000-0000-0000-00000000c713', 'Crr Admin', '10000000-0000-0000-0000-00000000c715');
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  assert (select array_agg(solarverso_id order by ordinality)
+          from (select t.solarverso_id, row_number() over () as ordinality
+                from public.solarverso_report_targets() t where t.solarverso_id in (97011, 97014, 97015)) o)
+    = array[97014, 97011, 97015], 'the oldest report first, the newest last';
+  assert (select previous_activities from public.solarverso_report_targets() where solarverso_id = 97014) = 3,
+    'and how many activities the report it has already holds';
+  perform test.expect_error($q$select * from public.apply_solarverso_reports(jsonb_build_array(jsonb_build_object(
+    'solarversoId', 97011, 'report', jsonb_build_object('x', repeat('a', 300000)))))$q$, '22023');
 end $$;
 reset role;
 do $$
