@@ -26,8 +26,8 @@ const RING = 4;
 const DISABLED_OPACITY = 0.4;
 /** How much of the reference shows through: enough to line up with, never enough to hide the live scene. */
 export const GHOST_OPACITY = 0.4;
-/** The lines of the thirds grid. */
-const GRID_LINE_COLOR = 'rgba(255, 255, 255, 0.35)';
+/** How much of the camera's ink the lines of the thirds grid keep: seen, never in the way. */
+const GRID_LINE_OPACITY = 0.35;
 const THIRD = `${100 / 3}%` as const;
 const TWO_THIRDS = `${(100 / 3) * 2}%` as const;
 
@@ -75,8 +75,8 @@ const styles = StyleSheet.create({
     backgroundColor: JORNADA_COLORS.camaraAcento,
   },
   off: { opacity: DISABLED_OPACITY },
-  vertical: { position: 'absolute', top: 0, bottom: 0, width: 1, backgroundColor: GRID_LINE_COLOR },
-  horizontal: { position: 'absolute', left: 0, right: 0, height: 1, backgroundColor: GRID_LINE_COLOR },
+  vertical: { position: 'absolute', top: 0, bottom: 0, width: 1, backgroundColor: JORNADA_COLORS.camaraTinta, opacity: GRID_LINE_OPACITY },
+  horizontal: { position: 'absolute', left: 0, right: 0, height: 1, backgroundColor: JORNADA_COLORS.camaraTinta, opacity: GRID_LINE_OPACITY },
 });
 
 /** Two vertical and two horizontal lines over the preview: the thirds, to keep the horizon level. */
