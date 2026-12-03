@@ -18,7 +18,7 @@ dónde empezar. Nada de esta rama está desplegado en producción.
 
 **La primera mañana, en este orden:**
 
-1. `npm ci && npm run verify -- --db` y ver «verify-all: todo en verde».
+1. Los cuatro comandos de «Cómo correrlo» y ver «verify-all: todo en verde».
 2. Leer «Por dónde empezar: identidad» y `src/onsite/auth/README.md`.
 3. Levantar un Supabase de pruebas, aplicar todas las migraciones y abrir «Personas» en un navegador (lista de comprobación en
    «Lo que nunca se abrió en un navegador»).
@@ -52,11 +52,16 @@ No está en la rama: la ráfaga de ubicación al llegar (rama `geo-rafaga`, con 
 
 ```sh
 npm ci
+cp src/facial/constants/backend.example.ts src/facial/constants/backend.ts   # no va en git; sin él no pasan los tipos
+(cd web && bun install)
 npm run verify -- --db      # lint, tipos y pruebas de la app y del servidor, más las pruebas de acceso contra un Postgres local
 npm start                   # Metro
 npm run android             # compilación debug
 ```
 
+- Probado el 3 de diciembre desde un clon limpio de GitHub con exactamente esos pasos: termina en «verify-all: todo en verde».
+  Hacen falta Node, `bun` y un Postgres 17 local (`initdb`, `pg_ctl`, `psql` en el PATH o en `PG_BIN`). Si falta algo de lo que
+  un clon no trae, `verify` lo dice con el comando para resolverlo.
 - Android: hacen falta `android/keystore.properties` (valores de relleno para debug) y `src/facial/constants/backend.ts`
   copiado de `backend.example.ts`. Los modelos de rostro no están en git (ver el `README.md` de la raíz).
 - La galería de desarrollo muestra cada pantalla en cada estado con datos de prueba. Solo existe en debug.
