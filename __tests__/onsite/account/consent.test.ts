@@ -4,6 +4,7 @@
 import {
   ACCOUNT_CONSENT,
   consentIsReady,
+  consentMissingValues,
 } from '../../../src/onsite/account/consent';
 
 const finished = (text: string) =>
@@ -37,3 +38,41 @@ describe('the authorization is offered only when legal has finished it', () => {
     ).toBe(true);
   });
 });
+
+describe('what is still missing is named, never invented', () => {
+  it('lists the two values legal has to give, as they are written in the text', () => {
+    expect(consentMissingValues(ACCOUNT_CONSENT)).toEqual([
+      '{CORREO_DATOS}',
+      '{URL_POLITICA}',
+    ]);
+    expect(
+      consentMissingValues({ version: 'v', text: 'persona@example.com' }),
+    ).toEqual([]);
+  });
+
+  it('is complete exactly when nothing is missing', () => {
+    expect(consentIsReady(ACCOUNT_CONSENT)).toBe(
+      consentMissingValues(ACCOUNT_CONSENT).length === 0,
+    );
+  });
+});
+
+// The release gate. Today the text is not complete and «Primera vez» stays closed on purpose. A release that must open it
+// runs this suite with KLIMA_REQUIRE_CONSENT=1 (an explicit step of the release, not a default): it then fails until
+// legal's values are in `consent.ts`, and says which.
+(process.env.KLIMA_REQUIRE_CONSENT === '1' ? describe : describe.skip)(
+  'release: the authorization text is complete',
+  () => {
+    it('has the data contact and the policy link filled in', () => {
+      const missing = consentMissingValues(ACCOUNT_CONSENT);
+      if (missing.length > 0) {
+        throw new Error(
+          `The authorization text cannot be enabled: legal has not given ${missing.join(
+            ' and ',
+          )}. Fill them in src/onsite/account/consent.ts and publish the version in account_consent_versions.`,
+        );
+      }
+      expect(missing).toEqual([]);
+    });
+  },
+);
