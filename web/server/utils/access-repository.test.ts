@@ -3,7 +3,7 @@ import { isError } from 'h3'
 import { FetchError } from 'ofetch'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AccessOutcome } from '~/features/people/types'
-import { activateAccount, changePin, signInWithCedula } from './access-repository'
+import { activateAccount, changePin, isCedulaAccessOpen, signInWithCedula } from './access-repository'
 
 // The calls to the entry functions of the database: whose token is sent, what is in the body (a digest, never a key or
 // a PIN), how each answer is read and what a function that is not there yet, one that refuses and an outage become.
@@ -63,6 +63,7 @@ describe('the calls that bind', () => {
     ['credenciales_invalidas', AccessOutcome.INVALID_CREDENTIALS],
     ['bloqueada', AccessOutcome.LOCKED],
     ['reinicio_necesario', AccessOutcome.RESET_REQUIRED],
+    ['dispositivo_cerrado', AccessOutcome.DEVICE_CLOSED],
     ['no_disponible', AccessOutcome.UNAVAILABLE],
     ['consentimiento_requerido', AccessOutcome.CONSENT_REQUIRED],
   ])('reads the outcome %s', async (outcome, expected) => {
@@ -143,5 +144,26 @@ describe('changePin', () => {
     } catch (err) {
       expect(isError(err) && err.statusCode).toBe(403)
     }
+  })
+})
+
+describe('whether the way in is open (no session: the public key)', () => {
+  const noSession = { context: {} } as unknown as H3Event
+
+  it('asks the database with the public key and reads its yes or no', async () => {
+    vi.stubGlobal('useRuntimeConfig', () => ({ supabaseUrl: 'https://supabase.test', supabaseKey: 'publishable-test-key' }))
+    fetcher.mockResolvedValue(true)
+    expect(await isCedulaAccessOpen(noSession)).toBe(true)
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/cedula_access_open')
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ headers: { Authorization: 'Bearer publishable-test-key' } })
+
+    fetcher.mockResolvedValue(false)
+    expect(await isCedulaAccessOpen(noSession)).toBe(false)
+  })
+
+  it('is closed when the database does not have the function yet', async () => {
+    vi.stubGlobal('useRuntimeConfig', () => ({ supabaseUrl: 'https://supabase.test', supabaseKey: 'publishable-test-key' }))
+    fetcher.mockRejectedValue(failure(404, { code: 'PGRST202', message: 'Could not find the function' }))
+    expect(await isCedulaAccessOpen(noSession)).toBe(false)
   })
 })

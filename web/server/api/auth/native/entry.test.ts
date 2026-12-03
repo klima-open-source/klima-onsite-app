@@ -216,6 +216,15 @@ describe.each(DOORS)('POST /api/auth/native/$name', (door) => {
     })
   })
 
+  it('a device closed by twenty failures is a 403 that says the phone must be replaced', async () => {
+    door.attempt.mockResolvedValue(answer(AccessOutcome.DEVICE_CLOSED))
+
+    expect(await call(door.handler)).toMatchObject({
+      status: 403,
+      result: { status: 'FORBIDDEN', payload: { reason: 'device_closed' } },
+    })
+  })
+
   it('the kill switch is a typed 503', async () => {
     door.attempt.mockResolvedValue(answer(AccessOutcome.UNAVAILABLE))
 

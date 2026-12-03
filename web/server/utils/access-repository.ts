@@ -22,6 +22,7 @@ enum Rpc {
   ACTIVATE_ACCOUNT = '/rpc/activate_account',
   SIGN_IN_WITH_CEDULA = '/rpc/sign_in_with_cedula',
   CHANGE_PIN = '/rpc/change_pin',
+  ACCESS_OPEN = '/rpc/cedula_access_open',
 }
 
 /** What every entry answers: an outcome, how long to wait when it is a lock, and the consent text to accept. */
@@ -121,4 +122,18 @@ export async function changePin(
   // «Neutral» here is the database refusing: the account has no PIN to change. It is not a wrong PIN.
   if (result === NEUTRAL) throw apiError('FORBIDDEN', MESSAGE_NO_PIN)
   return result
+}
+
+/**
+ * Whether the way in is on (the office's switch), asked with the public key because there is no session yet: the
+ * route that makes a device account asks it before it makes one. A database without the function says no.
+ */
+export async function isCedulaAccessOpen(event: H3Event): Promise<boolean> {
+  const answer = await supabaseRequest(event, SupabaseApi.REST, Rpc.ACCESS_OPEN, {
+    method: 'POST',
+    body: {},
+    accessToken: useRuntimeConfig(event).supabaseKey,
+    tolerate: isMissingFunction,
+  })
+  return answer === true
 }

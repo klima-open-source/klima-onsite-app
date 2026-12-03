@@ -43,6 +43,8 @@ export enum AccessOutcome {
   CONSENT_REQUIRED = 'consentimiento_requerido',
   /** The PIN (or the key) was closed by ten failed attempts: only a reset by the resident or the office opens it. */
   RESET_REQUIRED = 'reinicio_necesario',
+  /** The device account failed twenty times in all: it is closed for good and has to be replaced by a new one. */
+  DEVICE_CLOSED = 'dispositivo_cerrado',
 }
 
 export enum RegisterOutcome {

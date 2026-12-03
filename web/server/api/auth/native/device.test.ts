@@ -16,6 +16,9 @@ vi.mock('~~/server/utils/auth-api', async (importActual) => ({
   ...authApi,
 }))
 
+const access = vi.hoisted(() => ({ isCedulaAccessOpen: vi.fn() }))
+vi.mock('~~/server/utils/access-repository', () => access)
+
 const sessionCookies = vi.hoisted(() => ({ setAuthSession: vi.fn() }))
 vi.mock('~~/server/utils/session', async (importActual) => ({
   ...(await importActual<typeof import('~~/server/utils/session')>()),
@@ -84,6 +87,7 @@ function fetchError(
 beforeEach(() => {
   authApi.signUpAnonymous.mockReset().mockResolvedValue({ user: CREATED, session: TOKENS })
   sessionCookies.setAuthSession.mockReset()
+  access.isCedulaAccessOpen.mockReset().mockResolvedValue(true)
   logged.error.mockClear()
   configure()
   headers = { 'content-type': 'application/json' }
@@ -92,6 +96,13 @@ beforeEach(() => {
 })
 
 describe('POST /api/auth/native/device', () => {
+  it('makes no account while the way in is off: a closed switch is a typed 503 and Supabase is not asked', async () => {
+    access.isCedulaAccessOpen.mockResolvedValue(false)
+
+    expect(await call()).toMatchObject({ status: 503, result: { status: 'SERVER_ERROR' } })
+    expect(authApi.signUpAnonymous).not.toHaveBeenCalled()
+  })
+
   it('gives back an account with no role and account sin_reclamar, in the native session shape', async () => {
     expect(await call()).toEqual({
       status: 200,

@@ -658,19 +658,25 @@ tanda), sola, en su propia transacción, como las demás y **fuera de hora pico*
    `account_consent_versions` (`insert into public.account_consent_versions (version, text_sha256) values ('<versión>', '<sha256>');`).
    Quien ya activó y entra en un teléfono nuevo solo ve el texto otra vez si cambió la versión publicada.
 6. **Los números del bloqueo** (todo cuenta por **dispositivo** — la cuenta anónima del teléfono — y por **cédula**, conocida o
-   no, y por separado para la clave y para el PIN): **3 fallos seguidos desde un dispositivo lo bloquean 15 minutos**, y cada
-   bloqueo nuevo dobla la espera hasta **24 horas**; **la escalera no se olvida sola mientras haya un bloqueo vigente o reciente**
-   (solo tras un día entero de calma contado desde el FIN del último bloqueo, un acierto o un restablecimiento), así que el tope
-   de 24 horas no se reinicia. Además **10 fallos en total contra una misma cédula, desde cualquier dispositivo y sin un acierto
-   en medio, cierran esa credencial**: el PIN hasta que el residente o la oficina restablezca a la persona, y la clave se invalida
-   hasta que se emita una nueva (respuesta 403 «Acceso bloqueado. Pide que te lo restablezcan.»). Por eso un desconocido que
-   sabe una cédula **se bloquea a sí mismo**, no a la persona, y un atacante dirigido tiene **10 intentos en total**, no por día.
+   no, y por separado para la clave y para el PIN): **3 fallos seguidos desde un dispositivo contra una cédula lo bloquean 15 minutos**
+   (a ese dispositivo y esa cédula), y cada bloqueo nuevo dobla la espera hasta **24 horas**; **la escalera no se olvida sola
+   mientras haya un bloqueo vigente o reciente** (solo tras un día entero de calma contado desde el FIN del último bloqueo, un
+   acierto o un restablecimiento), así que el tope de 24 horas no se reinicia. **Tope total por dispositivo, sea cual sea la
+   cédula y la credencial:** 6 fallos en 24 horas lo ponen en la escalera (15 min, doblando) y **20 fallos en total sin un acierto
+   lo cierran para siempre** (403 `device_closed`: el teléfono tiene que descartar esa cuenta y pedir una nueva; un acierto borra
+   la cuenta del dispositivo); se comprueba **antes** de cualquier `crypt`, candado o escritura. Además, contra una misma
+   cédula, desde cualquier dispositivo y sin un acierto en medio: **10 fallos de PIN o 30 de clave (la clave son 8 números)
+   cierran esa credencial**: el PIN hasta que el residente o la oficina restablezca a la persona, y la clave se invalida hasta que
+   se emita una nueva (403 «Acceso bloqueado. Pide que te lo restablezcan.»). **Ese contador de una persona conocida NO se olvida
+   por tiempo**: solo lo borra un acierto de ella o un restablecimiento (activar también limpia el del PIN); el de una cédula que
+   nadie registró se olvida al mes. Por eso un desconocido que sabe una cédula **se bloquea a sí mismo**, no a la persona, y un
+   atacante dirigido tiene **10 intentos de PIN en total**, no por día.
    **Lo que queda:** quien conozca una cédula puede forzar un restablecimiento gastando esos 10 intentos desde varios dispositivos
-   (cuentas anónimas); la oficina lo ve como el estado «bloqueada» y el evento «bloqueada por intentos fallidos» en la lista,
+   (cuentas anónimas, cada una con sus 3, y hasta 6 por cuenta); la oficina lo ve como el estado «bloqueada» y el evento «bloqueada por intentos fallidos» en la lista,
    y lo arregla con un toque (restablecer: sale una clave nueva y todo se limpia). Clave de **8 números** (se escribe en dos grupos de 4), de un
    solo uso, vence a los **7 días**; cada persona que registra o restablece puede pedir **100 claves al día**. El PIN (4 a 8
    números) no puede ser fácil —todo igual, secuencias, pares o bloques repetidos, años 1940–2030, los más comunes—: lo valida la **ruta** (el módulo compartido con el teléfono) antes de calcular su HMAC, porque la
-   base ya no lo ve. **Los primeros o últimos cuatro números de su propia cédula los rechaza solo la activación** (ahí la ruta sí conoce la cédula); «Cambiar mi PIN» no los revisa. No se prohíben cumpleaños (el servidor no los conoce).
+   base ya no lo ve. **Los primeros o últimos cuatro números de su propia cédula los rechaza solo la activación** (ahí la ruta sí conoce la cédula); «Cambiar mi PIN» no los revisa. No se prohíben cumpleaños (el servidor no los conoce). La base guarda `bcrypt(cédula-HMAC : secreto-HMAC)`: la huella de la cédula va dentro del hash, así que dos personas con el mismo PIN no comparten hash ni se pueden copiar de una fila a otra.
 7. **Registrar, restablecer, retirar, mover, reintegrar:** `register_person` (devuelve la clave **una sola vez**),
    `reset_access` (invalida el PIN y la clave, el teléfono ligado pierde el rol **al instante**, y trae una clave nueva),
    `retire_person` (la oficina a cualquiera; el residente a un almacenista de su obra), `reinstate_person` y `move_person`
@@ -718,6 +724,24 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
    `sign_in_with_cedula` y `change_pin` exigen una cuenta de dispositivo, y los controles baratos (interruptor, bloqueo del
    dispositivo, credencial cerrada) responden **sin gastar un `crypt`** (cost 10, ≈ 60 ms); el punto de registro anónimo de GoTrue
    se puede llamar directo con la llave pública y solo da cuentas sin rol, que no leen ni escriben nada.
+
+   **`/device` y las ráfagas: requisito del despliegue (no resuelto en el código, a propósito).** La ruta `POST /api/auth/native/device`
+   no está detrás de ningún límite propio: sin sesión, cualquiera puede llamarla, y cada llamada crea una cuenta anónima en
+   Supabase. Lo que existe: (a) **se niega a crear cuentas mientras el interruptor `cedula_access_enabled` esté apagado** (responde 503;
+   una vía cerrada no llena el proyecto de cuentas); (b) el límite de GoTrue para anónimos, que se cuenta por **la IP de este
+   servidor** (una sola cuota para todos los teléfonos), así que un atacante puede **agotarla y dejar a los teléfonos legítimos sin
+   cuenta nueva** (429) — no abre nada, pero niega el servicio. Un contador en memoria dentro de la función no sirve en Vercel
+   (cada instancia tiene el suyo y se reinicia), y por eso no se puso. **Lo que hay que hacer antes de encender el interruptor,
+   una de dos:**
+   - **Opción A, recomendada y la más barata:** una **regla de límite de tasa del WAF de Vercel** sobre la ruta
+     `/api/auth/native/device` (por IP del cliente, p. ej. 10 por minuto y 60 por hora; ver `vercel firewall`). Es la única que ve la IP
+     real del teléfono.
+   - **Opción B:** que **el teléfono cree su cuenta anónima directamente contra Supabase** (`signInAnonymously` con la llave
+     pública) en vez de pasar por este servidor: GoTrue ve entonces la IP del teléfono y la cuota es por teléfono, no global. Es un
+     cambio en la app, no en el servidor.
+   **Si no se hace ninguna:** la entrada sigue siendo segura (una cuenta anónima no puede nada y cada cédula tiene su tope total),
+   pero un tercero puede agotar la cuota anónima y **ningún teléfono nuevo podrá activarse ni entrar mientras dure el ataque**, y
+   el proyecto acumulará cuentas anónimas (la limpieza manual de más abajo). Decidirlo antes del piloto es del dueño.
    **Limpieza (las cuentas anónimas sin dueño se acumulan en `auth.users`; también las de teléfonos reemplazados):** no hay
    limpieza automática; manual, como operador, en el editor SQL, fuera de hora pico y cada cierto tiempo (primero contar, luego
    borrar). Una cuenta con historial de obra (`project_assignments`) no se puede borrar y se deja:

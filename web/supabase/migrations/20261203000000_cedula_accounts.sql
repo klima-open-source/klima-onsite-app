@@ -22,7 +22,7 @@
 -- server's routes can be enforced. `access_settings` (one row) holds the kill switch: while `cedula_access_enabled` is
 -- false (its default) nobody activates or signs in. The text of the consent must be published too: fail closed.
 --
--- CREDENTIALS. Neither a key nor a PIN is ever stored: only `crypt(…, gen_salt('bf', 12))` of `pgcrypto` (it lives
+-- CREDENTIALS. Neither a key nor a PIN is ever stored: only `crypt(…, gen_salt('bf', 10))` of `pgcrypto` (it lives
 -- in the schema `extensions`, where Supabase installs it). A key is 8 characters of an alphabet with no 0, O, 1 or I,
 -- single use, valid 7 days. Failures are counted PER CÉDULA DIGEST — a person known or not, so the counter tells
 -- nothing — and 3 in a row lock it for 15 minutes, doubling up to 24 hours: many anonymous accounts cannot brute-force
@@ -66,7 +66,8 @@ create type public.person_event as enum (
 );
 -- What the entry functions answer instead of raising, so that a failed attempt is counted and kept.
 create type public.access_outcome as enum (
-  'ok', 'credenciales_invalidas', 'bloqueada', 'reinicio_necesario', 'no_disponible', 'consentimiento_requerido'
+  'ok', 'credenciales_invalidas', 'bloqueada', 'reinicio_necesario', 'dispositivo_cerrado', 'no_disponible',
+  'consentimiento_requerido'
 );
 -- What a person is checked against: her one-time key, or her PIN.
 create type public.access_credential as enum ('clave', 'pin');
@@ -135,10 +136,10 @@ create index people_project_idx on public.people (project_id);
 -- The secrets of a person: the hash of her PIN and of her outstanding one-time key. NO grant to any API role.
 create table public.person_credentials (
   person_id uuid primary key references public.people (id),
-  -- crypt(PIN, gen_salt('bf', 12)); null before she sets one and after a reset.
+  -- crypt(digest:PIN-digest, gen_salt('bf', 10)); null before she sets one and after a reset.
   pin_hash text,
   pin_set_at timestamptz,
-  -- crypt(key, gen_salt('bf', 12)); null once used, replaced or after a retirement.
+  -- crypt(digest:key-digest, gen_salt('bf', 10)); null once used, replaced or after a retirement.
   key_hash text,
   key_issued_at timestamptz,
   key_expires_at timestamptz,
@@ -169,7 +170,7 @@ create index access_attempts_digest_idx on public.access_attempts (cedula_hmac);
 
 -- The same failures, added up per cédula digest across ALL devices, per credential: ten without a success in between
 -- close that credential for good — the PIN until a resident or the office resets the person, the key until a new one is
--- issued. It bounds a targeted guesser to ten tries in total, not per day. Known cédula or not, so it tells nothing;
+-- issued. It bounds a targeted guesser to ten PIN tries (thirty key tries) in total, with no time limit: only a success or a reset clears it. Known cédula or not, so it tells nothing;
 -- registering a person or resetting her clears it. Nobody reads it.
 create table public.access_digest_failures (
   cedula_hmac text not null check (cedula_hmac ~ '^[0-9a-f]{64}$'),
@@ -180,6 +181,21 @@ create table public.access_digest_failures (
   primary key (cedula_hmac, credential)
 );
 create index access_digest_failures_updated_idx on public.access_digest_failures (updated_at);
+
+-- The failures of one DEVICE account, whatever the cédula and the credential: six within a day put the device on the
+-- ladder (15 minutes doubling up to a day), and twenty in all without a success close it for good — it has to be replaced
+-- by a new account. It is what bounds a device that tries a new cédula each time (the counters above never reach three).
+-- Nobody reads it.
+create table public.access_devices (
+  device uuid primary key references auth.users (id) on delete cascade,
+  window_failures integer not null default 0,
+  window_started timestamptz not null default clock_timestamp(),
+  total_failures integer not null default 0,
+  lock_level integer not null default 0,
+  locked_until timestamptz,
+  ended_at timestamptz,
+  updated_at timestamptz not null default clock_timestamp()
+);
 
 -- What happened to a person, as it happened.
 create table public.people_events (
@@ -222,11 +238,12 @@ alter table public.people enable row level security;
 alter table public.person_credentials enable row level security;
 alter table public.access_attempts enable row level security;
 alter table public.access_digest_failures enable row level security;
+alter table public.access_devices enable row level security;
 alter table public.people_events enable row level security;
 alter table public.account_consent_versions enable row level security;
 
 revoke all on public.access_settings, public.access_settings_log, public.people, public.person_credentials,
-  public.access_attempts, public.access_digest_failures, public.people_events, public.account_consent_versions from anon, authenticated;
+  public.access_attempts, public.access_digest_failures, public.access_devices, public.people_events, public.account_consent_versions from anon, authenticated;
 
 grant select on public.access_settings, public.access_settings_log, public.people_events, public.account_consent_versions
   to authenticated;
@@ -550,6 +567,41 @@ $$;
 
 revoke execute on function public.access_mac_ok(text) from public, anon, authenticated;
 
+-- Whether the session is a device account: an anonymous one. The way in is for those and no other (an account with an email
+-- that was given no role would pass every other check).
+create function public.access_is_device() returns boolean
+language sql stable
+set search_path = ''
+as $$
+  select coalesce((auth.jwt() ->> 'is_anonymous')::boolean, false)
+$$;
+
+revoke execute on function public.access_is_device() from public, anon, authenticated;
+
+-- Whether this account already belongs to a person other than the one of this digest (called with the digest's lock held).
+create function public.access_account_is_taken(p_account uuid, p_digest text) returns boolean
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select exists (select 1 from public.people x where x.user_id = p_account and x.cedula_hmac <> p_digest)
+$$;
+
+revoke execute on function public.access_account_is_taken(uuid, text) from public, anon, authenticated;
+
+-- Whether the way in is on, for the route that makes a device account BEFORE there is a session: a yes or a no and nothing
+-- else (the phone is told as much when it tries). Open to anyone because it has to be.
+create function public.cedula_access_open() returns boolean
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((select s.cedula_access_enabled from public.access_settings s limit 1), false)
+$$;
+
+revoke execute on function public.cedula_access_open() from public;
+grant execute on function public.cedula_access_open() to anon, authenticated;
+
 -- Takes the lock of a person's access: the SAME advisory lock, in the same order, as every entry (`access_verify`).
 -- Every function that changes a person — retire, reinstate, reset, move, erase, register — calls this first and uses the
 -- row it gives back, read AFTER the lock: an entry that started before the change has finished, or will find the person
@@ -575,23 +627,29 @@ $$;
 
 revoke execute on function public.access_lock_person(uuid) from public, anon, authenticated;
 
--- Counts a failed attempt: first against the device (three in a row lock it, on a ladder of 15 minutes doubling up to
--- 24 hours), and then against the cédula across all devices (ten without a success in between close that credential
--- until a reset; a closed key is gone). A device lock and a hard lock of a known person leave an event her approvers can
--- read. Old counters are forgotten a few at a time, the ladder only after a day of quiet counted from the END of its
--- last lock — so the top step of 24 hours does not reset itself.
+-- Counts a failed attempt: against the DEVICE in all (six within a day put it on the ladder, twenty without a success
+-- close it for good), against the device and this cédula and credential (three in a row lock that pair on a ladder of
+-- 15 minutes doubling up to 24 hours), and against the cédula across all devices (ten PIN failures, or thirty of the key,
+-- without a success in between close that credential until a reset; a closed key is gone). A lock of a pair and a
+-- hard lock of a known person leave an event her approvers can read. The counters of a known person are NEVER forgotten
+-- by time — only a success of hers or a reset clears them; those of a cédula nobody registered are forgotten after a
+-- month (registering her clears them anyway). The ladders of a pair are forgotten only after a day of quiet counted from
+-- the END of their last lock, a few at a time — so the top step of 24 hours does not reset itself.
 create function public.access_record_failure(p_device uuid, p_digest text, p_credential public.access_credential) returns void
 language plpgsql
 security definer
 set search_path = ''
 as $$
 declare
-  c_device_threshold constant integer := 3;
-  c_person_threshold constant integer := 10;
+  c_pair_threshold constant integer := 3;
+  c_device_window_threshold constant integer := 6;
+  c_device_total constant integer := 20;
   c_first_lock constant interval := interval '15 minutes';
   c_longest_lock constant interval := interval '24 hours';
-  v_device public.access_attempts;
+  v_threshold integer := case p_credential when 'pin' then 10 else 30 end;
+  v_pair public.access_attempts;
   v_total public.access_digest_failures;
+  v_device public.access_devices;
 begin
   delete from public.access_attempts a
   where (a.device, a.cedula_hmac, a.credential) in (
@@ -600,26 +658,48 @@ begin
   delete from public.access_digest_failures d
   where (d.cedula_hmac, d.credential) in (
     select x.cedula_hmac, x.credential from public.access_digest_failures x
-    where x.hard_locked_at is null and x.updated_at < now() - interval '7 days' limit 100);
+    where x.updated_at < now() - interval '30 days'
+      and not exists (select 1 from public.people p where p.cedula_hmac = x.cedula_hmac) limit 100);
 
+  -- The device, in all.
+  insert into public.access_devices (device, window_failures, total_failures) values (p_device, 1, 1)
+  on conflict (device) do update
+    set window_failures = case when public.access_devices.window_started < now() - interval '24 hours' then 1
+                               else public.access_devices.window_failures + 1 end,
+        window_started = case when public.access_devices.window_started < now() - interval '24 hours' then clock_timestamp()
+                              else public.access_devices.window_started end,
+        total_failures = public.access_devices.total_failures + 1,
+        updated_at = clock_timestamp()
+  returning * into v_device;
+  if v_device.total_failures >= c_device_total and v_device.ended_at is null then
+    update public.access_devices set ended_at = clock_timestamp() where device = p_device;
+  elsif v_device.window_failures >= c_device_window_threshold then
+    update public.access_devices
+    set window_failures = 0, window_started = clock_timestamp(), lock_level = v_device.lock_level + 1,
+        locked_until = now() + least(c_first_lock * power(2, least(v_device.lock_level, 10)), c_longest_lock)
+    where device = p_device;
+  end if;
+
+  -- The device and this cédula and credential.
   insert into public.access_attempts (device, cedula_hmac, credential, failures) values (p_device, p_digest, p_credential, 1)
   on conflict (device, cedula_hmac, credential)
     do update set failures = public.access_attempts.failures + 1, updated_at = clock_timestamp()
-  returning * into v_device;
-  if v_device.failures >= c_device_threshold then
+  returning * into v_pair;
+  if v_pair.failures >= c_pair_threshold then
     update public.access_attempts
-    set failures = 0, lock_level = v_device.lock_level + 1, updated_at = clock_timestamp(),
-        locked_until = now() + least(c_first_lock * power(2, least(v_device.lock_level, 10)), c_longest_lock)
+    set failures = 0, lock_level = v_pair.lock_level + 1, updated_at = clock_timestamp(),
+        locked_until = now() + least(c_first_lock * power(2, least(v_pair.lock_level, 10)), c_longest_lock)
     where device = p_device and cedula_hmac = p_digest and credential = p_credential;
     insert into public.people_events (person_id, event)
     select p.id, 'bloqueada' from public.people p where p.cedula_hmac = p_digest;
   end if;
 
+  -- The cédula, across all devices.
   insert into public.access_digest_failures (cedula_hmac, credential, failures) values (p_digest, p_credential, 1)
   on conflict (cedula_hmac, credential)
     do update set failures = public.access_digest_failures.failures + 1, updated_at = clock_timestamp()
   returning * into v_total;
-  if v_total.failures >= c_person_threshold and v_total.hard_locked_at is null then
+  if v_total.failures >= v_threshold and v_total.hard_locked_at is null then
     update public.access_digest_failures set hard_locked_at = clock_timestamp()
     where cedula_hmac = p_digest and credential = p_credential;
     if p_credential = 'clave' then
@@ -634,12 +714,14 @@ $$;
 
 revoke execute on function public.access_record_failure(uuid, text, public.access_credential) from public, anon, authenticated;
 
--- THE ONE CHECK of a credential, for every entry point, called with the session of a device account. Serialized per
--- digest (the lock every change of a person takes too). The cheap gates come first and cost no `crypt`: a locked device
--- answers `bloqueada` with the seconds left; a closed credential answers `reinicio_necesario`. Then `crypt` runs ONCE
--- against the person's hash — the key (status `registrada`, not used, not expired) or the PIN (status `activo`) — or
--- against the dummy hash when there is none; a wrong answer is counted and always the same `credenciales_invalidas`; a
--- right one clears both counters. It answers a value and never raises, so the count it just made is kept.
+-- THE ONE CHECK of a credential, for every entry point, called with the session of a device account. The cheap gates come
+-- first and cost no `crypt`, no lock and no write: a closed device answers `dispositivo_cerrado`, a locked one `bloqueada`
+-- with the seconds left. Then the lock of the digest (the one every change of a person takes), then the cheap gates of the
+-- pair and of the person (`reinicio_necesario` for a closed credential). Then `crypt` runs ONCE against the person's
+-- hash — the key (status `registrada`, not used, not expired) or the PIN (status `activo`), over the digest and the
+-- server's digest of the secret — or against the dummy hash when there is none; a wrong answer is counted and always the
+-- same `credenciales_invalidas`; a right one clears the counters of that credential. It answers a value and never raises,
+-- so the count it just made is kept.
 create function public.access_verify(p_digest text, p_credential public.access_credential, p_secret_mac text)
 returns table (outcome public.access_outcome, retry integer, person uuid)
 language plpgsql
@@ -649,6 +731,7 @@ as $$
 #variable_conflict use_column
 declare
   v_device uuid := auth.uid();
+  v_gate public.access_devices;
   v_row public.access_attempts;
   v_person public.people;
   v_credentials public.person_credentials;
@@ -658,6 +741,20 @@ begin
   if v_device is null then
     raise exception 'Inicia sesión.' using errcode = '42501';
   end if;
+  if not public.access_mac_ok(p_digest) then
+    raise exception 'La solicitud está incompleta.' using errcode = '22023';
+  end if;
+
+  select * into v_gate from public.access_devices d where d.device = v_device;
+  if found and v_gate.ended_at is not null then
+    return query select 'dispositivo_cerrado'::public.access_outcome, null::integer, null::uuid;
+    return;
+  end if;
+  if found and v_gate.locked_until is not null and v_gate.locked_until > now() then
+    return query select 'bloqueada'::public.access_outcome, ceil(extract(epoch from v_gate.locked_until - now()))::integer, null::uuid;
+    return;
+  end if;
+
   perform pg_advisory_xact_lock(hashtextextended('access:' || p_digest, 0));
 
   select * into v_row from public.access_attempts a
@@ -684,15 +781,17 @@ begin
     else
       case when v_person.status = 'activo' then v_credentials.pin_hash end
   end;
-  v_ok := v_hash is not null and extensions.crypt(coalesce(p_secret_mac, ''), v_hash) = v_hash;
+  v_ok := v_hash is not null
+          and extensions.crypt(p_digest || ':' || coalesce(p_secret_mac, ''), v_hash) = v_hash;
   if v_hash is null then
     -- The same work for nothing: the answer is already known, the time must not say so.
-    perform extensions.crypt(coalesce(p_secret_mac, ''), public.access_dummy_hash());
+    perform extensions.crypt(p_digest || ':' || coalesce(p_secret_mac, ''), public.access_dummy_hash());
   end if;
 
   if v_ok then
     delete from public.access_attempts a where a.device = v_device and a.cedula_hmac = p_digest and a.credential = p_credential;
     delete from public.access_digest_failures d where d.cedula_hmac = p_digest and d.credential = p_credential;
+    delete from public.access_devices d where d.device = v_device;
     return query select 'ok'::public.access_outcome, null::integer, v_person.id;
   else
     perform public.access_record_failure(v_device, p_digest, p_credential);
@@ -752,7 +851,7 @@ declare
   v_check record;
   v_person public.people;
 begin
-  if v_uid is null then
+  if v_uid is null or not public.access_is_device() then
     raise exception 'Inicia sesión.' using errcode = '42501';
   end if;
   -- An account an operator gave a role to is not one of these.
@@ -767,6 +866,15 @@ begin
     return;
   end if;
 
+  -- An account that is already someone else's is a failure like any other, counted without looking at the key: the right
+  -- one would otherwise be told apart by the work it costs.
+  perform pg_advisory_xact_lock(hashtextextended('access:' || p_cedula_hmac, 0));
+  if public.access_account_is_taken(v_uid, p_cedula_hmac) then
+    perform public.access_record_failure(v_uid, p_cedula_hmac, 'clave');
+    return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
+
   select * into v_check from public.access_verify(p_cedula_hmac, 'clave', p_key_mac);
   if v_check.outcome <> 'ok' then
     return query select v_check.outcome, v_check.retry, null::text;
@@ -776,23 +884,19 @@ begin
     return query select 'consentimiento_requerido'::public.access_outcome, null::integer, v_current;
     return;
   end if;
-  -- An account that is already someone else's is a failure like any other: counted, and the same answer.
-  if exists (select 1 from public.people x where x.user_id = v_uid) then
-    perform public.access_record_failure(v_uid, p_cedula_hmac, 'clave');
-    return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::text;
-    return;
-  end if;
-
   select * into v_person from public.people p where p.id = v_check.person for update;
   if v_person.status <> 'registrada' then
     return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::text;
     return;
   end if;
   update public.person_credentials
-  set pin_hash = extensions.crypt(p_pin_mac, extensions.gen_salt('bf', 10)), pin_set_at = now(),
+  set pin_hash = extensions.crypt(p_cedula_hmac || ':' || p_pin_mac, extensions.gen_salt('bf', 10)), pin_set_at = now(),
       key_hash = null, key_expires_at = null, consent_version = v_current, consented_at = now()
   where person_id = v_person.id;
   update public.people set user_id = v_uid, status = 'activo', activated_at = now() where id = v_person.id;
+  -- Whoever tried her PIN while she had none cannot have a head start on it.
+  delete from public.access_digest_failures d where d.cedula_hmac = p_cedula_hmac and d.credential = 'pin';
+  delete from public.access_attempts a where a.cedula_hmac = p_cedula_hmac and a.credential = 'pin';
   perform public.access_assign(v_person.id, v_uid);
   insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
   values (v_person.id, 'activada', v_uid, left(v_person.full_name, 120), v_uid, v_person.project_id);
@@ -823,7 +927,7 @@ declare
   v_accepted text;
   v_previous uuid;
 begin
-  if v_uid is null then
+  if v_uid is null or not public.access_is_device() then
     raise exception 'Inicia sesión.' using errcode = '42501';
   end if;
   if nullif(auth.jwt() -> 'app_metadata' ->> 'role', '') is not null then
@@ -837,6 +941,13 @@ begin
     return;
   end if;
 
+  perform pg_advisory_xact_lock(hashtextextended('access:' || p_cedula_hmac, 0));
+  if public.access_account_is_taken(v_uid, p_cedula_hmac) then
+    perform public.access_record_failure(v_uid, p_cedula_hmac, 'pin');
+    return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
+
   select * into v_check from public.access_verify(p_cedula_hmac, 'pin', p_pin_mac);
   if v_check.outcome <> 'ok' then
     return query select v_check.outcome, v_check.retry, null::text;
@@ -847,12 +958,6 @@ begin
     return query select 'consentimiento_requerido'::public.access_outcome, null::integer, v_current;
     return;
   end if;
-  if exists (select 1 from public.people x where x.user_id = v_uid and x.id <> v_check.person) then
-    perform public.access_record_failure(v_uid, p_cedula_hmac, 'pin');
-    return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::text;
-    return;
-  end if;
-
   select * into v_person from public.people p where p.id = v_check.person for update;
   if v_person.status <> 'activo' then
     return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::text;
@@ -890,7 +995,7 @@ declare
   v_check record;
   v_person public.people;
 begin
-  if v_uid is null then
+  if v_uid is null or not public.access_is_device() then
     raise exception 'Inicia sesión.' using errcode = '42501';
   end if;
   select p.cedula_hmac into v_digest from public.people p where p.user_id = v_uid and p.status = 'activo';
@@ -915,7 +1020,7 @@ begin
     return;
   end if;
   update public.person_credentials
-  set pin_hash = extensions.crypt(p_new_mac, extensions.gen_salt('bf', 10)), pin_set_at = now()
+  set pin_hash = extensions.crypt(v_person.cedula_hmac || ':' || p_new_mac, extensions.gen_salt('bf', 10)), pin_set_at = now()
   where person_id = v_person.id;
   insert into public.people_events (person_id, event, actor, actor_name, account_id)
   values (v_person.id, 'pin_cambiado', v_uid, left(v_person.full_name, 120), v_uid);
@@ -1092,8 +1197,9 @@ begin
   if not exists (select 1 from public.projects p where p.id = p_project_id and p.active) then
     raise exception 'La obra no existe o ya no está activa.' using errcode = '22023';
   end if;
-  perform public.access_count_issue();
+  -- The lock of her access first, the count of keys second: the same order as `reset_access`.
   perform pg_advisory_xact_lock(hashtextextended('access:' || p_cedula_hmac, 0));
+  perform public.access_count_issue();
 
   select * into v_existing from public.people x where x.cedula_hmac = p_cedula_hmac;
   if found then
@@ -1112,7 +1218,7 @@ begin
   values (v_name, p_cedula_hmac, p_last4, v_company, p_role, p_project_id, v_uid)
   returning id into v_id;
   insert into public.person_credentials (person_id, key_hash, key_issued_at, key_expires_at)
-  values (v_id, extensions.crypt(p_key_mac, extensions.gen_salt('bf', 10)), now(), now() + make_interval(days => c_key_days));
+  values (v_id, extensions.crypt(p_cedula_hmac || ':' || p_key_mac, extensions.gen_salt('bf', 10)), now(), now() + make_interval(days => c_key_days));
   -- Whatever was tried against this cédula before she was registered does not count against her.
   delete from public.access_digest_failures d where d.cedula_hmac = p_cedula_hmac;
   delete from public.access_attempts a where a.cedula_hmac = p_cedula_hmac;
@@ -1162,7 +1268,7 @@ begin
   update public.people set status = 'registrada', user_id = null where id = v_person.id;
   update public.person_credentials
   set pin_hash = null, pin_set_at = null,
-      key_hash = extensions.crypt(p_key_mac, extensions.gen_salt('bf', 10)), key_issued_at = now(),
+      key_hash = extensions.crypt(v_person.cedula_hmac || ':' || p_key_mac, extensions.gen_salt('bf', 10)), key_issued_at = now(),
       key_expires_at = now() + make_interval(days => c_key_days)
   where person_id = v_person.id;
   delete from public.access_digest_failures d where d.cedula_hmac = v_person.cedula_hmac;
@@ -1421,6 +1527,13 @@ begin
   if p_rows is null or jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) > c_max_rows then
     raise exception 'El listado no es válido o tiene demasiadas filas.' using errcode = '22023';
   end if;
+
+  -- Every lock of the file first and in the order of the digests, so two imports that share cédulas cannot wait on each
+  -- other in opposite orders. (A lock is reentrant: the rows below find theirs held.)
+  for v_hmac in select distinct x.h from (select i.value ->> 'cedula_hmac' as h from jsonb_array_elements(p_rows) i) x
+                where x.h ~ '^[0-9a-f]{64}$' order by x.h loop
+    perform pg_advisory_xact_lock(hashtextextended('access:' || v_hmac, 0));
+  end loop;
 
   for v_row in select e.value as item, (e.ordinality - 1)::integer as place from jsonb_array_elements(p_rows) with ordinality as e loop
     idx := v_row.place;

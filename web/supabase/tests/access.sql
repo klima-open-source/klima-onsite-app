@@ -13144,7 +13144,7 @@ declare
   -- (is she someone?), compute from their arguments, or act on rows that are only ever the caller's own.
   v_harmless constant text[] := array[
     'approved_name', 'approved_role', 'assigned_residents', 'author_display_name', 'can_read_visitor_report',
-    'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_write_visit', 'can_write_visitor_report',
+    'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'cedula_access_open', 'can_write_visit', 'can_write_visitor_report',
     'choosable_projects', 'delete_push_subscription', 'has_accepted_terms', 'has_app_role',
     'is_admin', 'is_auditor', 'is_demo_account', 'is_om_technician', 'is_open_report_of_author', 'is_project_member',
     'is_recent_report_of_author', 'is_reminder_bot', 'is_report_author', 'is_supervisor', 'jwt_role', 'leads_project', 'leads_region',
@@ -13303,7 +13303,7 @@ begin
   assert test.count_as('nora', 'select count(*) from public.projects') = 1, 'and she reads it';
   select to_jsonb(c) into v_out from public.person_credentials c where c.person_id = test.person_id('1570000001');
   assert v_out ->> 'key_hash' is null and v_out ->> 'key_expires_at' is null, 'the key is spent';
-  assert v_out ->> 'pin_hash' like '$2a$10$%' and v_out ->> 'pin_hash' <> test.mac('pin', '73512') and v_out ->> 'pin_hash' <> '73512' and extensions.crypt(test.mac('pin', '73512'), v_out ->> 'pin_hash') = v_out ->> 'pin_hash',
+  assert v_out ->> 'pin_hash' like '$2a$10$%' and v_out ->> 'pin_hash' <> test.mac('pin', '73512') and v_out ->> 'pin_hash' <> '73512' and extensions.crypt(test.hmac('1570000001') || ':' || test.mac('pin', '73512'), v_out ->> 'pin_hash') = v_out ->> 'pin_hash',
     'the PIN is kept as a bcrypt hash of cost 10 and nothing else';
   assert v_out ->> 'consent_version' = '2026-12-03' and v_out ->> 'consented_at' is not null, 'with the consent version and the time';
   assert (select count(*) from public.people_events where person_id = test.person_id('1570000001') and event = 'activada' and account_id = v_nora) = 1, 'the event is kept';
@@ -13423,45 +13423,93 @@ begin
   -- A lock does not extend while it lasts.
   assert (select locked_until from public.access_attempts where device = v_stranger and credential = 'clave') is not null, 'the lock is recorded';
 end $$;
--- The ladder: 15, 30, 60, 120 minutes, … up to a day, and it NEVER forgets while a lock is active or has just ended.
+-- The ladder: 15, 30, 60, 120 minutes, … up to a day. (The device's own count and the total of the cédula are cleared
+-- between steps only to look at this ladder alone: in life they would close the device or the credential first.)
 do $$
 declare
   v_device uuid := test.new_account();
   v_out jsonb;
   i integer;
   j integer;
-  v_expect integer[] := array[900, 1800, 3600, 7200, 14400, 28800, 57600, 86400, 86400, 86400, 86400, 86400];
+  v_expect integer[] := array[900, 1800, 3600, 7200, 14400, 28800];
 begin
   perform test.register('dario', '1581000001');
-  for i in 1..12 loop
+  for i in 1..6 loop
     for j in 1..3 loop
       perform test.try_key(v_device, '1581000001', 'ZZZZZZZZ');
     end loop;
     v_out := test.try_key(v_device, '1581000001', 'ZZZZZZZZ');
     assert v_out ->> 'outcome' = 'bloqueada' and (v_out ->> 'retry_after_seconds')::int between v_expect[i] - 15 and v_expect[i],
       format('lock %s lasts %s seconds: %s', i, v_expect[i], v_out);
-    -- The lock ends now. (The total across devices is cleared here only to look at the ladder alone: in life ten
-    -- failures in all close the credential first, and that is the next block.)
     update public.access_attempts set locked_until = now() - interval '1 second', updated_at = clock_timestamp()
       where device = v_device and cedula_hmac = test.hmac('1581000001') and credential = 'clave';
     delete from public.access_digest_failures;
+    delete from public.access_devices;
   end loop;
-  assert (select lock_level from public.access_attempts where device = v_device and credential = 'clave') = 12, 'the ladder is where it was left, past the 24 hours step';
-  -- Twenty-three hours after the end of the last lock: still remembered, even when another failure purges old rows.
-  update public.access_attempts set locked_until = now() - interval '23 hours', updated_at = now() - interval '23 hours 30 minutes'
-    where device = v_device and credential = 'clave';
-  perform test.try_key(test.new_account(), '1581099999', 'ZZZZZZZZ');
-  assert (select lock_level from public.access_attempts where device = v_device and credential = 'clave') = 12, 'a day is counted from the END of the lock, not from its start';
-  delete from public.access_digest_failures;
+  assert (select lock_level from public.access_attempts where device = v_device and credential = 'clave') = 6, 'the ladder is where it was left';
+end $$;
+-- The REAL geometry of the old bug: a lock of the top step that ended a second ago, on a row whose last FAILURE was more
+-- than a day ago (the lock lasted a day). Another account's failure purges old rows: this one must stay on the ladder.
+do $$
+declare
+  v_device uuid := test.new_account();
+  v_dig text := test.hmac('1581000001');
+  j integer;
+begin
+  perform test.register('dario', '1581100001');
+  v_dig := test.hmac('1581100001');
+  insert into public.access_attempts (device, cedula_hmac, credential, failures, lock_level, locked_until, updated_at)
+  values (v_device, v_dig, 'clave', 0, 8, now() - interval '1 second', now() - interval '24 hours 1 minute');
+  perform test.try_key(test.new_account(), '1581199999', 'ZZZZZZZZ');
+  assert (select lock_level from public.access_attempts where device = v_device and cedula_hmac = v_dig and credential = 'clave') = 8,
+    'a lock that ended a second ago is not forgotten, whatever the age of the last failure';
   for j in 1..3 loop
-    perform test.try_key(v_device, '1581000001', 'ZZZZZZZZ');
+    perform test.try_key(v_device, '1581100001', 'ZZZZZZZZ');
   end loop;
   assert (select locked_until - now() from public.access_attempts where device = v_device and credential = 'clave') between interval '23 hours 59 minutes' and interval '24 hours',
     'and the next lock is still the longest';
-  -- Only after a whole day of quiet from the end of the last lock is the ladder forgotten.
+  -- Only after a whole day of quiet from the END of the last lock is the ladder forgotten.
   update public.access_attempts set locked_until = now() - interval '2 days', updated_at = now() - interval '3 days' where device = v_device and credential = 'clave';
-  perform test.try_key(test.new_account(), '1581099998', 'ZZZZZZZZ');
+  perform test.try_key(test.new_account(), '1581199998', 'ZZZZZZZZ');
   assert not exists (select 1 from public.access_attempts where device = v_device and credential = 'clave'), 'forgotten after a day of quiet';
+end $$;
+-- The device, in all (N1): a device that tries a new cédula each time never reaches three on any pair.
+do $$
+declare
+  v_key text;
+  v_device uuid := test.new_account();
+  v_out jsonb;
+  i integer;
+begin
+  for i in 1..6 loop
+    perform test.try_key(v_device, '15820' || lpad(i::text, 5, '0'), 'ZZZZZZZZ');
+  end loop;
+  v_out := test.try_key(v_device, '1582000099', 'ZZZZZZZZ');
+  assert v_out ->> 'outcome' = 'bloqueada' and (v_out ->> 'retry_after_seconds')::int between 885 and 900,
+    format('six failures within a day put the device on the ladder, whatever the cédulas: %s', v_out);
+  assert (select count(*) from public.access_attempts where device = v_device) = 6, 'and the locked attempt cost no row';
+  -- Twenty in all and the device is closed for good.
+  for i in 1..14 loop
+    update public.access_devices set locked_until = null where device = v_device;
+    perform test.try_key(v_device, '15821' || lpad(i::text, 5, '0'), 'ZZZZZZZZ');
+  end loop;
+  update public.access_devices set locked_until = null where device = v_device;
+  v_out := test.try_key(v_device, '1582100099', 'ZZZZZZZZ');
+  assert v_out ->> 'outcome' = 'dispositivo_cerrado', format('twenty failures in all close the device: %s', v_out);
+  assert (select count(*) from public.access_attempts where device = v_device) <= 20, 'and a closed device writes nothing more';
+  -- Not even the right credentials open it.
+  assert test.try_key(v_device, '1582000099', 'ZZZZZZZZ') ->> 'outcome' = 'dispositivo_cerrado', 'a closed device stays closed';
+  -- A success clears the device count.
+  perform test.register('dario', '1582200001');
+  v_device := test.new_account();
+  for i in 1..4 loop
+    perform test.try_key(v_device, '15822' || lpad((50 + i)::text, 5, '0'), 'ZZZZZZZZ');
+  end loop;
+  perform test.sign_in_as('ana');
+  v_key := test.reset_key(test.person_id('1582200001'));
+  reset role;
+  assert test.try_key(v_device, '1582200001', v_key, '8264') ->> 'outcome' = 'ok', 'a success';
+  assert not exists (select 1 from public.access_devices where device = v_device), 'forgets the failures of the device';
 end $$;
 -- Ten failures in all, from any devices, close the PIN until a reset; and the count is the person's whatever the device.
 do $$
@@ -13492,7 +13540,7 @@ begin
     'the reset clears every count';
   assert test.try_key(test.new_account(), '1582000001', v_new, '8264') ->> 'outcome' = 'ok' and test.try_pin(test.new_account(), '1582000001', '8264') ->> 'outcome' = 'ok', 'new key, new PIN, in';
 end $$;
--- Ten wrong keys in all close the KEY: it is gone until a new one is issued.
+-- Thirty wrong keys in all close the KEY: it is gone until a new one is issued.
 do $$
 declare
   v_key text := test.register('dario', '1583000001');
@@ -13500,8 +13548,16 @@ declare
   i integer;
   v_new text;
 begin
-  for i in 1..10 loop
-    perform test.try_key(v_devices[1 + (i - 1) / 3], '1583000001', 'ZZZZZZZZ');
+  for i in 1..29 loop
+    perform test.try_key(test.new_account(), '1583000001', 'ZZZZZZZZ');
+  end loop;
+  assert test.try_key(test.new_account(), '1583000001', v_key) ->> 'outcome' = 'ok', 'twenty-nine do not close it (the key is of eight digits: thirty)';
+  perform test.sign_in_as('dario');
+  v_new := test.reset_key(test.person_id('1583000001'));
+  reset role;
+  v_key := v_new;
+  for i in 1..30 loop
+    perform test.try_key(test.new_account(), '1583000001', 'ZZZZZZZZ');
   end loop;
   assert test.try_key(test.new_account(), '1583000001', v_key) ->> 'outcome' = 'reinicio_necesario', 'the right key no longer opens';
   assert (select key_hash is null and key_expires_at is null from public.person_credentials where person_id = test.person_id('1583000001')), 'it is gone from the database';
@@ -13529,15 +13585,15 @@ begin
   v_unknown := test.try_key(v_one, '1584099999', 'ZZZZZZZZ');
   assert v_known ->> 'outcome' = 'bloqueada' and v_unknown ->> 'outcome' = 'bloqueada' and abs((v_known ->> 'retry_after_seconds')::int - (v_unknown ->> 'retry_after_seconds')::int) <= 2,
     'a device is locked for the same time on a known and on an unknown cédula';
-  for i in 1..10 loop
-    perform test.try_key(v_devices[1 + (i - 1) / 3], '1584088888', 'ZZZZZZZZ');
+  for i in 1..30 loop
+    perform test.try_key(test.new_account(), '1584088888', 'ZZZZZZZZ');
   end loop;
-  assert test.try_key(test.new_account(), '1584088888', 'ZZZZZZZZ') ->> 'outcome' = 'reinicio_necesario', 'an unknown cédula closes after ten, like a known one';
+  assert test.try_key(test.new_account(), '1584088888', 'ZZZZZZZZ') ->> 'outcome' = 'reinicio_necesario', 'an unknown cédula closes after thirty, like a known one';
   -- Registering her clears what was tried before: nobody is born locked.
   perform test.register('dario', '1584088888');
   assert not exists (select 1 from public.access_digest_failures where cedula_hmac = test.hmac('1584088888')), 'registered: the old count is gone';
 end $$;
--- A success clears the count of its own credential only.
+-- A success clears the count of its own credential; an activation clears the PIN's too (nobody had a PIN to guess).
 do $$
 declare
   v_key text := test.register('dario', '1585000001');
@@ -13546,8 +13602,52 @@ begin
   perform test.try_key(v_device, '1585000001', 'ZZZZZZZZ');
   perform test.try_pin(v_device, '1585000001', '7352');
   assert test.try_key(v_device, '1585000001', v_key) ->> 'outcome' = 'ok', 'activated';
-  assert not exists (select 1 from public.access_attempts where cedula_hmac = test.hmac('1585000001') and credential = 'clave')
-     and exists (select 1 from public.access_attempts where cedula_hmac = test.hmac('1585000001') and credential = 'pin'), 'the key count is cleared and the PIN one is not';
+  assert not exists (select 1 from public.access_attempts where cedula_hmac = test.hmac('1585000001'))
+     and not exists (select 1 from public.access_digest_failures where cedula_hmac = test.hmac('1585000001')),
+    'the key count and the PIN count are cleared by the activation';
+  -- A PIN success leaves the key count alone.
+  perform test.try_key(test.new_account(), '1585000001', 'ZZZZZZZZ');
+  assert test.try_pin(test.new_account(), '1585000001', '7351') ->> 'outcome' = 'ok', 'in';
+  assert exists (select 1 from public.access_digest_failures where cedula_hmac = test.hmac('1585000001') and credential = 'clave'), 'the PIN success clears only the PIN count';
+end $$;
+-- N2: the count of a known person is never forgotten by time; that of an unknown cédula is, after a month.
+do $$
+begin
+  perform test.register('dario', '1587000001');
+  perform test.try_pin(test.new_account(), '1587000001', '7352');
+  perform test.try_pin(test.new_account(), '1587099999', '7352');
+  update public.access_digest_failures set updated_at = now() - interval '400 days';
+  perform test.try_key(test.new_account(), '1587099998', 'ZZZZZZZZ');
+  assert exists (select 1 from public.access_digest_failures where cedula_hmac = test.hmac('1587000001') and credential = 'pin'),
+    'the count of a person is still there after a year of quiet';
+  assert not exists (select 1 from public.access_digest_failures where cedula_hmac = test.hmac('1587099999')), 'that of a cédula nobody registered is forgotten';
+end $$;
+-- N3: the way in answers anyone whether it is on (and nothing else), so the route can refuse to make accounts while it is off.
+do $$
+begin
+  update public.access_settings set cedula_access_enabled = false;
+  set local role anon;
+  assert public.cedula_access_open() = false, 'off: no';
+  reset role;
+  update public.access_settings set cedula_access_enabled = true;
+  set local role anon;
+  assert public.cedula_access_open() = true, 'on: yes';
+  reset role;
+  update public.access_settings set cedula_access_enabled = false;
+end $$;
+-- N8: only a device account (anonymous) goes through the door: one with an email and no role is refused outright.
+do $$
+declare
+  v_mail uuid := gen_random_uuid();
+  v_key text := test.register('dario', '1587100001');
+begin
+  insert into auth.users (id, email) values (v_mail, 'correo@x.test');
+  perform set_config('request.jwt.claims', json_build_object('sub', v_mail, 'app_metadata', json_build_object('provider', 'email'))::text, true);
+  perform set_config('role', 'authenticated', true);
+  perform test.expect_error(format($q$select public.activate_account(%L, %L, %L, null)$q$, test.hmac('1587100001'), test.mac('key', v_key), test.mac('pin', '7351')), '42501');
+  perform test.expect_error(format($q$select public.sign_in_with_cedula(%L, %L, null)$q$, test.hmac('1587100001'), test.mac('pin', '7351')), '42501');
+  reset role;
+  assert (select status::text from public.people where cedula_hmac = test.hmac('1587100001')) = 'registrada', 'and nothing was bound';
 end $$;
 rollback;
 

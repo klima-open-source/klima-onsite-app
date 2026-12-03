@@ -21,6 +21,8 @@ import {
 /** What `payload.reason` says in a 403: the credential is wrong (one answer for every way it can be), or closed until a reset. */
 export const INVALID_CREDENTIALS_REASON = 'invalid_credentials'
 export const RESET_REQUIRED_REASON = 'reset_required'
+/** The device account is closed for good: the phone drops it and asks for a new one. */
+export const DEVICE_CLOSED_REASON = 'device_closed'
 
 /** The words of the failure, for the door the phone used: it names what it asked for. */
 export enum Door {
@@ -53,6 +55,10 @@ const REFUSALS = {
     }),
   [AccessOutcome.RESET_REQUIRED]: () =>
     forbiddenError('Acceso bloqueado. Pide que te lo restablezcan.', { reason: RESET_REQUIRED_REASON }),
+  [AccessOutcome.DEVICE_CLOSED]: () =>
+    forbiddenError('Este teléfono quedó bloqueado por demasiados intentos. Vuelve a abrir la app.', {
+      reason: DEVICE_CLOSED_REASON,
+    }),
 } as const satisfies Record<Refusal, (door: Door, result: AccessResult) => ApiError>
 
 /** Nothing when the entry was a success; the refusal in the table's words for anything else. */
