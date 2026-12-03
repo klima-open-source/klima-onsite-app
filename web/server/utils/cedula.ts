@@ -65,3 +65,21 @@ export function refuseEasyPin(typedCedula: string, pin: string): void {
     throw apiError('BAD_REQUEST', MESSAGE_EASY_PIN)
   }
 }
+
+/**
+ * The digest of a cédula typed in a list, or null when what was typed is no cédula — for the bulk import, where one
+ * bad row is an outcome and not a refusal of the batch. The pepper is still required (a server without one answers
+ * 500 before anything is read).
+ */
+export function tryCedulaDigest(
+  event: H3Event,
+  typed: string,
+): { digest: string; last4: string } | null {
+  const pepper = pepperOf(event)
+  const digits = normalizeCedula(typed)
+  if (digits === null) return null
+  return {
+    digest: createHmac('sha256', pepper).update(digits).digest('hex'),
+    last4: digits.slice(-LAST_DIGITS_SHOWN),
+  }
+}

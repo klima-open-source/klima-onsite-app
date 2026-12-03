@@ -2,7 +2,7 @@ import type { H3Event } from 'h3'
 import { createHmac } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { isError } from 'h3'
-import { cedulaDigest, refuseEasyPin } from './cedula'
+import { cedulaDigest, refuseEasyPin, tryCedulaDigest } from './cedula'
 
 // The only place a cédula is seen. What leaves it is a digest and the last four digits; what is asserted is that
 // the digest is the HMAC the documentation says, that typing a cédula differently does not change it, that another
@@ -147,5 +147,21 @@ describe('refuseEasyPin', () => {
     expect(() => refuseEasyPin('58291746', '7351')).not.toThrow()
     expect(() => refuseEasyPin('58291746', '2917')).not.toThrow()
     expect(() => refuseEasyPin('no es una cédula', '7351')).not.toThrow()
+  })
+})
+
+describe('tryCedulaDigest', () => {
+  it('gives the same digest as cedulaDigest, and null for what is no cédula, with no refusal', () => {
+    expect(tryCedulaDigest(event, '1.234.567')).toEqual(cedulaDigest(event, '1234567'))
+    for (const typed of ['1234', 'E1234567', '', '00000', 'abc']) {
+      expect(tryCedulaDigest(event, typed)).toBeNull()
+    }
+  })
+
+  it('still refuses to work without a pepper', async () => {
+    withPepper('corta')
+
+    const { status } = await refusal(() => tryCedulaDigest(event, '1234567'))
+    expect(status).toBe(500)
   })
 })

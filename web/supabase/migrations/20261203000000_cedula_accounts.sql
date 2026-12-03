@@ -72,6 +72,10 @@ create type public.access_outcome as enum (
 create type public.access_credential as enum ('clave', 'pin');
 -- What registering a person answers besides raising.
 create type public.register_outcome as enum ('registrada', 'ya_registrada');
+-- What the office's bulk import answers for each row, in order. Nothing of the row is answered but its place.
+create type public.import_outcome as enum (
+  'creada', 'ya_registrada', 'duplicada_en_el_archivo', 'cedula_invalida', 'rol_invalido', 'datos_invalidos'
+);
 
 -- ─── Tables ──────────────────────────────────────────────────────────────────
 -- Every foreign key to `auth.users` is `on delete set null`: deleting an account in the Supabase dashboard is never
@@ -109,8 +113,9 @@ create table public.people (
   company text not null check (char_length(company) between 1 and 80),
   -- The role of the account of this person: what `jwt_role()` falls back on. Only the functions below write it.
   role public.claimable_role not null,
-  -- Where she works; an assignment of her account to it is made when she activates or enters on a phone.
-  project_id uuid not null references public.projects (id),
+  -- Where she works; an assignment of her account to it is made when she activates or enters on a phone. Null for
+  -- a person imported before anyone said where: the office gives her a project with `move_person`.
+  project_id uuid references public.projects (id),
   -- The account she is bound to now: one at a time.
   user_id uuid unique references auth.users (id) on delete set null,
   status public.person_status not null default 'registrada',
@@ -661,6 +666,10 @@ security definer
 set search_path = ''
 as $$
 begin
+  -- A person imported with no project has no place to assign her to until the office gives her one.
+  if p_person.project_id is null then
+    return;
+  end if;
   perform pg_advisory_xact_lock(hashtextextended('project_assignments:' || p_user::text, 0));
   if not exists (select 1 from public.project_assignments a
                  where a.user_id = p_user and a.ended_at is null and a.project_id = p_person.project_id) then
@@ -1021,7 +1030,10 @@ create function public.register_person(
   activation_key text,
   existing_project_code text,
   existing_project_name text,
-  existing_status public.person_status
+  existing_status public.person_status,
+  -- The project she was registered at, when she was.
+  project_code text,
+  project_name text
 )
 language plpgsql
 security definer
@@ -1060,7 +1072,8 @@ begin
            null::text,
            (select p.code from public.projects p where p.id = v_existing.project_id and v_own_project),
            (select p.name from public.projects p where p.id = v_existing.project_id and v_own_project),
-           case when v_own_project then v_existing.status end;
+           case when v_own_project then v_existing.status end,
+           null::text, null::text;
     return;
   end if;
 
@@ -1073,7 +1086,9 @@ begin
   insert into public.people_events (person_id, event, actor, actor_name, project_id)
   values (v_id, 'registrada', v_uid, left(public.author_display_name(), 120), p_project_id);
 
-  return query select 'registrada'::public.register_outcome, v_id, v_key, null::text, null::text, null::public.person_status;
+  return query
+  select 'registrada'::public.register_outcome, v_id, v_key, null::text, null::text, null::public.person_status, p.code, p.name
+  from public.projects p where p.id = p_project_id;
 end;
 $$;
 
@@ -1143,10 +1158,16 @@ returns table (
   project_name text,
   since timestamptz,
   can_retire boolean,
-  -- The last thing worth an approver's attention in the last 14 days (`entro_en_otro_telefono` or `bloqueada`), since
-  -- the last reset; null when there is none.
-  last_security_event public.person_event,
-  last_security_event_at timestamptz
+  -- Locked out by failed attempts right now.
+  blocked boolean,
+  -- The latest thing worth reading on her row: registered, activated, entered on another phone (14 days), locked
+  -- by failed attempts (14 days), or her access reset. A reset after a warning takes its place.
+  last_event public.person_event,
+  last_event_at timestamptz,
+  -- What the CALLER may do with her, computed here so the screens keep no copy of the rules.
+  can_reset boolean,
+  can_reinstate boolean,
+  can_move boolean
 )
 language plpgsql stable
 security definer
@@ -1163,16 +1184,22 @@ begin
     x.id, x.full_name, x.cedula_last4, x.company, x.role, x.status, x.project_id, pr.code, pr.name,
     coalesce(x.activated_at, x.created_at),
     x.status <> 'retirado',
-    sec.event,
-    sec.created_at
+    coalesce(att.locked_until > now(), false),
+    ev.event,
+    ev.created_at,
+    x.status <> 'retirado',
+    public.jwt_role() = 'admin' and x.status = 'retirado',
+    public.jwt_role() = 'admin' and x.status <> 'retirado'
   from public.people x
-  join public.projects pr on pr.id = x.project_id
+  left join public.projects pr on pr.id = x.project_id
+  left join public.access_attempts att on att.cedula_hmac = x.cedula_hmac
   left join lateral (
     select e.event, e.created_at from public.people_events e
-    where e.person_id = x.id and e.event in ('entro_en_otro_telefono', 'bloqueada') and e.created_at > now() - interval '14 days'
-      and not exists (select 1 from public.people_events r where r.person_id = x.id and r.event = 'clave_restablecida' and r.created_at > e.created_at)
+    where e.person_id = x.id
+      and (e.event in ('registrada', 'activada', 'clave_restablecida')
+           or (e.event in ('entro_en_otro_telefono', 'bloqueada') and e.created_at > now() - interval '14 days'))
     order by e.created_at desc limit 1
-  ) sec on true
+  ) ev on true
   where x.erased_at is null
     and (public.jwt_role() = 'admin'
          or (x.status <> 'retirado' and x.role = 'almacenista'
@@ -1257,8 +1284,9 @@ $$;
 revoke execute on function public.reinstate_person(uuid) from public, anon;
 grant execute on function public.reinstate_person(uuid) to authenticated;
 
--- Moves a person to another project: only the office. Her account, if she has one, leaves the old project and
--- joins the new one in the same statement. The event keeps the new project.
+-- Moves a person to another project, or gives one to a person imported with none, even if she has not activated yet
+-- (her account will be put on it when she does): only the office. Her account, if she has one, leaves the old project
+-- and joins the new one in the same statement. The event keeps the new project.
 create function public.move_person(p_person_id uuid, p_project_id uuid) returns void
 language plpgsql
 security definer
@@ -1323,6 +1351,109 @@ $$;
 
 revoke execute on function public.erase_person(uuid) from public, anon;
 grant execute on function public.erase_person(uuid) to authenticated;
+
+-- ─── The import ──────────────────────────────────────────────────────────────
+
+-- The office's bulk import of the company's staff list: up to 300 rows of `{ cedula_hmac, last4, name, company, role,
+-- project_id? }`, the digests computed by the server. Each row goes through the same rules as `register_person` and
+-- the same audit, with the actor's name — but NO KEY is issued (keys are given one by one, with `reset_access`, when
+-- they are handed over, so no list of keys ever exists), and the project is optional. It answers, for each row in
+-- order, only its place and its outcome: one bad row never rejects the batch, a cédula twice in the file is told on its
+-- second row, and importing the same file again creates nothing new. Only the office.
+create function public.register_people_bulk(p_rows jsonb) returns table (idx integer, outcome public.import_outcome)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  c_max_rows constant integer := 300;
+  v_uid uuid := auth.uid();
+  v_row record;
+  v_hmac text;
+  v_last4 text;
+  v_name text;
+  v_company text;
+  v_role public.claimable_role;
+  v_project_text text;
+  v_project uuid;
+  v_seen text[] := '{}';
+  v_id uuid;
+  v_actor text := left(public.author_display_name(), 120);
+begin
+  if v_uid is null or not public.is_admin() then
+    raise exception 'Solo la oficina importa personas.' using errcode = '42501';
+  end if;
+  if p_rows is null or jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) > c_max_rows then
+    raise exception 'El listado no es válido o tiene demasiadas filas.' using errcode = '22023';
+  end if;
+
+  for v_row in select e.value as item, (e.ordinality - 1)::integer as place from jsonb_array_elements(p_rows) with ordinality as e loop
+    idx := v_row.place;
+    v_hmac := v_row.item ->> 'cedula_hmac';
+    v_last4 := v_row.item ->> 'last4';
+    v_name := btrim(coalesce(v_row.item ->> 'name', ''));
+    v_company := btrim(coalesce(v_row.item ->> 'company', ''));
+    v_project_text := nullif(v_row.item ->> 'project_id', '');
+    v_role := null;
+    v_project := null;
+
+    if v_hmac is null or v_hmac !~ '^[0-9a-f]{64}$' or v_last4 is null or v_last4 !~ '^[0-9]{4}$' then
+      outcome := 'cedula_invalida';
+      return next;
+      continue;
+    end if;
+    begin
+      v_role := (v_row.item ->> 'role')::public.claimable_role;
+    exception when invalid_text_representation then
+      v_role := null;
+    end;
+    if v_role is null then
+      outcome := 'rol_invalido';
+      return next;
+      continue;
+    end if;
+    if char_length(v_name) not between 3 and 120 or char_length(v_company) not between 1 and 80
+       or (v_project_text is not null and v_project_text !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') then
+      outcome := 'datos_invalidos';
+      return next;
+      continue;
+    end if;
+    if v_project_text is not null then
+      v_project := v_project_text::uuid;
+      if not exists (select 1 from public.projects p where p.id = v_project and p.active) then
+        outcome := 'datos_invalidos';
+        return next;
+        continue;
+      end if;
+    end if;
+    if v_hmac = any (v_seen) then
+      outcome := 'duplicada_en_el_archivo';
+      return next;
+      continue;
+    end if;
+    v_seen := v_seen || v_hmac;
+
+    perform pg_advisory_xact_lock(hashtextextended('people:' || v_hmac, 0));
+    if exists (select 1 from public.people x where x.cedula_hmac = v_hmac) then
+      outcome := 'ya_registrada';
+      return next;
+      continue;
+    end if;
+    insert into public.people (full_name, cedula_hmac, cedula_last4, company, role, project_id, created_by)
+    values (v_name, v_hmac, v_last4, v_company, v_role, v_project, v_uid)
+    returning id into v_id;
+    insert into public.person_credentials (person_id) values (v_id);
+    insert into public.people_events (person_id, event, actor, actor_name, project_id)
+    values (v_id, 'registrada', v_uid, v_actor, v_project);
+    outcome := 'creada';
+    return next;
+  end loop;
+end;
+$$;
+
+revoke execute on function public.register_people_bulk(jsonb) from public, anon;
+grant execute on function public.register_people_bulk(jsonb) to authenticated;
 
 -- ─── The switch ──────────────────────────────────────────────────────────────
 

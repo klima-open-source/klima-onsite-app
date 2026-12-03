@@ -57,12 +57,6 @@ export enum PersonStatus {
   RETIRED = 'retirado',
 }
 
-/** What an approver is told about a person worth a second look: someone entered on another phone, or she was locked out. */
-export enum SecurityEvent {
-  ENTERED_OTHER_PHONE = 'entro_en_otro_telefono',
-  LOCKED = 'bloqueada',
-}
-
 /** What activating and entering answer, as the database says it (`access_outcome`). Only the first is a success. */
 export enum AccessOutcome {
   OK = 'ok',
@@ -78,21 +72,85 @@ export enum RegisterOutcome {
   ALREADY_REGISTERED = 'ya_registrada',
 }
 
-/** What registering a person answers: the one-time key, once, or where she already is (the office only). */
-export interface RegisteredPerson {
-  outcome: RegisterOutcome
-  personId: string | null
-  /** The key to hand over, shown once and never kept: null when she was already registered. */
-  activationKey: string | null
-  /** Where she already is, for the office (a resident sees it only for her own project). */
-  existing: { projectCode: string; projectName: string; status: PersonStatus } | null
+/**
+ * Where a person's access by cédula stands, as the server says it. «Registrada» waits for her first sign-in with
+ * the one-time key; «bloqueada» was locked by failed attempts until the office or her resident restores it.
+ */
+export enum AccessStatus {
+  REGISTERED = 'registrada',
+  ACTIVE = 'activa',
+  RETIRED = 'retirada',
+  BLOCKED = 'bloqueada',
 }
 
-/** The kill switch of the way in, with who changed it last. */
+/** What the server records about a person's access that someone should be able to read on her row. */
+export enum AccessEventKind {
+  REGISTERED = 'registrada',
+  ACTIVATED = 'activada',
+  NEW_PHONE = 'entro_en_otro_telefono',
+  LOCKED = 'bloqueada_por_intentos_fallidos',
+  RESET = 'acceso_restablecido',
+}
+
+export interface AccessEvent {
+  kind: AccessEventKind
+  /** ISO. */
+  at: string
+}
+
+/**
+ * A person as the list of «Personas» shows her: never her whole cédula, and the actions the server lets the
+ * caller take on her (a resident only on her own project's storekeepers).
+ */
+export interface RegisteredPerson {
+  id: string
+  name: string
+  cedulaLast4: string
+  company: string
+  role: ClaimableRole
+  status: AccessStatus
+  project: ProjectOption | null
+  /** The latest event worth reading, or null. */
+  lastEvent: AccessEvent | null
+  canReset: boolean
+  canRetire: boolean
+  canReinstate: boolean
+  canMove: boolean
+}
+
+/** The one-time key a registration or a reset returns, once: never read again, never stored. */
+export interface ActivationKey {
+  activationKey: string
+}
+
+export interface RegisteredAccess extends ActivationKey {
+  person: RegisteredPerson
+}
+
+/** What the office's bulk import answers for a row (`import_outcome`): only its place and this, never the row. */
+export enum ImportOutcome {
+  CREATED = 'creada',
+  ALREADY_REGISTERED = 'ya_registrada',
+  DUPLICATE_IN_FILE = 'duplicada_en_el_archivo',
+  INVALID_CEDULA = 'cedula_invalida',
+  INVALID_ROLE = 'rol_invalido',
+  INVALID_DATA = 'datos_invalidos',
+}
+
+export interface ImportResult {
+  /** The row's place in the list that was sent, from 0. */
+  index: number
+  outcome: ImportOutcome
+}
+
+/** What `POST /api/people/import` answers: one result per row, in order. */
+export interface ImportReport {
+  results: ImportResult[]
+}
+
+/** The admin's switch for access by cédula. */
 export interface AccessSwitch {
   enabled: boolean
-  updatedBy: string | null
-  updatedAt: string | null
 }
 
 /** A person of a project as the one who may retire her sees her: no cédula, only its last four digits. */
@@ -109,9 +167,6 @@ export interface PersonOfProject {
   since: string
   /** Whether the caller may retire her: a resident only a storekeeper. The database decides again when she does. */
   canRetire: boolean
-  /** The last thing worth noticing in the last 14 days, since her last reset; null when there is none. */
-  lastSecurityEvent?: SecurityEvent | null
-  lastSecurityEventAt?: string | null
 }
 
 /**

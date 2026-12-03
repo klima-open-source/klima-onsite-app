@@ -36,3 +36,28 @@ export const MoveSchema = z.object({ projectId: z.guid('Obra inválida.') })
 
 /** The kill switch of the way in. */
 export const AccessSwitchSchema = z.object({ enabled: z.boolean('Falta si se abre el acceso.') })
+
+/** Rows of the company's list that one import takes (the database holds the same cap). */
+const MAX_IMPORT_ROWS = 300
+/** A guard on the size of what a row can carry: what is out of range is the row's outcome, not the batch's. */
+const MAX_IMPORT_FIELD = 300
+
+/**
+ * The office's import of the staff list: each row as the page read it off the spreadsheet, the role already mapped
+ * from the job title and the project optional. A row that is wrong in content is told in its own outcome; only a
+ * list of the wrong shape or size is refused whole.
+ */
+export const ImportSchema = z.object({
+  rows: z
+    .array(
+      z.object({
+        cedula: z.string('Falta la cédula.').max(MAX_IMPORT_FIELD),
+        name: z.string('Falta el nombre.').max(MAX_IMPORT_FIELD),
+        company: z.string('Falta la empresa.').max(MAX_IMPORT_FIELD),
+        role: z.string('Falta el cargo.').max(MAX_IMPORT_FIELD),
+        projectId: z.string().max(MAX_IMPORT_FIELD).optional(),
+      }),
+    )
+    .min(1, 'El listado está vacío.')
+    .max(MAX_IMPORT_ROWS, `El listado tiene más de ${MAX_IMPORT_ROWS} filas.`),
+})

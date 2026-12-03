@@ -13598,19 +13598,19 @@ begin
           where p.pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', p.oid, 'execute')
             and p.proname = any(array['register_person', 'reset_access', 'activate_account', 'sign_in_with_cedula', 'precheck_activation', 'precheck_sign_in',
                                       'change_pin', 'my_account_status', 'my_role', 'approved_role', 'approved_name', 'retire_person', 'reinstate_person',
-                                      'move_person', 'erase_person', 'set_cedula_access', 'people_of_my_project',
+                                      'move_person', 'erase_person', 'set_cedula_access', 'people_of_my_project', 'register_people_bulk',
                                       'access_verify', 'access_record_failure', 'access_assign', 'access_may_manage', 'access_count_issue', 'new_activation_key',
                                       'access_pin_ok', 'access_normalise_key', 'access_dummy_hash', 'access_enabled', 'current_consent', 'access_common_pins',
                                       'account_role', 'account_meta']))
       = array['activate_account', 'approved_name', 'approved_role', 'change_pin', 'erase_person', 'move_person', 'my_account_status', 'my_role', 'people_of_my_project',
-              'precheck_activation', 'precheck_sign_in', 'register_person', 'reinstate_person', 'reset_access', 'retire_person', 'set_cedula_access',
+              'precheck_activation', 'precheck_sign_in', 'register_people_bulk', 'register_person', 'reinstate_person', 'reset_access', 'retire_person', 'set_cedula_access',
               'sign_in_with_cedula'],
     'the functions a session may execute are exactly these: no function that compares a PIN or a key without counting is among them';
   assert (select array_agg(p.proname::text order by p.proname) from pg_proc p
           where p.pronamespace = 'public'::regnamespace and has_function_privilege('anon', p.oid, 'execute')
             and p.proname = any(array['register_person', 'reset_access', 'activate_account', 'sign_in_with_cedula', 'precheck_activation', 'precheck_sign_in',
                                       'change_pin', 'my_account_status', 'my_role', 'approved_role', 'approved_name', 'retire_person', 'reinstate_person',
-                                      'move_person', 'erase_person', 'set_cedula_access', 'people_of_my_project',
+                                      'move_person', 'erase_person', 'set_cedula_access', 'people_of_my_project', 'register_people_bulk',
                                       'access_verify', 'access_record_failure', 'access_assign', 'access_may_manage', 'access_count_issue', 'new_activation_key',
                                       'access_pin_ok', 'access_normalise_key', 'access_dummy_hash', 'access_enabled', 'current_consent', 'access_common_pins',
                                       'account_role', 'account_meta']))
@@ -13619,10 +13619,10 @@ begin
   assert (select count(*) from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosecdef
           and p.proname in ('register_person', 'reset_access', 'activate_account', 'sign_in_with_cedula', 'precheck_activation', 'precheck_sign_in',
                             'change_pin', 'my_account_status', 'approved_role', 'approved_name', 'retire_person', 'reinstate_person', 'move_person',
-                            'erase_person', 'set_cedula_access', 'people_of_my_project', 'access_verify', 'access_record_failure', 'access_assign',
+                            'erase_person', 'set_cedula_access', 'people_of_my_project', 'register_people_bulk', 'access_verify', 'access_record_failure', 'access_assign',
                             'access_may_manage', 'access_count_issue', 'new_activation_key', 'access_enabled', 'current_consent', 'account_role', 'account_meta')
-          and exists (select 1 from unnest(p.proconfig) c where c like 'search_path=%')) = 26,
-    'the twenty-six that read or write the tables run with the owner''s rights and fix their search path';
+          and exists (select 1 from unnest(p.proconfig) c where c like 'search_path=%')) = 27,
+    'the twenty-seven that read or write the tables run with the owner''s rights and fix their search path';
   assert not has_function_privilege('authenticated', 'public.access_verify(text, public.access_credential, text)', 'execute')
      and not has_function_privilege('anon', 'public.access_verify(text, public.access_credential, text)', 'execute')
      and not has_function_privilege('authenticated', 'public.access_record_failure(text)', 'execute')
@@ -14165,23 +14165,24 @@ begin
   assert jsonb_array_length(v_list) = 2, 'Ana sees her two storekeepers, not Beto''s, not the SST, not the resident';
   assert (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'status' = 'activo' and (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona Registrada') ->> 'status' = 'registrada', 'the active and the registered one';
   assert ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'id')::uuid = v_nora and ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'can_retire')::boolean and (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'project_code' is not null and (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'since' is not null, 'the card: id, project, since when, and that she may retire her';
-  assert not ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ? 'cedula_hmac') and ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'last_security_event') is null, 'never a digest, and no event yet';
+  assert not ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ? 'cedula_hmac') and (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'last_event' = 'activada' and not ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'blocked')::boolean, 'never a digest, and the last thing is her activation';
   -- Someone enters on another phone: her approver is told.
   perform test.try_pin(test.new_account(), '1690000001', '7351');
   v_list := test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p) order by p.full_name), '[]') from public.people_of_my_project(10, 0) p$q$);
-  assert (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'last_security_event' = 'entro_en_otro_telefono' and (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'last_security_event_at' is not null, 'entró en otro teléfono, with the time';
+  assert (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'last_event' = 'entro_en_otro_telefono' and (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'last_event_at' is not null, 'entró en otro teléfono, with the time';
   -- Someone guesses at her PIN: the lock is told.
   for j in 1..3 loop
     perform test.try_pin(test.new_account(), '1690000001', '7352');
   end loop;
   v_list := test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p) order by p.full_name), '[]') from public.people_of_my_project(10, 0) p$q$);
-  assert (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'last_security_event' = 'bloqueada', 'bloqueada por intentos fallidos, the latest';
+  assert (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'last_event' = 'bloqueada' and ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'blocked')::boolean, 'bloqueada por intentos fallidos, the latest, and locked now';
   -- The resident resets her with one call, and the warning is gone.
   perform test.sign_in_as('ana');
   perform public.reset_access(v_nora);
   reset role;
   v_list := test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p) order by p.full_name), '[]') from public.people_of_my_project(10, 0) p$q$);
-  assert ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'last_security_event') is null and (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'status' = 'registrada', 'after the reset nothing to warn of';
+  assert (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'last_event' = 'clave_restablecida' and (select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'status' = 'registrada' and not ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'blocked')::boolean, 'after the reset the warning is gone and the lock too';
+  assert ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'can_reset')::boolean and ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'can_retire')::boolean and not ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'can_reinstate')::boolean and not ((select e from jsonb_array_elements(v_list) e where e ->> 'full_name' = 'Persona nora') ->> 'can_move')::boolean, 'a resident may reset and retire her storekeepers, and nothing more';
   -- Old events are not warnings.
   alter table public.people_events disable trigger people_events_append_only;
   update public.people_events set created_at = now() - interval '20 days' where event in ('entro_en_otro_telefono', 'bloqueada');
@@ -14196,13 +14197,161 @@ begin
   perform public.retire_person(v_nora);
   reset role;
   assert jsonb_array_length(test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(10, 0) p$q$)) = 1, 'a retired one is not in the resident''s list';
-  assert exists (select 1 from jsonb_array_elements(test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(50, 0) p$q$)) e where e ->> 'status' = 'retirado'), 'but in the office''s';
+  assert exists (select 1 from jsonb_array_elements(test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(50, 0) p$q$)) e where e ->> 'status' = 'retirado' and (e ->> 'can_reinstate')::boolean and not (e ->> 'can_move')::boolean and not (e ->> 'can_reset')::boolean), 'but in the office''s, who may reinstate her and no more';
+  assert exists (select 1 from jsonb_array_elements(test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(50, 0) p$q$)) e where e ->> 'status' <> 'retirado' and (e ->> 'can_move')::boolean and (e ->> 'can_reset')::boolean and not (e ->> 'can_reinstate')::boolean), 'and moves and resets the others';
   -- Nobody else.
   perform test.refuses('nora', 'select * from public.people_of_my_project(10, 0)');
   perform test.refuses('omar', 'select * from public.people_of_my_project(10, 0)');
   perform test.refuses('anon', 'select * from public.people_of_my_project(10, 0)');
   perform test.refuses('carla', 'select * from public.people_of_my_project(10, 0)');
   perform test.refuses('lina', 'select * from public.people_of_my_project(10, 0)');
+end $$;
+rollback;
+
+\echo '170. the office''s bulk import: only the office; one outcome per row in order; no key is issued; nothing echoed; the same file twice creates nothing new'
+begin;
+select test.cedula_setup();
+create function test.bulk(p_as text, p_rows jsonb) returns jsonb language plpgsql as $$
+declare
+  v_out jsonb;
+begin
+  perform test.sign_in_as(p_as);
+  select coalesce(jsonb_agg(to_jsonb(r) order by r.idx), '[]') into v_out from public.register_people_bulk(p_rows) r;
+  reset role;
+  return v_out;
+end;
+$$;
+create function test.row(p_cedula text, p_name text, p_role text, p_project text default null, p_company text default 'Contratista') returns jsonb language sql as $$
+  select jsonb_build_object('cedula_hmac', test.hmac(p_cedula), 'last4', right(p_cedula, 4), 'name', p_name, 'company', p_company, 'role', p_role,
+                            'project_id', p_project)
+$$;
+do $$
+declare
+  v_p1 constant text := '10000000-0000-0000-0000-000000000001';
+  v_rows jsonb;
+  v_out jsonb;
+  v_again jsonb;
+  v_before bigint;
+begin
+  perform test.register('ana', '1700000099');
+  v_rows := jsonb_build_array(
+    test.row('1700000001', 'Persona Uno', 'almacenista', v_p1),
+    test.row('1700000002', 'Persona Dos', 'sst'),
+    jsonb_build_object('cedula_hmac', null, 'last4', null, 'name', 'Persona Tres', 'company', 'Solé', 'role', 'almacenista'),
+    test.row('1700000004', 'Persona Cuatro', 'admin'),
+    test.row('1700000005', 'Persona Cinco', 'coordinador'),
+    test.row('1700000006', 'X', 'almacenista'),
+    test.row('1700000007', 'Persona Siete', 'almacenista', '10000000-0000-0000-0000-0000000000ff'),
+    test.row('1700000001', 'Persona Uno Otra Vez', 'almacenista', v_p1),
+    test.row('1700000099', 'Persona Ya', 'almacenista', v_p1),
+    test.row('1700000010', 'Persona Diez', 'residente', v_p1, ''),
+    test.row('1700000011', 'Persona Once', 'residente', v_p1),
+    test.row('1700000012', 'Persona Doce', 'almacenista', 'no-es-un-id'));
+  -- Only the office.
+  perform test.refuses('ana', format($q$select public.register_people_bulk(%L::jsonb)$q$, v_rows));
+  perform test.refuses('beto', format($q$select public.register_people_bulk(%L::jsonb)$q$, v_rows));
+  perform test.refuses('carla', format($q$select public.register_people_bulk(%L::jsonb)$q$, v_rows));
+  perform test.refuses('nora', format($q$select public.register_people_bulk(%L::jsonb)$q$, v_rows));
+  perform test.refuses('anon', format($q$select public.register_people_bulk(%L::jsonb)$q$, v_rows));
+  assert (select count(*) from public.people) = 1, 'nobody else imported anyone';
+  v_out := test.bulk('dario', v_rows);
+  assert (select jsonb_agg(e ->> 'outcome' order by (e ->> 'idx')::int) from jsonb_array_elements(v_out) e)
+       = '["creada", "creada", "cedula_invalida", "rol_invalido", "rol_invalido", "datos_invalidos", "datos_invalidos", "duplicada_en_el_archivo", "ya_registrada", "datos_invalidos", "creada", "datos_invalidos"]'::jsonb,
+    format('one outcome per row, in order, and one bad row never rejects the batch: %s', v_out);
+  assert (select jsonb_agg((e ->> 'idx')::int order by (e ->> 'idx')::int) from jsonb_array_elements(v_out) e) = '[0,1,2,3,4,5,6,7,8,9,10,11]'::jsonb, 'their places';
+  assert (select count(distinct k) from jsonb_array_elements(v_out) e, jsonb_object_keys(e) k) = 2, 'nothing is answered but the place and the outcome';
+  assert v_out::text !~ '[0-9a-f]{64}' and v_out::text not like '%Persona%' and v_out::text not like '%170000%', 'nothing of a row is echoed';
+  -- What was created: registered, no key, no assignment, with the audit and the actor's name.
+  assert (select count(*) from public.people) = 4, 'three created, the one before is still there';
+  assert (select status::text || '/' || role::text || '/' || coalesce(project_id::text, 'none') from public.people where cedula_hmac = test.hmac('1700000001')) = 'registrada/almacenista/' || v_p1::text, 'registered, with her project';
+  assert (select coalesce(project_id::text, 'none') from public.people where cedula_hmac = test.hmac('1700000002')) = 'none', 'or with none';
+  assert not exists (select 1 from public.person_credentials where key_hash is not null and person_id in (select id from public.people where created_by = '00000000-0000-0000-0000-00000000000d')),
+    'NO key was issued to anyone imported';
+  assert not exists (select 1 from public.person_credentials where pin_hash is not null) and not exists (select 1 from public.project_assignments where user_name like 'Persona%'), 'no PIN, no assignment';
+  assert (select count(*) from public.people_events where event = 'registrada' and actor_name = 'Darío Admin' and actor = '00000000-0000-0000-0000-00000000000d') = 3, 'an event for each, with the name of the actor';
+  assert not exists (select 1 from public.people where cedula_hmac = test.hmac('1700000001') and full_name <> 'Persona Uno'), 'the first one of a repeated cédula is the one kept';
+  -- The same file again creates nothing.
+  select count(*) into v_before from public.people;
+  v_again := test.bulk('dario', v_rows);
+  assert (select jsonb_agg(e ->> 'outcome' order by (e ->> 'idx')::int) from jsonb_array_elements(v_again) e)
+       = '["ya_registrada", "ya_registrada", "cedula_invalida", "rol_invalido", "rol_invalido", "datos_invalidos", "datos_invalidos", "duplicada_en_el_archivo", "ya_registrada", "datos_invalidos", "ya_registrada", "datos_invalidos"]'::jsonb,
+    format('idempotent: %s', v_again);
+  assert (select count(*) from public.people) = v_before and (select count(*) from public.people_events where event = 'registrada') = 4, 'nothing new, no new event';
+  -- The size.
+  perform test.expect_error(format($q$select test.bulk('dario', (select jsonb_agg(test.row('17' || lpad(g::text, 8, '0'), 'Persona ' || g, 'almacenista')) from generate_series(1, 301) g))$q$), '22023');
+  assert jsonb_array_length(test.bulk('dario', (select jsonb_agg(test.row('18' || lpad(g::text, 8, '0'), 'Persona ' || g, 'almacenista')) from generate_series(1, 300) g))) = 300, 'three hundred are fine';
+  perform test.expect_error($q$select test.bulk('dario', '{"a": 1}'::jsonb)$q$, '22023');
+  perform test.expect_error($q$select test.bulk('dario', null)$q$, '22023');
+end $$;
+rollback;
+
+\echo '171. the first key is given by hand: a resident resets an imported storekeeper of her project and the person activates; one with no project is the office''s to place first'
+begin;
+select test.cedula_setup();
+create function test.bulk(p_as text, p_rows jsonb) returns jsonb language plpgsql as $$
+declare
+  v_out jsonb;
+begin
+  perform test.sign_in_as(p_as);
+  select coalesce(jsonb_agg(to_jsonb(r) order by r.idx), '[]') into v_out from public.register_people_bulk(p_rows) r;
+  reset role;
+  return v_out;
+end;
+$$;
+do $$
+declare
+  v_p1 constant uuid := '10000000-0000-0000-0000-000000000001';
+  v_p2 constant uuid := '10000000-0000-0000-0000-000000000002';
+  v_row jsonb;
+  v_key text;
+  v_list jsonb;
+  v_nora constant uuid := '00000000-0000-0000-0000-0000ce0000a1';
+  v_omar constant uuid := '00000000-0000-0000-0000-0000ce0000a2';
+begin
+  perform test.bulk('dario', jsonb_build_array(
+    jsonb_build_object('cedula_hmac', test.hmac('1710000001'), 'last4', '0001', 'name', 'Persona Uno', 'company', 'Solé', 'role', 'almacenista', 'project_id', v_p1),
+    jsonb_build_object('cedula_hmac', test.hmac('1710000002'), 'last4', '0002', 'name', 'Persona Dos', 'company', 'Solé', 'role', 'almacenista', 'project_id', v_p2),
+    jsonb_build_object('cedula_hmac', test.hmac('1710000003'), 'last4', '0003', 'name', 'Persona Tres', 'company', 'Solé', 'role', 'almacenista')));
+  -- Ana sees the registered, not yet activated storekeepers of HER project, and may reset them.
+  v_list := test.json_as('ana', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(50, 0) p$q$);
+  assert jsonb_array_length(v_list) = 1 and v_list -> 0 ->> 'full_name' = 'Persona Uno' and v_list -> 0 ->> 'status' = 'registrada' and (v_list -> 0 ->> 'can_reset')::boolean,
+    'she sees her registered storekeeper, with «can reset»';
+  assert (v_list -> 0 ->> 'last_event') = 'registrada', 'and that she was registered';
+  -- A person with no project, and one of another project, are not hers.
+  perform test.refuses('ana', format($q$select public.reset_access(%L)$q$, test.person_id('1710000002')));
+  perform test.refuses('ana', format($q$select public.reset_access(%L)$q$, test.person_id('1710000003')));
+  -- No key until she hands it over; then it works once, for the person.
+  assert test.try_key(v_nora, '1710000001', 'ZZZZZZZZ') ->> 'outcome' = 'credenciales_invalidas', 'with no key issued nothing opens';
+  perform test.sign_in_as('ana');
+  select public.reset_access(test.person_id('1710000001')) into v_key;
+  reset role;
+  assert v_key ~ '^[2-9A-HJ-NP-Z]{8}$', 'the first key, from her hand';
+  assert test.try_key(v_nora, '1710000001', v_key) ->> 'outcome' = 'ok', 'the person activates with it';
+  assert test.json_as('nora', 'select to_jsonb(public.my_role())') = '"almacenista"' and exists (select 1 from public.project_assignments where user_id = v_nora and ended_at is null and project_id = v_p1),
+    'with her role and her project';
+  -- No project yet: the office places her first, before she has activated, and the project follows her activation.
+  perform test.sign_in_as('dario');
+  perform public.move_person(test.person_id('1710000003'), v_p1);
+  select public.reset_access(test.person_id('1710000003')) into v_key;
+  reset role;
+  assert (select project_id from public.people where cedula_hmac = test.hmac('1710000003')) = v_p1, 'placed before activating';
+  assert not exists (select 1 from public.project_assignments where user_name = 'Persona Tres'), 'no assignment until she has an account';
+  assert test.try_key(v_omar, '1710000003', v_key) ->> 'outcome' = 'ok', 'she activates';
+  assert exists (select 1 from public.project_assignments where user_id = v_omar and ended_at is null and project_id = v_p1), 'and is on the project the office gave her';
+  -- Imported with no project and activated before anyone placed her: role, and no assignment until she is placed.
+  perform test.bulk('dario', jsonb_build_array(
+    jsonb_build_object('cedula_hmac', test.hmac('1710000004'), 'last4', '0004', 'name', 'Persona Cuatro', 'company', 'Solé', 'role', 'sst')));
+  perform test.sign_in_as('dario');
+  select public.reset_access(test.person_id('1710000004')) into v_key;
+  reset role;
+  assert test.try_key('00000000-0000-0000-0000-0000ce0000a3', '1710000004', v_key) ->> 'outcome' = 'ok', 'activated with no project';
+  assert test.json_as('paco', 'select to_jsonb(public.my_role())') = '"sst"' and not exists (select 1 from public.project_assignments where user_id = '00000000-0000-0000-0000-0000ce0000a3'),
+    'a role and no assignment';
+  perform test.sign_in_as('dario');
+  perform public.move_person(test.person_id('1710000004'), v_p2);
+  reset role;
+  assert exists (select 1 from public.project_assignments where user_id = '00000000-0000-0000-0000-0000ce0000a3' and ended_at is null and project_id = v_p2),
+    'the office placing her later puts her account on the project at once';
 end $$;
 rollback;
 

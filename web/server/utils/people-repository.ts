@@ -8,20 +8,28 @@
  */
 import type { H3Event } from 'h3'
 import type { Page } from '~/features/assignments/types'
-import type { AccessSwitch, PersonOfProject, RegisteredPerson } from '~/features/people/types'
+import type {
+  AccessSwitch,
+  ImportResult,
+  RegisteredAccess,
+  RegisteredPerson,
+} from '~/features/people/types'
 import type { ApiError } from '~~/server/utils/api-error'
 import { z } from 'zod'
 import {
+  AccessEventKind,
+  AccessStatus,
   ClaimableRole,
+  ImportOutcome,
   PersonStatus,
   RegisterOutcome,
-  SecurityEvent,
 } from '~/features/people/types'
 import { apiError, tooManyRequestsError } from '~~/server/utils/api-error'
 import { databaseRefusal, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
 
 enum Rpc {
   REGISTER_PERSON = '/rpc/register_person',
+  REGISTER_PEOPLE_BULK = '/rpc/register_people_bulk',
   RESET_ACCESS = '/rpc/reset_access',
   PEOPLE_OF_MY_PROJECT = '/rpc/people_of_my_project',
   RETIRE_PERSON = '/rpc/retire_person',
@@ -32,7 +40,6 @@ enum Rpc {
 
 enum Table {
   ACCESS_SETTINGS = '/access_settings',
-  ACCESS_SETTINGS_LOG = '/access_settings_log',
 }
 
 /** The SQLSTATEs the functions raise on purpose (`raise exception … using errcode`). */
@@ -90,6 +97,8 @@ const RegisteredRowSchema = z.object({
   existing_project_code: z.string().nullable(),
   existing_project_name: z.string().nullable(),
   existing_status: z.enum(PersonStatus).nullable(),
+  project_code: z.string().nullable(),
+  project_name: z.string().nullable(),
 })
 
 interface RegisterInput {
@@ -100,16 +109,23 @@ interface RegisterInput {
   name: string
   company: string
   role: ClaimableRole
+  /** Whether the caller is the office: the only one who moves people. */
+  callerIsOffice: boolean
 }
 
+/** What registering a person answered: the new person with her key, or where a cédula already is (for who may know). */
+export type Registration =
+  | { registered: RegisteredAccess }
+  | {
+      already: { personId: string | null; projectName: string | null; status: PersonStatus | null }
+    }
+
 /**
- * Registers a worker and gives back her one-time key, once. A cédula that already is a person is not registered
- * again: the answer says so, with where she is for the office (and for a resident only when it is her own project).
+ * Registers a worker and gives back her one-time key, once, with her row as the list will show it. A cédula that
+ * already is a person is not registered again: the answer says so, with where she is for the office (and for a
+ * resident only when it is her own project).
  */
-export async function registerPerson(
-  event: H3Event,
-  input: RegisterInput,
-): Promise<RegisteredPerson> {
+export async function registerPerson(event: H3Event, input: RegisterInput): Promise<Registration> {
   const [row] = z.tuple([RegisteredRowSchema]).parse(
     await call(event, Rpc.REGISTER_PERSON, {
       p_project_id: input.projectId,
@@ -120,21 +136,76 @@ export async function registerPerson(
       p_role: input.role,
     }),
   )
-  return {
-    outcome: row.outcome,
-    personId: row.person_id,
-    activationKey: row.activation_key,
-    existing:
-      row.existing_project_code !== null &&
-      row.existing_project_name !== null &&
-      row.existing_status !== null
-        ? {
-            projectCode: row.existing_project_code,
-            projectName: row.existing_project_name,
-            status: row.existing_status,
-          }
-        : null,
+  if (row.outcome === RegisterOutcome.ALREADY_REGISTERED || row.activation_key === null) {
+    return {
+      already: {
+        personId: row.person_id,
+        projectName: row.existing_project_name,
+        status: row.existing_status,
+      },
+    }
   }
+  if (row.person_id === null || row.project_code === null || row.project_name === null) {
+    throw new Error('The database registered a person and did not say who or where.')
+  }
+  return {
+    registered: {
+      activationKey: row.activation_key,
+      person: {
+        id: row.person_id,
+        name: input.name,
+        cedulaLast4: input.cedulaLast4,
+        company: input.company,
+        role: input.role,
+        status: AccessStatus.REGISTERED,
+        project: { id: input.projectId, code: row.project_code, name: row.project_name },
+        lastEvent: { kind: AccessEventKind.REGISTERED, at: new Date().toISOString() },
+        // She was registered by the caller, who may therefore reset and retire her; only the office moves people.
+        canReset: true,
+        canRetire: true,
+        canReinstate: false,
+        canMove: input.callerIsOffice,
+      },
+    },
+  }
+}
+
+const ImportRowSchema = z.object({ idx: z.number().int(), outcome: z.enum(ImportOutcome) })
+
+/** A row of the office's list as the route read it: the digest of the cédula, or null when it is no cédula. */
+interface ImportRow {
+  cedulaDigest: string | null
+  cedulaLast4: string | null
+  name: string
+  company: string
+  role: string
+  projectId: string | undefined
+}
+
+/**
+ * Imports the company's list: every row through the same rules as registering, in status `registrada` and with NO
+ * key (keys are given one by one, with `resetAccess`, when they are handed over). One outcome per row, in order,
+ * and nothing of the row with it. Only the office: the database says so to anyone else.
+ */
+export async function registerPeopleBulk(
+  event: H3Event,
+  rows: ImportRow[],
+): Promise<ImportResult[]> {
+  const answer = z.array(ImportRowSchema).parse(
+    await call(event, Rpc.REGISTER_PEOPLE_BULK, {
+      p_rows: rows.map((row) => ({
+        cedula_hmac: row.cedulaDigest,
+        last4: row.cedulaLast4,
+        name: row.name,
+        company: row.company,
+        role: row.role,
+        project_id: row.projectId ?? null,
+      })),
+    }),
+  )
+  return answer
+    .toSorted((a, b) => a.idx - b.idx)
+    .map((row) => ({ index: row.idx, outcome: row.outcome }))
 }
 
 /**
@@ -147,6 +218,15 @@ export async function resetAccess(event: H3Event, personId: string): Promise<str
 
 // ─── The people of a project ─────────────────────────────────────────────────
 
+/** What the database records that a row can show, and how the screens name it. */
+const EVENT_KINDS: Record<string, AccessEventKind> = {
+  registrada: AccessEventKind.REGISTERED,
+  activada: AccessEventKind.ACTIVATED,
+  entro_en_otro_telefono: AccessEventKind.NEW_PHONE,
+  bloqueada: AccessEventKind.LOCKED,
+  clave_restablecida: AccessEventKind.RESET,
+}
+
 const PersonRowSchema = z.object({
   id: z.string(),
   full_name: z.string(),
@@ -154,21 +234,32 @@ const PersonRowSchema = z.object({
   company: z.string(),
   role: z.enum(ClaimableRole),
   status: z.enum(PersonStatus),
-  project_id: z.string(),
-  project_code: z.string(),
-  project_name: z.string(),
-  since: z.string(),
+  project_id: z.string().nullable(),
+  project_code: z.string().nullable(),
+  project_name: z.string().nullable(),
   can_retire: z.boolean(),
-  last_security_event: z.enum(SecurityEvent).nullable(),
-  last_security_event_at: z.string().nullable(),
+  blocked: z.boolean(),
+  last_event: z.enum(Object.keys(EVENT_KINDS) as [string, ...string[]]).nullable(),
+  last_event_at: z.string().nullable(),
+  can_reset: z.boolean(),
+  can_reinstate: z.boolean(),
+  can_move: z.boolean(),
 })
 
+/** A retired person is retired; one locked out by failed attempts is «bloqueada» until it ends or she is reset. */
+function accessStatusOf(status: PersonStatus, blocked: boolean): AccessStatus {
+  if (status === PersonStatus.RETIRED) return AccessStatus.RETIRED
+  if (blocked) return AccessStatus.BLOCKED
+  return status === PersonStatus.REGISTERED ? AccessStatus.REGISTERED : AccessStatus.ACTIVE
+}
+
 /**
- * The people of the caller's project — the office's, everyone — a page at a time, so that whoever may retire or reset
- * one has her id, and sees the last thing worth noticing (someone entered on another phone, a lock by failed
- * attempts). The fields are the card's: no digest, only the last four digits of the cédula.
+ * The people of the caller's project — the office's, everyone — a page at a time, so that whoever may reset or
+ * retire one has her id, sees where her access stands and the last thing worth reading (someone entered on another
+ * phone, a lock by failed attempts), and what the caller may do with her (the database computes it). The fields are
+ * the row's: no digest, only the last four digits of the cédula.
  */
-export async function listPeople(event: H3Event, page: number): Promise<Page<PersonOfProject>> {
+export async function listPeople(event: H3Event, page: number): Promise<Page<RegisteredPerson>> {
   const rows = z.array(PersonRowSchema).parse(
     await call(event, Rpc.PEOPLE_OF_MY_PROJECT, {
       // One row more than a page: that row says whether another follows.
@@ -185,12 +276,20 @@ export async function listPeople(event: H3Event, page: number): Promise<Page<Per
       cedulaLast4: row.cedula_last4,
       company: row.company,
       role: row.role,
-      status: row.status,
-      project: { id: row.project_id, code: row.project_code, name: row.project_name },
-      since: row.since,
+      status: accessStatusOf(row.status, row.blocked),
+      // Null for a person imported before anyone said where she works.
+      project:
+        row.project_id !== null && row.project_code !== null && row.project_name !== null
+          ? { id: row.project_id, code: row.project_code, name: row.project_name }
+          : null,
+      lastEvent:
+        row.last_event !== null && row.last_event_at !== null && EVENT_KINDS[row.last_event]
+          ? { kind: EVENT_KINDS[row.last_event]!, at: row.last_event_at }
+          : null,
+      canReset: row.can_reset,
       canRetire: row.can_retire,
-      lastSecurityEvent: row.last_security_event,
-      lastSecurityEventAt: row.last_security_event_at,
+      canReinstate: row.can_reinstate,
+      canMove: row.can_move,
     })),
   }
 }
@@ -217,28 +316,14 @@ export async function movePerson(
 // ─── The kill switch ─────────────────────────────────────────────────────────
 
 const SwitchRowSchema = z.object({ cedula_access_enabled: z.boolean() })
-const LastChangeRowSchema = z.object({
-  changed_by_name: z.string().nullable(),
-  changed_at: z.string(),
-})
 
-/** Whether the way in is open and who changed it last: only the office reads them (the tables' own policies). */
+/** Whether the way in is open: only the office reads it (the table's own policy). */
 export async function loadAccessSwitch(event: H3Event): Promise<AccessSwitch> {
-  const [rows, changes] = await Promise.all([
-    supabaseRequest(event, SupabaseApi.REST, Table.ACCESS_SETTINGS, {
-      query: { select: 'cedula_access_enabled', limit: 1 },
-    }),
-    supabaseRequest(event, SupabaseApi.REST, Table.ACCESS_SETTINGS_LOG, {
-      query: { select: 'changed_by_name,changed_at', order: 'changed_at.desc', limit: 1 },
-    }),
-  ])
+  const rows = await supabaseRequest(event, SupabaseApi.REST, Table.ACCESS_SETTINGS, {
+    query: { select: 'cedula_access_enabled', limit: 1 },
+  })
   const [row] = z.tuple([SwitchRowSchema]).parse(rows)
-  const [last] = z.array(LastChangeRowSchema).max(1).parse(changes)
-  return {
-    enabled: row.cedula_access_enabled,
-    updatedBy: last?.changed_by_name ?? null,
-    updatedAt: last?.changed_at ?? null,
-  }
+  return { enabled: row.cedula_access_enabled }
 }
 
 export async function setAccessEnabled(event: H3Event, enabled: boolean): Promise<void> {
