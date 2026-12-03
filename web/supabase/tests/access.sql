@@ -13144,7 +13144,7 @@ declare
   -- (is she someone?), compute from their arguments, or act on rows that are only ever the caller's own.
   v_harmless constant text[] := array[
     'approved_name', 'approved_role', 'assigned_residents', 'author_display_name', 'can_read_visitor_report',
-    'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_publish_photo_frame', 'can_set_photo_point', 'can_take_photo_frame', 'cedula_access_open', 'can_write_visit', 'can_write_visitor_report',
+    'can_move_inventory', 'can_read_inventory', 'inventory_balances', 'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_publish_photo_frame', 'can_set_photo_point', 'can_take_photo_frame', 'cedula_access_open', 'can_write_visit', 'can_write_visitor_report',
     'choosable_projects', 'delete_push_subscription', 'has_accepted_terms', 'has_app_role',
     'is_admin', 'is_assigned_to_project', 'is_auditor', 'is_demo_account', 'is_om_technician', 'is_open_report_of_author', 'is_project_member',
     'is_recent_report_of_author', 'is_reminder_bot', 'is_report_author', 'is_supervisor', 'keys_given_today', 'jwt_role', 'leads_project', 'leads_region',
@@ -15842,6 +15842,221 @@ begin
   perform test.expect_error(format($q$update public.people_events set event = 'registrada' where id = %L$q$, v_id), 'P0001');
   perform test.expect_error($q$delete from public.people_events$q$, 'P0001');
   perform set_config('klima.erasing', '', true);
+end $$;
+rollback;
+
+-- Rows an UPDATE touched, as that person: RLS makes the rows she may not touch invisible, not an error.
+create function test.affected(p_who text, p_sql text) returns bigint language plpgsql as $$
+declare
+  v_rows bigint;
+begin
+  perform test.sign_in_as(p_who);
+  execute p_sql;
+  get diagnostics v_rows = row_count;
+  reset role;
+  return v_rows;
+end;
+$$;
+
+\echo '187. inventario hablado: the storekeeper and the resident of the obra propose, confirm and discard their own movements; an SST reads and cannot confirm; another obra reads and writes nothing; a confirmed movement is never edited; the balance counts only what was confirmed'
+begin;
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000001871', 'olga@x.test', '{"role":"almacenista","name":"Olga Almacén"}');
+insert into test.people (name, id, role, meta) values ('olga', '00000000-0000-0000-0000-000000001871', 'almacenista', '{}');
+-- luis and sara work on 0140 with rosa; olga is the storekeeper of the other obra (0141), beni its resident.
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by)
+select u.id, u.name, u.project, '00000000-0000-0000-0000-00000000000d'
+from (values ('00000000-0000-0000-0000-000000001401'::uuid, 'Sara Seguridad', '10000000-0000-0000-0000-000000001401'::uuid),
+             ('00000000-0000-0000-0000-000000001402'::uuid, 'Luis Almacén', '10000000-0000-0000-0000-000000001401'::uuid),
+             ('00000000-0000-0000-0000-000000001871'::uuid, 'Olga Almacén', '10000000-0000-0000-0000-000000001402'::uuid)) u (id, name, project)
+where not exists (select 1 from public.project_assignments a where a.user_id = u.id and a.ended_at is null);
+
+-- A proposal as the server writes it, with the storekeeper's own token.
+create function test.propose(p_who text, p_id uuid, p_project uuid, p_kind text, p_name text, p_qty numeric, p_unit text default 'unidad', p_dictation uuid default null)
+returns void language plpgsql as $$
+begin
+  perform test.sign_in_as(p_who);
+  insert into public.inventory_movements (id, project_id, dictation_id, kind, adjust_direction, item_name, item_key, quantity, unit, spoken_at)
+  values (p_id, p_project, p_dictation, p_kind::public.inventory_kind,
+          case when p_kind = 'ajuste' then 'resta'::public.inventory_adjust_direction end,
+          p_name, lower(p_name), p_qty, p_unit::public.inventory_unit, '2026-11-28 10:00:00+00');
+  reset role;
+end;
+$$;
+create function test.confirm(p_who text, p_id uuid) returns void language plpgsql as $$
+begin
+  perform test.sign_in_as(p_who);
+  update public.inventory_movements set status = 'confirmado' where id = p_id;
+  reset role;
+end;
+$$;
+
+do $$
+declare
+  v_proj constant uuid := '10000000-0000-0000-0000-000000001401';
+  v_other constant uuid := '10000000-0000-0000-0000-000000001402';
+  v_d1 constant uuid := '50000000-0000-0000-0000-000000018701';
+  v_m1 constant uuid := '60000000-0000-0000-0000-000000018701';
+  v_m2 constant uuid := '60000000-0000-0000-0000-000000018702';
+  v_m3 constant uuid := '60000000-0000-0000-0000-000000018703';
+  v_m4 constant uuid := '60000000-0000-0000-0000-000000018704';
+  v_m5 constant uuid := '60000000-0000-0000-0000-000000018705';
+  v_m6 constant uuid := '60000000-0000-0000-0000-000000018706';
+  v_m7 constant uuid := '60000000-0000-0000-0000-000000018707';
+begin
+  -- RLS on every table of the feature, and no grant to write what only a function or a trigger writes.
+  assert (select bool_and(relrowsecurity) from pg_class where oid in ('public.inventory_dictations'::regclass, 'public.inventory_movements'::regclass, 'public.inventory_items'::regclass, 'public.inventory_item_links'::regclass)), 'RLS on all four tables';
+  assert not has_table_privilege('authenticated', 'public.inventory_movements', 'delete') and not has_table_privilege('authenticated', 'public.inventory_dictations', 'delete')
+     and not has_table_privilege('authenticated', 'public.inventory_items', 'insert') and not has_table_privilege('authenticated', 'public.inventory_items', 'update')
+     and not has_table_privilege('anon', 'public.inventory_movements', 'select'), 'no deletes, no direct writes to the catalogue, nothing for anon';
+
+  -- The dictation: the storekeeper of the obra writes hers; another obra's, an SST and the office cannot write one there.
+  perform test.sign_in_as('luis');
+  insert into public.inventory_dictations (id, project_id, transcript, spoken_at)
+  values (v_d1, v_proj, 'llegaron 40 paneles', '2026-11-28 10:00:00+00');
+  reset role;
+  assert (select created_by from public.inventory_dictations where id = v_d1) = '00000000-0000-0000-0000-000000001402', 'the author is the session';
+  perform test.refuses('olga', format($q$insert into public.inventory_dictations (id, project_id, spoken_at) values (gen_random_uuid(), %L, now())$q$, v_proj));
+  perform test.refuses('sara', format($q$insert into public.inventory_dictations (id, project_id, spoken_at) values (gen_random_uuid(), %L, now())$q$, v_proj));
+  perform test.refuses('dario', format($q$insert into public.inventory_dictations (id, project_id, spoken_at) values (gen_random_uuid(), %L, now())$q$, v_proj));
+  perform test.refuses('anon', format($q$insert into public.inventory_dictations (id, project_id, spoken_at) values (gen_random_uuid(), %L, now())$q$, v_proj));
+  perform test.refuses('luis', format($q$insert into public.inventory_dictations (id, project_id, created_by, spoken_at) values (gen_random_uuid(), %L, '00000000-0000-0000-0000-000000001404', now())$q$, v_proj));
+  perform test.refuses('luis', format($q$insert into public.inventory_dictations (id, project_id, transcript, spoken_at) values (gen_random_uuid(), %L, repeat('x', 6001), now())$q$, v_proj), '23514');
+
+  -- Proposals: the storekeeper's and the resident's; never anyone else's, never born confirmed.
+  perform test.propose('luis', v_m1, v_proj, 'entrada', 'Panel', 40, 'unidad', v_d1);
+  perform test.propose('luis', v_m2, v_proj, 'salida', 'Panel', 12);
+  perform test.propose('rosa', v_m3, v_proj, 'entrada', 'Cable', 2, 'rollo');
+  assert (select count(*) from public.inventory_movements where project_id = v_proj and status = 'propuesto') = 3, 'three proposals';
+  assert (select created_by from public.inventory_movements where id = v_m1) = '00000000-0000-0000-0000-000000001402', 'the author is the session, never the request';
+  perform test.refuses('olga', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', 'Panel', 'panel', 1, 'unidad', now())$q$, v_proj));
+  perform test.refuses('sara', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', 'Panel', 'panel', 1, 'unidad', now())$q$, v_proj));
+  perform test.refuses('beni', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', 'Panel', 'panel', 1, 'unidad', now())$q$, v_proj));
+  perform test.refuses('dario', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', 'Panel', 'panel', 1, 'unidad', now())$q$, v_proj));
+  perform test.refuses('carla', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', 'Panel', 'panel', 1, 'unidad', now())$q$, v_proj));
+  perform test.refuses('anon', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', 'Panel', 'panel', 1, 'unidad', now())$q$, v_proj));
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at, status) values (%L, 'entrada', 'Panel', 'panel', 1, 'unidad', now(), 'confirmado')$q$, v_proj));
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at, created_by) values (%L, 'entrada', 'Panel', 'panel', 1, 'unidad', now(), '00000000-0000-0000-0000-000000001404')$q$, v_proj));
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at, external_sync_state) values (%L, 'entrada', 'Panel', 'panel', 1, 'unidad', now(), 'enviado')$q$, v_proj));
+  -- The dictation of another obra cannot be named.
+  perform test.refuses('olga', format($q$insert into public.inventory_movements (project_id, dictation_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, %L, 'entrada', 'Panel', 'panel', 1, 'unidad', now())$q$, v_other, v_d1), '23503');
+
+  -- The checks of the table.
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', 'Panel', 'panel', 0, 'unidad', now())$q$, v_proj), '23514');
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', 'Panel', 'panel', -3, 'unidad', now())$q$, v_proj), '23514');
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', ' ', 'x', 1, 'unidad', now())$q$, v_proj), '23514');
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', 'Panel', 'Panel', 1, 'unidad', now())$q$, v_proj), '23514');
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', 'Panel', 'panel', 1, 'otro', now())$q$, v_proj), '23514');
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, unit_other, spoken_at) values (%L, 'entrada', 'Panel', 'panel', 1, 'caja', 'cuñete', now())$q$, v_proj), '23514');
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, spoken_at) values (%L, 'ajuste', 'Panel', 'panel', 1, 'unidad', now())$q$, v_proj), '23514');
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, adjust_direction, item_name, item_key, quantity, unit, spoken_at) values (%L, 'entrada', 'suma', 'Panel', 'panel', 1, 'unidad', now())$q$, v_proj), '23514');
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, place, spoken_at) values (%L, 'salida', 'Panel', 'panel', 1, 'unidad', repeat('m', 81), now())$q$, v_proj), '23514');
+  perform test.refuses('luis', format($q$insert into public.inventory_movements (project_id, kind, item_name, item_key, quantity, unit, note, spoken_at) values (%L, 'salida', 'Panel', 'panel', 1, 'unidad', repeat('n', 201), now())$q$, v_proj), '23514');
+  -- A proposal may miss its number («unos paneles»), a unit of its own, and say where it went.
+  perform test.sign_in_as('luis');
+  insert into public.inventory_movements (id, project_id, kind, item_name, item_key, quantity, unit, unit_other, place, spoken_at)
+  values (v_m4, v_proj, 'salida', 'Cuñete de pintura', 'cuñete de pintura', null, 'otro', 'cuñete', 'mesa 3', now());
+  reset role;
+  assert (select quantity is null and place = 'mesa 3' and unit_other = 'cuñete' from public.inventory_movements where id = v_m4), 'a proposal with no number and a unit of its own';
+  -- But it cannot be confirmed without one.
+  perform test.refuses('luis', format($q$update public.inventory_movements set status = 'confirmado' where id = %L$q$, v_m4), '23514');
+
+  -- Reading: the people of the obra and the admin; another obra, the office without the role, anon and a stranger, nothing.
+  assert test.count_as('luis', format('select count(*) from public.inventory_movements where project_id = %L', v_proj)) = 4, 'the storekeeper reads her obra';
+  assert test.count_as('rosa', format('select count(*) from public.inventory_movements where project_id = %L', v_proj)) = 4, 'the resident of the obra reads it';
+  assert test.count_as('sara', format('select count(*) from public.inventory_movements where project_id = %L', v_proj)) = 4, 'the SST reads it';
+  assert test.count_as('dario', format('select count(*) from public.inventory_movements where project_id = %L', v_proj)) = 4, 'the admin reads it';
+  assert test.count_as('olga', 'select count(*) from public.inventory_movements') = 0, 'another obra''s storekeeper reads nothing';
+  assert test.count_as('beni', 'select count(*) from public.inventory_movements') = 0, 'nor another obra''s resident';
+  assert test.count_as('carla', 'select count(*) from public.inventory_movements') = 0, 'nor the coordinator';
+  assert test.count_as('olga', 'select count(*) from public.inventory_dictations') = 0, 'nor the dictations';
+  assert test.count_as('olga', format('select count(*) from public.inventory_balances(%L, 50, 0)', v_proj)) = 0, 'nor a balance';
+  perform test.refuses('anon', 'select count(*) from public.inventory_movements');
+
+  -- Nobody but the author changes a proposal: another obra's storekeeper, an SST, a resident of another obra and the admin touch no row.
+  assert test.affected('olga', format($q$update public.inventory_movements set status = 'confirmado' where id = %L$q$, v_m1)) = 0, 'another obra''s storekeeper confirms nothing';
+  assert test.affected('olga', format($q$update public.inventory_movements set status = 'descartado' where id = %L$q$, v_m1)) = 0, 'nor discards';
+  assert test.affected('sara', format($q$update public.inventory_movements set status = 'confirmado' where id = %L$q$, v_m1)) = 0, 'an SST cannot confirm';
+  assert test.affected('sara', format($q$update public.inventory_movements set status = 'descartado' where id = %L$q$, v_m1)) = 0, 'nor discard';
+  assert test.affected('beni', format($q$update public.inventory_movements set quantity = 1 where id = %L$q$, v_m1)) = 0, 'a resident of another obra edits nothing';
+  assert test.affected('dario', format($q$update public.inventory_movements set status = 'confirmado' where id = %L$q$, v_m1)) = 0, 'the admin reads, she does not confirm for the storekeeper';
+  -- The resident of the obra does not confirm the storekeeper's proposal either: it is the author's.
+  assert test.affected('rosa', format($q$update public.inventory_movements set status = 'confirmado' where id = %L$q$, v_m1)) = 0, 'a proposal is confirmed by whoever said it';
+  assert (select count(*) from public.inventory_movements where status <> 'propuesto') = 0, 'so far nothing is confirmed';
+
+  -- Editing a proposal: quantity, unit, item, kind, place; never the author, the project or the hand-off.
+  assert test.affected('luis', format($q$update public.inventory_movements set quantity = 14, unit = 'caja', item_name = 'Paneles', item_key = 'panel', kind = 'entrada', place = 'proveedor' where id = %L$q$, v_m1)) = 1, 'she edits her own proposal';
+  perform test.refuses('luis', format($q$update public.inventory_movements set created_by = '00000000-0000-0000-0000-000000001404' where id = %L$q$, v_m1));
+  perform test.refuses('luis', format($q$update public.inventory_movements set project_id = %L where id = %L$q$, v_other, v_m1));
+  perform test.refuses('luis', format($q$update public.inventory_movements set confirmed_at = now() where id = %L$q$, v_m1));
+  perform test.refuses('luis', format($q$update public.inventory_movements set external_sync_state = 'enviado' where id = %L$q$, v_m1), 'P0001');
+  perform test.refuses('luis', format($q$update public.inventory_movements set status = 'propuesto', external_attempts = 3 where id = %L$q$, v_m1), 'P0001');
+
+  -- Confirming: the person's own, with the server's clock, and the catalogue learns it.
+  perform test.confirm('luis', v_m1);
+  perform test.confirm('luis', v_m2);
+  perform test.confirm('rosa', v_m3);
+  assert (select status = 'confirmado' and confirmed_at = '2026-11-28 12:00:00+00' and external_sync_state = 'pendiente' and external_attempts = 0 from public.inventory_movements where id = v_m1), 'confirmed now, with nothing yet sent to the platform';
+  assert (select display_name = 'Panel' and unit = 'unidad' and times_seen = 2 from public.inventory_items where project_id = v_proj and item_key = 'panel'), 'the catalogue learned the panel, twice, the last way it was said';
+  assert (select count(*) from public.inventory_items where project_id = v_proj) = 2, 'and the cable';
+  assert test.count_as('luis', format('select count(*) from public.inventory_items where project_id = %L', v_proj)) = 2 and test.count_as('olga', 'select count(*) from public.inventory_items') = 0, 'the catalogue reads like the movements';
+  perform test.refuses('luis', format($q$insert into public.inventory_items (project_id, item_key, display_name, unit, last_seen_at) values (%L, 'x', 'x', 'unidad', now())$q$, v_proj));
+  perform test.refuses('luis', format($q$update public.inventory_items set display_name = 'x' where project_id = %L$q$, v_proj));
+
+  -- NOBODY EDITS A CONFIRMED MOVEMENT: not its author, not an admin; a correction is a new ajuste.
+  perform test.refuses('luis', format($q$update public.inventory_movements set quantity = 400 where id = %L$q$, v_m1), 'P0001');
+  perform test.refuses('luis', format($q$update public.inventory_movements set item_name = 'Otra cosa', item_key = 'otra cosa' where id = %L$q$, v_m1), 'P0001');
+  perform test.refuses('luis', format($q$update public.inventory_movements set status = 'descartado' where id = %L$q$, v_m1), 'P0001');
+  perform test.refuses('luis', format($q$update public.inventory_movements set status = 'propuesto' where id = %L$q$, v_m1), 'P0001');
+  assert test.affected('dario', format($q$update public.inventory_movements set quantity = 1 where id = %L$q$, v_m1)) = 0, 'the admin edits nothing either';
+  perform test.refuses('luis', format($q$delete from public.inventory_movements where id = %L$q$, v_m1));
+  perform test.refuses('dario', format($q$delete from public.inventory_movements where id = %L$q$, v_m1));
+  perform test.refuses('luis', format($q$delete from public.inventory_dictations where id = %L$q$, v_d1));
+  assert (select quantity from public.inventory_movements where id = v_m1) = 14, 'the confirmed quantity is as it was confirmed';
+
+  -- The hand-off to the platform is the one thing that moves on a confirmed row, with the author's own token.
+  assert test.affected('luis', format($q$update public.inventory_movements set external_sync_state = 'fallido', external_error = 'sin conexión', external_attempts = 1 where id = %L$q$, v_m1)) = 1, 'a failed push is written';
+  assert test.affected('luis', format($q$update public.inventory_movements set external_sync_state = 'enviado', external_error = null, external_ref = 'PLAT-77', external_attempts = 2 where id = %L$q$, v_m1)) = 1, 'then a sent one, with the platform''s reference';
+  perform test.refuses('luis', format($q$update public.inventory_movements set external_sync_state = 'pendiente', external_ref = null where id = %L$q$, v_m1), 'P0001');
+  perform test.refuses('luis', format($q$update public.inventory_movements set external_attempts = 0 where id = %L$q$, v_m1), 'P0001');
+  perform test.refuses('luis', format($q$update public.inventory_movements set external_ref = 'x' where id = %L$q$, v_m2), '23514');
+  assert test.affected('olga', format($q$update public.inventory_movements set external_sync_state = 'enviado' where id = %L$q$, v_m2)) = 0, 'another obra marks nothing sent';
+  assert test.affected('sara', format($q$update public.inventory_movements set external_sync_state = 'no_configurado' where id = %L$q$, v_m2)) = 0, 'nor an SST';
+
+  -- Discarding: her own proposal, once; a discarded row never changes again.
+  assert test.affected('luis', format($q$update public.inventory_movements set status = 'descartado' where id = %L$q$, v_m4)) = 1, 'she discards her own proposal';
+  perform test.refuses('luis', format($q$update public.inventory_movements set status = 'propuesto' where id = %L$q$, v_m4), 'P0001');
+  perform test.refuses('luis', format($q$update public.inventory_movements set quantity = 3, unit = 'unidad' where id = %L$q$, v_m4), 'P0001');
+
+  -- The balance: entradas + devoluciones - salidas ± ajustes, from CONFIRMED movements only, per item and unit.
+  -- Panel: +14 caja (v_m1, edited), then a salida of 12 unidad (v_m2) is another unit. Cable: +2 rollo.
+  assert (select balance from public.inventory_balances(v_proj, 50, 0) where item_key = 'panel' and unit = 'caja') = 14, 'the boxes of panel';
+  assert (select balance from public.inventory_balances(v_proj, 50, 0) where item_key = 'panel' and unit = 'unidad') = -12, 'and the units taken out, apart: two units are never added';
+  perform test.propose('luis', v_m5, v_proj, 'devolucion', 'Cable', 3, 'rollo');
+  perform test.propose('luis', v_m6, v_proj, 'salida', 'Cable', 1, 'rollo');
+  perform test.propose('luis', v_m7, v_proj, 'ajuste', 'Cable', 1, 'rollo');
+  assert (select balance from public.inventory_balances(v_proj, 50, 0) where item_key = 'cable') = 2, 'proposals do not count: the cable is still 2';
+  perform test.confirm('luis', v_m5);
+  perform test.confirm('luis', v_m6);
+  perform test.confirm('luis', v_m7);
+  -- 2 + 3 (returned to the store) - 1 (out) - 1 (ajuste de resta) = 3.
+  assert (select balance from public.inventory_balances(v_proj, 50, 0) where item_key = 'cable' and unit = 'rollo') = 3, 'entradas + devoluciones - salidas - a subtracting ajuste';
+  assert test.count_as('rosa', format('select count(*) from public.inventory_balances(%L, 50, 0)', v_proj)) = 3, 'the resident reads the same balance: panel in two units and the cable';
+  assert test.count_as('sara', format('select count(*) from public.inventory_balances(%L, 1, 0)', v_proj)) = 1 and test.count_as('sara', format('select count(*) from public.inventory_balances(%L, 1, 2)', v_proj)) = 1, 'a page at a time';
+  assert test.count_as('olga', format('select count(*) from public.inventory_balances(%L, 50, 0)', v_proj)) = 0, 'another obra reads no balance';
+
+  -- The links to the platform's SKUs: empty, and the admin's alone.
+  assert (select count(*) from public.inventory_item_links) = 0, 'empty';
+  perform test.refuses('luis', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'panel', 'SKU-1')$q$, v_proj));
+  perform test.refuses('carla', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'panel', 'SKU-1')$q$, v_proj));
+  perform test.sign_in_as('dario');
+  insert into public.inventory_item_links (project_id, item_key, platform_sku) values (v_proj, 'panel', 'SKU-1');
+  reset role;
+  assert test.count_as('dario', 'select count(*) from public.inventory_item_links') = 1 and test.count_as('luis', 'select count(*) from public.inventory_item_links') = 0 and test.count_as('rosa', 'select count(*) from public.inventory_item_links') = 0, 'only the admin reads them';
+  perform test.refuses('dario', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'panel', 'SKU-2')$q$, v_proj), '23505');
+  perform test.refuses('dario', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'cable', ' ')$q$, v_proj), '23514');
+
+  assert (select count(*) from public.inventory_movements where created_by = '00000000-0000-0000-0000-000000001402') = 6, 'six rows are luis''s: the rest is rosa''s';
 end $$;
 rollback;
 
