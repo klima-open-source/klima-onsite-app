@@ -1720,7 +1720,7 @@ describe('RootNavigator: a phone’s own account that the server ended', () => {
     );
     expect(hasButton(renderer, 'ENTRAR')).toBe(true);
     expect(
-      hasButton(renderer, 'Es mi primera vez: tengo una clave temporal'),
+      hasButton(renderer, 'Primera vez: tengo una clave temporal'),
     ).toBe(true);
     expect(hasButton(renderer, 'Soy de la oficina')).toBe(true);
     expect(mockRequest).not.toHaveBeenCalled();

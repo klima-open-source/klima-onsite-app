@@ -36,6 +36,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   invite: { marginBottom: JORNADA_SPACE.lg },
+  // The card has no inner rhythm of its own: the text, the button and the quiet link are spaced here, and the card's
+  // padding closes it (the quiet link's own height already leaves air under «Ahora no»).
+  inviteAction: { marginTop: JORNADA_SPACE.md },
+  inviteQuiet: { marginTop: JORNADA_SPACE.xs, marginBottom: -JORNADA_SPACE.sm },
   logo: { width: LOGO_WIDTH, height: LOGO_HEIGHT, resizeMode: 'contain' },
   doors: { alignSelf: 'stretch', marginTop: JORNADA_SPACE.lg },
   doorsSideBySide: { flexDirection: 'row', alignItems: 'center' },
@@ -122,18 +126,22 @@ export function EntryScreen(props: {
                 >
                   {INVITE_TEXTS.body}
                 </JText>
-                <BigActionButton
-                  label={INVITE_TEXTS.activate}
-                  variant={ButtonVariant.OUTLINE}
-                  size={ButtonSize.L}
-                  onPress={props.invite.onActivate}
-                />
-                <BigActionButton
-                  label={INVITE_TEXTS.notNow}
-                  variant={ButtonVariant.QUIET}
-                  size={ButtonSize.L}
-                  onPress={props.invite.onDismiss}
-                />
+                <View style={styles.inviteAction}>
+                  <BigActionButton
+                    label={INVITE_TEXTS.activate}
+                    variant={ButtonVariant.OUTLINE}
+                    size={ButtonSize.L}
+                    onPress={props.invite.onActivate}
+                  />
+                </View>
+                <View style={styles.inviteQuiet}>
+                  <BigActionButton
+                    label={INVITE_TEXTS.notNow}
+                    variant={ButtonVariant.QUIET}
+                    size={ButtonSize.L}
+                    onPress={props.invite.onDismiss}
+                  />
+                </View>
               </Card>
             </View>
           ) : null}

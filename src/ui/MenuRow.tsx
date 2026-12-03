@@ -70,6 +70,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     minHeight: ROW_HEIGHT,
     paddingVertical: JORNADA_SPACE.sm,
+    // A value on the right keeps its distance from the edge of the row.
+    paddingRight: JORNADA_SPACE.md,
   },
   texts: { flex: 1 },
   trailing: { marginLeft: JORNADA_SPACE.md },

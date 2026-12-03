@@ -221,29 +221,68 @@ describe('entering with a cédula and a PIN', () => {
     expect(t.onEntered).not.toHaveBeenCalled();
   });
 
-  it('a lockout is said in minutes, and while it runs pressing again only says so: no new try is made', async () => {
-    const enter = jest.fn(async () => {
-      throw refusal(429, { retryAfterSeconds: 900 });
+  describe('a wait on this phone', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+    /** Time passes for the clock the hook reads and for its timers. */
+    async function pass(t: T, ms: number) {
+      await act(async () => {
+        t.tick(ms);
+        jest.advanceTimersByTime(ms);
+      });
+    }
+
+    it('says the minutes, keeps the button waiting while it runs (typing does not lift it), counts down by itself, and frees it at the end', async () => {
+      const enter = jest.fn(async () => {
+        throw refusal(429, { retryAfterSeconds: 900 });
+      });
+      const t = setup(EntryMode.LOGIN, { enter });
+      await flush();
+      await typeLogin(t);
+      await send(t);
+      expect(t.ctl().waiting).toBe(true);
+      expect(t.ctl().resetRequired).toBe(false);
+      expect(t.ctl().notice).toEqual({
+        failure: EntryFailure.LOCKED,
+        minutes: 15,
+      });
+      // The person types again: the lock is still there.
+      await typeLogin(t);
+      expect(t.ctl().waiting).toBe(true);
+      await pass(t, 5 * 60_000);
+      expect(t.ctl().notice).toEqual({
+        failure: EntryFailure.LOCKED,
+        minutes: 10,
+      });
+      await send(t);
+      expect(enter).toHaveBeenCalledTimes(1);
+      await pass(t, 10 * 60_000);
+      expect(t.ctl().waiting).toBe(false);
+      expect(t.ctl().notice).toBeNull();
+      await typeLogin(t);
+      await send(t);
+      expect(enter).toHaveBeenCalledTimes(2);
     });
-    const t = setup(EntryMode.LOGIN, { enter });
-    await flush();
-    await typeLogin(t);
-    await send(t);
-    expect(t.ctl().notice).toEqual({
-      failure: EntryFailure.LOCKED,
-      minutes: 15,
+
+    it('redraws at a sensible cadence: one interval of 15 s while it runs, cleared after, and not a tick a second', async () => {
+      const set = jest.spyOn(global, 'setInterval');
+      const clear = jest.spyOn(global, 'clearInterval');
+      const enter = jest.fn(async () => {
+        throw refusal(429, { retryAfterSeconds: 120 });
+      });
+      const t = setup(EntryMode.LOGIN, { enter });
+      await flush();
+      await typeLogin(t);
+      await send(t);
+      const mine = set.mock.calls.filter(call => call[1] === 15_000);
+      expect(mine).toHaveLength(1);
+      await pass(t, 2 * 60_000);
+      expect(t.ctl().waiting).toBe(false);
+      expect(clear).toHaveBeenCalled();
+      expect(set.mock.calls.filter(call => call[1] === 15_000)).toHaveLength(1);
+      set.mockRestore();
+      clear.mockRestore();
     });
-    await typeLogin(t);
-    t.tick(5 * 60_000);
-    await send(t);
-    expect(enter).toHaveBeenCalledTimes(1);
-    expect(t.ctl().notice).toEqual({
-      failure: EntryFailure.LOCKED,
-      minutes: 10,
-    });
-    t.tick(10 * 60_000);
-    await send(t);
-    expect(enter).toHaveBeenCalledTimes(2);
   });
 
   it('no signal and a feature that is not there yet are said once, with nothing retried by itself', async () => {
@@ -374,7 +413,7 @@ describe('entering with a cédula and a PIN', () => {
     expect(t.ctl().form.key).toBe('48291637');
   });
 
-  it('a credential closed after ten failures says to ask for a reset, with no timer: pressing again asks again, and says the same', async () => {
+  it('a credential closed after ten failures says to ask for a reset, with no timer, and nothing to press', async () => {
     const enter = jest.fn(async () => {
       throw refusal(403, { reason: 'reset_required' });
     });
@@ -386,10 +425,17 @@ describe('entering with a cédula and a PIN', () => {
       failure: EntryFailure.RESET_REQUIRED,
       minutes: null,
     });
+    expect(t.ctl().resetRequired).toBe(true);
+    expect(t.ctl().waiting).toBe(false);
+    // There is nothing to press: typing keeps the notice, and a press asks nothing.
     await typeLogin(t);
     await send(t);
-    expect(enter).toHaveBeenCalledTimes(2);
+    expect(enter).toHaveBeenCalledTimes(1);
     expect(t.ctl().notice?.failure).toBe(EntryFailure.RESET_REQUIRED);
+    // Coming back to the screen (after the restore) lifts it.
+    await act(async () => t.ctl().reload());
+    await flush();
+    expect(t.ctl().resetRequired).toBe(false);
   });
 
   it('a limit on new phones’ accounts is a wait too: no storm, and the person is told it is the phones, not her', async () => {

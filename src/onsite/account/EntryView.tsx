@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -28,7 +28,12 @@ import {
   TextRole,
   TextTone,
 } from '../../ui/tokens';
-import { ConsentBlock, DigitsField, NoticeCard } from './EntryFields';
+import {
+  ConsentBlock,
+  DigitsField,
+  NoticeCard,
+  RevealContext,
+} from './EntryFields';
 import { EntryMode, EntryStage } from './entry-form';
 import { MAX_PIN_DIGITS } from './pin-rules';
 import { ENTRY_STAGE_TEXTS, ENTRY_TEXTS } from './texts';
@@ -64,6 +69,8 @@ export interface EntryViewProps {
     | 'problems'
     | 'notice'
     | 'busy'
+    | 'waiting'
+    | 'resetRequired'
     | 'setCedula'
     | 'setKey'
     | 'setPin'
@@ -148,6 +155,14 @@ function EntryFrame(props: {
   const insets = useSafeAreaInsets();
   const { controller: c } = props.view;
   const notice = stageNotice(c.stage);
+  const scroll = useRef<ScrollView>(null);
+  // A notice that appears is brought to the top of the view: under the keyboard of a short phone it would be out of sight.
+  const reveal = useCallback((y: number) => {
+    scroll.current?.scrollTo({
+      y: Math.max(0, y - JORNADA_SPACE.lg),
+      animated: true,
+    });
+  }, []);
   return (
     <KeyboardAvoidingView
       style={styles.screen}
@@ -168,6 +183,7 @@ function EntryFrame(props: {
         </View>
       ) : (
         <ScrollView
+          ref={scroll}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[
             styles.content,
@@ -183,16 +199,18 @@ function EntryFrame(props: {
               </Card>
             </View>
           ) : null}
-          {notice ? (
-            <StageNotice
-              title={notice.title}
-              body={notice.body}
-              action={notice.action}
-              onAction={props.view.onOpenAttendance}
-            />
-          ) : (
-            props.children
-          )}
+          <RevealContext.Provider value={reveal}>
+            {notice ? (
+              <StageNotice
+                title={notice.title}
+                body={notice.body}
+                action={notice.action}
+                onAction={props.view.onOpenAttendance}
+              />
+            ) : (
+              props.children
+            )}
+          </RevealContext.Provider>
           <View style={styles.quiet}>
             <BigActionButton
               label={ENTRY_TEXTS.office}
@@ -291,17 +309,20 @@ export function LoginView(
       {c.notice ? (
         <NoticeCard mode={EntryMode.LOGIN} notice={c.notice} />
       ) : null}
-      <View style={styles.submit}>
-        <BigActionButton
-          label={ENTRY_TEXTS.enter}
-          variant={ButtonVariant.FILLED}
-          size={ButtonSize.XL}
-          busy={c.busy}
-          onPress={() => {
-            c.submit().catch(() => undefined);
-          }}
-        />
-      </View>
+      {c.resetRequired ? null : (
+        <View style={styles.submit}>
+          <BigActionButton
+            label={ENTRY_TEXTS.enter}
+            variant={ButtonVariant.FILLED}
+            size={ButtonSize.XL}
+            busy={c.busy}
+            disabled={c.waiting}
+            onPress={() => {
+              c.submit().catch(() => undefined);
+            }}
+          />
+        </View>
+      )}
       <View style={styles.quiet}>
         <BigActionButton
           label={ENTRY_TEXTS.firstTime}
@@ -396,17 +417,20 @@ export function FirstTimeView(props: EntryViewProps): React.JSX.Element {
           onUpdate={props.onUpdate}
         />
       ) : null}
-      <View style={styles.submit}>
-        <BigActionButton
-          label={ENTRY_TEXTS.activate}
-          variant={ButtonVariant.FILLED}
-          size={ButtonSize.XL}
-          busy={c.busy}
-          onPress={() => {
-            c.submit().catch(() => undefined);
-          }}
-        />
-      </View>
+      {c.resetRequired ? null : (
+        <View style={styles.submit}>
+          <BigActionButton
+            label={ENTRY_TEXTS.activate}
+            variant={ButtonVariant.FILLED}
+            size={ButtonSize.XL}
+            busy={c.busy}
+            disabled={c.waiting}
+            onPress={() => {
+              c.submit().catch(() => undefined);
+            }}
+          />
+        </View>
+      )}
     </EntryFrame>
   );
 }

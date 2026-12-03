@@ -92,6 +92,53 @@ describe('the development gallery', () => {
     expect(mockTouched).not.toHaveBeenCalled();
   });
 
+  it('every sheet state closes in the gallery: back, its own close, and the account’s «Cerrar sesión» opens the real sheet', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    const sheets = [
+      ['Cambiar mi PIN', 'Cancelar'],
+      ['Cambiar mi PIN · acceso bloqueado, hay que restablecerlo', 'Cancelar'],
+      ['Salir de esta cuenta · con reportes sin enviar', 'No salir'],
+      ['Salir de esta cuenta · sin reportes sin enviar', 'No salir'],
+      [
+        'Salir de esta cuenta · sin señal (no se puede enviar primero)',
+        'No salir',
+      ],
+      ['Salir de esta cuenta · no se pudieron contar', 'No salir'],
+    ] as const;
+    for (const [state, closeButton] of sheets) {
+      for (const how of ['button', 'back'] as const) {
+        press(renderer, state);
+        if (how === 'button') press(renderer, closeButton);
+        else {
+          act(() =>
+            renderer.root
+              .findByType(require('react-native').Modal)
+              .props.onRequestClose(),
+          );
+        }
+        expect([
+          state,
+          how,
+          textsOf(renderer).includes('Galería de pantallas'),
+        ]).toEqual([state, how, true]);
+      }
+    }
+    // Mi cuenta (a cédula session): the PIN row is there, «Cerrar sesión» opens the sheet and «No salir» closes only the sheet.
+    press(
+      renderer,
+      'Mi cuenta (cédula: con «Cambiar mi PIN»; Cerrar sesión abre la hoja)',
+    );
+    expect(buttonLabels(renderer)).toContain('Cambiar mi PIN');
+    press(renderer, 'Cerrar sesión');
+    expect(textsOf(renderer)).toContain('Salir de esta cuenta');
+    press(renderer, 'No salir');
+    expect(textsOf(renderer)).not.toContain('SALIR DE ESTA CUENTA');
+    press(renderer, 'Volver a la galería');
+    // An email session has no PIN row.
+    press(renderer, 'Mi cuenta · sesión de correo (sin «Cambiar mi PIN»)');
+    expect(buttonLabels(renderer)).not.toContain('Cambiar mi PIN');
+  });
+
   it('shows every state of «Entrar a reportar», «Primera vez» and «Cambiar mi PIN», with made-up people only', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     const shown = (state: string) => {
@@ -185,8 +232,8 @@ describe('the development gallery', () => {
     expect(shown('Primera vez · PIN demasiado fácil')).toContain(
       'Elige un PIN menos fácil de adivinar',
     );
-    expect(shown('Primera vez · clave o cédula incorrectas')).toContain(
-      'La cédula o la clave temporal no son correctas. Si ya elegiste tu PIN, entra con él. Si te equivocas varias veces, este teléfono se bloquea un rato.',
+    expect(shown('Primera vez · clave incorrecta o vencida')).toContain(
+      'La cédula o la clave temporal no son correctas, o la clave ya venció. Si ya elegiste tu PIN, entra con él. Si te equivocas varias veces, este teléfono se bloquea un rato.',
     );
     expect(
       shown('Primera vez · todavía no disponible (autorización sin terminar)'),
@@ -241,7 +288,7 @@ describe('the development gallery', () => {
         'Avisos · por enviar',
         'Mi registro',
         'Qué registra la app',
-        'Mi cuenta',
+        'Mi cuenta (cédula: con «Cambiar mi PIN»; Cerrar sesión abre la hoja)',
       ]),
     );
     press(renderer, 'Casa · grabando');
