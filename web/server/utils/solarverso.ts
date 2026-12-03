@@ -249,8 +249,14 @@ const NAME_MAX = 120
 const EDT_MAX = 24
 const SUPPLY_TEXT_MAX = 240
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}/
-/** Line breaks, tabs and the marks that turn text around: a supply is one line. */
-const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g
+/** Line breaks, tabs and the marks that turn text around (U+202A–202E, U+2066–2069): a supply is one line. */
+function isControl(code: number): boolean {
+  return code <= 0x1f || code === 0x7f || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)
+}
+
+function withoutControl(text: string): string {
+  return Array.from(text, (character) => (isControl(character.codePointAt(0) ?? 0) ? ' ' : character)).join('')
+}
 const EDT_PATTERN = /^\d+(\.\d+)*$/
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -260,7 +266,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Trimmed and cut to `max`; null when it is not text or is empty. */
 function capped(value: unknown, max: number): string | null {
   if (typeof value !== 'string') return null
-  const text = value.replace(CONTROL_CHARACTERS, ' ').trim().slice(0, max).trim()
+  const text = withoutControl(value).trim().slice(0, max).trim()
   return text === '' ? null : text
 }
 
