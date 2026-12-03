@@ -35,9 +35,11 @@ export const NewPhotoFrameSchema = z.object({
   framing: z.enum(PhotoFraming),
   capturedAt: z.iso.datetime({ offset: true, error: 'Fecha inválida.' }),
   clientNow: z.iso.datetime({ offset: true }).optional(),
+  useAsReference: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((value) => value === 'true'),
 })
-
-export type NewPhotoFrame = z.infer<typeof NewPhotoFrameSchema>
 
 /** Renaming, changing the hint, retiring: at least one of them. */
 export const PhotoPointEditSchema = z

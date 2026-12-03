@@ -14,6 +14,8 @@ import {
 // the photo. A frame that does not go out is left unpublished, and the next one tries it again.
 
 const photos = vi.hoisted(() => ({
+  claimPublication: vi.fn<typeof Photos.claimPublication>(),
+  releasePublication: vi.fn<typeof Photos.releasePublication>(),
   downloadPhoto: vi.fn<typeof Photos.downloadPhoto>(),
   findUnpublished: vi.fn<typeof Photos.findUnpublished>(),
   markFramePublished: vi.fn<typeof Photos.markFramePublished>(),
@@ -40,6 +42,7 @@ function frame(changes: Partial<Photos.PublishableFrame> = {}): Photos.Publishab
     threadId: THREAD,
     firstOfDay: true,
     published: false,
+    gaveUp: false,
     ...changes,
   }
 }
@@ -51,6 +54,8 @@ beforeEach(() => {
   discord.postToThread.mockResolvedValue({ id: '1700000000000000001', content: '' })
   photos.downloadPhoto.mockResolvedValue(new Blob(['jpg']))
   photos.findUnpublished.mockResolvedValue([])
+  photos.claimPublication.mockResolvedValue(true)
+  photos.releasePublication.mockResolvedValue()
 })
 
 describe('the message', () => {
@@ -76,10 +81,43 @@ describe('publishing a frame', () => {
     expect(photos.markFramePublished).toHaveBeenCalledWith(event, 'frame-1', '1700000000000000001')
   })
 
-  it('never posts one twice, nor one that does not cover its day', async () => {
+  it('never posts one twice, nor one that does not cover its day, nor one set aside', async () => {
     expect(await publishFrame(event, frame({ published: true }))).toBe(FramePublishOutcome.ALREADY_PUBLISHED)
     expect(await publishFrame(event, frame({ firstOfDay: false }))).toBe(FramePublishOutcome.NOT_COVERING)
+    expect(await publishFrame(event, frame({ gaveUp: true }))).toBe(FramePublishOutcome.NOT_COVERING)
     expect(discord.postToThread).not.toHaveBeenCalled()
+    expect(photos.claimPublication).not.toHaveBeenCalled()
+  })
+
+  it('claims before posting, and posts nothing when someone else holds the claim', async () => {
+    photos.claimPublication.mockResolvedValue(false)
+
+    expect(await publishFrame(event, frame())).toBe(FramePublishOutcome.NOT_CLAIMED)
+    expect(discord.postToThread).not.toHaveBeenCalled()
+    expect(photos.markFramePublished).not.toHaveBeenCalled()
+  })
+
+  it('two publishers of the same frame at once make one post', async () => {
+    // The database's claim, as one atomic step: the first caller gets it, the others do not.
+    const held = new Set<string>()
+    photos.claimPublication.mockImplementation(async (_event, id) => {
+      if (held.has(id)) return false
+      held.add(id)
+      return true
+    })
+    let post = Promise.resolve()
+    discord.postToThread.mockImplementation(async () => {
+      // A slow Discord: the second publisher arrives while the first is still posting.
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      await post
+      return { id: '1700000000000000001', content: '' }
+    })
+
+    const outcomes = await Promise.all([publishFrame(event, frame()), publishFrame(event, frame())])
+
+    expect(outcomes.toSorted()).toEqual([FramePublishOutcome.NOT_CLAIMED, FramePublishOutcome.PUBLISHED])
+    expect(discord.postToThread).toHaveBeenCalledTimes(1)
+    expect(photos.markFramePublished).toHaveBeenCalledTimes(1)
   })
 
   it('has nowhere to post without a thread or a bot', async () => {
@@ -89,11 +127,19 @@ describe('publishing a frame', () => {
     expect(discord.postToThread).not.toHaveBeenCalled()
   })
 
-  it('a Discord that fails leaves the frame unpublished', async () => {
+  it('a Discord that fails leaves the frame unpublished and gives its claim back', async () => {
     discord.postToThread.mockRejectedValue(new Error('discord down'))
 
     await expect(publishFrame(event, frame())).rejects.toThrow('discord down')
     expect(photos.markFramePublished).not.toHaveBeenCalled()
+    expect(photos.releasePublication).toHaveBeenCalledWith(event, 'frame-1')
+  })
+
+  it('a claim that cannot be given back never hides why the post failed', async () => {
+    discord.postToThread.mockRejectedValue(new Error('discord down'))
+    photos.releasePublication.mockRejectedValue(new Error('database down'))
+
+    await expect(publishFrame(event, frame())).rejects.toThrow('discord down')
   })
 })
 
@@ -119,10 +165,20 @@ describe('catching up', () => {
     expect(photos.markFramePublished).toHaveBeenCalledTimes(2)
   })
 
-  it('a failure of the frame itself is the caller\'s, and the earlier ones are not tried', async () => {
-    discord.postToThread.mockRejectedValue(new Error('discord down'))
+  it('a failure of the frame itself is the caller\'s, and the earlier ones are tried all the same', async () => {
+    photos.findUnpublished.mockResolvedValue([frame({ id: 'frame-0a' })])
+    discord.postToThread.mockImplementation(async (_e, _t, _c, _f, key) => {
+      if (key === 'photo-frame:frame-1') throw new Error('discord down')
+      return { id: '1700000000000000009', content: '' }
+    })
 
     await expect(publishFrameAndCatchUp(event, frame())).rejects.toThrow('discord down')
-    expect(photos.findUnpublished).not.toHaveBeenCalled()
+    expect(photos.markFramePublished).toHaveBeenCalledWith(event, 'frame-0a', '1700000000000000009')
+  })
+
+  it('a catch-up that cannot even list the pending ones never fails the frame', async () => {
+    photos.findUnpublished.mockRejectedValue(new Error('database down'))
+
+    await expect(publishFrameAndCatchUp(event, frame())).resolves.toBeUndefined()
   })
 })

@@ -6,7 +6,7 @@ import { requireIdParam } from '~~/server/utils/request'
 /**
  * A point's reference photo, for the ghost over the camera. Read with the caller's own session, twice over: the
  * point only shows to people of its obra and the office, and Storage hands the file to the same people. Never a
- * public link, never kept by a cache on the way, and always served as the JPEG it was accepted as.
+ * public link, and always served as a JPEG without metadata. The phone keeps it on its own disk (`reference-cache.ts`).
  */
 export default defineEventHandler(async (event): Promise<Blob> => {
   event.context.requirePermission('photos:read')

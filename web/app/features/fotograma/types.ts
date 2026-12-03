@@ -11,6 +11,8 @@ export interface TodayPhotoPoint {
   hint: string | null
   /** A frame of this point has been accepted today (the Bogotá day). */
   covered: boolean
+  /** The version of the reference photo: a phone that has this one does not fetch it again. */
+  referenceKey: string
 }
 
 /** What «Foto del día» asks of the caller today. `today` is the server's Bogotá day. */
@@ -47,4 +49,8 @@ export interface PhotoFrame {
   firstOfDay: boolean
   /** When it was posted to the obra's thread; null if not yet, or if it is not the first of its day. */
   publishedAt: string | null
+  /** It waited in the phone's outbox: its time is the phone's word, and it never counted as today's. */
+  late: boolean
+  /** Where the photo is read from, for a while: a signed address of the storage. */
+  imageUrl: string
 }

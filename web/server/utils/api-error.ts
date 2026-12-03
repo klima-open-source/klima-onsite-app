@@ -19,13 +19,21 @@ const HTTP_STATUS: Record<ErrorCode, number> = {
 /** What these functions make: the error a handler throws, whatever its body says. */
 export type ApiError = ReturnType<typeof createError>
 
-/** `cause`, when given, is what went wrong underneath: for the server's own reading, never sent. */
-export function apiError(code: ErrorCode, message: string, cause?: unknown) {
+/**
+ * `cause`, when given, is what went wrong underneath: for the server's own reading, never sent. `payload`, when
+ * given, travels in the body (`{ status, message, payload }`) for a client that has to tell refusals apart.
+ */
+export function apiError(
+  code: ErrorCode,
+  message: string,
+  cause?: unknown,
+  payload?: Record<string, unknown>,
+) {
   return createError({
     statusCode: HTTP_STATUS[code],
     statusMessage: code,
     // The body carries the real message: an HTTP status line is ASCII-only.
-    data: { status: code, message },
+    data: payload === undefined ? { status: code, message } : { status: code, message, payload },
     cause,
   })
 }

@@ -5,9 +5,13 @@
  */
 import type { H3Event } from 'h3'
 import { logger } from '~/core/logger'
+import { PhotoRefusal } from '~/features/fotograma/rules'
 import { baseMime, MAX_MEDIA_BYTES, PHOTO_MIME } from '~/features/reports/media'
 import { apiError } from '~~/server/utils/api-error'
 import { stripPhotoMetadata } from '~~/server/utils/photo-privacy'
+
+/** A photo the server cannot keep is refused for good, and the phone is told so by this reason. */
+const INVALID = { reason: PhotoRefusal.INVALID_PHOTO }
 
 export interface PhotoUpload {
   /** The text field of that name, as sent. */
@@ -21,13 +25,13 @@ export async function readPhotoUpload(event: H3Event, fileField: string): Promis
   const file = parts.find((part) => part.name === fileField)
 
   if (!file || file.data.length === 0) throw apiError('BAD_REQUEST', 'Falta la foto.')
-  if (file.data.length > MAX_MEDIA_BYTES) throw apiError('BAD_REQUEST', 'La foto es demasiado grande.')
-  if (baseMime(file.type ?? '') !== PHOTO_MIME) throw apiError('BAD_REQUEST', 'La foto debe ser un JPEG.')
+  if (file.data.length > MAX_MEDIA_BYTES) throw apiError('BAD_REQUEST', 'La foto es demasiado grande.', undefined, INVALID)
+  if (baseMime(file.type ?? '') !== PHOTO_MIME) throw apiError('BAD_REQUEST', 'La foto debe ser un JPEG.', undefined, INVALID)
 
   const photo = stripPhotoMetadata(new Uint8Array(file.data))
   if (photo === null) {
     logger.error('photos', new Error(`Unreadable photo (${file.data.length} bytes, stage strip)`))
-    throw apiError('BAD_REQUEST', 'Esa foto no es válida.')
+    throw apiError('BAD_REQUEST', 'Esa foto no es válida.', undefined, INVALID)
   }
   return { text: (name) => parts.find((part) => part.name === name)?.data.toString('utf8'), photo }
 }

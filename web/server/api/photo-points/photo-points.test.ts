@@ -18,6 +18,7 @@ import today from './today.get'
 
 const repository = vi.hoisted(() => ({
   addFrame: vi.fn<typeof Photos.addFrame>(),
+  setReference: vi.fn<typeof Photos.setReference>(),
   createPoint: vi.fn<typeof Photos.createPoint>(),
   editPoint: vi.fn<typeof Photos.editPoint>(),
   listTodayPoints: vi.fn<typeof Photos.listTodayPoints>(),
@@ -84,6 +85,7 @@ beforeEach(() => {
     threadId: null,
     firstOfDay: true,
     published: false,
+    gaveUp: false,
   })
   publisher.publishFrameAndCatchUp.mockResolvedValue()
 })
@@ -145,6 +147,35 @@ describe('POST /api/photo-points/:id/frames', () => {
     // What was handed to the platform is the work, which has swallowed its own failure.
     await expect(after.afterResponse.mock.calls[0]?.[1]).resolves.toBeUndefined()
     expect(logger.error).toHaveBeenCalled()
+  })
+
+  it('makes it the reference when the resident asked, after it is stored', async () => {
+    parts = frameParts({ useAsReference: 'true' })
+    const { event } = eventFor(UserRole.RESIDENT, { id: POINT })
+
+    await addFrame(event)
+
+    expect(repository.setReference).toHaveBeenCalledWith(event, POINT, FRAME)
+  })
+
+  it('leaves the reference alone when nobody asked', async () => {
+    parts = frameParts()
+    const { event } = eventFor(UserRole.RESIDENT, { id: POINT })
+
+    await addFrame(event)
+
+    expect(repository.setReference).not.toHaveBeenCalled()
+  })
+
+  it('refuses an unreadable photo with the reason the phone tells apart', async () => {
+    const { event } = eventFor(UserRole.RESIDENT, { id: POINT })
+
+    parts = [...frameParts().filter((part) => part.name !== 'file'), file('file', 'image/jpeg', Uint8Array.from([1, 2, 3, 4, 5]))]
+
+    await expect(addFrame(event)).rejects.toMatchObject({
+      statusCode: 400,
+      data: { payload: { reason: 'invalid_photo' } },
+    })
   })
 
   it('refuses what is not a photo it can read, before storing anything', async () => {

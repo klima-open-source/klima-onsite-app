@@ -25,7 +25,7 @@ export enum SupabaseApi {
 }
 
 export interface SupabaseRequest {
-  method?: 'GET' | 'POST' | 'PATCH'
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   query?: Record<string, string | number>
   body?: Record<string, unknown> | Record<string, unknown>[] | Blob
   headers?: Record<string, string>

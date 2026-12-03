@@ -1,5 +1,4 @@
 /** What «Foto del día» allows. The database holds the same limits (`20261203010000_photo_of_the_day`). */
-export const MAX_ACTIVE_PHOTO_POINTS = 3
 export const PHOTO_POINT_NAME_MAX = 40
 export const PHOTO_POINT_HINT_MAX = 80
 /** Frames and points listed per request. */
@@ -25,7 +24,28 @@ export enum PhotoFrameField {
   FRAMING = 'framing',
   CAPTURED_AT = 'capturedAt',
   CLIENT_NOW = 'clientNow',
+  /** The resident asked to make this frame the point's reference photo. */
+  USE_AS_REFERENCE = 'useAsReference',
   FILE = 'file',
+}
+
+/**
+ * Why the server refused a frame or a point for good, as `payload.reason` of its answer. The phone tells each in
+ * plain words, and keeps the photo until the person lets it go.
+ */
+export enum PhotoRefusal {
+  /** The point was retired. */
+  POINT_RETIRED = 'point_retired',
+  /** The person is no longer on the obra, or never was. */
+  NOT_ALLOWED = 'not_allowed',
+  /** The point is not there for her. */
+  NOT_FOUND = 'not_found',
+  /** Older than the server keeps. */
+  TOO_OLD = 'too_old',
+  /** The phone's clock says a time that has not come. */
+  TIME_FUTURE = 'time_future',
+  /** The file is not a photo the server can read, or was not stored. */
+  INVALID_PHOTO = 'invalid_photo',
 }
 
 export function photoPointPath(pointId: string): string {
@@ -40,7 +60,3 @@ export function photoPointReferencePath(pointId: string): string {
   return `${photoPointPath(pointId)}/reference`
 }
 
-/** The photo of one frame. */
-export function photoFrameImagePath(frameId: string): string {
-  return `/api/photo-frames/${encodeURIComponent(frameId)}/image`
-}
