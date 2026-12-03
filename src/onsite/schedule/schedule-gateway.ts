@@ -28,8 +28,25 @@ export const ProjectScheduleSchema = z.object({
       expected: Percent,
       delta: Percent,
       status: z.enum(MilestoneStatus),
+      // A copy kept on the phone before these were sent still reads: as no date and not delayed.
+      plannedEnd: z.string().nullable().default(null),
+      projectedEnd: z.string().nullable().default(null),
+      delayed: z.boolean().default(false),
     }),
   ),
+  activities: z
+    .array(
+      z.object({
+        name: z.string(),
+        edt: z.string(),
+        progress: z.number().finite().min(0).max(100),
+      }),
+    )
+    .default([]),
+  plannedOperationDate: z.string().nullable().default(null),
+  supplies: z
+    .array(z.object({ name: z.string(), text: z.string() }))
+    .default([]),
   syncedAt: z.string().nullable(),
 });
 

@@ -18,7 +18,15 @@ const ANSWER = {
       expected: 50,
       delta: -25,
       status: MilestoneStatus.BEHIND,
+      plannedEnd: '2026-12-10',
+      projectedEnd: '2027-01-05',
+      delayed: true,
     },
+  ],
+  activities: [{ name: 'Cimentaciones', edt: '6.1.6', progress: 39 }],
+  plannedOperationDate: '2027-03-04',
+  supplies: [
+    { name: 'Paneles', text: 'En zona franca, llegada al proyecto 2026-12-04' },
   ],
 };
 
@@ -49,11 +57,60 @@ describe('the schedule on the wire', () => {
           expected: null,
           delta: null,
           status: MilestoneStatus.NO_PLAN,
+          plannedEnd: null,
+          projectedEnd: null,
+          delayed: false,
         },
       ],
     };
     const { api } = apiAnswering(noPlan);
     await expect(fetchMySchedule(api, 'p', PROJECT)).resolves.toEqual(noPlan);
+  });
+
+  it('reads an answer without the new parts (an older server, a copy kept before them) as none of them', async () => {
+    const { projectId, progress, syncedAt } = ANSWER;
+    const old = {
+      projectId,
+      progress,
+      syncedAt,
+      milestones: [
+        {
+          name: 'Cableado',
+          progress: 25,
+          expected: 50,
+          delta: -25,
+          status: MilestoneStatus.BEHIND,
+        },
+      ],
+    };
+    const { api } = apiAnswering(old);
+    await expect(fetchMySchedule(api, 'p', PROJECT)).resolves.toEqual({
+      ...old,
+      milestones: [
+        {
+          ...old.milestones[0],
+          plannedEnd: null,
+          projectedEnd: null,
+          delayed: false,
+        },
+      ],
+      activities: [],
+      plannedOperationDate: null,
+      supplies: [],
+    });
+  });
+
+  it.each([
+    [
+      'an activity with a percentage past 100',
+      { ...ANSWER, activities: [{ name: 'X', edt: '1', progress: 130 }] },
+    ],
+    ['a supply with no text', { ...ANSWER, supplies: [{ name: 'Paneles' }] }],
+  ])('refuses %s whole', async (_name, answer) => {
+    const { api } = apiAnswering(answer);
+    await expect(fetchMySchedule(api, 'p', PROJECT)).rejects.toBeInstanceOf(
+      AppError,
+    );
   });
 
   it.each([

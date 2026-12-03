@@ -61,8 +61,14 @@ const answer = (progress = 61.5, projectId = OBRA) => ({
       expected: 50,
       delta: -25,
       status: MilestoneStatus.BEHIND,
+      plannedEnd: null,
+      projectedEnd: null,
+      delayed: false,
     },
   ],
+  activities: [{ name: 'Cimentaciones', edt: '6.1.6', progress: 39 }],
+  plannedOperationDate: null,
+  supplies: [],
 });
 
 function Probe(): React.JSX.Element {

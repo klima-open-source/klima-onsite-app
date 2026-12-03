@@ -12,6 +12,7 @@ import {
 import { HomeCards } from '../../../src/onsite/home/HomeCards';
 import { ScheduleCard } from '../../../src/onsite/schedule/ScheduleCard';
 import {
+  ACTIVITY_BAR_TEST_ID,
   SCHEDULE_BAR_TEST_ID,
   ScheduleScreenBody,
 } from '../../../src/onsite/schedule/ScheduleScreen';
@@ -80,7 +81,7 @@ describe('the card «Cómo va la obra» on the home', () => {
   it('says its lines in words, the most behind first, and the date of the data', () => {
     const texts = textsOf(cards(scheduleHomeViewOf(view(), noop), false));
     expect(texts).toContain(
-      'Cableado: va atrás\nMontaje: al día\nHincado: va adelante\nDatos de ayer',
+      'Cableado: va atrás\nMontaje: al día\nEn marcha: Cimentaciones (39 %)\nDatos de ayer',
     );
   });
 
@@ -198,5 +199,41 @@ describe('the screen «Cómo va la obra»', () => {
     expect(textsOf(screenOf({ copy: null, settled: false }))).toContain(
       'Un momento…',
     );
+  });
+
+  it('after the milestone, a «Construcción» section with every activity and its bar, and «Lo que viene llegando» with the supplies as Solarverso says them', () => {
+    const screen = screenOf();
+    const texts = textsOf(screen);
+    expect(texts.indexOf('Hincado')).toBeLessThan(
+      texts.indexOf('Construcción'),
+    );
+    expect(texts.indexOf('Construcción')).toBeLessThan(
+      texts.indexOf('Lo que viene llegando'),
+    );
+    for (const text of [
+      'Obra civil',
+      'Listo',
+      'Cimentaciones',
+      '39 %',
+      'Instalación DC',
+      '0 %',
+      'Paneles',
+      'En zona franca, llegada al proyecto 2999-12-04',
+      'Shelter',
+      'Booking, sin fecha de llegada definida',
+    ]) {
+      expect(texts).toContain(text);
+    }
+    expect(
+      screen.root.findAllByProps({ testID: ACTIVITY_BAR_TEST_ID }).length,
+    ).toBeGreaterThanOrEqual(4);
+  });
+
+  it('shows neither section when the report has not been read', () => {
+    const texts = textsOf(
+      screenOf({ copy: sampleScheduleCopy(1, undefined, false) }),
+    );
+    expect(texts).not.toContain('Construcción');
+    expect(texts).not.toContain('Lo que viene llegando');
   });
 });

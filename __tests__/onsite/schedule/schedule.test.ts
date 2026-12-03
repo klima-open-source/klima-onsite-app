@@ -5,6 +5,7 @@ import { milestoneStatus } from '~/features/schedule/progress';
 import { MilestoneStatus } from '~/features/schedule/types';
 import type { MilestoneProgress } from '~/features/schedule/types';
 import {
+  ActivityState,
   CARD_MAX_LINES,
   dataDateLine,
   scheduleCardOf,
@@ -22,6 +23,7 @@ function milestone(
   name: string,
   progress: number | null,
   expected: number | null,
+  delayed = false,
 ): MilestoneProgress {
   return {
     name,
@@ -29,6 +31,9 @@ function milestone(
     expected,
     delta: progress !== null && expected !== null ? progress - expected : null,
     status: milestoneStatus(progress, expected),
+    plannedEnd: '2026-12-10',
+    projectedEnd: delayed ? '2027-01-05' : null,
+    delayed,
   };
 }
 
@@ -41,6 +46,9 @@ function copy(
       projectId: 'p1',
       progress: 61.5,
       milestones,
+      activities: [],
+      plannedOperationDate: null,
+      supplies: [],
       syncedAt: YESTERDAY_READ,
       ...over,
     },
@@ -254,5 +262,169 @@ describe('the screen', () => {
     }).rows;
     expect(row?.status).toBe(MilestoneStatus.NO_PLAN);
     expect(row?.statusWord).not.toBe('va atrás');
+  });
+});
+
+const ACTIVITIES = [
+  { name: 'Obra civil', edt: '6.1.1', progress: 100 },
+  { name: 'Cimentaciones', edt: '6.1.6', progress: 39 },
+  { name: 'Montaje de estructura', edt: '6.1.7', progress: 12.5 },
+  { name: 'Instalación DC', edt: '6.3.2', progress: 0 },
+];
+const SUPPLIES = [
+  {
+    name: 'Inversores',
+    text: 'Buscando Booking, llegada al proyecto 2026-12-17',
+  },
+  { name: 'Paneles', text: 'En zona franca, llegada al proyecto 2026-12-04' },
+  { name: 'Shelter', text: 'Booking, sin fecha de llegada definida' },
+  { name: 'Tracker', text: 'En campo, llegada al proyecto 2026-11-20' },
+];
+
+function withReport(milestones: MilestoneProgress[]): ScheduleCopy {
+  const base = copy(milestones);
+  return {
+    ...base,
+    schedule: {
+      ...base.schedule,
+      activities: ACTIVITIES,
+      supplies: SUPPLIES,
+      plannedOperationDate: '2027-03-04',
+    },
+  };
+}
+
+describe('the card with the activities and the supplies', () => {
+  it('says the milestone and then the activity that is moving: the first, in order, between 1 and 99 %', () => {
+    const view = scheduleCardOf(
+      input({ copy: withReport([milestone('Cableado', 25, 50)]) }),
+    );
+    expect(view.lines).toEqual([
+      'Cableado: va atrás',
+      'En marcha: Cimentaciones (39 %)',
+    ]);
+    expect(view.lines.length).toBeLessThanOrEqual(CARD_MAX_LINES);
+  });
+
+  it('a done activity and one not begun are not «moving»; with none moving there is no second line', () => {
+    const only = (progress: number) =>
+      scheduleCardOf(
+        input({
+          copy: {
+            ...withReport([milestone('Cableado', 25, 50)]),
+            schedule: {
+              ...withReport([milestone('Cableado', 25, 50)]).schedule,
+              activities: [{ name: 'X', edt: '1', progress }],
+            },
+          },
+        }),
+      ).lines;
+    expect(only(0)).toEqual(['Cableado: va atrás']);
+    expect(only(100)).toEqual(['Cableado: va atrás']);
+    expect(only(1)).toEqual(['Cableado: va atrás', 'En marcha: X (1 %)']);
+    expect(only(99)).toEqual(['Cableado: va atrás', 'En marcha: X (99 %)']);
+  });
+
+  it('on the storekeeper’s home the next supply with a date, not a past one, takes the second line', () => {
+    const view = scheduleCardOf(
+      input({
+        copy: withReport([milestone('Cableado', 25, 50)]),
+        showSupplies: true,
+      }),
+    );
+    expect(view.lines).toEqual([
+      'Cableado: va atrás',
+      'Llega: Paneles, 4 de diciembre',
+    ]);
+  });
+
+  it('with no supply to wait for (no date, or only past ones) the storekeeper gets the activity line like anyone', () => {
+    const base = withReport([milestone('Cableado', 25, 50)]);
+    const lines = scheduleCardOf(
+      input({
+        copy: {
+          ...base,
+          schedule: {
+            ...base.schedule,
+            supplies: [SUPPLIES[2]!, SUPPLIES[3]!],
+          },
+        },
+        showSupplies: true,
+      }),
+    ).lines;
+    expect(lines).toEqual([
+      'Cableado: va atrás',
+      'En marcha: Cimentaciones (39 %)',
+    ]);
+  });
+
+  it('«va atrás» when Solarverso says the milestone is delayed, even within the margin; never otherwise', () => {
+    const line = (delayed: boolean) =>
+      scheduleCardOf(
+        input({ copy: copy([milestone('Hincado', 50, 50, delayed)]) }),
+      ).lines[0];
+    expect(line(true)).toBe('Hincado: va atrás');
+    expect(line(false)).toBe('Hincado: al día');
+    // Delayed with nothing to compare is still Solarverso's word, but a milestone with no numbers and no flag is not.
+    expect(
+      scheduleCardOf(input({ copy: copy([milestone('Hincado', 0, null)]) }))
+        .lines[0],
+    ).toBe('Avance de la obra: 62 %');
+  });
+
+  it('a schedule with only activities has something to say', () => {
+    const view = scheduleCardOf(
+      input({
+        copy: {
+          ...withReport([]),
+          schedule: { ...withReport([]).schedule, progress: null },
+        },
+      }),
+    );
+    expect(view.state).toBe(ScheduleCardState.SHOWN);
+    expect(view.lines).toEqual(['En marcha: Cimentaciones (39 %)']);
+  });
+});
+
+describe('the screen with the activities and the supplies', () => {
+  const screen = scheduleScreenOf({
+    ...input({ copy: withReport([milestone('Cableado', 25, 50, true)]) }),
+    fresh: true,
+  });
+
+  it('lists every activity in order, marking the done ones and leaving the ones not begun quiet', () => {
+    expect(
+      screen.activities.map(row => [row.name, row.state, row.label]),
+    ).toEqual([
+      ['Obra civil', ActivityState.DONE, 'Listo'],
+      ['Cimentaciones', ActivityState.MOVING, '39 %'],
+      ['Montaje de estructura', ActivityState.MOVING, '13 %'],
+      ['Instalación DC', ActivityState.NOT_STARTED, '0 %'],
+    ]);
+  });
+
+  it('lists the supplies as Solarverso says them, by name', () => {
+    expect(screen.supplies).toEqual(SUPPLIES);
+  });
+
+  it('says the planned end and the projected end of the milestone, and the operation date', () => {
+    expect(screen.rows[0]?.dateLines).toEqual([
+      'Fin planeado: 10 de diciembre',
+      'Fin proyectado: 5 de enero',
+    ]);
+    expect(screen.rows[0]?.statusWord).toBe('va atrás');
+    expect(screen.operationLine).toBe('Operación estimada: 4 de marzo');
+  });
+
+  it('without the report it lists no activity and no supply, and says nothing about them', () => {
+    const plain = scheduleScreenOf({
+      ...input({ copy: copy([milestone('A', 50, 50)]) }),
+      fresh: true,
+    });
+    expect([plain.activities, plain.supplies, plain.operationLine]).toEqual([
+      [],
+      [],
+      null,
+    ]);
   });
 });

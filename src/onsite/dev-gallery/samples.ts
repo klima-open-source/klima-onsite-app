@@ -28,7 +28,11 @@ import type { MyBlocker } from '~/features/reports/types';
 import { PhotoRefusal } from '~/features/fotograma/rules';
 import type { TodayPhotoPoint } from '~/features/fotograma/types';
 import { milestoneStatus } from '~/features/schedule/progress';
-import type { MilestoneProgress } from '~/features/schedule/types';
+import type {
+  MilestoneProgress,
+  ScheduleActivity,
+  ScheduleSupply,
+} from '~/features/schedule/types';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
 import { todayIn } from '~/utils/date';
@@ -550,6 +554,7 @@ function milestone(
   name: string,
   progress: number | null,
   expected: number | null,
+  delayed = false,
 ): MilestoneProgress {
   return {
     name,
@@ -557,21 +562,46 @@ function milestone(
     expected,
     delta: progress !== null && expected !== null ? progress - expected : null,
     status: milestoneStatus(progress, expected),
+    plannedEnd: '2026-12-20',
+    projectedEnd: delayed ? '2027-01-12' : null,
+    delayed,
   };
 }
 
 /** The milestones of the sample obra, as the server sends them: most behind first, the one without a plan last. */
 export const SAMPLE_MILESTONES: MilestoneProgress[] = [
-  milestone('Cableado', 25, 50),
+  milestone('Cableado', 25, 50, true),
   milestone('Montaje', 40, 41),
   milestone('Hincado', 70, 55),
   milestone('Puesta a tierra', 5, null),
 ];
 
-/** The schedule of the sample obra as read `daysAgo` days ago (and so as the phone holds it). */
+/** The construction activities of the sample obra, in the order of their breakdown: done, moving and not begun. */
+export const SAMPLE_ACTIVITIES: ScheduleActivity[] = [
+  { name: 'Obra civil', edt: '6.1.1', progress: 100 },
+  { name: 'Cimentaciones', edt: '6.1.6', progress: 39 },
+  { name: 'Montaje de estructura', edt: '6.1.7', progress: 12.5 },
+  { name: 'Instalación DC', edt: '6.3.2', progress: 0 },
+];
+
+/** The supplies of the sample obra as Solarverso words them. */
+export const SAMPLE_SUPPLIES: ScheduleSupply[] = [
+  {
+    name: 'Inversores',
+    text: 'Buscando Booking, llegada al proyecto 2999-12-17',
+  },
+  { name: 'Paneles', text: 'En zona franca, llegada al proyecto 2999-12-04' },
+  { name: 'Shelter', text: 'Booking, sin fecha de llegada definida' },
+];
+
+/**
+ * The schedule of the sample obra as read `daysAgo` days ago (and so as the phone holds it); `withReport` false is an
+ * obra whose project report has not been read yet: milestones only.
+ */
 export function sampleScheduleCopy(
   daysAgo: number,
   milestones: MilestoneProgress[] = SAMPLE_MILESTONES,
+  withReport = true,
 ): ScheduleCopy {
   const readAt = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
   return {
@@ -579,6 +609,9 @@ export function sampleScheduleCopy(
       projectId: SAMPLE_PROJECT.id,
       progress: 61.5,
       milestones,
+      activities: withReport ? SAMPLE_ACTIVITIES : [],
+      plannedOperationDate: withReport ? '2027-03-04' : null,
+      supplies: withReport ? SAMPLE_SUPPLIES : [],
       syncedAt: readAt.toISOString(),
     },
     fetchedAt: new Date().toISOString(),
@@ -591,6 +624,9 @@ export const SAMPLE_SCHEDULE_NONE: ScheduleCopy = {
     projectId: SAMPLE_PROJECT.id,
     progress: null,
     milestones: [],
+    activities: [],
+    plannedOperationDate: null,
+    supplies: [],
     syncedAt: null,
   },
   fetchedAt: new Date().toISOString(),

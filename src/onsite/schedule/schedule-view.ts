@@ -13,12 +13,15 @@ export interface ScheduleHomeView {
 export function scheduleHomeViewOf(
   view: ScheduleView,
   open: () => void,
+  /** The storekeeper's home: the next supply with a date takes the second line. */
+  showSupplies = false,
 ): ScheduleHomeView | null {
   const card = scheduleCardOf({
     enabled: view.enabled,
     copy: view.copy,
     settled: view.settled,
     today: bogotaDay(),
+    showSupplies,
   });
   return card.state === ScheduleCardState.HIDDEN
     ? null

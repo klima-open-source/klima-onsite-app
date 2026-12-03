@@ -99,6 +99,7 @@ import {
   SAMPLE_PHOTO_POINT,
   SAMPLE_PHOTO_URI,
   SAMPLE_PROJECT,
+  SAMPLE_MILESTONES,
   SAMPLE_SCHEDULE_NONE,
   sampleScheduleCopy,
   SAMPLE_USER_OF,
@@ -355,6 +356,7 @@ function StoreHomeSample(props: {
   report: ReportView;
   jornada: Jornada | null;
   onTime: MonthOnTime | null;
+  schedule?: ScheduleHomeView | null;
 }): React.JSX.Element {
   const [reportOpen, setReportOpen] = useState(false);
   useEffect(() => {
@@ -379,6 +381,7 @@ function StoreHomeSample(props: {
       resolved={[]}
       report={props.report}
       signingOut={false}
+      schedule={props.schedule}
       onOpenReport={() => setReportOpen(true)}
       onSendNow={noop}
       onOpenJornada={noop}
@@ -685,6 +688,31 @@ const STATES: ReadonlyArray<{
     render: () => homeWithSchedule(sampleScheduleCopy(1)),
   },
   {
+    title: 'Cómo va la obra · tarjeta · almacenista, con el próximo suministro',
+    render: () => (
+      <StoreHomeSample
+        report={SAMPLE_REPORTS.idle}
+        jornada={null}
+        onTime={null}
+        schedule={scheduleHomeViewOf(
+          {
+            enabled: true,
+            copy: sampleScheduleCopy(1),
+            fresh: true,
+            settled: true,
+          },
+          noop,
+          true,
+        )}
+      />
+    ),
+  },
+  {
+    title: 'Cómo va la obra · tarjeta · aún sin el reporte de actividades',
+    render: () =>
+      homeWithSchedule(sampleScheduleCopy(1, SAMPLE_MILESTONES, false)),
+  },
+  {
     title: 'Cómo va la obra · tarjeta · datos de hoy',
     render: () => homeWithSchedule(sampleScheduleCopy(0)),
   },
@@ -703,6 +731,11 @@ const STATES: ReadonlyArray<{
   {
     title: 'Cómo va la obra · pantalla · todas las etapas',
     render: () => scheduleScreen(sampleScheduleCopy(1)),
+  },
+  {
+    title: 'Cómo va la obra · pantalla · aún sin el reporte de actividades',
+    render: () =>
+      scheduleScreen(sampleScheduleCopy(1, SAMPLE_MILESTONES, false)),
   },
   {
     title: 'Cómo va la obra · pantalla · sin señal, la copia del teléfono',

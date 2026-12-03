@@ -40,7 +40,11 @@ export function StoreHome(props: StoreHomeProps): React.JSX.Element {
   const { jornada } = useJornada();
   const { changed } = useMyRequests();
   const onTime = useMyOnTime();
-  const schedule = scheduleHomeViewOf(useMySchedule(), props.onOpenSchedule);
+  const schedule = scheduleHomeViewOf(
+    useMySchedule(),
+    props.onOpenSchedule,
+    true,
+  );
   const photoDay = photoDayViewOf(usePhotoDay(), props.onOpenPhoto);
   const { tell } = report;
 

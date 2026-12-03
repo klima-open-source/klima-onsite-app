@@ -16,6 +16,16 @@ export const SCHEDULE_TEXTS = {
   noPlan: 'sin plan para comparar',
   /** `Avance de la obra: 61 %`, only when no milestone can be compared. */
   overall: (percent: string) => `Avance de la obra: ${percent}`,
+  /** `En marcha: Cimentaciones (39 %)`: the activity that is moving. */
+  moving: (name: string, percent: string) => `En marcha: ${name} (${percent})`,
+  /** `Llega: Paneles, 4 de diciembre`: the next supply with a date. */
+  arrives: (name: string, day: string) => `Llega: ${name}, ${day}`,
+  plannedEnd: (day: string) => `Fin planeado: ${day}`,
+  projectedEnd: (day: string) => `Fin proyectado: ${day}`,
+  operation: (day: string) => `Operación estimada: ${day}`,
+  construction: 'Construcción',
+  arriving: 'Lo que viene llegando',
+  activityDone: 'Listo',
   today: 'Datos de hoy',
   yesterday: 'Datos de ayer',
   /** `Datos del 30 de noviembre` */

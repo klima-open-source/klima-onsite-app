@@ -20,8 +20,8 @@ import {
   TextTone,
 } from '../../ui/tokens';
 import { bogotaDay } from '../version';
-import { scheduleScreenOf, ScheduleCardState } from './schedule';
-import type { MilestoneRow, ScheduleScreenView } from './schedule';
+import { ActivityState, scheduleScreenOf, ScheduleCardState } from './schedule';
+import type { ActivityRow, MilestoneRow, ScheduleScreenView } from './schedule';
 import { SCHEDULE_TEXTS } from './texts';
 import { useMySchedule } from './use-my-schedule';
 
@@ -31,6 +31,8 @@ const PERCENT_FULL = 100;
 
 /** What the tests find the bar of a milestone by. */
 export const SCHEDULE_BAR_TEST_ID = 'schedule-bar';
+/** What the tests find the bar of an activity by. */
+export const ACTIVITY_BAR_TEST_ID = 'activity-bar';
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
@@ -57,6 +59,24 @@ const styles = StyleSheet.create({
     width: MARK_WIDTH,
     backgroundColor: JORNADA_COLORS.acentoBorde,
   },
+  thin: {
+    height: BAR_HEIGHT / 2,
+    marginTop: JORNADA_SPACE.xs,
+    borderRadius: JORNADA_RADIUS.control,
+    backgroundColor: JORNADA_COLORS.marcaSuave,
+    overflow: 'hidden',
+  },
+  thinDone: {
+    height: BAR_HEIGHT / 2,
+    backgroundColor: JORNADA_COLORS.marca,
+  },
+  activity: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'baseline',
+  },
+  activityName: { flex: 1, marginRight: JORNADA_SPACE.sm },
+  section: { marginTop: JORNADA_SPACE.sm, marginBottom: JORNADA_SPACE.sm },
   numbers: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -104,7 +124,52 @@ function MilestoneCard(props: { row: MilestoneRow }): React.JSX.Element {
           {expected}
         </JText>
       </View>
+      {row.dateLines.map(line => (
+        <JText key={line} role={TextRole.BODY} tone={TextTone.SOFT}>
+          {line}
+        </JText>
+      ))}
     </Card>
+  );
+}
+
+/** One activity of the construction: its name, its percentage and a thin bar; a done one is marked, one not begun is quiet. */
+function ActivityLine(props: { row: ActivityRow }): React.JSX.Element {
+  const { row } = props;
+  const quiet = row.state === ActivityState.NOT_STARTED;
+  return (
+    <View style={styles.section}>
+      <View style={styles.activity}>
+        <View style={styles.activityName}>
+          <JText
+            role={TextRole.BODY}
+            tone={quiet ? TextTone.SOFT : TextTone.DEFAULT}
+          >
+            {row.name}
+          </JText>
+        </View>
+        <JText
+          role={TextRole.LABEL}
+          tone={
+            row.state === ActivityState.DONE
+              ? TextTone.SUCCESS
+              : quiet
+              ? TextTone.SOFT
+              : TextTone.DEFAULT
+          }
+        >
+          {row.label}
+        </JText>
+      </View>
+      <View
+        testID={ACTIVITY_BAR_TEST_ID}
+        accessible
+        accessibilityLabel={`${row.name}. ${row.label}.`}
+        style={styles.thin}
+      >
+        <View style={[styles.thinDone, { width: `${row.progress}%` }]} />
+      </View>
+    </View>
   );
 }
 
@@ -156,6 +221,13 @@ export function ScheduleScreenBody(props: {
                 </JText>
               </View>
             ) : null}
+            {view.operationLine ? (
+              <View style={styles.small}>
+                <JText role={TextRole.BODY} tone={TextTone.SOFT}>
+                  {view.operationLine}
+                </JText>
+              </View>
+            ) : null}
             <View style={styles.gap} />
             {view.rows.map(row => (
               <View key={row.name}>
@@ -163,6 +235,29 @@ export function ScheduleScreenBody(props: {
                 <View style={styles.gap} />
               </View>
             ))}
+            {view.activities.length > 0 ? (
+              <Card
+                variant={CardVariant.PLAIN}
+                title={SCHEDULE_TEXTS.construction}
+              >
+                {view.activities.map(row => (
+                  <ActivityLine key={`${row.name}`} row={row} />
+                ))}
+              </Card>
+            ) : null}
+            {view.activities.length > 0 ? <View style={styles.gap} /> : null}
+            {view.supplies.length > 0 ? (
+              <Card variant={CardVariant.PLAIN} title={SCHEDULE_TEXTS.arriving}>
+                {view.supplies.map(supply => (
+                  <View key={supply.name} style={styles.section}>
+                    <JText role={TextRole.LABEL}>{supply.name}</JText>
+                    <JText role={TextRole.BODY} tone={TextTone.SOFT}>
+                      {supply.text}
+                    </JText>
+                  </View>
+                ))}
+              </Card>
+            ) : null}
           </>
         ) : null}
       </ScrollView>
