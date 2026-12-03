@@ -15,6 +15,13 @@ import type { OnsiteApi } from '../net/api';
 const SCHEDULE_TIMEOUT_MS = 15_000;
 const MESSAGE_MALFORMED = 'La respuesta del servidor no es válida.';
 
+/** What the server already caps (`solarverso.ts`): the phone does not take more than it. */
+const NAME_MAX = 120;
+const EDT_MAX = 24;
+const SUPPLY_TEXT_MAX = 240;
+const MAX_ACTIVITIES = 200;
+const MAX_SUPPLIES = 60;
+
 const Percent = z.number().finite().nullable();
 
 /** A schedule as the server answers, and as the copy on the phone is read: the same shape both times. */
@@ -37,11 +44,12 @@ export const ProjectScheduleSchema = z.object({
   activities: z
     .array(
       z.object({
-        name: z.string(),
-        edt: z.string(),
+        name: z.string().max(NAME_MAX),
+        edt: z.string().max(EDT_MAX),
         progress: z.number().finite().min(0).max(100),
       }),
     )
+    .max(MAX_ACTIVITIES)
     .default([]),
   plannedOperationDate: z.string().nullable().default(null),
   supplies: z

@@ -5,7 +5,10 @@
  * obra) is not made up. The words describe the obra, never the person.
  */
 import { APP_TIME_ZONE } from '~/config/app';
-import { SCHEDULE_STALE_AFTER_DAYS } from '~/features/schedule/progress';
+import {
+  isCalendarDay,
+  SCHEDULE_STALE_AFTER_DAYS,
+} from '~/features/schedule/progress';
 import { MilestoneStatus } from '~/features/schedule/types';
 import type {
   MilestoneProgress,
@@ -138,28 +141,44 @@ function movingLine(activities: readonly ScheduleActivity[]): string | null {
     : null;
 }
 
-const SUPPLY_DAY = /\d{4}-\d{2}-\d{2}/;
-
-/** `2026-12-04` as «4 de diciembre», the day itself whatever the phone's zone. */
-function dayText(day: string): string {
-  return dayAndMonth(`${day}T12:00:00-05:00`, APP_TIME_ZONE);
+/** `2026-12-04` as «4 de diciembre», the day itself whatever the phone's zone; null for a day that does not exist. */
+function dayText(day: string): string | null {
+  return isCalendarDay(day)
+    ? dayAndMonth(`${day}T12:00:00-05:00`, APP_TIME_ZONE)
+    : null;
 }
 
-/** The next supply that has an arrival date, today or later: «Llega: Paneles, 4 de diciembre». */
+/** The date after «llegada» in the text: «llegada al proyecto 2026-12-04». Accents and case do not matter. */
+const ARRIVAL_DAY = /llegada[^0-9]*(\d{4}-\d{2}-\d{2})/;
+
+/**
+ * The day a supply arrives: only the date that follows «llegada» counts (a dispatch or order date is not an arrival),
+ * and only if it is a real day. Null when the text gives none.
+ */
+export function arrivalDayOf(text: string): string | null {
+  const plain = text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const day = ARRIVAL_DAY.exec(plain)?.[1];
+  return day !== undefined && isCalendarDay(day) ? day : null;
+}
+
+/** The nearest arrival from today on: «Llega: Paneles, 4 de diciembre». A supply with no date, or one past, is not it. */
 function nextSupplyLine(
   supplies: readonly ScheduleSupply[],
   today: string,
 ): string | null {
   const dated = supplies
     .flatMap(supply => {
-      const day = SUPPLY_DAY.exec(supply.text)?.[0];
-      return day !== undefined && day >= today
-        ? [{ name: supply.name, day }]
-        : [];
+      const day = arrivalDayOf(supply.text);
+      return day !== null && day >= today ? [{ name: supply.name, day }] : [];
     })
     .sort((a, b) => a.day.localeCompare(b.day));
   const next = dated[0];
-  return next ? SCHEDULE_TEXTS.arrives(next.name, dayText(next.day)) : null;
+  return next
+    ? SCHEDULE_TEXTS.arrives(next.name, dayText(next.day) ?? next.day)
+    : null;
 }
 
 const card = (
@@ -255,6 +274,12 @@ function clamp(value: number): number {
   return Math.min(PERCENT_FULL, Math.max(0, value));
 }
 
+/** The line of a date Solarverso gave, if it is a real day; otherwise nothing. */
+function endLine(day: string | null, say: (day: string) => string): string[] {
+  const text = day === null ? null : dayText(day);
+  return text === null ? [] : [say(text)];
+}
+
 function rowOf(milestone: MilestoneProgress): MilestoneRow {
   const status = effectiveStatus(milestone);
   return {
@@ -272,12 +297,8 @@ function rowOf(milestone: MilestoneProgress): MilestoneRow {
         ? null
         : SCHEDULE_TEXTS.expected(percentText(milestone.expected)),
     dateLines: [
-      ...(milestone.plannedEnd
-        ? [SCHEDULE_TEXTS.plannedEnd(dayText(milestone.plannedEnd))]
-        : []),
-      ...(milestone.projectedEnd
-        ? [SCHEDULE_TEXTS.projectedEnd(dayText(milestone.projectedEnd))]
-        : []),
+      ...endLine(milestone.plannedEnd, SCHEDULE_TEXTS.plannedEnd),
+      ...endLine(milestone.projectedEnd, SCHEDULE_TEXTS.projectedEnd),
     ],
   };
 }
@@ -341,9 +362,9 @@ export function scheduleScreenOf(
       schedule.progress === null
         ? null
         : SCHEDULE_TEXTS.overall(percentText(schedule.progress)),
-    operationLine: schedule.plannedOperationDate
-      ? SCHEDULE_TEXTS.operation(dayText(schedule.plannedOperationDate))
-      : null,
+    operationLine:
+      endLine(schedule.plannedOperationDate, SCHEDULE_TEXTS.operation)[0] ??
+      null,
     dateLine: dataDateLine(syncedAt, input.today),
     savedLine: input.fresh ? null : SCHEDULE_TEXTS.savedOnPhone,
     rows: schedule.milestones.map(rowOf),

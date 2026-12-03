@@ -6,6 +6,7 @@ import { MilestoneStatus } from '~/features/schedule/types';
 import type { MilestoneProgress } from '~/features/schedule/types';
 import {
   ActivityState,
+  arrivalDayOf,
   CARD_MAX_LINES,
   dataDateLine,
   scheduleCardOf,
@@ -426,5 +427,84 @@ describe('the screen with the activities and the supplies', () => {
       [],
       null,
     ]);
+  });
+});
+
+describe('the arrival of a supply', () => {
+  it.each([
+    ['llegada al proyecto 2026-12-04', '2026-12-04'],
+    ['En zona franca, Llegada al proyecto 2026-12-04', '2026-12-04'],
+    ['LLEGADA AL PROYECTO 2026-12-04', '2026-12-04'],
+    ['llegada estimada: 2026-12-04', '2026-12-04'],
+    // A dispatch date before the arrival is not the arrival.
+    ['Despacho 2026-11-28 · llegada al proyecto 2026-12-04', '2026-12-04'],
+    // An order date after it neither.
+    ['llegada al proyecto 2026-12-04 · pedido 2026-12-20', '2026-12-04'],
+    // Two dates, none after «llegada».
+    ['Despacho 2026-11-28, pedido 2026-12-20', null],
+    ['Booking, sin fecha de llegada definida', null],
+    ['llegada al proyecto 2026-13-45', null],
+    ['llegada al proyecto 2026-02-30', null],
+    ['2026-12-04', null],
+    ['', null],
+  ])('%j -> %j', (text, day) => {
+    expect(arrivalDayOf(text)).toBe(day);
+  });
+
+  function lineFor(texts: string[], showSupplies = true) {
+    const base = copy([milestone('Cableado', 25, 50)]);
+    return scheduleCardOf(
+      input({
+        copy: {
+          ...base,
+          schedule: {
+            ...base.schedule,
+            supplies: texts.map((text, i) => ({ name: `S${i}`, text })),
+          },
+        },
+        showSupplies,
+      }),
+    ).lines[1];
+  }
+
+  it('the storekeeper’s next supply is the nearest arrival from today on, whatever the order they come in', () => {
+    expect(
+      lineFor([
+        'llegada al proyecto 2026-12-17',
+        'llegada al proyecto 2026-12-04',
+        'llegada al proyecto 2026-11-20',
+      ]),
+    ).toBe('Llega: S1, 4 de diciembre');
+    expect(lineFor(['llegada al proyecto 2026-12-03'])).toBe(
+      'Llega: S0, 3 de diciembre',
+    );
+  });
+
+  it('never says «Llega» for a past arrival, a supply with no arrival date, or a false date', () => {
+    for (const text of [
+      'llegada al proyecto 2026-12-02',
+      'Despacho 2026-12-20',
+      'llegada al proyecto 2026-13-45',
+      'Booking, sin fecha de llegada definida',
+    ]) {
+      expect(lineFor([text])).toBeUndefined();
+    }
+  });
+
+  it('a date of the plan that does not exist is left out of the screen, not shown as «Invalid Date»', () => {
+    const base = copy([
+      { ...milestone('A', 50, 50), plannedEnd: '2026-13-45' },
+    ]);
+    const screen = scheduleScreenOf({
+      ...input({
+        copy: {
+          ...base,
+          schedule: { ...base.schedule, plannedOperationDate: '2026-99-99' },
+        },
+      }),
+      fresh: true,
+    });
+    expect(screen.rows[0]?.dateLines).toEqual([]);
+    expect(screen.operationLine).toBeNull();
   });
 });
