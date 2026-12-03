@@ -47,6 +47,14 @@ describe('PeopleService', () => {
     ])
   })
 
+  it('imports the office’s rows in one call, as they are', async () => {
+    const rows = [
+      { cedula: '1000000001', name: 'Persona Prueba', company: 'Empresa Falsa', role: ClaimableRole.RESIDENT },
+    ]
+    await new PeopleService().importPeople(rows)
+    expect(request).toHaveBeenCalledExactlyOnceWith('/api/people/import', { method: 'POST', body: { rows } })
+  })
+
   it('reads and writes the office’s switch', async () => {
     const service = new PeopleService()
     await service.loadAccessSwitch()

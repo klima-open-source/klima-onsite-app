@@ -11,6 +11,12 @@ el acceso: registra a la persona, le da su clave de un solo uso, restablece su a
 - **Personas** (`PeopleList`, `usePeopleOfProject`): lista con estado y último evento; aviso visible si hubo un
   teléfono nuevo o un bloqueo en los últimos 7 días (`needsAttention`). Acciones según las banderas que manda el
   servidor (`canReset`, `canRetire`, `canReinstate`, `canMove`).
+- **Importar listado** (`ImportPeoplePanel`, `useImportPeople`, `import.ts`, solo oficina): se pegan filas copiadas de la
+  hoja de cálculo (separadas por tabulación: nombre, empresa, cédula, cargo y, opcional, código de obra). El cargo se
+  traduce a rol (`roleOfJobTitle`: «almacenista»; «sst» o «hseq»; «residente»; lo demás es solo asistencia y no se
+  importa, salvo que la oficina elija un rol en esa fila). Una obra desconocida se importa sin obra. Se envía en
+  llamadas de 300 filas; el resumen cuenta por resultado y lista las filas que fallaron. Las cédulas solo viven en el
+  texto del formulario, que se borra al terminar bien. Nadie recibe clave: se entrega una por una con «Restablecer acceso».
 - **Acceso por cédula** (`AccessSwitchPanel`, `useAccessSwitch`, solo oficina): interruptor general con aviso de requisitos.
 
 ## Rol -> acción
@@ -33,19 +39,19 @@ Solo en estado local, mientras el diálogo (`ActivationKeyDialog`) está abierto
 `useState`, el payload de SSR, la URL, almacenamiento ni `logger`. Los servicios la devuelven una vez (`register`,
 `resetAccess`) y nada más la lee.
 
-## Contrato asumido (confirmar contra el servidor)
+## Contrato con el servidor
 
-Escrito antes de que existiera el informe del servidor; si algo difiere, el único lugar es `services/people.ts` y
-`types.ts`:
+Verificado contra los manejadores y `server/utils/people-repository.ts` (el servidor manda; si algo cambia, el único
+lugar en la web es `services/people.ts` y `types.ts`):
 
-- `GET /api/people?page=` -> `Page<RegisteredPerson>` (con `lastEvent` y las banderas `can*`).
-- `POST /api/people` `{ projectId, cedula, name, company, role }` -> `{ person, activationKey }`.
-- `POST /api/people/:id/reset-access` -> `{ activationKey }`; `retire`, `reinstate` -> 204; `move` `{ projectId }` -> 204.
-- `GET|PUT /api/people/access-switch` -> `{ enabled }` / `{ enabled }`.
-- Valores de `AccessStatus` y `AccessEventKind` (en `types.ts`) tal como los pensamos; un valor que el servidor invente no tiene texto.
-- En esta rama las rutas viejas de reclamos, códigos y ajustes siguen en `server/` (las quita la rama del servidor), y con
-  ellas los tipos viejos de `types.ts` (`PendingClaim`, `ClaimSettings`…) y los permisos `people:approve`, `people:code`:
-  al unir, borrarlos.
+- `GET /api/people?page=` -> `Page<RegisteredPerson>` (con `lastEvent` y las banderas `can*`; `project` es null para quien
+  se importó sin obra).
+- `POST /api/people` `{ projectId, cedula, name, company, role }` -> `{ person, activationKey }`; cédula ya registrada: 409.
+- `POST /api/people/:id/reset-access` -> `{ activationKey }`; `retire`, `reinstate` -> 204; `move` `{ projectId }` -> 204
+  (también da obra a quien se importó sin ella).
+- `POST /api/people/import` `{ rows: [{ cedula, name, company, role, projectId? }] }` (1 a 300, solo oficina) ->
+  `{ results: [{ index, outcome }] }`, sin ninguna clave.
+- `GET|PUT /api/people/access-switch` -> `{ enabled }` / 204.
 
 ## Sin verificar
 

@@ -2,6 +2,8 @@ import type { Page } from '~/features/assignments/types'
 import type {
   AccessSwitch,
   ActivationKey,
+  ImportReport,
+  ImportRow,
   NewPerson,
   RegisteredAccess,
   RegisteredPerson,
@@ -10,6 +12,7 @@ import { BaseService } from '~/core/service'
 
 enum PeopleEndpoint {
   PEOPLE = '/api/people',
+  IMPORT = '/api/people/import',
   ACCESS_SWITCH = '/api/people/access-switch',
 }
 
@@ -30,6 +33,11 @@ export class PeopleService extends BaseService {
 
   register(person: NewPerson) {
     return this.api<RegisteredAccess>(PeopleEndpoint.PEOPLE, { method: 'POST', body: person })
+  }
+
+  /** The office's list, at most 300 rows a call (the server refuses more). One outcome per row comes back, in order. */
+  importPeople(rows: ImportRow[]) {
+    return this.api<ImportReport>(PeopleEndpoint.IMPORT, { method: 'POST', body: { rows } })
   }
 
   resetAccess(personId: string) {

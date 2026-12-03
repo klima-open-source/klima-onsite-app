@@ -1,5 +1,6 @@
 import type { NewPerson, RegisteredPerson } from '~/features/people/types'
-import { AccessEventKind, AccessStatus, ClaimableRole } from '~/features/people/types'
+import { ImportProblem } from '~/features/people/import'
+import { AccessEventKind, AccessStatus, ClaimableRole, ImportOutcome } from '~/features/people/types'
 
 export const ROLE_OPTION_LABELS: Record<ClaimableRole, string> = {
   [ClaimableRole.RESIDENT]: 'Residente',
@@ -22,6 +23,22 @@ const ACCESS_EVENT_LABELS: Record<AccessEventKind, string> = {
   [AccessEventKind.RESET]: 'Se restableció su acceso',
 }
 
+export const IMPORT_OUTCOME_LABELS: Record<ImportOutcome, string> = {
+  [ImportOutcome.CREATED]: 'Registradas',
+  [ImportOutcome.ALREADY_REGISTERED]: 'Ya estaban registradas',
+  [ImportOutcome.DUPLICATE_IN_FILE]: 'Repetidas en el listado',
+  [ImportOutcome.INVALID_CEDULA]: 'Cédula no válida',
+  [ImportOutcome.INVALID_ROLE]: 'Cargo no válido',
+  [ImportOutcome.INVALID_DATA]: 'Datos no válidos',
+}
+
+export const IMPORT_PROBLEM_LABELS: Record<ImportProblem, string> = {
+  [ImportProblem.INCOMPLETE]: 'Falta el nombre o la empresa, o no caben.',
+  [ImportProblem.INVALID_CEDULA]: 'La cédula no es válida.',
+  [ImportProblem.NOT_IMPORTED]: 'Solo asistencia, no se importa.',
+  [ImportProblem.UNKNOWN_PROJECT]: 'Obra desconocida: se importa sin obra.',
+}
+
 /** How many days a new-phone sign-in or a lockout still asks the resident to look at the person's row. */
 export const ATTENTION_DAYS = 7
 
@@ -32,6 +49,7 @@ export const PEOPLE_TEXTS = {
   tabPeople: 'Personas',
   tabStorekeepers: 'Almacenistas de mi obra',
   tabAccess: 'Acceso por cédula',
+  tabImport: 'Importar listado',
 
   registerDescription:
     'Escribe los datos de la persona. Al confirmar recibirás una clave de un solo uso para entregársela en persona.',
@@ -104,6 +122,27 @@ export const PEOPLE_TEXTS = {
   switchConfirm: 'SÍ, CAMBIAR',
   switchSaved: 'Ajuste guardado.',
 
+  importDescription:
+    'Pega las filas copiadas de la hoja de cálculo, con las columnas en este orden: nombre, empresa, cédula, cargo y, si lo tiene, código de la obra. Nadie recibe clave: se entrega una por una, con «Restablecer acceso».',
+  importPlaceholder: 'Persona Prueba\tEmpresa Falsa\t1000000001\tAlmacenista\tSOLE',
+  importTextLabel: 'Filas del listado',
+  importPreview: 'Vista previa',
+  importColumnNumber: 'Fila',
+  importColumnName: 'Nombre',
+  importColumnRole: 'Cargo',
+  importColumnProblem: 'Observación',
+  importRoleNone: 'Según el cargo del listado',
+  importRoleFor: (name: string) => `Cargo de ${name}`,
+  importNoProject: 'sin obra',
+  importProjectLoadError: 'No pudimos cargar las obras: las filas con código de obra se importarían sin ella.',
+  importCount: (sendable: number, total: number) => `Se importarán ${sendable} de ${total} filas.`,
+  importSubmit: 'IMPORTAR',
+  importBusy: 'Importando…',
+  importSummaryTitle: 'Resultado de la importación',
+  importSkipped: (count: number) => `${count} fila(s) con problemas conocidos no se enviaron.`,
+  importFailedTitle: 'Filas que no se importaron',
+  importFailedRow: (number: number) => `Fila ${number}`,
+  importInterrupted: 'La importación se interrumpió. Lo que ya pasó no se repite si vuelves a importar el mismo listado.',
 } as const
 
 /** «Vas a registrar a Juan Pérez como almacenista de Solé.» */

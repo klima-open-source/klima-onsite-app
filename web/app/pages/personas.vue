@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AccessSwitchPanel from '~/features/people/components/AccessSwitchPanel.vue'
+import ImportPeoplePanel from '~/features/people/components/ImportPeoplePanel.vue'
 import PeopleList from '~/features/people/components/PeopleList.vue'
 import RegisterPersonPanel from '~/features/people/components/RegisterPersonPanel.vue'
 import { PEOPLE_TEXTS } from '~/features/people/labels'
@@ -10,6 +11,7 @@ useHead({ title: 'Personas — Klima Onsite' })
 enum Tab {
   REGISTER = 'register',
   PEOPLE = 'people',
+  IMPORT = 'import',
   ACCESS = 'access',
 }
 
@@ -31,6 +33,9 @@ const isOffice = computed(() => user.value?.role === UserRole.ADMIN)
         <GTabsTrigger v-if="can('people:retire')" :value="Tab.PEOPLE" class="h-11 text-base">
           {{ isOffice ? PEOPLE_TEXTS.tabPeople : PEOPLE_TEXTS.tabStorekeepers }}
         </GTabsTrigger>
+        <GTabsTrigger v-if="isOffice" :value="Tab.IMPORT" class="h-11 text-base">
+          {{ PEOPLE_TEXTS.tabImport }}
+        </GTabsTrigger>
         <GTabsTrigger v-if="can('people:settings')" :value="Tab.ACCESS" class="h-11 text-base">
           {{ PEOPLE_TEXTS.tabAccess }}
         </GTabsTrigger>
@@ -41,6 +46,9 @@ const isOffice = computed(() => user.value?.role === UserRole.ADMIN)
       </GTabsContent>
       <GTabsContent v-if="can('people:retire')" :value="Tab.PEOPLE">
         <PeopleList :is-office="isOffice" />
+      </GTabsContent>
+      <GTabsContent v-if="isOffice" :value="Tab.IMPORT">
+        <ImportPeoplePanel />
       </GTabsContent>
       <GTabsContent v-if="can('people:settings')" :value="Tab.ACCESS">
         <AccessSwitchPanel />

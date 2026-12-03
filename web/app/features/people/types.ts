@@ -111,6 +111,16 @@ export enum ImportOutcome {
   INVALID_DATA = 'datos_invalidos',
 }
 
+/** A row of the office's list as it travels: the cédula as digits, the role already mapped from the job title. */
+export interface ImportRow {
+  cedula: string
+  name: string
+  company: string
+  role: ClaimableRole
+  /** Absent when the project is unknown or none was given: the person is imported without one. */
+  projectId?: string
+}
+
 export interface ImportResult {
   /** The row's place in the list that was sent, from 0. */
   index: number
