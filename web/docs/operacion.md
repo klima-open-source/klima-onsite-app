@@ -596,15 +596,24 @@ código de antes del rediseño, que necesita lo que borra.
 ### 9. Para encender después (no en este despliegue)
 
 - **O&M:**
-  1. jurídica aprueba el texto, y sus datos (`{NIT}`, `{CORREO_DATOS}`, `{URL_POLITICA}`) se ponen en
-     `app/features/terms/text.ts` y se despliegan;
-  2. se publica su fila. Su huella es el sha256 en hexadecimal del `TERMS_TEXT` desplegado, en UTF-8. Si no coincide,
-     `GET /api/terms` responde «no publicado» y deja en el registro `TERMS_TEXT differs from the published hash`:
+  1. jurídica confirma el texto (**versión 2, `2026-12-03`**, en `app/features/terms/text.ts`): es más corto y neutral que el
+     primero (que nunca se publicó), dice que la app registra las visitas a los proyectos —quién, a qué proyecto, cuándo, con qué
+     fotos y notas— y no trae `{NIT}`, correo de datos ni dirección de la política: si jurídica los quiere en el texto, es una
+     versión 3 (texto nuevo, migración nueva), nunca una edición de esta. **No se enciende O&M sin esa confirmación**;
+  2. la fila de la versión 2 **ya la publica su migración** (`20261203010000_terms_v2`, que va después de
+     `20261202000000_oym_role_terms`; sola, como las demás). Su huella es el sha256 en hexadecimal del `TERMS_TEXT` desplegado, en
+     UTF-8, y una prueba mantiene la huella de la migración igual a la del texto. Si el texto desplegado no coincide con la fila,
+     `GET /api/terms` responde «no publicado» y deja en el registro `TERMS_TEXT differs from the published hash`. Si esa
+     migración se aplicó **antes** de que existiera `terms_versions`, no hizo nada y lo dijo (un `NOTICE`): se corre su `insert`
+     a mano, que es el mismo y no repite la fila:
 
      ```sql
-     insert into public.terms_versions (version, text_sha256) values ('2026-12-01', '<sha256 del texto>');
+     insert into public.terms_versions (version, text_sha256) values ('2026-12-03', 'a8961dbd09771b4c221174b153424b63edaab48213b14edb95e7329aaed88bee')
+     on conflict (version) do nothing;
      ```
 
+     Quien aceptó otra versión (o ninguna) la ve **una vez** y se le pide aceptar esta (el control de cambio de versión que ya
+     existe); sus aceptaciones anteriores quedan como historia.
      Sin esta fila ningún técnico puede aceptar los términos: toda visita se rechaza y todo ingreso responde
      `sin_terminos`;
   3. la prueba de `waitUntil` en una vista previa, el límite de inicios de sesión del robot (Supabase,
@@ -629,6 +638,9 @@ solo almacenistas de su obra) y le **entrega en persona una clave de un solo uso
 cédula + clave y se pone su propio **PIN de 4 a 8 números**; después abre con la cara cada día, y el PIN solo hace falta en un
 teléfono nuevo o tras reinstalar. No hay cola de aprobación: lo que existía (solicitudes, ventana del aprobador, códigos de
 obra, topes por obra) **ya no existe**.
+
+Justo después va **`20261203010000_terms_v2`** (sola, como las demás): publica la fila de los términos versión 2 (`2026-12-03`) si
+`terms_versions` existe, y no hace nada —lo dice— si no. Ver el paso 9 («Para encender después», O&M).
 
 Va **después** del paso 5 y **antes** del paso 7 (depende de `has_app_role`, `terms_versions` y `project_assignments` de esa
 tanda), sola, en su propia transacción, como las demás y **fuera de hora pico** (sus llaves toman un bloqueo
@@ -935,7 +947,7 @@ sus términos. Si algún día llega a 1000 granjas, el servidor lo deja en el re
 **Antes de encender el registro en el teléfono para cualquier rol que no sea técnico de O&M:** la base guarda los
 ingresos de esas cuentas **solo** si la persona aceptó un texto de términos marcado como que cubre el registro de
 ingreso de todas las cuentas (`terms_versions.covers_site_presence = true`); si no, cada ingreso responde
-`sin_terminos` y no se guarda nada. El texto de O&M (`2026-12-01`, que se publica al encender O&M: paso 9 de «Despliegue de diciembre de 2026») cubre
+`sin_terminos` y no se guarda nada. El texto de O&M (`2026-12-03`, versión 2, que publica su migración `20261203010000_terms_v2`; jurídica la confirma antes de encender O&M: paso 9 de «Despliegue de diciembre de 2026») cubre
 solo al técnico (su cláusula de la sección 2), así que sus ingresos se guardan con lo que ya aceptó. Cuando jurídica apruebe el texto con la cláusula de registro de
 ingreso (§R.6.4 del diseño), su migración lo publica con la marca, en el mismo despliegue que lo pone en
 `app/features/terms/text.ts` (`TERMS_VERSION`, `TERMS_TEXT`) y con `TERMS_REQUIRED_ROLES` para todos en la app nativa:

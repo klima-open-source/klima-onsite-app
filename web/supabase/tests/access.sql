@@ -14751,4 +14751,29 @@ begin
 end $$;
 rollback;
 
+\echo '179. terms version 2 is published by its own migration, next to whatever older texts say; an older acceptance stays and a new decision is asked for'
+begin;
+do $$
+begin
+  assert (select count(*) from public.terms_versions where version = '2026-12-03' and text_sha256 ~ '^[0-9a-f]{64}$' and not covers_site_presence) = 1,
+    'version 2 is there, with a hash, and does not cover the presence record';
+  -- Not editable once published, and not republished with other words.
+  begin
+    update public.terms_versions set text_sha256 = repeat('c', 64) where version = '2026-12-03';
+    raise exception 'a published text was edited';
+  exception when others then
+    assert sqlerrm not like 'a published text was edited', 'it was edited';
+  end;
+  -- Someone who accepted an older text keeps that acceptance and is asked about the newest one.
+  insert into public.terms_versions (version, text_sha256, published_at) values ('2026-11-29', repeat('d', 64), '2026-11-29T12:00:00Z');
+  insert into public.terms_acceptances (user_id, user_name, role, terms_version, accepted, platform, app_version)
+  values ('00000000-0000-0000-0000-000000001001', 'Olivo', 'tecnico_oym', '2026-11-29', true, 'android', '1.0.0');
+  perform test.sign_in_as('olivo');
+  assert (select current_version from public.my_terms_status()) <> '2026-11-29', 'the current version is a newer one';
+  assert (select decided_version from public.my_terms_status()) = '2026-11-29', 'her decision is still the old one, so the app asks again';
+  reset role;
+  assert (select count(*) from public.terms_acceptances where terms_version = '2026-11-29') = 1, 'and the old acceptance is still there';
+end $$;
+rollback;
+
 \echo 'ALL ACCESS CHECKS PASSED'
