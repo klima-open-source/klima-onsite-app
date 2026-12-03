@@ -807,6 +807,38 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
   jurídica y «Allow anonymous sign-ins» en Supabase, y confirmar con Supabase que la cuota de cuentas anónimas alcanza.
 - Un residente registra a sus almacenistas y entrega la clave en persona; si ve algo raro, restablece con un toque. **Un residente que solo tiene cédula (sin correo) no puede usar «Personas»**: esa pantalla pide una sesión de correo.
 
+### Cargar el listado de personal (lo corre el dueño de la base)
+
+Para tener a toda la gente registrada **antes** de que nadie abra la app. Es un script que **corre el dueño desde su terminal**, con
+su propia conexión a la base; no pasa por la API y ninguna función suya está a disposición de ningún rol de la API (ni siquiera
+`service_role`). Registra a cada persona como `registrada`, **sin clave** (las claves se entregan una por una con «Restablecer
+acceso»), con las mismas reglas que «Importar listado» de «Personas».
+
+Antes: la migración `20261203000000_cedula_accounts` aplicada (si falta, el script lo dice y no hace nada) y las dos variables en
+**tu terminal**, nunca en el chat ni en un archivo (el script no las imprime ni las escribe):
+
+```sh
+export NUXT_CEDULA_PEPPER='…'            # la misma pimienta que tiene Vercel (al menos 32 caracteres)
+export KLIMA_DB_URL='postgresql://…'     # Supabase → Project Settings → Database → Connection string (la del dueño)
+cd web
+bun run load-people listado.csv --dry-run   # lee y cuenta; no se conecta y no necesita ninguna de las dos
+bun run load-people listado.csv             # carga
+```
+
+El CSV (de la hoja guardada como CSV, con coma o con punto y coma) trae las columnas **Nombre, Empresa, Cédula, Cargo** y, si las
+tiene, **Ubicación** (se lee, no se guarda), **Código de obra** y **Correo** (la cuenta de correo que la persona ya tiene, para unirla).
+Los títulos se reconocen sin importar mayúsculas ni tildes («Cédula», «CEDULA», «cédula de ciudadanía»). Un cargo que es solo de
+asistencia (no es residente, SST ni almacenista) **se deja fuera y se cuenta**; un código de obra que no existe carga a la persona
+sin obra. La cédula se normaliza y se convierte en su huella con los **mismos módulos** que las rutas, y el cargo se convierte en rol
+con **la misma función** que usa el listado de la web: lo que cargó una cosa lo encuentra la otra.
+
+**Lo que imprime** son solo cuentas y números de fila (desde 1, después del encabezado): cuántas `creada`, `ya_registrada`…, qué
+filas eran solo asistencia, tenían una cédula inválida, datos incompletos, una obra desconocida o un correo que no se pudo unir. **Nunca**
+un nombre, una cédula, un correo ni una de las dos variables. Correrlo dos veces con el mismo archivo no crea nada nuevo. Va en lotes
+de 300, cada uno en su propia transacción. **Auditoría:** cada persona queda con el evento «registrada» cuyo actor no es ninguna
+cuenta y cuyo nombre dice `carga de mantenimiento`, y cada lote deja **una línea** en `people_maintenance_loads` (fecha, quién
+lo corrió, cuántas filas, cuántas creadas, ya estaban y no pasaron): ni un nombre ni un número.
+
 ### Lo que no se puede cambiar después de aplicar por primera vez
 
 - **Las tablas encadenadas.** Cada fila entra a `om_ledger` con el hash de `to_jsonb(fila)`. Agregar, quitar,

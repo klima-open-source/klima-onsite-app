@@ -1652,7 +1652,7 @@ grant execute on function public.erase_person(uuid) to authenticated;
 -- they are handed over, so no list of keys ever exists), and the project is optional. It answers, for each row in
 -- order, only its place and its outcome: one bad row never rejects the batch, a cédula twice in the file is told on its
 -- second row, and importing the same file again creates nothing new. Only the office.
-create function public.register_people_bulk(p_rows jsonb) returns table (idx integer, outcome public.import_outcome, email_outcome public.link_outcome)
+create function public.access_register_rows(p_rows jsonb, p_actor uuid, p_actor_name text) returns table (idx integer, outcome public.import_outcome, email_outcome public.link_outcome)
 language plpgsql
 security definer
 set search_path = ''
@@ -1660,7 +1660,6 @@ as $$
 #variable_conflict use_column
 declare
   c_max_rows constant integer := 300;
-  v_uid uuid := auth.uid();
   v_row record;
   v_hmac text;
   v_last4 text;
@@ -1672,11 +1671,7 @@ declare
   v_seen text[] := '{}';
   v_id uuid;
   v_email text;
-  v_actor text := left(public.author_display_name(), 120);
 begin
-  if v_uid is null or not public.is_admin() then
-    raise exception 'Solo la oficina importa personas.' using errcode = '42501';
-  end if;
   if p_rows is null or jsonb_typeof(p_rows) <> 'array' or jsonb_array_length(p_rows) > c_max_rows then
     raise exception 'El listado no es válido o tiene demasiadas filas.' using errcode = '22023';
   end if;
@@ -1747,11 +1742,11 @@ begin
       continue;
     end if;
     insert into public.people (full_name, cedula_hmac, cedula_last4, company, role, project_id, created_by)
-    values (v_name, v_hmac, v_last4, v_company, v_role, v_project, v_uid)
+    values (v_name, v_hmac, v_last4, v_company, v_role, v_project, p_actor)
     returning id into v_id;
     insert into public.person_credentials (person_id) values (v_id);
     insert into public.people_events (person_id, event, actor, actor_name, project_id)
-    values (v_id, 'registrada', v_uid, v_actor, v_project);
+    values (v_id, 'registrada', p_actor, p_actor_name, v_project);
     outcome := 'creada';
     if v_email is not null then
       email_outcome := public.access_link_account(v_id, v_email);
@@ -1761,8 +1756,73 @@ begin
 end;
 $$;
 
+revoke execute on function public.access_register_rows(jsonb, uuid, text) from public, anon, authenticated;
+
+create function public.register_people_bulk(p_rows jsonb) returns table (idx integer, outcome public.import_outcome, email_outcome public.link_outcome)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null or not public.is_admin() then
+    raise exception 'Solo la oficina importa personas.' using errcode = '42501';
+  end if;
+  return query select * from public.access_register_rows(p_rows, auth.uid(), left(public.author_display_name(), 120));
+end;
+$$;
+
 revoke execute on function public.register_people_bulk(jsonb) from public, anon;
 grant execute on function public.register_people_bulk(jsonb) to authenticated;
+
+-- The same load for the DATABASE OWNER, for the company's staff list before anyone is in the app: run from the owner's
+-- own connection (`web/scripts/load-people.ts`), never from the API — nobody holds a grant on it, `service_role`
+-- included. The rows go through exactly the rules of the office's import, with no key issued. Each call leaves ONE line
+-- in `people_maintenance_loads` with the counts (never a name or a number) and every person it creates a `registrada`
+-- event whose actor is no account and whose name says it was a maintenance load.
+create table public.people_maintenance_loads (
+  id uuid primary key default gen_random_uuid(),
+  loaded_at timestamptz not null default clock_timestamp(),
+  loaded_by text not null default session_user,
+  rows_received integer not null,
+  created integer not null,
+  already_registered integer not null,
+  refused integer not null
+);
+alter table public.people_maintenance_loads enable row level security;
+revoke all on public.people_maintenance_loads from public, anon, authenticated;
+
+create function public.maintenance_register_people(p_rows jsonb) returns table (idx integer, outcome public.import_outcome, email_outcome public.link_outcome)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_all jsonb;
+begin
+  select coalesce(jsonb_agg(to_jsonb(r) order by r.idx), '[]'::jsonb) into v_all
+  from public.access_register_rows(p_rows, null, 'carga de mantenimiento') r;
+  insert into public.people_maintenance_loads (rows_received, created, already_registered, refused)
+  select jsonb_array_length(p_rows),
+         count(*) filter (where e ->> 'outcome' = 'creada'),
+         count(*) filter (where e ->> 'outcome' = 'ya_registrada'),
+         count(*) filter (where e ->> 'outcome' not in ('creada', 'ya_registrada'))
+  from jsonb_array_elements(v_all) e;
+  return query
+  select (e ->> 'idx')::integer, (e ->> 'outcome')::public.import_outcome, (e ->> 'email_outcome')::public.link_outcome
+  from jsonb_array_elements(v_all) e
+  order by 1;
+end;
+$$;
+
+revoke execute on function public.maintenance_register_people(jsonb) from public, anon, authenticated;
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke execute on function public.maintenance_register_people(jsonb) from service_role;
+    revoke execute on function public.access_register_rows(jsonb, uuid, text) from service_role;
+  end if;
+end
+$$;
 
 -- ─── The switch ──────────────────────────────────────────────────────────────
 

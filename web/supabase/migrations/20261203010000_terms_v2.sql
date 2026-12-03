@@ -11,6 +11,8 @@
 -- publishes the row. Version `2026-12-01` was never published in any migration.
 --
 -- Legal confirms this text before the O&M role is turned on (docs/klima-onsite/ENTREGA.md).
+set local lock_timeout = '3s';
+
 do $$
 begin
   if to_regclass('public.terms_versions') is null then

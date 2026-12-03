@@ -14621,6 +14621,18 @@ begin
   return v_out;
 end;
 $$;
+-- A report written as that account on that project: with the legacy `kind` when the clean-up that drops it has not run.
+create function test.put_report(p_id uuid, p_project uuid, p_author uuid, p_name text, p_date date) returns void language plpgsql as $$
+begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'reports' and column_name = 'kind' and is_nullable = 'NO') then
+    insert into public.reports (id, project_id, author_id, author_name, kind, moment, report_date, captured_at)
+    values (p_id, p_project, p_author, p_name, 'inicio', 'manana', p_date, p_date + time '12:00');
+  else
+    insert into public.reports (id, project_id, author_id, author_name, moment, report_date, captured_at)
+    values (p_id, p_project, p_author, p_name, 'manana', p_date, p_date + time '12:00');
+  end if;
+end;
+$$;
 do $$
 declare
   v_p1 constant uuid := '10000000-0000-0000-0000-000000000001';
@@ -14638,8 +14650,7 @@ begin
   -- reading shows it: a project member reads the project's reports anyway).
   v_key := test.register('dario', '1770000001', 'almacenista', v_p1, 'Persona Uno');
   assert test.try_key(v_old, '1770000001', v_key) ->> 'outcome' = 'ok', 'activated on the old phone';
-  insert into public.reports (id, project_id, author_id, author_name, moment, report_date, captured_at)
-  values (v_report, v_p2, v_old, 'Persona Uno', 'manana', '2026-11-27', '2026-11-27T12:00:00Z');
+  perform test.put_report(v_report, v_p2, v_old, 'Persona Uno', '2026-11-27');
   assert test.as_uid(v_old, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '1', 'the old phone reads it';
   assert test.as_uid(v_old, 'select to_jsonb(array(select public.my_accounts()))') = to_jsonb(array[v_old]), 'her accounts: the one she has';
   -- She enters on a new phone: the old one is no longer hers, and she reads what she wrote on it.
@@ -14669,8 +14680,7 @@ begin
   assert test.as_uid(v_new, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '1', 'reinstated: it is there again';
 
   -- Joining an email account. Only the office; one outcome for each way it can fail.
-  insert into public.reports (id, project_id, author_id, author_name, moment, report_date, captured_at)
-  values (v_ana_report, v_p2, v_ana, 'Ana', 'manana', '2026-11-26', '2026-11-26T12:00:00Z');
+  perform test.put_report(v_ana_report, v_p2, v_ana, 'Ana', '2026-11-26');
   assert test.as_uid(v_new, format('select to_jsonb(count(*)) from public.reports where id = %L', v_ana_report)) = '0', 'before the join she does not read the email account''s report';
   perform test.refuses('ana', format($q$select public.link_person_account(%L, 'ana@x.test')$q$, test.person_id('1770000001')));
   perform test.refuses('nora', format($q$select public.link_person_account(%L, 'ana@x.test')$q$, test.person_id('1770000001')));
@@ -14773,6 +14783,53 @@ begin
   assert (select decided_version from public.my_terms_status()) = '2026-11-29', 'her decision is still the old one, so the app asks again';
   reset role;
   assert (select count(*) from public.terms_acceptances where terms_version = '2026-11-29') = 1, 'and the old acceptance is still there';
+end $$;
+rollback;
+
+\echo '180. the maintenance load: only the database owner; the same rules as the import, no key; one line of counts in the audit and no name or number anywhere'
+begin;
+select test.cedula_setup();
+do $$
+declare
+  v_rows jsonb := jsonb_build_array(
+    jsonb_build_object('cedula_hmac', test.hmac('1800000001'), 'last4', '0001', 'name', 'Persona Prueba Uno', 'company', 'Empresa Falsa', 'role', 'almacenista'),
+    jsonb_build_object('cedula_hmac', test.hmac('1800000002'), 'last4', '0002', 'name', 'Persona Prueba Dos', 'company', 'Empresa Falsa', 'role', 'residente', 'email', 'ana@x.test'),
+    jsonb_build_object('cedula_hmac', null, 'last4', null, 'name', 'Persona Prueba Tres', 'company', 'Empresa Falsa', 'role', 'almacenista'));
+  v_out jsonb;
+  v_who text;
+begin
+  -- Nobody who reaches the database through the API: not a visitor, not an account, not even the office.
+  foreach v_who in array array['anon', 'ana', 'dario', 'carla'] loop
+    perform test.refuses(v_who, format($q$select public.maintenance_register_people(%L::jsonb)$q$, v_rows));
+  end loop;
+  assert not has_function_privilege('anon', 'public.maintenance_register_people(jsonb)', 'execute')
+     and not has_function_privilege('authenticated', 'public.maintenance_register_people(jsonb)', 'execute')
+     and not has_function_privilege('anon', 'public.access_register_rows(jsonb, uuid, text)', 'execute')
+     and not has_function_privilege('authenticated', 'public.access_register_rows(jsonb, uuid, text)', 'execute'), 'no grant to any API role';
+  assert (select count(*) from public.people) = 0, 'and nobody was registered by the refusals';
+
+  -- The owner: the rules of the import, in order.
+  select jsonb_agg(to_jsonb(r) order by r.idx) into v_out from public.maintenance_register_people(v_rows) r;
+  assert (select jsonb_agg(e ->> 'outcome' order by (e ->> 'idx')::int) from jsonb_array_elements(v_out) e) = '["creada", "creada", "cedula_invalida"]'::jsonb, format('one outcome per row: %s', v_out);
+  assert (v_out -> 1 ->> 'email_outcome') = 'cuenta_ya_unida' or (v_out -> 1 ->> 'email_outcome') = 'unida', 'and the email of a row is joined or told';
+  assert (select count(*) from public.people) = 2 and (select count(*) from public.people where status = 'registrada') = 2, 'registered, nothing more';
+  assert not exists (select 1 from public.person_credentials where key_hash is not null or pin_hash is not null), 'no key and no PIN';
+  assert (select count(*) from public.people_events where event = 'registrada' and actor is null and actor_name = 'carga de mantenimiento') = 2, 'each one says it was a maintenance load';
+  -- The audit: one line of counts.
+  assert (select rows_received || '/' || created || '/' || already_registered || '/' || refused from public.people_maintenance_loads) = '3/2/0/1', 'one line, with only the counts';
+  assert (select count(*) from information_schema.columns where table_name = 'people_maintenance_loads' and data_type not in ('integer', 'uuid', 'text', 'timestamp with time zone')) = 0, 'and no column that could hold a name';
+  assert not has_table_privilege('authenticated', 'public.people_maintenance_loads', 'select') and not has_table_privilege('anon', 'public.people_maintenance_loads', 'select'), 'which no API role reads';
+  -- Again: nothing new, one more line.
+  select jsonb_agg(to_jsonb(r) order by r.idx) into v_out from public.maintenance_register_people(v_rows) r;
+  assert (select jsonb_agg(e ->> 'outcome' order by (e ->> 'idx')::int) from jsonb_array_elements(v_out) e) = '["ya_registrada", "ya_registrada", "cedula_invalida"]'::jsonb, 'idempotent';
+  assert (select count(*) from public.people) = 2 and (select count(*) from public.people_events where event = 'registrada') = 2 and (select count(*) from public.people_maintenance_loads) = 2, 'nothing new but a line of counts';
+  assert (select string_agg(t::text, ' ') from public.people_maintenance_loads t) !~ 'Persona|Empresa|18000', 'with no name, no company, no number';
+  -- The size is the import's.
+  begin
+    perform public.maintenance_register_people((select jsonb_agg(v_rows -> 0) from generate_series(1, 301)));
+    raise exception 'too many rows were taken';
+  exception when sqlstate '22023' then null;
+  end;
 end $$;
 rollback;
 
