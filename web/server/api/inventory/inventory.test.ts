@@ -6,9 +6,11 @@ import type * as Sync from '~~/server/utils/inventory-sync'
 import type * as Reports from '~~/server/utils/reports-repository'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserRole } from '~/types/user'
+import { apiError } from '~~/server/utils/api-error'
 import balances from './balances.get'
 import confirmations from './confirmations.post'
 import dictations from './dictations.post'
+import reopen from './movements/[id]/reopen.post'
 import movements from './movements.get'
 import proposals from './proposals.get'
 import sync from './sync.get'
@@ -26,6 +28,7 @@ const repository = vi.hoisted(() => ({
   listDayMovements: vi.fn<typeof Repository.listDayMovements>(),
   listBalances: vi.fn<typeof Repository.listBalances>(),
   listSyncRows: vi.fn<typeof Repository.listSyncRows>(),
+  reopenPush: vi.fn<typeof Repository.reopenPush>(),
 }))
 vi.mock('~~/server/utils/inventory-repository', () => repository)
 
@@ -125,12 +128,12 @@ describe('a dictation', () => {
     expect(review.readDictation).toHaveBeenCalledTimes(1)
   })
 
-  it('an id that is someone else\'s is refused, and nothing is read', async () => {
-    repository.findDictation.mockResolvedValue({ id: DICTATION, projectId: PROJECT.projectId, createdBy: 'otra-cuenta', transcript: null, readAt: null })
+  it('an id that is someone else\'s looks like one that does not exist: it is not stored, and the read finds nothing', async () => {
+    repository.findDictation.mockResolvedValue(null)
+    review.readDictation.mockRejectedValue(apiError('NOT_FOUND', 'La grabación aún no está guardada.'))
     const { event } = eventFor()
 
-    await expect(run(dictations, event)).rejects.toMatchObject({ statusCode: 403 })
-    expect(review.readDictation).not.toHaveBeenCalled()
+    await expect(run(dictations, event)).rejects.toMatchObject({ statusCode: 404 })
   })
 
   it('a person with no obra is refused', async () => {
@@ -173,10 +176,10 @@ describe('a dictation', () => {
 
 describe('the proposals', () => {
   it('are asked for by person, with inventory:record', async () => {
-    repository.listProposals.mockResolvedValue({ proposals: [], unreadDictations: 1 })
+    repository.listProposals.mockResolvedValue({ proposals: [], unreadDictations: 1, unreadableDictations: 0 })
     const { event, requirePermission } = eventFor()
 
-    await expect(run(proposals, event)).resolves.toEqual({ proposals: [], unreadDictations: 1 })
+    await expect(run(proposals, event)).resolves.toEqual({ proposals: [], unreadDictations: 1, unreadableDictations: 0 })
     expect(requirePermission).toHaveBeenCalledWith('inventory:record')
     expect(repository.listProposals).toHaveBeenCalledWith(event, ['cuenta-1'])
   })
@@ -300,5 +303,34 @@ describe('the office\'s list', () => {
     await run(sync, event)
 
     expect(repository.listSyncRows.mock.calls[0]?.[1].unsent).toBe(false)
+  })
+})
+
+describe('«Reintentar»', () => {
+  it('an admin reopens a failed hand-off, and the answer is 204', async () => {
+    repository.reopenPush.mockResolvedValue(true)
+    const { event, requirePermission } = eventFor(UserRole.ADMIN)
+    ;(event.context as { params?: Record<string, string> }).params = { id: MOVEMENT }
+
+    await expect(run(reopen, event)).resolves.toBeNull()
+
+    expect(requirePermission).toHaveBeenCalledWith('inventory:sync')
+    expect(repository.reopenPush).toHaveBeenCalledWith(event, MOVEMENT)
+    expect(status).toHaveBeenCalledWith(event, 204)
+  })
+
+  it('says there is nothing to reopen when the movement is not a failed one', async () => {
+    repository.reopenPush.mockResolvedValue(false)
+    const { event } = eventFor(UserRole.ADMIN)
+    ;(event.context as { params?: Record<string, string> }).params = { id: MOVEMENT }
+
+    await expect(run(reopen, event)).rejects.toMatchObject({ statusCode: 409 })
+  })
+
+  it('an id that is not one is refused', async () => {
+    const { event } = eventFor(UserRole.ADMIN)
+    ;(event.context as { params?: Record<string, string> }).params = { id: 'uno' }
+
+    await expect(run(reopen, event)).rejects.toMatchObject({ statusCode: 400 })
   })
 })

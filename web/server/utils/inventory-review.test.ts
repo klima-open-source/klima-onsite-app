@@ -4,7 +4,7 @@ import type * as Claude from '~~/server/utils/claude'
 import type * as Repository from '~~/server/utils/inventory-repository'
 import type * as Transcription from '~~/server/utils/transcription'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { InventoryUnit, MovementKind } from '~/features/inventory/types'
+import { InventoryUnit, MovementKind, UnreadableReason } from '~/features/inventory/types'
 import { readDictation } from '~~/server/utils/inventory-review'
 
 // How a dictation is read: transcribed once and kept, read by Claude with the typed schema, saved whole and marked
@@ -16,6 +16,9 @@ const repository = vi.hoisted(() => ({
   saveDictationTranscript: vi.fn<typeof Repository.saveDictationTranscript>(),
   listKnownItems: vi.fn<typeof Repository.listKnownItems>(),
   saveProposals: vi.fn<typeof Repository.saveProposals>(),
+  claimDictationRead: vi.fn<typeof Repository.claimDictationRead>(),
+  releaseDictationRead: vi.fn<typeof Repository.releaseDictationRead>(),
+  giveUpDictation: vi.fn<typeof Repository.giveUpDictation>(),
 }))
 vi.mock('~~/server/utils/inventory-repository', () => repository)
 
@@ -69,6 +72,9 @@ beforeEach(() => {
   repository.findDictation.mockResolvedValue(stored())
   repository.listKnownItems.mockResolvedValue([])
   repository.saveProposals.mockResolvedValue(3)
+  repository.claimDictationRead.mockResolvedValue(1)
+  repository.releaseDictationRead.mockResolvedValue(undefined)
+  repository.giveUpDictation.mockResolvedValue(true)
   repository.saveDictationTranscript.mockResolvedValue(undefined)
   transcribe.mockResolvedValue(SAID)
   modelAccess.mockResolvedValue({
@@ -207,5 +213,64 @@ describe('when a stage cannot be done now, the phone tries again', () => {
     await expect(readDictation(event, dictation, audio)).rejects.toMatchObject({ statusCode: 500 })
     expect(create).toHaveBeenCalledTimes(2)
     expect(repository.saveProposals).not.toHaveBeenCalled()
+  })
+})
+
+describe('one reader, three tries', () => {
+  it('claims the dictation before it pays for anything, and a second request for one being read never calls the model', async () => {
+    repository.claimDictationRead.mockResolvedValue(0)
+
+    await expect(readDictation(event, dictation, audio)).rejects.toMatchObject({ statusCode: 500 })
+
+    expect(transcribe).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
+    expect(repository.saveProposals).not.toHaveBeenCalled()
+    expect(repository.releaseDictationRead).not.toHaveBeenCalled()
+  })
+
+  it('a failed try lets go of its claim and asks the phone to try again, while there are tries left', async () => {
+    repository.claimDictationRead.mockResolvedValue(2)
+    create.mockRejectedValue(new Error('timeout'))
+
+    await expect(readDictation(event, dictation, audio)).rejects.toMatchObject({ statusCode: 500 })
+
+    expect(repository.releaseDictationRead).toHaveBeenCalledWith(event, ID)
+    expect(repository.giveUpDictation).not.toHaveBeenCalled()
+  })
+
+  it('the third failed try gives it up as unreadable, with the stage that failed, and answers as done', async () => {
+    repository.claimDictationRead.mockResolvedValue(3)
+    create.mockRejectedValue(new Error('timeout'))
+
+    await expect(readDictation(event, dictation, audio)).resolves.toBeUndefined()
+
+    expect(repository.giveUpDictation).toHaveBeenCalledWith(event, ID, UnreadableReason.READING)
+    expect(repository.saveProposals).not.toHaveBeenCalled()
+  })
+
+  it('a third try that fails at the transcription says so', async () => {
+    repository.claimDictationRead.mockResolvedValue(3)
+    transcribe.mockResolvedValue(null)
+
+    await expect(readDictation(event, dictation, audio)).resolves.toBeUndefined()
+
+    expect(repository.giveUpDictation).toHaveBeenCalledWith(event, ID, UnreadableReason.TRANSCRIPTION)
+  })
+
+  it('a third try that works is a read like any other', async () => {
+    repository.claimDictationRead.mockResolvedValue(3)
+
+    await readDictation(event, dictation, audio)
+
+    expect(repository.saveProposals).toHaveBeenCalledTimes(1)
+    expect(repository.giveUpDictation).not.toHaveBeenCalled()
+  })
+
+  it('a try that the database refuses to give up (not its time) still asks for a retry', async () => {
+    repository.claimDictationRead.mockResolvedValue(3)
+    repository.giveUpDictation.mockResolvedValue(false)
+    create.mockRejectedValue(new Error('timeout'))
+
+    await expect(readDictation(event, dictation, audio)).rejects.toMatchObject({ statusCode: 500 })
   })
 })

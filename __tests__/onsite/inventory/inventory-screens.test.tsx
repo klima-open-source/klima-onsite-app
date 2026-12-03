@@ -106,6 +106,7 @@ function home(changes: Partial<React.ComponentProps<typeof InventoryHomeView>> =
       refusal={null}
       waiting={0}
       unread={0}
+      unreadable={0}
       nothingUnderstood={false}
       today={LOADED_LISTING(SAMPLE_TODAY)}
       balances={LOADED_LISTING(SAMPLE_BALANCES)}
@@ -185,6 +186,7 @@ describe('the screen of «Inventario»', () => {
     ['a recording waiting for signal', { queued: 1 }, 'Grabación guardada. Se envía sola cuando haya señal.'],
     ['a recording being sent', { queued: 1, sending: true }, 'Enviando lo que dijiste…'],
     ['a recording not read yet', { unread: 1 }, 'Una grabación todavía no se pudo leer. Se intenta de nuevo sola.'],
+    ['a recording given up for good', { unreadable: 1 }, 'No pudimos entender esta grabación. Díctala de nuevo.'],
     ['nothing understood', { nothingUnderstood: true }, 'No entendí ningún movimiento. Prueba otra vez, más cerca.'],
     ['a problem to say', { problem: 'Termina la grabación antes de salir.' }, 'Termina la grabación antes de salir.'],
   ])('says %s', (_name, changes, line) => {
@@ -314,6 +316,12 @@ describe('«Editar movimiento»', () => {
 
     expect(line(EditProblem.NEEDS_QUANTITY)).toContain('Pon la cantidad: un número mayor que cero.');
     expect(line(EditProblem.NEEDS_ITEM)).toContain('Falta el artículo.');
+    const asked = textsOf(
+      render(
+        <EditMovementView edit={{ ...edit, quantityText: '1.5' }} problem={EditProblem.AMBIGUOUS_QUANTITY} onChange={noop} onDone={noop} onCancel={noop} />,
+      ),
+    );
+    expect(asked).toContain('¿1,5 o 1.500? Escríbelo con coma para los decimales: 1,5.');
     expect(line(EditProblem.NEEDS_UNIT)).toContain('Escribe cuál es la unidad.');
   });
 

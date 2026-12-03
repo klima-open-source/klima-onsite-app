@@ -116,7 +116,7 @@ const WITH_NUMBER = movement(PANELES);
 
 function fakeApi(over: Partial<InventoryApi> = {}): jest.Mocked<InventoryApi> {
   return {
-    fetchProposals: jest.fn(async () => ({ proposals: [], unreadDictations: 0 })),
+    fetchProposals: jest.fn(async () => ({ proposals: [], unreadDictations: 0, unreadableDictations: 0 })),
     confirm: jest.fn(async () => undefined),
     fetchToday: jest.fn(async () => ({ items: [], hasMore: false })),
     fetchBalances: jest.fn(async () => ({ items: [], hasMore: false })),
@@ -253,7 +253,7 @@ describe('dictating', () => {
 describe('what the server understood', () => {
   it('shows the day, the stock and the way into «Esto fue lo que entendí» with how many wait', async () => {
     const api = fakeApi({
-      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER, NO_NUMBER], unreadDictations: 0 })),
+      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER, NO_NUMBER], unreadDictations: 0, unreadableDictations: 0 })),
       fetchToday: jest.fn(async () => ({
         items: [movement('c1', { status: MovementStatus.CONFIRMED, confirmedAt: '2026-12-03T15:00:00.000Z' })],
         hasMore: false,
@@ -277,7 +277,7 @@ describe('what the server understood', () => {
   it('lists each proposal with its kind in words, quantity and unit, item and place; a missing number says so', async () => {
     const renderer = flow(
       fakeApi({
-        fetchProposals: jest.fn(async () => ({ proposals: [NO_NUMBER, WITH_NUMBER], unreadDictations: 0 })),
+        fetchProposals: jest.fn(async () => ({ proposals: [NO_NUMBER, WITH_NUMBER], unreadDictations: 0, unreadableDictations: 0 })),
       }),
     );
     await settle();
@@ -297,7 +297,7 @@ describe('what the server understood', () => {
 
   it('«Guardar todo» waits for the number she types, then sends exactly what is shown', async () => {
     const api = fakeApi({
-      fetchProposals: jest.fn(async () => ({ proposals: [NO_NUMBER, WITH_NUMBER], unreadDictations: 0 })),
+      fetchProposals: jest.fn(async () => ({ proposals: [NO_NUMBER, WITH_NUMBER], unreadDictations: 0, unreadableDictations: 0 })),
     });
     const renderer = flow(api);
     await settle();
@@ -328,7 +328,7 @@ describe('what the server understood', () => {
 
   it('an edit changes the quantity, the unit, the item, the kind and where; «Cancelar» changes nothing', async () => {
     const api = fakeApi({
-      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER], unreadDictations: 0 })),
+      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER], unreadDictations: 0, unreadableDictations: 0 })),
     });
     const renderer = flow(api);
     await settle();
@@ -353,7 +353,7 @@ describe('what the server understood', () => {
 
   it('«Listo» in the editor does not keep a row without its number: it says what is missing', async () => {
     const renderer = flow(
-      fakeApi({ fetchProposals: jest.fn(async () => ({ proposals: [NO_NUMBER], unreadDictations: 0 })) }),
+      fakeApi({ fetchProposals: jest.fn(async () => ({ proposals: [NO_NUMBER], unreadDictations: 0, unreadableDictations: 0 })) }),
     );
     await settle();
     press(renderer, 'Ver el movimiento');
@@ -367,7 +367,7 @@ describe('what the server understood', () => {
 
   it('a discarded row is not shown, and goes to the server as a discard with what she keeps', async () => {
     const api = fakeApi({
-      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER, movement(CABLE, { itemName: 'cable', itemKey: 'cable', quantity: 2 })], unreadDictations: 0 })),
+      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER, movement(CABLE, { itemName: 'cable', itemKey: 'cable', quantity: 2 })], unreadDictations: 0, unreadableDictations: 0 })),
     });
     const renderer = flow(api);
     await settle();
@@ -387,7 +387,7 @@ describe('what the server understood', () => {
 
   it('with no signal it says so, keeps what she did and does not pretend it saved', async () => {
     const api = fakeApi({
-      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER], unreadDictations: 0 })),
+      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER], unreadDictations: 0, unreadableDictations: 0 })),
       confirm: jest.fn(async () => {
         throw new AppError('NETWORK');
       }),
@@ -407,7 +407,7 @@ describe('what the server understood', () => {
 
   it('a server that refused says it could not save, in plain words', async () => {
     const api = fakeApi({
-      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER], unreadDictations: 0 })),
+      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER], unreadDictations: 0, unreadableDictations: 0 })),
       confirm: jest.fn(async () => {
         throw new AppError('SERVER_ERROR');
       }),
@@ -424,7 +424,7 @@ describe('what the server understood', () => {
 
   it('the back arrow goes one step back: from the editor to the rows, from the rows to the screen, then out', async () => {
     const renderer = flow(
-      fakeApi({ fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER], unreadDictations: 0 })) }),
+      fakeApi({ fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER], unreadDictations: 0, unreadableDictations: 0 })) }),
     );
     await settle();
     press(renderer, 'Ver el movimiento');
@@ -440,7 +440,7 @@ describe('what the server understood', () => {
 
   it('saving asks the day and the stock again, and «Guardado» goes back to the screen', async () => {
     const api = fakeApi({
-      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER], unreadDictations: 0 })),
+      fetchProposals: jest.fn(async () => ({ proposals: [WITH_NUMBER], unreadDictations: 0, unreadableDictations: 0 })),
     });
     const renderer = flow(api);
     await settle();
@@ -457,7 +457,7 @@ describe('what the server understood', () => {
 });
 
 describe('after the recording is sent', () => {
-  async function sentWith(answer: { proposals: InventoryMovement[]; unreadDictations: number }) {
+  async function sentWith(answer: { proposals: InventoryMovement[]; unreadDictations: number; unreadableDictations: number }) {
     createDictationQueue(phone.db).forOwner(PERSON).enqueue({
       id: 'd9',
       ownerId: PERSON,
@@ -478,7 +478,7 @@ describe('after the recording is sent', () => {
   }
 
   it('asks what the server made of it and offers the movements it proposed', async () => {
-    const { renderer, api } = await sentWith({ proposals: [WITH_NUMBER], unreadDictations: 0 });
+    const { renderer, api } = await sentWith({ proposals: [WITH_NUMBER], unreadDictations: 0, unreadableDictations: 0 });
 
     expect(api.fetchProposals).toHaveBeenCalledTimes(2);
     expect(hasButton(renderer, 'Ver el movimiento que entendí')).toBe(true);
@@ -486,16 +486,42 @@ describe('after the recording is sent', () => {
   });
 
   it('says it understood nothing when the server proposed nothing', async () => {
-    const { renderer } = await sentWith({ proposals: [], unreadDictations: 0 });
+    const { renderer } = await sentWith({ proposals: [], unreadDictations: 0, unreadableDictations: 0 });
 
     expect(textsOf(renderer)).toContain('No entendí ningún movimiento. Prueba otra vez, más cerca.');
   });
 
   it('says a recording could not be read yet, and tries again by itself', async () => {
-    const { renderer } = await sentWith({ proposals: [], unreadDictations: 1 });
+    const { renderer } = await sentWith({ proposals: [], unreadDictations: 1, unreadableDictations: 0 });
 
     expect(textsOf(renderer)).toContain('Una grabación todavía no se pudo leer. Se intenta de nuevo sola.');
     expect(textsOf(renderer)).not.toContain('No entendí ningún movimiento. Prueba otra vez, más cerca.');
+  });
+
+  it('a recording the server gave up after three tries is said once, out of the queue, and not the «no entendí» line', async () => {
+    const { renderer } = await sentWith({ proposals: [], unreadDictations: 0, unreadableDictations: 1 });
+
+    expect(textsOf(renderer)).toContain('No pudimos entender esta grabación. Díctala de nuevo.');
+    expect(textsOf(renderer)).not.toContain('No entendí ningún movimiento. Prueba otra vez, más cerca.');
+    expect(queued()).toEqual([]);
+  });
+
+  it('dictating again clears that line', async () => {
+    const api = fakeApi({
+      fetchProposals: jest.fn(async () => ({ proposals: [], unreadDictations: 0, unreadableDictations: 1 })),
+    });
+    const renderer = flow(api);
+    await settle();
+    expect(textsOf(renderer)).toContain('No pudimos entender esta grabación. Díctala de nuevo.');
+
+    press(renderer, 'Dictar movimientos');
+    await settle();
+    await wait(2_000);
+    press(renderer, 'Terminar');
+    await settle();
+    await wait(1_500);
+
+    expect(textsOf(renderer)).not.toContain('No pudimos entender esta grabación. Díctala de nuevo.');
   });
 
   it('a recording the server refused for good stays with its reason until she lets it go', async () => {

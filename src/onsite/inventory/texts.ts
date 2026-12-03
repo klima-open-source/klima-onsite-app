@@ -30,6 +30,8 @@ export const INVENTORY_TEXTS = {
   recordedQueued: 'Grabación guardada. Se envía sola cuando haya señal.',
   sending: 'Enviando lo que dijiste…',
   unread: 'Una grabación todavía no se pudo leer. Se intenta de nuevo sola.',
+  /** The server gave a recording up after three tries: it is out of the queue, and she says it again. */
+  unreadable: 'No pudimos entender esta grabación. Díctala de nuevo.',
   nothingUnderstood: 'No entendí ningún movimiento. Prueba otra vez, más cerca.',
   refusals: {
     [DictationRefusal.NOT_ALLOWED]: 'No tienes una obra asignada para dictar.',
@@ -74,6 +76,9 @@ export const INVENTORY_TEXTS = {
   done: 'Listo',
   cancel: 'Cancelar',
   editNeedsItem: 'Falta el artículo.',
+  /** «¿1,5 o 1.500?»: the two ways to read what she typed. */
+  editAmbiguousQuantity: (decimal: string, thousands: string) =>
+    `¿${decimal} o ${thousands}? Escríbelo con coma para los decimales: 1,5.`,
   editNeedsQuantity: 'Pon la cantidad: un número mayor que cero.',
   editNeedsUnit: 'Escribe cuál es la unidad.',
 

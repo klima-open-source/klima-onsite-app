@@ -1,27 +1,35 @@
 /**
- * Hands the confirmed movements to the external inventory platform, after the person's confirmation has been answered.
- * The connector (`inventory-connector.ts`) is the only thing that talks to the platform; this is what asks it, and what
- * keeps its answer on the movement. See `docs/inventario-conector.md`.
+ * Hands the confirmed movements to the external inventory platform, after a confirmation has been answered. The
+ * connector (`inventory-connector.ts`) is the only thing that talks to the platform; this is what asks it, and what keeps
+ * its answer on the movement. See `docs/inventario-conector.md`.
  *
- * Never blocks and never throws: it runs after the response (`afterResponse`), with the person's own token, and nothing
- * it finds changes what she confirmed. It retries what was pending or failed on the NEXT confirmation, up to
- * `MAX_PUSH_ATTEMPTS`; a final refusal is not retried; a platform that is not connected leaves `no_configurado` and
- * spends no attempt.
+ * THE BACKLOG IS EVERYONE'S. It does not look at who confirmed: every confirmed movement still `pendiente`, `fallido` or
+ * `no_configurado` with fewer than `MAX_PUSH_ATTEMPTS` tries, of every obra, oldest first, in bounded batches and within a
+ * total time budget. It runs as the reminders robot (never `service_role`): the database lets only the robot and an admin
+ * write the hand-off. A person who was withdrawn, or moved, or never confirms again, still has hers sent.
+ *
+ * With no platform connected (`connector.configured` false) it does nothing and marks nothing. The moment a real
+ * connector is configured, everything waiting is picked up, `no_configurado` included. A final refusal reaches the cap at
+ * once and is not retried: an admin reopens it from `/inventario`.
+ *
+ * Never blocks and never throws: it runs after the response (`afterResponse`), and nothing it finds changes what anyone
+ * confirmed. A scheduled daily sweep was left out on purpose: no scheduled route of this repo fits (`oym-sweep` is the O&M
+ * visits'); see the comment block of the connector for how to add one.
  */
 import type { H3Event } from 'h3'
 import type { InventoryConnector, MovementToPush, PushResult } from '~~/server/utils/inventory-connector'
 import type { PushableMovement, PushRecord } from '~~/server/utils/inventory-repository'
 import { logger } from '~/core/logger'
-import { MAX_PUSH_ATTEMPTS, MAX_PUSHES_PER_CONFIRMATION } from '~/features/inventory/rules'
+import {
+  MAX_PUSH_ATTEMPTS,
+  PUSH_BATCH_SIZE,
+  PUSH_SWEEP_BUDGET_MS,
+} from '~/features/inventory/rules'
 import { ExternalSyncState } from '~/features/inventory/types'
 import { clipReply } from '~/features/reports/prompt-text'
 import { inventoryConnector, PushOutcome } from '~~/server/utils/inventory-connector'
-import {
-  findPlatformSkus,
-  listPushable,
-  recordPush,
-} from '~~/server/utils/inventory-repository'
-import { listMyAccountIds } from '~~/server/utils/reports-repository'
+import { listPendingPushes, recordPush } from '~~/server/utils/inventory-repository'
+import { withRobot } from '~~/server/utils/robot-session'
 
 const LOG_SCOPE = 'inventory-sync'
 /** What `external_error` holds at most. */
@@ -29,18 +37,17 @@ const ERROR_MAX = 300
 const CONNECTOR_THREW = 'El conector falló antes de dar una respuesta.'
 
 /** What the connector is given: the confirmed movement, with the platform's SKU if it is linked. */
-function toPush(movement: PushableMovement, platformSku: string | null): MovementToPush {
+function toPush(movement: PushableMovement, quantity: number): MovementToPush {
   return {
     id: movement.id,
     kind: movement.kind,
     adjustDirection: movement.adjustDirection,
-    // Confirmed movements always have their number (the database insists).
-    quantity: movement.quantity ?? 0,
+    quantity,
     unit: movement.unit,
     unitOther: movement.unitOther,
     itemName: movement.itemName,
     itemKey: movement.itemKey,
-    platformSku,
+    platformSku: movement.platformSku,
     place: movement.place,
     note: movement.note,
     projectCode: movement.projectCode,
@@ -80,51 +87,60 @@ function recordOf(movement: PushableMovement, result: PushResult): PushRecord | 
 
 async function pushOne(
   event: H3Event,
+  token: string,
   connector: InventoryConnector,
   movement: PushableMovement,
-  platformSku: string | null,
 ): Promise<void> {
+  // A confirmed movement always has its number (the database insists): one without it is never sent as «0».
+  if (movement.quantity === null) {
+    logger.error(LOG_SCOPE, new Error(`Movement ${movement.id} has no quantity: left out.`))
+    return
+  }
   let result: PushResult
   try {
-    result = await connector.pushMovement(toPush(movement, platformSku))
+    result = await connector.pushMovement(toPush(movement, movement.quantity))
   } catch (err) {
     // A connector that throws is a failure to try again, not a reason to stop.
     logger.error(LOG_SCOPE, err)
     result = { outcome: PushOutcome.RETRY_LATER, error: CONNECTOR_THREW }
   }
   const record = recordOf(movement, result)
-  if (record) await recordPush(event, movement.id, record)
+  if (record) await recordPush(event, token, movement.id, record)
 }
 
 /**
- * Pushes the person's confirmed movements that are still to go: the oldest first, `MAX_PUSHES_PER_CONFIRMATION` at most,
- * one after another (the platform is not asked in parallel). Never throws.
+ * The sweep: batch after batch of what waits, until nothing is left, the time budget is spent, or what is left is only
+ * what this sweep already tried. One movement after another (the platform is not asked in parallel). Never throws.
  */
-export async function pushPendingMovements(event: H3Event): Promise<void> {
+export async function pushPendingMovements(event: H3Event, now: () => number = Date.now): Promise<void> {
   try {
-    const accountIds = await listMyAccountIds(event)
-    const pending = await listPushable(event, accountIds, {
-      maxAttempts: MAX_PUSH_ATTEMPTS,
-      limit: MAX_PUSHES_PER_CONFIRMATION,
-    })
-    if (pending.length === 0) return
-
     const connector = inventoryConnector(event)
-    // The SKUs of each obra's items, asked once per obra.
-    const skus = new Map<string, Map<string, string>>()
-    for (const projectId of new Set(pending.map((movement) => movement.projectId))) {
-      const keys = pending.filter((movement) => movement.projectId === projectId).map((movement) => movement.itemKey)
-      skus.set(projectId, await findPlatformSkus(event, projectId, [...new Set(keys)]))
-    }
+    if (!connector.configured) return
 
-    for (const movement of pending) {
-      try {
-        await pushOne(event, connector, movement, skus.get(movement.projectId)?.get(movement.itemKey) ?? null)
-      } catch (err) {
-        // The answer could not be written down: it is tried again next time.
-        logger.error(LOG_SCOPE, err)
+    await withRobot(event, LOG_SCOPE, async (robot) => {
+      const token = await robot.token()
+      if (!token) return
+      const startedAt = now()
+      const tried = new Set<string>()
+      while (now() - startedAt < PUSH_SWEEP_BUDGET_MS) {
+        const batch = await listPendingPushes(event, token, {
+          maxAttempts: MAX_PUSH_ATTEMPTS,
+          limit: PUSH_BATCH_SIZE,
+          exclude: [...tried],
+        })
+        if (batch.length === 0) return
+        for (const movement of batch) {
+          if (now() - startedAt >= PUSH_SWEEP_BUDGET_MS) return
+          tried.add(movement.id)
+          try {
+            await pushOne(event, token, connector, movement)
+          } catch (err) {
+            // The answer could not be written down: it is tried again by the next sweep.
+            logger.error(LOG_SCOPE, err)
+          }
+        }
       }
-    }
+    })
   } catch (err) {
     logger.error(LOG_SCOPE, err)
   }

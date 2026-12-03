@@ -72,6 +72,7 @@ export function InventoryFlow(props: {
       refusal={flow.refusal}
       waiting={flow.rows.length}
       unread={flow.unread}
+      unreadable={flow.unreadable}
       nothingUnderstood={flow.nothingUnderstood}
       today={flow.today}
       balances={flow.balances}

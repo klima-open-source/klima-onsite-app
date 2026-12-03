@@ -9,9 +9,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ITEM_NAME_MAX, PLACE_MAX, UNIT_OTHER_MAX } from '~/features/inventory/rules';
 import {
   DIRECTION_LABELS,
+  formatQuantity,
   KIND_LABELS,
   unitName,
 } from '~/features/inventory/labels';
+import { parseQuantity, QuantityReading } from '~/features/inventory/quantity';
 import {
   AdjustDirection,
   InventoryUnit,
@@ -61,7 +63,22 @@ const styles = StyleSheet.create({
   action: { marginTop: JORNADA_SPACE.lg },
 });
 
+/** What cannot be kept yet, in words; an ambiguous number says both ways it could be read. */
+function problemLine(problem: EditProblem, quantityText: string): string {
+  if (problem === EditProblem.AMBIGUOUS_QUANTITY) {
+    const read = parseQuantity(quantityText);
+    if (read.reading === QuantityReading.AMBIGUOUS) {
+      return INVENTORY_TEXTS.editAmbiguousQuantity(
+        formatQuantity(read.decimal),
+        formatQuantity(read.thousands),
+      );
+    }
+  }
+  return PROBLEM_LINES[problem];
+}
+
 const PROBLEM_LINES: Record<EditProblem, string> = {
+  [EditProblem.AMBIGUOUS_QUANTITY]: INVENTORY_TEXTS.editNeedsQuantity,
   [EditProblem.NEEDS_ITEM]: INVENTORY_TEXTS.editNeedsItem,
   [EditProblem.NEEDS_QUANTITY]: INVENTORY_TEXTS.editNeedsQuantity,
   [EditProblem.NEEDS_UNIT]: INVENTORY_TEXTS.editNeedsUnit,
@@ -206,7 +223,7 @@ export function EditMovementView(
         {props.problem ? (
           <View style={styles.problem}>
             <JText role={TextRole.BODY} tone={TextTone.WARNING}>
-              {PROBLEM_LINES[props.problem]}
+              {problemLine(props.problem, edit.quantityText)}
             </JText>
           </View>
         ) : null}

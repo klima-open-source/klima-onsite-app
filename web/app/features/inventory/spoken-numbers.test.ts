@@ -6,11 +6,12 @@ const said = (text: string) => [...numbersSaid(text)].sort((a, b) => a - b)
 describe('the numbers a person said', () => {
   it('reads digits, with a decimal comma or point', () => {
     expect(said('llegaron 40 paneles')).toEqual([40])
-    expect(said('2,5 metros y 3.5 kilos')).toEqual([2.5, 3.5])
+    expect(said('2,5 metros')).toEqual([2.5])
   })
 
-  it('reads a thousands point only when three digits follow it', () => {
+  it('reads the dot as a thousands mark, and a short one both ways: the person will see the number', () => {
     expect(said('1.200 tornillos')).toEqual([1200])
+    expect(said('3.5 kilos')).toEqual([3.5, 3500])
   })
 
   it('reads numbers in words, simple and compound', () => {

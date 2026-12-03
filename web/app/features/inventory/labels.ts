@@ -40,10 +40,15 @@ export function unitName(unit: InventoryUnit, unitOther: string | null): string 
   return unit === InventoryUnit.OTHER ? (unitOther ?? 'otra unidad') : UNIT_WORDS[unit][0]
 }
 
+/** A number as a Colombian reads it: comma for decimals, dot for thousands. */
+export function formatQuantity(quantity: number): string {
+  return new Intl.NumberFormat('es-CO', { maximumFractionDigits: 3 }).format(quantity)
+}
+
 /** How many, in a person's words: «40 unidades», «1 caja», «0,5 cajas», «6 cuñete». Never a number nobody said: null reads «Falta la cantidad». */
 export function quantityLabel(quantity: number | null, unit: InventoryUnit, unitOther: string | null): string {
   if (quantity === null) return 'Falta la cantidad'
-  const number = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 3 }).format(quantity)
+  const number = formatQuantity(quantity)
   if (unit === InventoryUnit.OTHER) return `${number} ${unitOther ?? ''}`.trim()
   return `${number} ${UNIT_WORDS[unit][quantity === 1 ? 0 : 1]}`
 }

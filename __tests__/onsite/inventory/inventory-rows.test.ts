@@ -42,7 +42,8 @@ describe('the quantity a person types', () => {
   it.each([
     ['40', 40],
     ['2,5', 2.5],
-    ['2.5', 2.5],
+    ['1.200', 1200],
+    ['1.200,5', 1200.5],
     ['0,5', 0.5],
     [' 12 ', 12],
     ['1000000', 1000000],
@@ -50,8 +51,8 @@ describe('the quantity a person types', () => {
     expect(parseQuantityInput(text)).toBe(value);
   });
 
-  it.each(['', ' ', 'doce', '0', '0,0', '-3', '1,0001', '1 000', '12 cajas', '1000001', '1,2,3', 'NaN'])(
-    'reads «%s» as no number at all: nothing is guessed',
+  it.each(['1.5', '2.25', '', ' ', 'doce', '0', '0,0', '-3', '1,0001', '1 000', '12 cajas', '1000001', '1,2,3', 'NaN'])(
+    'reads «%s» as no number at all: nothing is guessed (an ambiguous «1.5» is asked, never assumed)',
     text => {
       expect(parseQuantityInput(text)).toBeNull();
     },
@@ -166,6 +167,8 @@ describe('editing a row', () => {
     expect(editProblemOf({ ...base, itemName: '  ' })).toBe(EditProblem.NEEDS_ITEM);
     expect(editProblemOf({ ...base, quantityText: '' })).toBe(EditProblem.NEEDS_QUANTITY);
     expect(editProblemOf({ ...base, quantityText: 'doce' })).toBe(EditProblem.NEEDS_QUANTITY);
+    expect(editProblemOf({ ...base, quantityText: '1.5' })).toBe(EditProblem.AMBIGUOUS_QUANTITY);
+    expect(editProblemOf({ ...base, quantityText: '1.200' })).toBeNull();
     expect(editProblemOf({ ...base, unit: InventoryUnit.OTHER, unitOther: ' ' })).toBe(EditProblem.NEEDS_UNIT);
   });
 });

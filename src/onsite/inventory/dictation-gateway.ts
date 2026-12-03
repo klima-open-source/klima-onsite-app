@@ -112,6 +112,7 @@ const MovementSchema = z.object({
 const ProposalsSchema = z.object({
   proposals: z.array(MovementSchema),
   unreadDictations: z.number(),
+  unreadableDictations: z.number(),
 });
 
 const MovementsPageSchema = z.object({

@@ -1,18 +1,22 @@
 import type { H3Event } from 'h3'
 import type * as Supabase from '~~/server/utils/supabase'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { AdjustDirection, ExternalSyncState, InventoryUnit, MovementKind } from '~/features/inventory/types'
+import { AdjustDirection, ExternalSyncState, InventoryUnit, MovementKind, UnreadableReason } from '~/features/inventory/types'
 import {
   applyConfirmation,
   createDictation,
   findDictation,
   findMyProject,
-  findPlatformSkus,
   listBalances,
   listDayMovements,
   listKnownItems,
   listProposals,
-  listPushable,
+  listPendingPushes,
+  claimDictationRead,
+  giveUpDictation,
+  releaseDictationRead,
+  reopenPush,
+  saveDictationTranscript,
   listSyncRows,
   recordPush,
   saveProposals,
@@ -148,19 +152,37 @@ describe('dictations', () => {
 describe('what the person sees', () => {
   it('asks for the proposals of every account of hers, and counts what could not be read yet', async () => {
     supabaseRequest.mockResolvedValueOnce([movementRow({ status: 'propuesto', confirmed_at: null, quantity: null })])
-    supabaseRequest.mockResolvedValueOnce([{ id: 'a' }, { id: 'b' }])
+    supabaseRequest.mockResolvedValueOnce([
+      { id: 'a', read_at: null, unreadable_reason: null, created_at: '2026-12-03T19:00:00Z' },
+      { id: 'b', read_at: null, unreadable_reason: null, created_at: '2026-12-03T18:00:00Z' },
+    ])
 
     const result = await listProposals(event, ME, new Date('2026-12-03T20:00:00Z'))
 
     expect(result.proposals).toHaveLength(1)
     expect(result.proposals[0]).toMatchObject({ quantity: null, status: 'propuesto' })
     expect(result.unreadDictations).toBe(2)
+    expect(result.unreadableDictations).toBe(0)
     expect(call(0).request?.query).toMatchObject({ status: 'eq.propuesto', created_by: `in.(${ME.join(',')})` })
-    expect(call(1).request?.query).toMatchObject({ read_at: 'is.null', created_at: 'gte.2026-12-01T20:00:00.000Z' })
+    expect(call(1).request?.query).toMatchObject({ created_at: 'gte.2026-12-01T20:00:00.000Z' })
+  })
+
+  it('tells to dictate again only what was given up since the last dictation that was read well', async () => {
+    supabaseRequest.mockResolvedValueOnce([])
+    supabaseRequest.mockResolvedValueOnce([
+      { id: 'new', read_at: '2026-12-03T19:00:00Z', unreadable_reason: 'lectura', created_at: '2026-12-03T19:00:00Z' },
+      { id: 'ok', read_at: '2026-12-03T18:00:00Z', unreadable_reason: null, created_at: '2026-12-03T18:00:00Z' },
+      { id: 'old', read_at: '2026-12-03T17:00:00Z', unreadable_reason: 'transcripcion', created_at: '2026-12-03T17:00:00Z' },
+    ])
+
+    const result = await listProposals(event, ME, new Date('2026-12-03T20:00:00Z'))
+
+    expect(result.unreadableDictations).toBe(1)
+    expect(result.unreadDictations).toBe(0)
   })
 
   it('reads nothing for an account with nobody behind it', async () => {
-    await expect(listProposals(event, [])).resolves.toEqual({ proposals: [], unreadDictations: 0 })
+    await expect(listProposals(event, [])).resolves.toEqual({ proposals: [], unreadDictations: 0, unreadableDictations: 0 })
     expect(supabaseRequest).not.toHaveBeenCalled()
   })
 
@@ -244,44 +266,67 @@ describe('the office\'s list', () => {
   })
 })
 
-describe('the hand-off to the platform', () => {
-  it('asks for her own confirmed movements still unsent and under the cap, oldest first', async () => {
-    supabaseRequest.mockResolvedValueOnce([
-      { ...movementRow(), project_id: PROJECT, external_sync_state: 'fallido', external_attempts: 1, project: { code: '0054', name: 'Magangué' } },
-    ])
+describe('reading a dictation, one request at a time', () => {
+  it('claims it through the door that counts the tries', async () => {
+    supabaseRequest.mockResolvedValueOnce(2)
 
-    const rows = await listPushable(event, ME, { maxAttempts: 5, limit: 20 })
+    await expect(claimDictationRead(event, ID)).resolves.toBe(2)
 
-    expect(rows[0]).toMatchObject({ projectId: PROJECT, projectCode: '0054', externalAttempts: 1, externalSyncState: 'fallido' })
-    expect(call().request?.query).toMatchObject({
-      status: 'eq.confirmado',
-      created_by: `in.(${ME.join(',')})`,
-      external_sync_state: 'in.(pendiente,fallido,no_configurado)',
-      external_attempts: 'lt.5',
-      order: 'confirmed_at.asc,id.asc',
-      limit: 20,
-    })
+    expect(call().path).toBe('/rpc/claim_inventory_dictation_read')
+    expect(call().request?.body).toEqual({ p_dictation_id: ID })
   })
 
-  it('maps the item keys to the SKUs that are linked, and asks nothing for no keys', async () => {
-    supabaseRequest.mockResolvedValueOnce([{ item_key: 'panel', platform_sku: 'SKU-1' }])
-    const skus = await findPlatformSkus(event, PROJECT, ['panel', 'cable'])
-    expect([...skus]).toEqual([['panel', 'SKU-1']])
-    expect(call().path).toBe('/rpc/inventory_platform_skus')
-
-    supabaseRequest.mockClear()
-    await expect(findPlatformSkus(event, PROJECT, [])).resolves.toEqual(new Map())
-    expect(supabaseRequest).not.toHaveBeenCalled()
-  })
-
-  it('writes what the connector said on the confirmed movement only', async () => {
+  it('lets go of the claim, gives up after the third try, and writes the transcript only through its door', async () => {
     supabaseRequest.mockResolvedValueOnce(null)
-    await recordPush(event, ID, { state: ExternalSyncState.SENT, ref: 'PLAT-1', error: null, attempts: 2 })
+    await releaseDictationRead(event, ID)
+    expect(call(0).path).toBe('/rpc/release_inventory_dictation_read')
 
+    supabaseRequest.mockResolvedValueOnce(true)
+    await expect(giveUpDictation(event, ID, UnreadableReason.READING)).resolves.toBe(true)
+    expect(call(1).request?.body).toEqual({ p_dictation_id: ID, p_reason: 'lectura' })
+
+    supabaseRequest.mockResolvedValueOnce(null)
+    await saveDictationTranscript(event, ID, 'llegaron 40 paneles')
+    expect(call(2).path).toBe('/rpc/save_inventory_transcript')
+  })
+})
+
+describe('the hand-off to the platform', () => {
+  const pushRow = {
+    id: ID, project_id: PROJECT, project_code: '0054', project_name: 'Magangué', kind: 'entrada', adjust_direction: null,
+    item_name: 'paneles', item_key: 'panel', platform_sku: 'SKU-1', quantity: 40, unit: 'unidad', unit_other: null,
+    place: null, note: null, spoken_at: '2026-12-03T15:00:00Z', confirmed_at: '2026-12-03T15:01:00Z',
+    external_sync_state: 'fallido', external_attempts: 1,
+  }
+
+  it('asks the robot\'s door for what waits, of every obra, with the SKU, under the cap and without what was tried', async () => {
+    supabaseRequest.mockResolvedValueOnce([pushRow])
+
+    const rows = await listPendingPushes(event, 'robot-token', { maxAttempts: 5, limit: 20, exclude: ['x'] })
+
+    expect(rows[0]).toMatchObject({ projectId: PROJECT, projectCode: '0054', platformSku: 'SKU-1', externalAttempts: 1, externalSyncState: 'fallido' })
+    expect(call().path).toBe('/rpc/inventory_pending_pushes')
     expect(call().request).toMatchObject({
-      method: 'PATCH',
-      query: { id: `eq.${ID}`, status: 'eq.confirmado' },
-      body: { external_sync_state: 'enviado', external_ref: 'PLAT-1', external_error: null, external_attempts: 2 },
+      accessToken: 'robot-token',
+      body: { p_max_attempts: 5, p_limit: 20, p_exclude: ['x'] },
     })
+  })
+
+  it('writes what the connector said through the robot\'s door, with the robot\'s token', async () => {
+    supabaseRequest.mockResolvedValueOnce(null)
+    await recordPush(event, 'robot-token', ID, { state: ExternalSyncState.SENT, ref: 'PLAT-1', error: null, attempts: 2 })
+
+    expect(call().path).toBe('/rpc/record_inventory_push')
+    expect(call().request).toMatchObject({
+      accessToken: 'robot-token',
+      body: { p_id: ID, p_state: 'enviado', p_ref: 'PLAT-1', p_error: null, p_attempts: 2 },
+    })
+  })
+
+  it('reopens a failure through the admin\'s door, and says whether there was one to reopen', async () => {
+    supabaseRequest.mockResolvedValueOnce(true)
+    await expect(reopenPush(event, ID)).resolves.toBe(true)
+    expect(call().path).toBe('/rpc/reopen_inventory_push')
+    expect(call().request?.body).toEqual({ p_id: ID })
   })
 })

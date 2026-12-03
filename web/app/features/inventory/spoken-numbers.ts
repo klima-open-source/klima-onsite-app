@@ -8,6 +8,8 @@
  * is one number: «treinta y cinco» says 35 and neither 30 nor 5.
  */
 
+import { parseQuantity, QuantityReading } from '~/features/inventory/quantity'
+
 const UNITS: Record<string, number> = {
   un: 1, uno: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10,
   once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, dieciseis: 16, diecisiete: 17, dieciocho: 18,
@@ -33,12 +35,12 @@ function plain(text: string): string {
     .replace(/[̀-ͯ]/g, '')
 }
 
-/** A digit group as a number: «2,5», «3.5» are decimals; «1.200» and «12.000» are thousands. */
-function digitsValue(token: string): number | null {
-  if (/^\d+$/.test(token)) return Number(token)
-  if (/^\d{1,3}(\.\d{3})+$/.test(token)) return Number(token.replace(/\./g, ''))
-  if (/^\d+[.,]\d+$/.test(token)) return Number(token.replace(',', '.'))
-  return null
+/** The numbers a digit group can be (`parseQuantity`: «1.200» is 1200, «1,5» is 1.5, «1.5» both): none when it is not one. */
+function digitsValues(token: string): number[] {
+  const read = parseQuantity(token)
+  if (read.reading === QuantityReading.OK) return [read.value]
+  if (read.reading === QuantityReading.AMBIGUOUS) return [read.decimal, read.thousands]
+  return []
 }
 
 /** Whether the word belongs to a spoken number. */
@@ -72,9 +74,9 @@ export function numbersSaid(text: string): Set<number> {
   let index = 0
   while (index < tokens.length) {
     const token = tokens[index]!
-    const digits = digitsValue(token)
-    if (digits !== null) {
-      found.add(digits)
+    if (/^\d/.test(token)) {
+      // Said in digits: every reading is allowed, because the person confirms the number she sees.
+      digitsValues(token).forEach(value => found.add(value))
       index += 1
       continue
     }

@@ -14,8 +14,12 @@ export const INVENTORY_PAGE_SIZE = 30
 
 /** Pushes to the platform tried for one movement before it is left for a person to look at. */
 export const MAX_PUSH_ATTEMPTS = 5
-/** Movements pushed in one go, after a confirmation. */
-export const MAX_PUSHES_PER_CONFIRMATION = 20
+/** Movements asked of the database in one batch of the sweep. */
+export const PUSH_BATCH_SIZE = 20
+/** The most a sweep works: past it, what is left waits for the next one. */
+export const PUSH_SWEEP_BUDGET_MS = 60_000
+/** Reads of one dictation before it is given up as unreadable (the database counts them). */
+export const MAX_READ_ATTEMPTS = 3
 
 /** What a dictation's audio is sent as, and its fields. */
 export enum DictationField {
@@ -33,4 +37,9 @@ export enum InventoryEndpoint {
   MOVEMENTS = '/api/inventory/movements',
   BALANCES = '/api/inventory/balances',
   SYNC = '/api/inventory/sync',
+}
+
+/** `/api/inventory/movements/<id>/reopen`: the admin's «Reintentar». */
+export function reopenPushPath(movementId: string): string {
+  return `${InventoryEndpoint.MOVEMENTS}/${movementId}/reopen`
 }

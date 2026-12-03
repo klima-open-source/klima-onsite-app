@@ -1,7 +1,7 @@
 import type { Page } from '~/features/assignments/types'
 import type { SyncedMovement } from '~/features/inventory/types'
 import { BaseService } from '~/core/service'
-import { INVENTORY_PAGE_SIZE, InventoryEndpoint } from '~/features/inventory/rules'
+import { INVENTORY_PAGE_SIZE, InventoryEndpoint, reopenPushPath } from '~/features/inventory/rules'
 
 /** Reads the spoken inventory for the office. Same-origin, with the session cookie. */
 export class InventoryService extends BaseService {
@@ -15,5 +15,10 @@ export class InventoryService extends BaseService {
     return this.api<Page<SyncedMovement>>(InventoryEndpoint.SYNC, {
       query: { limit: INVENTORY_PAGE_SIZE, offset, unsent: String(unsent) },
     })
+  }
+
+  /** «Reintentar»: an admin reopens a hand-off that failed for good; it goes back to pending. */
+  reopen(movementId: string) {
+    return this.api<unknown>(reopenPushPath(movementId), { method: 'POST' })
   }
 }

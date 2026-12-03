@@ -2,6 +2,7 @@
 import type { SyncedMovement } from '~/features/inventory/types'
 import { normalizeError } from '~/core/errors'
 import { kindLine, quantityLabel, SYNC_FILTER_LABELS, SYNC_LABELS } from '~/features/inventory/labels'
+import { MAX_PUSH_ATTEMPTS } from '~/features/inventory/rules'
 import { InventoryService } from '~/features/inventory/services/inventory'
 import { ExternalSyncState, SyncFilter } from '~/features/inventory/types'
 import { APP_LOCALE, APP_TIME_ZONE } from '~/config/app'
@@ -45,6 +46,26 @@ async function load(reset: boolean) {
 onMounted(() => load(true))
 watch(filter, () => load(true))
 
+const reopening = ref<string | null>(null)
+
+/** A failure that reached its cap is not retried by itself: the admin reopens it. */
+function canReopen(row: SyncedMovement): boolean {
+  return row.externalSyncState === ExternalSyncState.FAILED && row.externalAttempts >= MAX_PUSH_ATTEMPTS
+}
+
+async function reopen(row: SyncedMovement) {
+  reopening.value = row.id
+  failure.value = null
+  try {
+    await service.reopen(row.id)
+    await load(true)
+  } catch (err) {
+    failure.value = normalizeError(err).message
+  } finally {
+    reopening.value = null
+  }
+}
+
 const WHEN = new Intl.DateTimeFormat(APP_LOCALE, { dateStyle: 'short', timeStyle: 'short', timeZone: APP_TIME_ZONE })
 
 /** What the platform said about it, when it said anything. */
@@ -69,7 +90,7 @@ const SYNC_COLORS: Record<ExternalSyncState, string> = {
   <div class="mx-auto flex w-full max-w-5xl flex-col gap-6">
     <PageHeader
       title="Inventario"
-      description="Lo que los almacenistas dictaron y confirmaron, y si ya llegó a la plataforma de inventarios. «Sin conectar» quiere decir que la plataforma todavía no está conectada: lo confirmado queda aquí esperando."
+      description="Lo que los almacenistas dictaron y confirmaron, y si ya llegó a la plataforma de inventarios. «Pendiente» es lo que espera su turno; mientras la plataforma no esté conectada, todo lo confirmado queda aquí esperando. Lo que falló cinco veces no se reintenta solo: con «Reintentar» vuelve a la cola."
     />
 
     <GTabs v-model="filter" :unmount-on-hide="true">
@@ -91,6 +112,7 @@ const SYNC_COLORS: Record<ExternalSyncState, string> = {
               <GTableHead class="hidden sm:table-cell">Confirmado</GTableHead>
               <GTableHead>Plataforma</GTableHead>
               <GTableHead class="hidden md:table-cell">Detalle</GTableHead>
+              <GTableHead class="text-right">Acción</GTableHead>
             </GTableRow>
           </GTableHeader>
           <GTableBody>
@@ -111,6 +133,17 @@ const SYNC_COLORS: Record<ExternalSyncState, string> = {
               </GTableCell>
               <GTableCell class="hidden text-sm text-muted-foreground md:table-cell">
                 {{ detailOf(row) }}
+              </GTableCell>
+              <GTableCell class="text-right">
+                <Button
+                  v-if="canReopen(row)"
+                  size="sm"
+                  variant="outline"
+                  :disabled="reopening === row.id"
+                  @click="reopen(row)"
+                >
+                  Reintentar
+                </Button>
               </GTableCell>
             </GTableRow>
           </GTableBody>

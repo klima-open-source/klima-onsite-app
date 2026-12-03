@@ -70,6 +70,8 @@ export interface InventoryFlow {
   queued: number;
   refusal: DictationRefusal | null;
   unread: number;
+  /** Recordings the server gave up after three tries: «díctala de nuevo». */
+  unreadable: number;
   nothingUnderstood: boolean;
   /** What is shown to review: the proposals with her edits, without what she threw away. */
   rows: readonly ReviewRow[];
@@ -175,6 +177,7 @@ export function useInventoryFlow(input: {
   const [proposals, setProposals] = useState<Proposals>({
     proposals: [],
     unreadDictations: 0,
+    unreadableDictations: 0,
   });
   const [drafts, setDrafts] = useState<Record<string, ReviewRow>>({});
   const [discarded, setDiscarded] = useState<string[]>([]);
@@ -224,7 +227,9 @@ export function useInventoryFlow(input: {
           setProposals(answer);
           if (afterSending) {
             setNothingUnderstood(
-              answer.proposals.length === 0 && answer.unreadDictations === 0,
+              answer.proposals.length === 0 &&
+                answer.unreadDictations === 0 &&
+                answer.unreadableDictations === 0,
             );
           }
           refreshCard();
@@ -277,6 +282,8 @@ export function useInventoryFlow(input: {
     ownerId: owner,
     onKept: () => {
       setNothingUnderstood(false);
+      // She is saying it again: what was given up no longer needs saying.
+      setProposals(was => ({ ...was, unreadableDictations: 0 }));
       readQueue();
       // Asked, never awaited: the screen does not wait for the signal.
       outbox.afterCapture().catch(err => logger.error(LOG_SCOPE, err));
@@ -334,6 +341,7 @@ export function useInventoryFlow(input: {
     queued,
     refusal,
     unread: proposals.unreadDictations,
+    unreadable: proposals.unreadableDictations,
     nothingUnderstood,
     rows,
     discarded: discarded.length,

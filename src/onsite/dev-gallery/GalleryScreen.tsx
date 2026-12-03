@@ -435,6 +435,7 @@ function inventoryHome(
       refusal={null}
       waiting={0}
       unread={0}
+      unreadable={0}
       nothingUnderstood={false}
       today={LOADED_LISTING(SAMPLE_TODAY)}
       balances={LOADED_LISTING(SAMPLE_BALANCES)}
@@ -936,6 +937,10 @@ const STATES: ReadonlyArray<{
   {
     title: 'Inventario · pantalla · una grabación todavía no se pudo leer',
     render: () => inventoryHome({ unread: 1 }),
+  },
+  {
+    title: 'Inventario · pantalla · una grabación se dio por no entendida',
+    render: () => inventoryHome({ unreadable: 1 }),
   },
   {
     title: 'Inventario · pantalla · no entendí ningún movimiento',

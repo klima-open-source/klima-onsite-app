@@ -8,7 +8,6 @@ import { todayIn } from '~/utils/date'
 import { apiError } from '~~/server/utils/api-error'
 import { createDictation, findDictation, findMyProject } from '~~/server/utils/inventory-repository'
 import { readDictation } from '~~/server/utils/inventory-review'
-import { listMyAccountIds } from '~~/server/utils/reports-repository'
 import { parseOrRefuse, requireUser } from '~~/server/utils/request'
 
 /**
@@ -41,11 +40,9 @@ export default defineEventHandler(async (event) => {
   const project = await findMyProject(event, user.id)
   if (!project) throw apiError('FORBIDDEN', 'No tienes una obra asignada.')
 
-  // An id that is someone else's is refused as it would be if it did not exist: nothing says it is taken.
+  // Someone else's dictation is not even readable to her (the database shows a dictation only to its author): it looks
+  // exactly like one that does not exist, and nothing says an id is taken.
   const existing = await findDictation(event, dictation.id)
-  if (existing && !(await listMyAccountIds(event)).includes(existing.createdBy)) {
-    throw apiError('FORBIDDEN', 'No puedes enviar esta grabación.')
-  }
 
   // The phone's clock may be wrong: the time it said moves by its error, as a report's capture time does.
   const spokenAt = correctedCapturedAt(dictation.spokenAt, dictation.clientNow ?? null, new Date())

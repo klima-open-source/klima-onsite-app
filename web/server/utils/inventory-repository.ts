@@ -26,6 +26,7 @@ import {
   InventoryUnit,
   MovementKind,
   MovementStatus,
+  UnreadableReason,
 } from '~/features/inventory/types'
 import { addDays } from '~/utils/date'
 import { SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
@@ -38,10 +39,16 @@ enum Table {
 }
 
 enum Rpc {
+  CLAIM_READ = '/rpc/claim_inventory_dictation_read',
+  RELEASE_READ = '/rpc/release_inventory_dictation_read',
+  SAVE_TRANSCRIPT = '/rpc/save_inventory_transcript',
   SAVE_PROPOSALS = '/rpc/save_inventory_proposals',
+  GIVE_UP = '/rpc/give_up_inventory_dictation',
   CONFIRM = '/rpc/confirm_inventory_movements',
   BALANCES = '/rpc/inventory_balances',
-  PLATFORM_SKUS = '/rpc/inventory_platform_skus',
+  PENDING_PUSHES = '/rpc/inventory_pending_pushes',
+  RECORD_PUSH = '/rpc/record_inventory_push',
+  REOPEN_PUSH = '/rpc/reopen_inventory_push',
 }
 
 /** A dictation that was never read is mentioned to the person for this long, then forgotten. */
@@ -60,6 +67,13 @@ const DictationRowSchema = z.object({
   created_by: z.string(),
   transcript: z.string().nullable(),
   read_at: z.string().nullable(),
+})
+
+const StandingRowSchema = z.object({
+  id: z.string(),
+  read_at: z.string().nullable(),
+  unreadable_reason: z.enum(UnreadableReason).nullable(),
+  created_at: z.string(),
 })
 
 const MovementRowSchema = z.object({
@@ -188,13 +202,37 @@ export async function createDictation(
   })
 }
 
+/** What Whisper wrote, kept only until the dictation is read (the door empties it with the proposals). */
 export async function saveDictationTranscript(event: H3Event, id: string, transcript: string): Promise<void> {
-  await supabaseRequest(event, SupabaseApi.REST, Table.DICTATIONS, {
-    method: 'PATCH',
-    query: { id: `eq.${id}` },
-    headers: { Prefer: 'return=minimal' },
-    body: { transcript },
+  await supabaseRequest(event, SupabaseApi.REST, Rpc.SAVE_TRANSCRIPT, {
+    method: 'POST',
+    body: { p_dictation_id: id, p_transcript: transcript },
   })
+}
+
+/**
+ * Claims the right to read a dictation: the number of tries made, this one included, or 0 when it is already read,
+ * already being read by another request, not hers, or three tries were made.
+ */
+export async function claimDictationRead(event: H3Event, id: string): Promise<number> {
+  return z.number().parse(
+    await supabaseRequest(event, SupabaseApi.REST, Rpc.CLAIM_READ, { method: 'POST', body: { p_dictation_id: id } }),
+  )
+}
+
+/** A read that failed lets go of its claim, so the next try is not turned away. */
+export async function releaseDictationRead(event: H3Event, id: string): Promise<void> {
+  await supabaseRequest(event, SupabaseApi.REST, Rpc.RELEASE_READ, { method: 'POST', body: { p_dictation_id: id } })
+}
+
+/** After the third failed try: read, with no proposals and why. False when it is not time or not hers. */
+export async function giveUpDictation(event: H3Event, id: string, reason: UnreadableReason): Promise<boolean> {
+  return z.boolean().parse(
+    await supabaseRequest(event, SupabaseApi.REST, Rpc.GIVE_UP, {
+      method: 'POST',
+      body: { p_dictation_id: id, p_reason: reason },
+    }),
+  )
 }
 
 /** The items the obra has moved before, the most recent first: what the model is shown to say them the same way. */
@@ -250,9 +288,9 @@ export async function listProposals(
   accountIds: string[],
   now: Date = new Date(),
 ): Promise<Proposals> {
-  if (accountIds.length === 0) return { proposals: [], unreadDictations: 0 }
+  if (accountIds.length === 0) return { proposals: [], unreadDictations: 0, unreadableDictations: 0 }
   const since = new Date(now.getTime() - UNREAD_DICTATION_DAYS * 86_400_000).toISOString()
-  const [proposals, unread] = await Promise.all([
+  const [proposals, dictations] = await Promise.all([
     supabaseRequest(event, SupabaseApi.REST, Table.MOVEMENTS, {
       query: {
         select: MOVEMENT_COLUMNS,
@@ -264,17 +302,24 @@ export async function listProposals(
     }),
     supabaseRequest(event, SupabaseApi.REST, Table.DICTATIONS, {
       query: {
-        select: 'id',
+        select: 'id,read_at,unreadable_reason,created_at',
         created_by: `in.(${accountIds.join(',')})`,
-        read_at: 'is.null',
         created_at: `gte.${since}`,
+        order: 'created_at.desc',
         limit: 50,
       },
     }),
   ])
+  const recent = z.array(StandingRowSchema).parse(dictations)
+  // Newest first: what was given up since the last dictation that was read well is what she is told to say again.
+  const lastReadWell = recent.find((row) => row.read_at !== null && row.unreadable_reason === null)
   return {
     proposals: z.array(MovementRowSchema).parse(proposals).map(toMovement),
-    unreadDictations: z.array(z.object({ id: z.string() })).parse(unread).length,
+    unreadDictations: recent.filter((row) => row.read_at === null).length,
+    unreadableDictations: recent.filter(
+      (row) =>
+        row.unreadable_reason !== null && (lastReadWell === undefined || row.created_at > lastReadWell.created_at),
+    ).length,
   }
 }
 
@@ -397,72 +442,76 @@ export async function listSyncRows(
 
 // ─── The hand-off to the platform ────────────────────────────────────────────
 
-/** What the connector is given of a confirmed movement, as the database holds it. */
-const PushRowSchema = MovementRowSchema.extend({
+/** What waits for the platform, as the database's function answers it: confirmed movements of any obra, with their SKU. */
+const PushRowSchema = z.object({
+  id: z.string(),
   project_id: z.string(),
+  project_code: z.string(),
+  project_name: z.string(),
+  kind: z.enum(MovementKind),
+  adjust_direction: z.enum(AdjustDirection).nullable(),
+  item_name: z.string(),
+  item_key: z.string(),
+  platform_sku: z.string().nullable(),
+  quantity: z.number().nullable(),
+  unit: z.enum(InventoryUnit),
+  unit_other: z.string().nullable(),
+  place: z.string().nullable(),
+  note: z.string().nullable(),
+  spoken_at: z.string(),
+  confirmed_at: z.string().nullable(),
   external_sync_state: z.enum(ExternalSyncState),
   external_attempts: z.number(),
-  project: z.object({ code: z.string(), name: z.string() }),
 })
 
 export interface PushableMovement extends InventoryMovement {
   projectId: string
   projectCode: string
   projectName: string
+  /** The platform's SKU for the item, when an admin linked it. */
+  platformSku: string | null
   externalSyncState: ExternalSyncState
   externalAttempts: number
 }
 
 /**
- * The person's own confirmed movements that are still to go to the platform — pending, failed or not configured —
- * with fewer than `maxAttempts` tries, the oldest first, at most `limit`. Only hers: the database lets nobody else's
- * hand-off be written with her token.
+ * What still has to go to the platform, of every obra, oldest first: confirmed and pending, failed or not configured,
+ * with fewer than `maxAttempts` tries, and not in `exclude` (what this sweep already tried). Only the reminders robot
+ * and an admin may ask: `token` is the robot's.
  */
-export async function listPushable(
+export async function listPendingPushes(
   event: H3Event,
-  accountIds: string[],
-  filter: { maxAttempts: number; limit: number },
+  token: string,
+  filter: { maxAttempts: number; limit: number; exclude: string[] },
 ): Promise<PushableMovement[]> {
-  if (accountIds.length === 0) return []
   const rows = z.array(PushRowSchema).parse(
-    await supabaseRequest(event, SupabaseApi.REST, Table.MOVEMENTS, {
-      query: {
-        select: `${MOVEMENT_COLUMNS},project_id,external_sync_state,external_attempts,project:projects(code,name)`,
-        status: `eq.${MovementStatus.CONFIRMED}`,
-        created_by: `in.(${accountIds.join(',')})`,
-        external_sync_state: `in.(${UNSENT_STATES.join(',')})`,
-        external_attempts: `lt.${filter.maxAttempts}`,
-        order: 'confirmed_at.asc,id.asc',
-        limit: filter.limit,
-      },
+    await supabaseRequest(event, SupabaseApi.REST, Rpc.PENDING_PUSHES, {
+      method: 'POST',
+      accessToken: token,
+      body: { p_max_attempts: filter.maxAttempts, p_limit: filter.limit, p_exclude: filter.exclude },
     }),
   )
   return rows.map((row) => ({
-    ...toMovement(row),
+    id: row.id,
+    status: MovementStatus.CONFIRMED,
+    spokenAt: row.spoken_at,
+    confirmedAt: row.confirmed_at,
+    kind: row.kind,
+    adjustDirection: row.adjust_direction,
+    itemName: row.item_name,
+    itemKey: row.item_key,
+    quantity: row.quantity,
+    unit: row.unit,
+    unitOther: row.unit_other,
+    place: row.place,
+    note: row.note,
     projectId: row.project_id,
-    projectCode: row.project.code,
-    projectName: row.project.name,
+    projectCode: row.project_code,
+    projectName: row.project_name,
+    platformSku: row.platform_sku,
     externalSyncState: row.external_sync_state,
     externalAttempts: row.external_attempts,
   }))
-}
-
-/** The platform's SKU of each item key of the obra that has one linked. Keys with no link are not in the map. */
-export async function findPlatformSkus(
-  event: H3Event,
-  projectId: string,
-  itemKeys: string[],
-): Promise<Map<string, string>> {
-  if (itemKeys.length === 0) return new Map()
-  const rows = z
-    .array(z.object({ item_key: z.string(), platform_sku: z.string() }))
-    .parse(
-      await supabaseRequest(event, SupabaseApi.REST, Rpc.PLATFORM_SKUS, {
-        method: 'POST',
-        body: { p_project_id: projectId, p_item_keys: itemKeys },
-      }),
-    )
-  return new Map(rows.map((row) => [row.item_key, row.platform_sku]))
 }
 
 /** What the connector said, as the movement keeps it. */
@@ -473,16 +522,24 @@ export interface PushRecord {
   attempts: number
 }
 
-export async function recordPush(event: H3Event, movementId: string, record: PushRecord): Promise<void> {
-  await supabaseRequest(event, SupabaseApi.REST, Table.MOVEMENTS, {
-    method: 'PATCH',
-    query: { id: `eq.${movementId}`, status: `eq.${MovementStatus.CONFIRMED}` },
-    headers: { Prefer: 'return=minimal' },
+/** Writes what the connector said, with the robot's token: nobody else may (the database refuses). */
+export async function recordPush(event: H3Event, token: string, movementId: string, record: PushRecord): Promise<void> {
+  await supabaseRequest(event, SupabaseApi.REST, Rpc.RECORD_PUSH, {
+    method: 'POST',
+    accessToken: token,
     body: {
-      external_sync_state: record.state,
-      external_ref: record.ref,
-      external_error: record.error,
-      external_attempts: record.attempts,
+      p_id: movementId,
+      p_state: record.state,
+      p_ref: record.ref,
+      p_error: record.error,
+      p_attempts: record.attempts,
     },
   })
+}
+
+/** The admin's «Reintentar»: a failure that reached its cap goes back to pending, and the reopening is recorded. */
+export async function reopenPush(event: H3Event, movementId: string): Promise<boolean> {
+  return z.boolean().parse(
+    await supabaseRequest(event, SupabaseApi.REST, Rpc.REOPEN_PUSH, { method: 'POST', body: { p_id: movementId } }),
+  )
 }

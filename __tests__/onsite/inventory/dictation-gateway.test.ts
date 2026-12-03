@@ -108,17 +108,18 @@ describe('what the screens ask', () => {
   };
 
   it('reads the proposals as the person, with a quantity that may be missing', async () => {
-    const { api, request } = fakeApi({ proposals: [MOVEMENT], unreadDictations: 1 });
+    const { api, request } = fakeApi({ proposals: [MOVEMENT], unreadDictations: 1, unreadableDictations: 2 });
 
     const answer = await createInventoryApi(api).fetchProposals('ana');
 
     expect(answer.proposals[0]?.quantity).toBeNull();
     expect(answer.unreadDictations).toBe(1);
+    expect(answer.unreadableDictations).toBe(2);
     expect(request).toHaveBeenCalledWith(InventoryEndpoint.PROPOSALS, expect.objectContaining({ sentAs: 'ana' }));
   });
 
   it('an answer that is not the agreed shape is a server error, never half-shown', async () => {
-    const { api } = fakeApi({ proposals: [{ ...MOVEMENT, kind: 'prestamo' }], unreadDictations: 0 });
+    const { api } = fakeApi({ proposals: [{ ...MOVEMENT, kind: 'prestamo' }], unreadDictations: 0, unreadableDictations: 0 });
     await expect(createInventoryApi(api).fetchProposals('ana')).rejects.toMatchObject({ code: 'SERVER_ERROR' });
 
     const { api: other } = fakeApi({ items: 'nada', hasMore: false });

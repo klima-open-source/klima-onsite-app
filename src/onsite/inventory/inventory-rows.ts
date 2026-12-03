@@ -3,7 +3,7 @@
  * the server proposed it, with what she edited. Nothing here invents a number: a row with no quantity stays without one
  * until she types it, and cannot be saved before.
  */
-import { QUANTITY_MAX } from '~/features/inventory/rules';
+import { parseQuantity, QuantityReading } from '~/features/inventory/quantity';
 import type { Confirmation } from '~/features/inventory/schemas';
 import { ConfirmedMovementSchema } from '~/features/inventory/schemas';
 import {
@@ -19,14 +19,12 @@ export interface ReviewRow extends MovementFields {
 }
 
 /**
- * The number typed, or null when it is not a positive number: a decimal comma or point, three decimals at most, no
- * more than `QUANTITY_MAX`. Never a guess: «doce» is null.
+ * The number typed, or null when it is not one way to read a positive number (`parseQuantity`, the Colombian
+ * convention: comma for decimals, dot for thousands). «1.5» is null too: it is ambiguous, and never read silently.
  */
 export function parseQuantityInput(text: string): number | null {
-  const clean = text.trim().replace(',', '.');
-  if (!/^\d+(\.\d{1,3})?$/.test(clean)) return null;
-  const value = Number(clean);
-  return value > 0 && value <= QUANTITY_MAX ? value : null;
+  const read = parseQuantity(text);
+  return read.reading === QuantityReading.OK ? read.value : null;
 }
 
 /** The number as it is put in a field to edit: a decimal comma, nothing for none. */
@@ -100,12 +98,18 @@ export function editOf(row: ReviewRow): RowEdit {
 export enum EditProblem {
   NEEDS_ITEM = 'needs_item',
   NEEDS_QUANTITY = 'needs_quantity',
+  /** «1.5»: a decimal point or a thousands mark? She is asked, never assumed. */
+  AMBIGUOUS_QUANTITY = 'ambiguous_quantity',
   NEEDS_UNIT = 'needs_unit',
 }
 
 export function editProblemOf(edit: RowEdit): EditProblem | null {
   if (edit.itemName.trim() === '') return EditProblem.NEEDS_ITEM;
-  if (parseQuantityInput(edit.quantityText) === null) {
+  const read = parseQuantity(edit.quantityText);
+  if (read.reading === QuantityReading.AMBIGUOUS) {
+    return EditProblem.AMBIGUOUS_QUANTITY;
+  }
+  if (read.reading === QuantityReading.INVALID) {
     return EditProblem.NEEDS_QUANTITY;
   }
   if (edit.unit === InventoryUnit.OTHER && edit.unitOther.trim() === '') {

@@ -67,6 +67,11 @@
     "web/app/features/visits/review.ts",
     "web/app/features/fotograma/rules.ts",
     "web/app/features/fotograma/schemas.ts",
-    "web/app/features/fotograma/types.ts"
+    "web/app/features/fotograma/types.ts",
+    "web/app/features/inventory/quantity.ts",
+    "web/app/features/inventory/rules.ts",
+    "web/app/features/inventory/types.ts",
+    "web/app/features/inventory/schemas.ts",
+    "web/app/features/inventory/labels.ts"
   ]
 }

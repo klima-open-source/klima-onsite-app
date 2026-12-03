@@ -51,6 +51,12 @@ export enum ExternalSyncState {
   NOT_CONFIGURED = 'no_configurado',
 }
 
+/** Why a dictation was given up after three tries: which stage could not be done. */
+export enum UnreadableReason {
+  TRANSCRIPTION = 'transcripcion',
+  READING = 'lectura',
+}
+
 /** What is said of a movement: the fields of a proposal, the person's to edit before confirming. */
 export interface MovementFields {
   kind: MovementKind
@@ -91,8 +97,10 @@ export interface ItemBalance {
 /** What a proposal is shown with, and what the person has not said yet. */
 export interface Proposals {
   proposals: InventoryMovement[]
-  /** Dictations the server has not been able to read yet (still being read, or failed): the phone says so. */
+  /** Dictations the server has not been able to read yet (still being tried): the phone says it tries again by itself. */
   unreadDictations: number
+  /** Dictations given up after three tries, since the last one that was read: «díctala de nuevo». */
+  unreadableDictations: number
 }
 
 /** A movement in the office's list, with the state of its hand-off to the platform. */

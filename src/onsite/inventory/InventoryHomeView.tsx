@@ -55,6 +55,8 @@ export interface InventoryHomeViewProps {
   waiting: number;
   /** Recordings the server has not been able to read yet. */
   unread: number;
+  /** Recordings the server gave up after three tries: said once, and she dictates them again. */
+  unreadable: number;
   /** A recording was sent and the server proposed nothing from it. */
   nothingUnderstood: boolean;
   today: Listing<InventoryMovement>;
@@ -202,6 +204,13 @@ export function InventoryHomeView(
           <View style={styles.row}>
             <JText role={TextRole.BODY} tone={TextTone.SOFT}>
               {INVENTORY_TEXTS.unread}
+            </JText>
+          </View>
+        ) : null}
+        {props.unreadable > 0 ? (
+          <View style={styles.row}>
+            <JText role={TextRole.BODY} tone={TextTone.WARNING}>
+              {INVENTORY_TEXTS.unreadable}
             </JText>
           </View>
         ) : null}
