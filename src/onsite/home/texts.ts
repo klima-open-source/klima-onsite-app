@@ -44,7 +44,7 @@ export const SESSION_TEXTS = {
   markAttendance: 'Marcar asistencia',
   expiredTitle: 'Entra otra vez',
   signInAction: 'Entrar',
-  activate: 'Soy de campo: activar mi cuenta',
+  activate: 'Soy de campo: entrar a reportar',
   restoringTitle: 'Abriendo tu sesión…',
   restoringHint: 'Puedes marcar tu asistencia mientras tanto.',
   restoringSlow: '¿Tarda mucho?',

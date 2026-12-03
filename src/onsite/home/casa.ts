@@ -25,7 +25,7 @@ import {
 } from '~/features/reports/report-screen';
 import { MediaKind, ReportType } from '~/features/reports/types';
 import type { ReportMoment } from '~/features/reports/types';
-import { UserRole } from '~/types/user';
+import type { User, UserRole } from '~/types/user';
 import { capitalize, joinedWithY } from '~/utils/string';
 import { OutboxProblemKind } from '../outbox/outbox-controller';
 import { reviewTypeOf } from '../outbox/review-points';
@@ -33,7 +33,6 @@ import { PendingReason } from '../report/capture-keeper';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import { MENU_TEXTS } from '../menu/texts';
 import { STORE_TEXTS } from '../store/texts';
-import type { ReporterType } from './homes';
 import type { HomeProject } from './my-project';
 import { CASA_COPIED_TEXTS, CASA_TEXTS } from './texts';
 
@@ -63,18 +62,28 @@ export function momentOnScreen(
   return momentOf(inProgress ? inProgress.submission.capturedAt : now);
 }
 
-/** What the header says before the project: nothing on the resident's home, «SST» on the SST's. */
-const TITLE_BEFORE_PROJECT: Record<ReporterType, string | null> = {
-  [ReportType.SITE]: null,
-  [ReportType.SAFETY]: ROLE_LABELS[UserRole.SAFETY_OFFICER],
-};
+/** The role in plain Spanish, as the app names roles («Residente», «SST», «Almacenista»): under the logo on a home. */
+export function roleLabel(role: UserRole): string {
+  return ROLE_LABELS[role];
+}
 
-/** «0054 · Magangué Occidente»; on the SST's home, «SST · 0054 · Magangué Occidente». */
-export function homeTitle(type: ReporterType, project: HomeProject): string {
-  const before = TITLE_BEFORE_PROJECT[type];
-  return before
-    ? `${before} · ${projectLabel(project)}`
-    : projectLabel(project);
+/** The most letters of a person's avatar. */
+const INITIALS_MAX = 2;
+
+/**
+ * The letters of the round avatar: the first of the first two words of the
+ * name («Ana María Pérez» → «AM»), the first letter of the email when there is
+ * no name, «?» when there is neither.
+ */
+export function personInitials(person: Pick<User, 'name' | 'email'>): string {
+  const source = person.name?.trim() || person.email.trim();
+  const letters = source
+    .split(/\s+/)
+    .map(word => Array.from(word)[0] ?? '')
+    .join('')
+    .toUpperCase()
+    .slice(0, INITIALS_MAX);
+  return letters || '?';
 }
 
 const REPORT_LINE: Record<ReportType, (moment: ReportMoment) => string> = {

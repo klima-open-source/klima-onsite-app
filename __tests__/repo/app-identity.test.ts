@@ -33,27 +33,90 @@ function pngSize(file: string): { width: number; height: number } {
 
 /** The icon files of 1.3.3 (`d8f5a89`), as people have them installed. */
 const ICONS_OF_1_3_3: ReadonlyArray<[string, string]> = [
-  [res('mipmap-mdpi', 'ic_launcher.png'), '84fbc5fe2575a7e9e110fd11b001d3bdd367a77ff802243721824b4eda1b4a70'],
-  [res('mipmap-mdpi', 'ic_launcher_round.png'), '84fbc5fe2575a7e9e110fd11b001d3bdd367a77ff802243721824b4eda1b4a70'],
-  [res('mipmap-hdpi', 'ic_launcher.png'), '506857cd14bb87d8dd0f76c48cd0161b33813b0068f080f1b2bef014e8791ffb'],
-  [res('mipmap-hdpi', 'ic_launcher_round.png'), '5e1dd1104840e8714efed96385b34892be54179a5b89a373bb2f976d1102cb92'],
-  [res('mipmap-xhdpi', 'ic_launcher.png'), 'fbc16274abf310441b2caf06a2f70e668c90ff362367b382baf8f111e6f90b69'],
-  [res('mipmap-xhdpi', 'ic_launcher_round.png'), 'fbc16274abf310441b2caf06a2f70e668c90ff362367b382baf8f111e6f90b69'],
-  [res('mipmap-xxhdpi', 'ic_launcher.png'), '77c60a0e26f0a5ea3e6b8c5450e487488a3e02a3b93be3b3b64fac64a63ed653'],
-  [res('mipmap-xxhdpi', 'ic_launcher_round.png'), '77c60a0e26f0a5ea3e6b8c5450e487488a3e02a3b93be3b3b64fac64a63ed653'],
-  [res('mipmap-xxxhdpi', 'ic_launcher.png'), 'f46a879cfe9f0df5af5a8556c93caeee0e632f4905cbd0e5c96723d9f5217c43'],
-  [res('mipmap-xxxhdpi', 'ic_launcher_round.png'), 'f46a879cfe9f0df5af5a8556c93caeee0e632f4905cbd0e5c96723d9f5217c43'],
-  [appIcon('icon-40.png'), 'd248ac5707eda62639a89dfeb44e237a6c3a1b437ec7f8b289cc153bbe63a135'],
-  [appIcon('icon-58.png'), '70466190f86cfdf0cd915567b4388c0034724925bd1675e14e10191899edbcda'],
-  [appIcon('icon-60.png'), '51aba3d2e22b0d7ff34af6e652c7b479354e2f8c55d94b1785d39fe579d7cc3a'],
-  [appIcon('icon-80.png'), 'c7de6c647e5c78ed8af4f8bbd06f9ca17f48502258795ae426a2df733b51f6ec'],
-  [appIcon('icon-87.png'), '93a3ca47e518d8309868dfd78501a065b2eec73d570218499ed3dcef46e340e4'],
-  [appIcon('icon-120.png'), '552a795688ebbc86d1e7649438b7efbf251def85cb2592bfc089f10137c2f0d3'],
-  [appIcon('icon-152.png'), '5c173fa2bfb6ed46673503a98db1437b67c11fc8be26d8aa7f423b412cbc9e87'],
-  [appIcon('icon-167.png'), '65c93fd2135cdfbe8add32edd2f30a7998a7688dbe68ef28c4bed9a7ef6baa1a'],
-  [appIcon('icon-180.png'), '742b1806a93d111538bf7239ab03436238574c342cb53b36ccfbc447686b6b83'],
-  [appIcon('icon-1024.png'), '5ab2ce5580a81d3b4c22f35ad81243afd0b1506a335da714319357f57758926d'],
-  [appIcon('icono_app.png'), '15339ceaab341c0ecf9f5bd6b39c392556a01be02ded3da638c6336be45d0b52'],
+  [
+    res('mipmap-mdpi', 'ic_launcher.png'),
+    '84fbc5fe2575a7e9e110fd11b001d3bdd367a77ff802243721824b4eda1b4a70',
+  ],
+  [
+    res('mipmap-mdpi', 'ic_launcher_round.png'),
+    '84fbc5fe2575a7e9e110fd11b001d3bdd367a77ff802243721824b4eda1b4a70',
+  ],
+  [
+    res('mipmap-hdpi', 'ic_launcher.png'),
+    '506857cd14bb87d8dd0f76c48cd0161b33813b0068f080f1b2bef014e8791ffb',
+  ],
+  [
+    res('mipmap-hdpi', 'ic_launcher_round.png'),
+    '5e1dd1104840e8714efed96385b34892be54179a5b89a373bb2f976d1102cb92',
+  ],
+  [
+    res('mipmap-xhdpi', 'ic_launcher.png'),
+    'fbc16274abf310441b2caf06a2f70e668c90ff362367b382baf8f111e6f90b69',
+  ],
+  [
+    res('mipmap-xhdpi', 'ic_launcher_round.png'),
+    'fbc16274abf310441b2caf06a2f70e668c90ff362367b382baf8f111e6f90b69',
+  ],
+  [
+    res('mipmap-xxhdpi', 'ic_launcher.png'),
+    '77c60a0e26f0a5ea3e6b8c5450e487488a3e02a3b93be3b3b64fac64a63ed653',
+  ],
+  [
+    res('mipmap-xxhdpi', 'ic_launcher_round.png'),
+    '77c60a0e26f0a5ea3e6b8c5450e487488a3e02a3b93be3b3b64fac64a63ed653',
+  ],
+  [
+    res('mipmap-xxxhdpi', 'ic_launcher.png'),
+    'f46a879cfe9f0df5af5a8556c93caeee0e632f4905cbd0e5c96723d9f5217c43',
+  ],
+  [
+    res('mipmap-xxxhdpi', 'ic_launcher_round.png'),
+    'f46a879cfe9f0df5af5a8556c93caeee0e632f4905cbd0e5c96723d9f5217c43',
+  ],
+  [
+    appIcon('icon-40.png'),
+    'd248ac5707eda62639a89dfeb44e237a6c3a1b437ec7f8b289cc153bbe63a135',
+  ],
+  [
+    appIcon('icon-58.png'),
+    '70466190f86cfdf0cd915567b4388c0034724925bd1675e14e10191899edbcda',
+  ],
+  [
+    appIcon('icon-60.png'),
+    '51aba3d2e22b0d7ff34af6e652c7b479354e2f8c55d94b1785d39fe579d7cc3a',
+  ],
+  [
+    appIcon('icon-80.png'),
+    'c7de6c647e5c78ed8af4f8bbd06f9ca17f48502258795ae426a2df733b51f6ec',
+  ],
+  [
+    appIcon('icon-87.png'),
+    '93a3ca47e518d8309868dfd78501a065b2eec73d570218499ed3dcef46e340e4',
+  ],
+  [
+    appIcon('icon-120.png'),
+    '552a795688ebbc86d1e7649438b7efbf251def85cb2592bfc089f10137c2f0d3',
+  ],
+  [
+    appIcon('icon-152.png'),
+    '5c173fa2bfb6ed46673503a98db1437b67c11fc8be26d8aa7f423b412cbc9e87',
+  ],
+  [
+    appIcon('icon-167.png'),
+    '65c93fd2135cdfbe8add32edd2f30a7998a7688dbe68ef28c4bed9a7ef6baa1a',
+  ],
+  [
+    appIcon('icon-180.png'),
+    '742b1806a93d111538bf7239ab03436238574c342cb53b36ccfbc447686b6b83',
+  ],
+  [
+    appIcon('icon-1024.png'),
+    '5ab2ce5580a81d3b4c22f35ad81243afd0b1506a335da714319357f57758926d',
+  ],
+  [
+    appIcon('icono_app.png'),
+    '15339ceaab341c0ecf9f5bd6b39c392556a01be02ded3da638c6336be45d0b52',
+  ],
 ];
 
 const DENSITIES: ReadonlyArray<[string, number]> = [
@@ -90,12 +153,15 @@ describe('the launcher keeps the Solé icon', () => {
   it.each(DENSITIES)(
     'the adaptive layers are 108 dp at %s',
     (density, scale) => {
-      for (const layer of ['ic_launcher_foreground', 'ic_launcher_monochrome']) {
+      for (const layer of [
+        'ic_launcher_foreground',
+        'ic_launcher_monochrome',
+      ]) {
         const size = Math.round(108 * scale);
-        expect([layer, pngSize(res(`mipmap-${density}`, `${layer}.png`))]).toEqual([
+        expect([
           layer,
-          { width: size, height: size },
-        ]);
+          pngSize(res(`mipmap-${density}`, `${layer}.png`)),
+        ]).toEqual([layer, { width: size, height: size }]);
       }
     },
   );
@@ -116,9 +182,18 @@ describe('the iOS launch screen', () => {
     );
     expect(storyboard).not.toContain('systemBackgroundColor');
     expect(storyboard).toMatch(/<imageView [^>]*image="SoleLogo"/);
-    expect(storyboard).toMatch(/firstAttribute="centerX" secondItem="Ze5-6b-2t3" secondAttribute="centerX"/);
-    expect(storyboard).toMatch(/firstAttribute="centerY" secondItem="Ze5-6b-2t3" secondAttribute="centerY"/);
-    const logo = path.join('ios', 'Facial', 'Images.xcassets', 'SoleLogo.imageset');
+    expect(storyboard).toMatch(
+      /firstAttribute="centerX" secondItem="Ze5-6b-2t3" secondAttribute="centerX"/,
+    );
+    expect(storyboard).toMatch(
+      /firstAttribute="centerY" secondItem="Ze5-6b-2t3" secondAttribute="centerY"/,
+    );
+    const logo = path.join(
+      'ios',
+      'Facial',
+      'Images.xcassets',
+      'SoleLogo.imageset',
+    );
     expect(JSON.parse(read(logo, 'Contents.json')).images).toContainEqual({
       filename: 'sole_logo.png',
       idiom: 'universal',
@@ -135,9 +210,9 @@ describe('the app is called Klima Onsite on both platforms', () => {
     expect(read(res('values', 'strings.xml'))).toContain(
       `<string name="app_name">${COPIED_TEXTS.appName}</string>`,
     );
-    expect(read('android', 'app', 'src', 'main', 'AndroidManifest.xml')).toContain(
-      'android:label="@string/app_name"',
-    );
+    expect(
+      read('android', 'app', 'src', 'main', 'AndroidManifest.xml'),
+    ).toContain('android:label="@string/app_name"');
     expect(read('ios', 'Facial', 'Info.plist')).toContain(
       `<key>CFBundleDisplayName</key>\n\t<string>${COPIED_TEXTS.appName}</string>`,
     );
@@ -150,7 +225,10 @@ describe('the app is called Klima Onsite on both platforms', () => {
       path.join('ios', 'Facial', 'Info.plist'),
       'app.json',
     ]) {
-      expect([file, read(file).includes('Solé Face ID')]).toEqual([file, false]);
+      expect([file, read(file).includes('Solé Face ID')]).toEqual([
+        file,
+        false,
+      ]);
     }
   });
 
@@ -182,7 +260,17 @@ describe('it is the same app: it updates in place and keeps what is on the phone
     expect(bundleIds).toEqual(['co.solenium.facial', 'co.solenium.facial']);
     expect(JSON.parse(read('app.json')).name).toBe('Facial');
     expect(
-      read('android', 'app', 'src', 'main', 'java', 'co', 'solenium', 'facial', 'MainActivity.kt'),
+      read(
+        'android',
+        'app',
+        'src',
+        'main',
+        'java',
+        'co',
+        'solenium',
+        'facial',
+        'MainActivity.kt',
+      ),
     ).toContain('override fun getMainComponentName(): String = "Facial"');
   });
 });

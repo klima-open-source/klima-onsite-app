@@ -7,16 +7,15 @@ export const ENTRY_TEXTS = {
   attendanceTitle: 'MARCAR ASISTENCIA',
   attendanceSubtitle: 'Con tu cara, sin cuenta',
   accountTitle: 'Soy residente, almacenista o SST',
-  accountSubtitle: 'Activar mi cuenta',
+  accountSubtitle: 'Entrar a reportar',
   officeTitle: 'Soy de la oficina',
   maker: 'Una app de Solé',
 } as const;
 
 export const STRIP_TEXTS = {
-  activate: '¿Reportas en obra? Activa tu cuenta',
+  activate: '¿Reportas en obra? Entra con tu cédula',
   backToHome: 'Volver al inicio',
   backToBoard: 'Volver al tablero',
-  backToAccount: 'Volver a tu cuenta',
 } as const;
 
 /** Development builds only. */

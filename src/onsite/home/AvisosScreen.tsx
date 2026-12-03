@@ -9,6 +9,7 @@ import {
 import { Card, CARD_TEXT, CardVariant } from '../../ui/Card';
 import { JText } from '../../ui/JText';
 import { ScreenHeader } from '../../ui/ScreenHeader';
+import { SyncBanner } from '../../ui/SyncBanner';
 import {
   JORNADA_COLORS,
   JORNADA_SPACE,
@@ -31,6 +32,9 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: SCREEN_GUTTER, paddingTop: JORNADA_SPACE.lg },
   gap: { height: JORNADA_SPACE.md },
 });
+
+/** The reports waiting on the phone: drawn as the attendance's «Sincronización pendiente» banner. */
+const PENDING_KEY = 'pending';
 
 interface Notice {
   key: string;
@@ -60,7 +64,7 @@ function noticesOf(snapshot: OutboxSnapshot): Notice[] {
   }
   if (snapshot.pendingMine > 0) {
     notices.push({
-      key: 'pending',
+      key: PENDING_KEY,
       variant: CardVariant.PLAIN,
       title: CASA_TEXTS.pendingTitle,
       line: CASA_TEXTS.reportsKept(snapshot.pendingMine),
@@ -147,16 +151,20 @@ export function AvisosView(props: {
       >
         {noticesOf(snapshot).map(notice => (
           <View key={notice.key}>
-            <Card variant={notice.variant} title={notice.title}>
-              {notice.line ? (
-                <JText
-                  role={TextRole.BODY}
-                  tone={CARD_TEXT[notice.variant].body}
-                >
-                  {notice.line}
-                </JText>
-              ) : null}
-            </Card>
+            {notice.key === PENDING_KEY && notice.line ? (
+              <SyncBanner title={notice.title} line={notice.line} />
+            ) : (
+              <Card variant={notice.variant} title={notice.title}>
+                {notice.line ? (
+                  <JText
+                    role={TextRole.BODY}
+                    tone={CARD_TEXT[notice.variant].body}
+                  >
+                    {notice.line}
+                  </JText>
+                ) : null}
+              </Card>
+            )}
             <View style={styles.gap} />
           </View>
         ))}
@@ -164,6 +172,7 @@ export function AvisosView(props: {
           <BigActionButton
             label={CASA_COPIED_TEXTS.sendNow.toUpperCase()}
             icon="upload-cloud"
+            soft
             variant={ButtonVariant.OUTLINE}
             size={ButtonSize.XL}
             onPress={props.onSendNow}

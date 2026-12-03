@@ -2,6 +2,7 @@ import React from 'react';
 import { StyleSheet, Text } from 'react-native';
 import type { AccessibilityRole } from 'react-native';
 import {
+  JORNADA_FONT,
   JORNADA_TYPE,
   MAX_FONT_SCALE,
   MIN_FIT_SCALE,
@@ -64,6 +65,7 @@ export function JText(props: JTextProps): React.JSX.Element {
       allowFontScaling
       maxFontSizeMultiplier={MAX_FONT_SCALE}
       style={[
+        JORNADA_FONT,
         JORNADA_TYPE[role],
         { color: TONE_COLOR[tone] },
         underline ? styles.underline : null,

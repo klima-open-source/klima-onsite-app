@@ -1,0 +1,240 @@
+import React, { useState } from 'react';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native';
+import Feather from 'react-native-vector-icons/Feather';
+import {
+  BigActionButton,
+  ButtonSize,
+  ButtonVariant,
+} from '../../ui/BigActionButton';
+import { Card, CardVariant } from '../../ui/Card';
+import { JText } from '../../ui/JText';
+import { Sheet } from '../../ui/Sheet';
+import {
+  JORNADA_BORDER,
+  JORNADA_COLORS,
+  JORNADA_RADIUS,
+  JORNADA_SPACE,
+  JORNADA_TYPE,
+  MAX_FONT_SCALE,
+  TextRole,
+  TextTone,
+} from '../../ui/tokens';
+import { EntryFailure } from '../auth/entry-failure';
+import type { AccountConsent } from './consent';
+import { EntryMode, noticeLine } from './entry-form';
+import type { EntryNotice } from './entry-form';
+import { ENTRY_FAILURE_TEXTS, ENTRY_TEXTS } from './texts';
+
+const FIELD_HEIGHT = 56;
+const ROW_HEIGHT = 56;
+const BOX_SIZE = 32;
+
+export const fieldStyles = StyleSheet.create({
+  label: { marginTop: JORNADA_SPACE.xl, marginBottom: JORNADA_SPACE.xs },
+  hint: { marginBottom: JORNADA_SPACE.xs },
+  row: { flexDirection: 'row', alignItems: 'stretch' },
+  field: {
+    minHeight: FIELD_HEIGHT,
+    borderWidth: JORNADA_BORDER.control,
+    borderColor: JORNADA_COLORS.tinta,
+    // A box, not a pill: a pill reads as a button.
+    borderRadius: JORNADA_RADIUS.campo,
+    paddingHorizontal: JORNADA_SPACE.md,
+    backgroundColor: JORNADA_COLORS.fondo,
+    color: JORNADA_COLORS.tinta,
+    fontSize: JORNADA_TYPE[TextRole.BODY_LG].fontSize,
+  },
+  grow: { flex: 1 },
+  toggle: {
+    minHeight: FIELD_HEIGHT,
+    minWidth: FIELD_HEIGHT + JORNADA_SPACE.xl,
+    paddingHorizontal: JORNADA_SPACE.md,
+    flexShrink: 0,
+    marginLeft: JORNADA_SPACE.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: JORNADA_BORDER.control,
+    borderColor: JORNADA_COLORS.marca,
+    borderRadius: JORNADA_RADIUS.control,
+  },
+  problem: { marginTop: JORNADA_SPACE.xs },
+  consentRow: {
+    minHeight: ROW_HEIGHT,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: JORNADA_SPACE.xl,
+  },
+  box: {
+    width: BOX_SIZE,
+    height: BOX_SIZE,
+    borderRadius: 8,
+    borderWidth: JORNADA_BORDER.control,
+    borderColor: JORNADA_COLORS.marca,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  boxChecked: { backgroundColor: JORNADA_COLORS.marca },
+  consentText: { flex: 1, marginLeft: JORNADA_SPACE.md },
+  notice: { marginTop: JORNADA_SPACE.lg },
+  noticeLine: { marginTop: JORNADA_SPACE.sm },
+  // The authorization may be long: it scrolls inside the sheet, whose close button stays in view.
+  consentScroll: { maxHeight: 320 },
+});
+
+export function Problem(props: { text: string }): React.JSX.Element {
+  return (
+    <View style={fieldStyles.problem}>
+      <JText
+        role={TextRole.BODY}
+        tone={TextTone.DANGER}
+        accessibilityLiveRegion="polite"
+      >
+        {props.text}
+      </JText>
+    </View>
+  );
+}
+
+/**
+ * A field of digits: the numeric keypad, and, for a PIN, masked with a «Mostrar»
+ * toggle. A password manager or autofill has nothing to offer here and is told so.
+ */
+export function DigitsField(props: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  maxLength: number;
+  secret?: boolean;
+  problem?: string;
+  editable: boolean;
+  onSubmit?: () => void;
+}): React.JSX.Element {
+  const [shown, setShown] = useState(false);
+  return (
+    <>
+      <View style={fieldStyles.label}>
+        <JText role={TextRole.LABEL}>{props.label}</JText>
+      </View>
+      <View style={fieldStyles.row}>
+        <TextInput
+          style={[fieldStyles.field, fieldStyles.grow]}
+          value={props.value}
+          onChangeText={props.onChange}
+          accessibilityLabel={props.label}
+          keyboardType="number-pad"
+          secureTextEntry={props.secret === true && !shown}
+          maxLength={props.maxLength}
+          autoCorrect={false}
+          autoComplete="off"
+          importantForAutofill="no"
+          returnKeyType="done"
+          onSubmitEditing={props.onSubmit}
+          editable={props.editable}
+          maxFontSizeMultiplier={MAX_FONT_SCALE}
+        />
+        {props.secret ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${
+              shown ? ENTRY_TEXTS.hide : ENTRY_TEXTS.show
+            } ${props.label}`}
+            onPress={() => setShown(current => !current)}
+            style={fieldStyles.toggle}
+          >
+            <JText role={TextRole.LABEL}>
+              {shown ? ENTRY_TEXTS.hide : ENTRY_TEXTS.show}
+            </JText>
+          </Pressable>
+        ) : null}
+      </View>
+      {props.problem ? <Problem text={props.problem} /> : null}
+    </>
+  );
+}
+
+/** The authorization: an explicit tick, and its text and version one tap away. */
+export function ConsentBlock(props: {
+  consent: AccountConsent;
+  accepted: boolean;
+  problem?: string;
+  busy: boolean;
+  onChange: (accepted: boolean) => void;
+}): React.JSX.Element {
+  const [reading, setReading] = useState(false);
+  return (
+    <>
+      <Pressable
+        accessibilityRole="checkbox"
+        accessibilityLabel={ENTRY_TEXTS.consentCheck}
+        accessibilityState={{ checked: props.accepted, disabled: props.busy }}
+        disabled={props.busy}
+        onPress={() => props.onChange(!props.accepted)}
+        style={fieldStyles.consentRow}
+      >
+        <View
+          style={[fieldStyles.box, props.accepted && fieldStyles.boxChecked]}
+        >
+          {props.accepted ? (
+            <Feather name="check" size={24} color={JORNADA_COLORS.sobreMarca} />
+          ) : null}
+        </View>
+        <View style={fieldStyles.consentText}>
+          <JText role={TextRole.BODY}>{ENTRY_TEXTS.consentCheck}</JText>
+        </View>
+      </Pressable>
+      <BigActionButton
+        label={ENTRY_TEXTS.consentRead}
+        variant={ButtonVariant.QUIET}
+        size={ButtonSize.L}
+        onPress={() => setReading(true)}
+      />
+      {props.problem ? <Problem text={props.problem} /> : null}
+      <Sheet
+        open={reading}
+        onClose={() => setReading(false)}
+        title={ENTRY_TEXTS.consentTitle}
+        closeIsTheAction
+      >
+        <ScrollView style={fieldStyles.consentScroll}>
+          <JText role={TextRole.BODY}>{props.consent.text}</JText>
+          <JText role={TextRole.BODY} tone={TextTone.SOFT}>
+            {`${ENTRY_TEXTS.consentVersion} ${props.consent.version}`}
+          </JText>
+        </ScrollView>
+      </Sheet>
+    </>
+  );
+}
+
+/** What the last attempt said, in a card; a lockout adds who can unlock it. */
+export function NoticeCard(props: {
+  mode: EntryMode;
+  notice: EntryNotice;
+}): React.JSX.Element {
+  return (
+    <View style={fieldStyles.notice}>
+      <Card variant={CardVariant.WARN}>
+        <JText
+          role={TextRole.BODY}
+          tone={TextTone.WARNING}
+          accessibilityLiveRegion="assertive"
+        >
+          {noticeLine(props.mode, props.notice)}
+        </JText>
+        {props.notice.failure === EntryFailure.LOCKED ? (
+          <View style={fieldStyles.noticeLine}>
+            <JText role={TextRole.BODY} tone={TextTone.WARNING}>
+              {ENTRY_FAILURE_TEXTS.lockedHint}
+            </JText>
+          </View>
+        ) : null}
+      </Card>
+    </View>
+  );
+}

@@ -60,6 +60,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
   return (
     <ReporterHomeView
       type={props.type}
+      user={props.user}
       project={props.project}
       attendance={props.attendance}
       jornada={jornada}

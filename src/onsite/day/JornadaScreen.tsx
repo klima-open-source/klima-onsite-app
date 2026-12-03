@@ -19,108 +19,46 @@ import {
   ButtonSize,
   ButtonVariant,
 } from '../../ui/BigActionButton';
-import { Card, CARD_TEXT, CardVariant } from '../../ui/Card';
+import { Card, CardVariant } from '../../ui/Card';
 import { JText } from '../../ui/JText';
 import { ScreenHeader } from '../../ui/ScreenHeader';
+import { RegistryCard, RegistryTone } from '../../ui/RegistryCard';
+import { WeekStrip } from '../../ui/WeekStrip';
 import {
-  JORNADA_BORDER,
   JORNADA_COLORS,
-  JORNADA_RADIUS,
   JORNADA_SPACE,
   SCREEN_GUTTER,
   TextRole,
   TextTone,
 } from '../../ui/tokens';
 import { formatDuration } from '../../day/month-overtime';
-import type { Jornada, WorkDay } from '../../day/month-overtime';
+import type { Jornada } from '../../day/month-overtime';
 import type { AttendanceSummary } from '../home/casa';
 import { CASA_TEXTS } from '../home/texts';
 import {
   dateTitle,
   jornadaTitle,
   markLabel,
+  markTime,
   monthExtraTitle,
   todayLines,
   weekLegend,
+  weekStripDays,
 } from './jornada-lines';
-import { APP_TIME_ZONE } from '~/config/app';
-import { timeOfDay } from '~/utils/date';
+import { LOOK_ICONS } from '../look/icons';
 import { JORNADA_TEXTS } from './texts';
 import { useJornada } from './use-jornada';
-
-const DAY_CELL_MIN_HEIGHT = 56;
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
   content: { paddingHorizontal: SCREEN_GUTTER, paddingTop: JORNADA_SPACE.lg },
   row: { flexDirection: 'row' },
-  half: { flex: 1 },
   between: { width: JORNADA_SPACE.md },
   gap: { height: JORNADA_SPACE.md },
   section: { marginTop: JORNADA_SPACE.xl },
   line: { marginTop: JORNADA_SPACE.xs },
-  week: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: JORNADA_SPACE.sm,
-  },
-  day: {
-    flex: 1,
-    minHeight: DAY_CELL_MIN_HEIGHT,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: JORNADA_RADIUS.campo,
-    borderWidth: JORNADA_BORDER.control,
-    borderColor: 'transparent',
-  },
-  today: { borderColor: JORNADA_COLORS.marca },
+  week: { marginTop: JORNADA_SPACE.sm },
 });
-
-/** One of today's two cards: «Entrada · 7:02 a. m.» or «Salida · Pendiente». */
-function MarkCard(props: {
-  title: string;
-  at: string | null;
-}): React.JSX.Element {
-  const variant = props.at === null ? CardVariant.PLAIN : CardVariant.LIME;
-  return (
-    <Card variant={variant} title={props.title}>
-      <JText role={TextRole.BODY_LG} tone={CARD_TEXT[variant].body}>
-        {props.at === null
-          ? JORNADA_TEXTS.pending
-          : timeOfDay(props.at, APP_TIME_ZONE)}
-      </JText>
-    </Card>
-  );
-}
-
-/** Monday to Sunday: ✓ entry and exit, ● started, ○ nothing; today framed. */
-function WeekRow(props: {
-  week: readonly WorkDay[];
-  today: string;
-}): React.JSX.Element {
-  return (
-    <View style={styles.week}>
-      {props.week.map((day, index) => (
-        <View
-          key={day.date}
-          accessible
-          accessibilityLabel={JORNADA_TEXTS.dayOfWeek(
-            JORNADA_TEXTS.weekdays[index],
-            JORNADA_TEXTS.dayStates[day.status],
-          )}
-          style={[styles.day, day.date === props.today && styles.today]}
-        >
-          <JText role={TextRole.LABEL}>
-            {JORNADA_TEXTS.weekdayInitials[index]}
-          </JText>
-          <JText role={TextRole.BODY_LG}>
-            {JORNADA_TEXTS.dayGlyphs[day.status]}
-          </JText>
-        </View>
-      ))}
-    </View>
-  );
-}
 
 export interface JornadaViewProps {
   /** Null while the marks are unread, and with no profile to read them for. */
@@ -157,16 +95,25 @@ export function JornadaView(props: JornadaViewProps): React.JSX.Element {
         {jornada ? (
           <>
             <View style={styles.row}>
-              <View style={styles.half}>
-                <MarkCard
-                  title={JORNADA_TEXTS.entry}
-                  at={jornada.today.entryAt}
-                />
-              </View>
+              <RegistryCard
+                tone={RegistryTone.ENTRY}
+                title={JORNADA_TEXTS.entry}
+                icon={LOOK_ICONS.entry}
+                doneAt={
+                  jornada.today.entryAt ? markTime(jornada.today.entryAt) : null
+                }
+                pendingLabel={JORNADA_TEXTS.pending}
+              />
               <View style={styles.between} />
-              <View style={styles.half}>
-                <MarkCard title={JORNADA_TEXTS.exit} at={jornada.today.exitAt} />
-              </View>
+              <RegistryCard
+                tone={RegistryTone.EXIT}
+                title={JORNADA_TEXTS.exit}
+                icon={LOOK_ICONS.exit}
+                doneAt={
+                  jornada.today.exitAt ? markTime(jornada.today.exitAt) : null
+                }
+                pendingLabel={JORNADA_TEXTS.pending}
+              />
             </View>
             <View style={styles.gap} />
           </>
@@ -222,7 +169,11 @@ export function JornadaView(props: JornadaViewProps): React.JSX.Element {
             <JText role={TextRole.HEADING} accessibilityRole="header">
               {JORNADA_TEXTS.week}
             </JText>
-            <WeekRow week={jornada.week} today={props.today} />
+            <View style={styles.week}>
+              <WeekStrip
+                days={weekStripDays(jornada.week, props.today, true)}
+              />
+            </View>
             {/* For the eyes: each day already tells a screen reader its state in words. */}
             <View
               style={styles.line}

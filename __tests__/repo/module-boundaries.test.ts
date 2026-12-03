@@ -55,7 +55,7 @@ function targetOf(file: string, specifier: string): string | null {
   return null;
 }
 
-/** What `src/ui` may import (amendments §2.2): React, React Native, vector icons, safe area, itself. */
+/** What `src/ui` may import (amendments §2.2): React, React Native, vector icons, safe area, the design system's tokens, itself. */
 function isAllowedForUi(file: string, specifier: string): boolean {
   if (specifier.startsWith('.')) {
     const target = path.resolve(path.dirname(file), specifier);
@@ -65,12 +65,13 @@ function isAllowedForUi(file: string, specifier: string): boolean {
     specifier === 'react' ||
     specifier === 'react-native' ||
     specifier.startsWith('react-native-vector-icons/') ||
-    specifier === 'react-native-safe-area-context'
+    specifier === 'react-native-safe-area-context' ||
+    specifier === '@klima-ds/tokens'
   );
 }
 
 describe('module boundaries', () => {
-  it('src/ui imports only react, react-native, vector icons, safe area and itself', () => {
+  it('src/ui imports only react, react-native, vector icons, safe area, the design-system tokens and itself', () => {
     const files = sourceFiles(path.join(root, 'src', 'ui'));
     expect(files.length).toBeGreaterThan(0);
     const offenders = files.flatMap(file =>
@@ -135,6 +136,8 @@ const FACIAL_DOORS = [
   path.join(FACIAL, 'bridge'),
 ];
 const FACIAL_TYPES_DOOR = path.join(FACIAL, 'navigation', 'types');
+/** The attendance's pictures (logo, icons) may be drawn by the Klima screens: only images, never code. */
+const FACIAL_ASSETS = path.join(FACIAL, 'assets');
 
 /**
  * The one file outside `src/facial` that may read the attendance profile's cédula, and the only two services it
@@ -157,6 +160,7 @@ function reachesFacialThroughADoor(
   if (file === IDENTITY_DOOR_FILE && IDENTITY_SERVICES.includes(target)) {
     return true;
   }
+  if (inside(target, FACIAL_ASSETS) && /\.png$/.test(specifier)) return true;
   return target === FACIAL_TYPES_DOOR && typeOnly;
 }
 
@@ -268,6 +272,8 @@ describe('module boundaries: src/day, src/facial and the Klima code', () => {
       '../facial/constants/theme',
       '../facial/gate-texts',
       '@/facial/services/MLService',
+      '../facial/assets/model.onnx',
+      '../facial/assets/../services/SessionService',
     ]) {
       expect([bad, reachesFacialThroughADoor(file, bad, false)]).toEqual([
         bad,
@@ -275,6 +281,7 @@ describe('module boundaries: src/day, src/facial and the Klima code', () => {
       ]);
     }
     for (const good of [
+      '../facial/assets/sole_logo.png',
       '../facial/FacialGate',
       '../facial/navigation/FacialNavigator',
       '../facial/bridge',

@@ -25,6 +25,7 @@ import { REQUESTS_TEXTS } from '../notices/texts';
 import { onTimeLine } from '../on-time/on-time';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import type { AttendanceSummary } from './casa';
+import { LOOK_ICONS } from '../look/icons';
 import { CASA_TEXTS } from './texts';
 
 /** The coordinator's ruling: at least this much between the last action and the first card, against a gloved mis-tap. */
@@ -69,6 +70,7 @@ export function HomeCards(props: {
             variant={CardVariant.PLAIN}
             title={CASA_TEXTS.guideTitle}
             line={guide.line}
+            icon="list"
             disabled={disabled}
             onPress={guide.onPress}
           />
@@ -85,6 +87,7 @@ export function HomeCards(props: {
       <StatusCard
         variant={CardVariant.PLAIN}
         title={CASA_TEXTS.avisosTitle}
+        image={LOOK_ICONS.bell}
         line={avisosCardLine(props.snapshot, props.resolved)}
         badge={
           props.resolved.length > 0
@@ -99,8 +102,10 @@ export function HomeCards(props: {
       />
       <View style={styles.gap} />
       <StatusCard
-        variant={CardVariant.NAVY}
+        // The one card with its own colour (the lime of a done day): «Mi registro» is what the person has earned, not another row.
+        variant={CardVariant.LIME}
         title={CASA_TEXTS.recordTitle}
+        image={LOOK_ICONS.person}
         line={
           record.length > 0
             ? record.join(RECORD_LINE_BREAK)

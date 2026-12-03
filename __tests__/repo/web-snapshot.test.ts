@@ -15,7 +15,10 @@ const FORBIDDEN_NAMES = new Set([
 
 /** What git tracks under web/: the snapshot, not whatever the working tree holds. */
 function trackedFiles(): string[] {
-  const out = execFileSync('git', ['ls-files', '-z', 'web'], { cwd: root, encoding: 'utf8' });
+  const out = execFileSync('git', ['ls-files', '-z', 'web'], {
+    cwd: root,
+    encoding: 'utf8',
+  });
   return out.split('\0').filter(Boolean);
 }
 
@@ -31,7 +34,11 @@ describe('web snapshot', () => {
     let status = 0;
     let stderr = '';
     try {
-      execFileSync('bash', [script, root, 'HEAD'], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
+      execFileSync('bash', [script, root, 'HEAD'], {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
     } catch (error) {
       const failure = error as { status: number; stderr: string };
       status = failure.status;
@@ -39,21 +46,31 @@ describe('web snapshot', () => {
     }
     expect(status).not.toBe(0);
     expect(stderr).toContain('bloqueado');
-    expect(fs.readFileSync(path.join(web, '.klima-snapshot'), 'utf8')).toBe(before);
+    expect(fs.readFileSync(path.join(web, '.klima-snapshot'), 'utf8')).toBe(
+      before,
+    );
   });
 
   it('brings no secrets, staff data nor agent tooling', () => {
     const offenders = trackedFiles().filter(file => {
       const parts = file.split('/');
       const name = parts[parts.length - 1];
-      const isEnv = name === '.env' || (name.startsWith('.env.') && name !== '.env.example');
-      return isEnv || name.endsWith('.xlsx') || parts.some(part => FORBIDDEN_NAMES.has(part));
+      const isEnv =
+        name === '.env' ||
+        (name.startsWith('.env.') && name !== '.env.example');
+      return (
+        isEnv ||
+        name.endsWith('.xlsx') ||
+        parts.some(part => FORBIDDEN_NAMES.has(part))
+      );
     });
     expect(offenders).toEqual([]);
   });
 
   it('is the Klima Onsite app', () => {
-    const pkg = JSON.parse(fs.readFileSync(path.join(web, 'package.json'), 'utf8'));
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(web, 'package.json'), 'utf8'),
+    );
     expect(pkg.name).toBe('klima-onsite');
     expect(pkg.scripts).toEqual(
       expect.objectContaining({

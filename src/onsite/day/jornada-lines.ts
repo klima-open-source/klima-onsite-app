@@ -7,6 +7,8 @@
 import { APP_TIME_ZONE } from '~/config/app';
 import { timeOfDay } from '~/utils/date';
 import { capitalize } from '~/utils/string';
+import { WeekDayState } from '../../ui/WeekStrip';
+import type { WeekStripDay } from '../../ui/WeekStrip';
 import { DayStatus, formatDuration } from '../../day/month-overtime';
 import type { Jornada, WorkDay } from '../../day/month-overtime';
 import type { AttendanceSummary } from '../home/casa';
@@ -130,4 +132,40 @@ export function dateTitle(date: string): string {
     Number(date.slice(DAY_AT)),
     monthName(date),
   );
+}
+
+const WEEK_STATE: Record<DayStatus, WeekDayState> = {
+  [DayStatus.COMPLETE]: WeekDayState.COMPLETE,
+  [DayStatus.PARTIAL]: WeekDayState.PARTIAL,
+  [DayStatus.NONE]: WeekDayState.NONE,
+};
+
+/**
+ * The week, Monday to Sunday, as the strip draws it: the initial, the day of
+ * the month, today marked, and each day's state in words for a screen reader.
+ * `glyphs`: also the ✓ ● ○ under each day (the Jornada screen draws them with
+ * their legend; the home's strip does not).
+ */
+export function weekStripDays(
+  week: readonly WorkDay[],
+  today: string,
+  glyphs: boolean,
+): WeekStripDay[] {
+  return week.map((day, index) => ({
+    key: day.date,
+    initial: JORNADA_TEXTS.weekdayInitials[index],
+    number: String(Number(day.date.slice(DAY_AT))),
+    state: WEEK_STATE[day.status],
+    today: day.date === today,
+    label: JORNADA_TEXTS.dayOfWeek(
+      JORNADA_TEXTS.weekdays[index],
+      JORNADA_TEXTS.dayStates[day.status],
+    ),
+    glyph: glyphs ? JORNADA_TEXTS.dayGlyphs[day.status] : undefined,
+  }));
+}
+
+/** The time of a mark, for a registry card's chip: «7:02 a. m.». */
+export function markTime(at: string): string {
+  return timeOf(at);
 }

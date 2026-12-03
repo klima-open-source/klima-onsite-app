@@ -10,6 +10,7 @@ import {
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
 import {
+  CedulaEntryKind,
   createAuthService,
   SessionStatus,
 } from '../../../src/onsite/auth/auth-service';
@@ -112,25 +113,46 @@ const keychain = Keychain as unknown as {
   __slot(s: string): { password: string } | undefined;
 };
 
+const CEDULA = '1098765432';
+const PIN = '2468';
+const KEY = '482916';
+const LOGIN = {
+  kind: CedulaEntryKind.LOGIN,
+  cedula: CEDULA,
+  pin: PIN,
+  claimantPersonaId: 7,
+} as const;
+const ACTIVATE = {
+  kind: CedulaEntryKind.ACTIVATE,
+  cedula: CEDULA,
+  key: KEY,
+  pin: PIN,
+  consentVersion: '2026-12-03',
+  claimantPersonaId: 7,
+} as const;
+const REPORTER: User = { ...DEVICE_USER, role: UserRole.STOREKEEPER };
+
 beforeEach(() => {
   keychain.__reset();
   jest.useFakeTimers({ now: NOW });
 });
 afterEach(() => jest.useRealTimers());
 
-describe('the phone’s own account (a device session)', () => {
-  it('is created through /device, kept in the Keychain like an email session, and says where the account stands', async () => {
-    const t = setup([
-      json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED)),
-    ]);
+describe('entering with a cédula (a phone’s own session)', () => {
+  it('a login goes to /cedula-login with the cédula and the PIN only, keeps the session in the Keychain like an email one, and binds it to the attendance profile', async () => {
+    const t = setup([json(200, sessionOf(REPORTER, AccountStatus.ACTIVE))]);
 
-    const profile = await t.service.activateDevice();
+    const profile = await t.service.enterWithCedula(LOGIN);
 
     expect(t.seen).toHaveLength(1);
-    expect(t.seen[0].url).toBe(`${BASE_URL}/api/auth/native/device`);
+    expect(t.seen[0].url).toBe(`${BASE_URL}/api/auth/native/cedula-login`);
     expect(t.seen[0].init.method).toBe('POST');
     expect(t.seen[0].init.credentials).toBe('omit');
-    expect(JSON.parse(String(t.seen[0].init.body))).toEqual({});
+    // The attendance profile is the phone's own business: it never travels.
+    expect(JSON.parse(String(t.seen[0].init.body))).toEqual({
+      cedula: CEDULA,
+      pin: PIN,
+    });
     expect(
       JSON.parse(keychain.__slot(SESSION_KEYCHAIN_SERVICE)!.password),
     ).toEqual({
@@ -138,7 +160,7 @@ describe('the phone’s own account (a device session)', () => {
       refreshToken: 'refresh-1',
     });
     expect(sessionKind(profile)).toBe(SessionKind.DEVICE);
-    expect(accountOf(profile)).toBe(AccountStatus.UNCLAIMED);
+    expect(profile.claimantPersonaId).toBe(7);
     expect(await t.profiles.read()).toEqual(profile);
     expect(t.changes.at(-1)).toEqual({
       status: SessionStatus.SIGNED_IN,
@@ -146,124 +168,172 @@ describe('the phone’s own account (a device session)', () => {
     });
   });
 
-  it('is created once: a second ask answers with the session it has and calls nothing', async () => {
-    const t = setup([
-      json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED)),
-    ]);
-    const first = await t.service.activateDevice();
-    const second = await t.service.activateDevice();
-    expect(second).toBe(first);
-    expect(t.seen).toHaveLength(1);
-  });
-
-  it('sends the CAPTCHA answer when the app has one, and only then', async () => {
-    const t = setup([
-      json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED)),
-    ]);
-    await t.service.activateDevice('captcha-answer');
+  it('the first time goes to /activate with the cédula, the temporary key, the PIN and the version of the authorization', async () => {
+    const t = setup([json(200, sessionOf(REPORTER, AccountStatus.ACTIVE))]);
+    await t.service.enterWithCedula(ACTIVATE);
+    expect(t.seen[0].url).toBe(`${BASE_URL}/api/auth/native/activate`);
     expect(JSON.parse(String(t.seen[0].init.body))).toEqual({
-      captchaToken: 'captcha-answer',
+      cedula: CEDULA,
+      key: KEY,
+      pin: PIN,
+      consentVersion: '2026-12-03',
     });
   });
 
-  it('never replaces an email session that is open', async () => {
-    const t = setup([
-      json(200, sessionOf(EMAIL_USER, null)),
-      json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED, 2)),
-    ]);
-    await t.service.signIn('ana@example.com', 'secreto-1');
-    await expect(t.service.activateDevice()).rejects.toMatchObject({
+  it('a login that answers the accepted authorization sends its version; one that does not, none', async () => {
+    const t = setup([json(200, sessionOf(REPORTER, AccountStatus.ACTIVE))]);
+    await t.service.enterWithCedula({ ...LOGIN, consentVersion: '2026-12-03' });
+    expect(JSON.parse(String(t.seen[0].init.body))).toEqual({
+      cedula: CEDULA,
+      pin: PIN,
+      consentVersion: '2026-12-03',
+    });
+  });
+
+  it('is never made at start or by itself: a phone that only marks attendance has no session and no call', async () => {
+    const t = setup([]);
+    const state = await t.service.restore();
+    expect(state.status).toBe(SessionStatus.SIGNED_OUT);
+    expect(t.seen).toEqual([]);
+  });
+
+  it('never replaces a session that is open, being restored, or an email one that expired', async () => {
+    const open = setup([json(200, sessionOf(REPORTER, AccountStatus.ACTIVE))]);
+    await open.service.enterWithCedula(LOGIN);
+    await expect(open.service.enterWithCedula(LOGIN)).rejects.toMatchObject({
       code: 'CONFLICT',
     });
-    expect(t.seen).toHaveLength(1);
-    expect(
-      JSON.parse(keychain.__slot(SESSION_KEYCHAIN_SERVICE)!.password)
-        .accessToken,
-    ).toBe('access-1');
+    expect(open.seen).toHaveLength(1);
+
+    const email = setup([json(200, sessionOf(EMAIL_USER, null))]);
+    await email.service.signIn('ana@example.com', 'secreto-1');
+    await expect(email.service.enterWithCedula(LOGIN)).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+
+    keychain.__reset();
+    const expired = setup([]);
+    await expired.storage.setItem(
+      OnsiteStorageKey.PROFILE,
+      JSON.stringify({
+        user: EMAIL_USER,
+        client: { reportScreen: true, minVersion: null, account: null },
+        savedAt: '2026-11-30T12:00:00.000Z',
+      }),
+    );
+    expect((await expired.service.restore()).status).toBe(
+      SessionStatus.EXPIRED,
+    );
+    await expect(expired.service.enterWithCedula(LOGIN)).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect(expired.seen).toEqual([]);
+    expect((await expired.profiles.read())!.user.email).toBe('ana@example.com');
   });
 
-  it('a refused answer (CAPTCHA, limit, off) stores nothing and keeps its status for the screen', async () => {
+  it('a phone’s own account that the server ended can be entered again, and takes the place of the dead one', async () => {
+    const t = setup([json(200, sessionOf(REPORTER, AccountStatus.ACTIVE, 2))]);
+    await t.storage.setItem(
+      OnsiteStorageKey.PROFILE,
+      JSON.stringify({
+        user: REPORTER,
+        client: {
+          reportScreen: true,
+          minVersion: null,
+          account: AccountStatus.ACTIVE,
+        },
+        savedAt: '2026-11-30T12:00:00.000Z',
+        claimantPersonaId: 3,
+      }),
+    );
+    expect((await t.service.restore()).status).toBe(SessionStatus.EXPIRED);
+    const profile = await t.service.enterWithCedula(LOGIN);
+    expect(profile.claimantPersonaId).toBe(7);
+    expect(t.changes.at(-1)!.status).toBe(SessionStatus.SIGNED_IN);
+  });
+
+  it('a refusal stores nothing and keeps its status and wait for the screen; no secret is in the error', async () => {
     const t = setup([
       json(429, {
         status: 'CONFLICT',
-        message: 'Hay muchos teléfonos activándose.',
-        payload: { retryAfterSeconds: 90 },
+        message: 'Demasiados intentos.',
+        payload: { retryAfterSeconds: 900 },
       }),
     ]);
-    await expect(t.service.activateDevice()).rejects.toMatchObject({
-      context: { httpStatus: 429, payload: { retryAfterSeconds: 90 } },
+    const err = await t.service.enterWithCedula(LOGIN).catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      context: { httpStatus: 429, payload: { retryAfterSeconds: 900 } },
     });
+    expect(JSON.stringify(err, Object.getOwnPropertyNames(err))).not.toContain(
+      PIN,
+    );
+    expect(JSON.stringify(err, Object.getOwnPropertyNames(err))).not.toContain(
+      CEDULA,
+    );
     expect(keychain.__slot(SESSION_KEYCHAIN_SERVICE)).toBeUndefined();
     expect(t.changes).toEqual([]);
-    expect(t.seen).toHaveLength(1);
   });
 
-  it('after a sign-out the next activation is a fresh account, under the same marker rules', async () => {
+  it('after a sign-out the next entry is a fresh session, under the same marker rules', async () => {
     const t = setup([
-      json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED)),
+      json(200, sessionOf(REPORTER, AccountStatus.ACTIVE)),
       // The tokens of this test are not JWTs, so the sign-out renews first and then revokes.
-      json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED, 2)),
+      json(200, sessionOf(REPORTER, AccountStatus.ACTIVE, 2)),
       json(204, null),
-      json(
-        200,
-        sessionOf({ ...DEVICE_USER, id: 'd2' }, AccountStatus.UNCLAIMED, 3),
-      ),
+      json(200, sessionOf({ ...REPORTER, id: 'd2' }, AccountStatus.ACTIVE, 3)),
     ]);
-    await t.service.activateDevice();
+    await t.service.enterWithCedula(LOGIN);
     await t.service.signOut();
     expect(t.storage.items[OnsiteStorageKey.SIGNED_OUT]).toBe('1');
-    const again = await t.service.activateDevice();
+    expect(await t.profiles.read()).toBeNull();
+    const again = await t.service.enterWithCedula({
+      ...LOGIN,
+      claimantPersonaId: 9,
+    });
     expect(again.user.id).toBe('d2');
+    expect(again.claimantPersonaId).toBe(9);
     expect(t.storage.items[OnsiteStorageKey.SIGNED_OUT]).toBeUndefined();
-  });
-
-  it('a renewal keeps it a device session and brings the new account state', async () => {
-    const t = setup([
-      json(200, sessionOf(DEVICE_USER, AccountStatus.PENDING)),
-      json(
-        200,
-        sessionOf(
-          { ...DEVICE_USER, role: UserRole.STOREKEEPER },
-          AccountStatus.ACTIVE,
-          2,
-        ),
-      ),
-    ]);
-    await t.service.activateDevice();
-    await t.service.refresh();
-    const state = t.changes.at(-1)!;
-    expect(state.status).toBe(SessionStatus.SIGNED_IN);
-    expect(accountOf(state.profile!)).toBe(AccountStatus.ACTIVE);
-    expect(state.profile!.user.role).toBe(UserRole.STOREKEEPER);
   });
 
   it('an answer with an account state this version does not know reads as none, and the session stays', async () => {
     const t = setup([
       json(200, {
-        ...sessionOf(DEVICE_USER, null),
+        ...sessionOf(REPORTER, null),
         client: { reportScreen: true, minVersion: null, account: 'algo_nuevo' },
       }),
     ]);
-    const profile = await t.service.activateDevice();
-    expect(accountOf(profile)).toBeNull();
+    expect(accountOf(await t.service.enterWithCedula(LOGIN))).toBeNull();
   });
+});
 
-  it('noteAccount saves the state for the next start without a call', async () => {
+describe('what a renewal does to a phone’s own session', () => {
+  it('keeps it of the phone’s own kind and its owner, and a «null» account keeps the state the phone knew', async () => {
     const t = setup([
-      json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED)),
+      json(200, sessionOf(REPORTER, AccountStatus.ACTIVE)),
+      json(200, sessionOf(REPORTER, null, 2)),
+      json(200, sessionOf(REPORTER, AccountStatus.DEACTIVATED, 3)),
     ]);
-    await t.service.activateDevice();
-    await t.service.noteAccount(AccountStatus.PENDING);
-    expect(t.seen).toHaveLength(1);
-    expect(accountOf((await t.profiles.read())!)).toBe(AccountStatus.PENDING);
-    expect(accountOf(t.changes.at(-1)!.profile!)).toBe(AccountStatus.PENDING);
+    await t.service.enterWithCedula(LOGIN);
+    await t.service.refresh();
+    let state = t.changes.at(-1)!;
+    expect(accountOf(state.profile!)).toBe(AccountStatus.ACTIVE);
+    expect(state.profile!.claimantPersonaId).toBe(7);
+    expect(accountOf((await t.profiles.read())!)).toBe(AccountStatus.ACTIVE);
+    await t.service.refresh();
+    state = t.changes.at(-1)!;
+    expect(accountOf(state.profile!)).toBe(AccountStatus.DEACTIVATED);
+    expect(state.profile!.claimantPersonaId).toBe(7);
   });
 
-  it('noteAccount does nothing without a session', async () => {
-    const t = setup([]);
-    await t.service.noteAccount(AccountStatus.PENDING);
-    expect(t.changes).toEqual([]);
-    expect(await t.profiles.read()).toBeNull();
+  it('an email session is not touched by a silent renewal', async () => {
+    const t = setup([
+      json(200, sessionOf(EMAIL_USER, null)),
+      json(200, sessionOf(EMAIL_USER, null, 2)),
+    ]);
+    await t.service.signIn('ana@example.com', 'secreto-1');
+    await t.service.refresh();
+    expect(accountOf(t.changes.at(-1)!.profile!)).toBeNull();
+    expect(t.changes.at(-1)!.profile!.claimantPersonaId).toBeUndefined();
   });
 });
 
@@ -276,17 +346,7 @@ describe('what an update leaves of a session saved by the version before', () =>
       savedAt: '2026-11-30T12:00:00.000Z',
     };
     await t.storage.setItem(OnsiteStorageKey.PROFILE, JSON.stringify(legacy));
-    const tokens = {
-      accessToken: [
-        Buffer.from('{"alg":"HS256"}').toString('base64url'),
-        Buffer.from(
-          JSON.stringify({ sub: 'u1', exp: Math.floor(NOW / 1000) + 3600 }),
-        ).toString('base64url'),
-        'sig',
-      ].join('.'),
-      refreshToken: 'r',
-    };
-    await createKeychainVault().write(tokens);
+    await createKeychainVault().write(tokensFor('u1'));
 
     const state = await t.service.restore();
 
@@ -299,123 +359,32 @@ describe('what an update leaves of a session saved by the version before', () =>
   });
 });
 
-describe('what a renewal and the claimant do to the account state', () => {
-  it('a renewal that answers «null» keeps the state the phone knew: only an explicit state changes it', async () => {
-    const t = setup([
-      json(200, sessionOf(DEVICE_USER, AccountStatus.PENDING)),
-      json(200, sessionOf(DEVICE_USER, null, 2)),
-      json(200, sessionOf(DEVICE_USER, AccountStatus.REJECTED, 3)),
-    ]);
-    await t.service.activateDevice();
-    await t.service.refresh();
-    expect(accountOf(t.changes.at(-1)!.profile!)).toBe(AccountStatus.PENDING);
-    expect(accountOf((await t.profiles.read())!)).toBe(AccountStatus.PENDING);
-    await t.service.refresh();
-    expect(accountOf(t.changes.at(-1)!.profile!)).toBe(AccountStatus.REJECTED);
-  });
-
-  it('an account nobody knew anything of stays unknown after a silent renewal, and an email session is not touched', async () => {
-    const t = setup([
-      json(200, sessionOf(EMAIL_USER, null)),
-      json(200, sessionOf(EMAIL_USER, null, 2)),
-    ]);
-    await t.service.signIn('ana@example.com', 'secreto-1');
-    await t.service.refresh();
-    expect(accountOf(t.changes.at(-1)!.profile!)).toBeNull();
-  });
-
-  it('the claimant is saved with the profile, survives renewals, and goes with a withdrawn claim or a sign-out', async () => {
-    const t = setup([
-      json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED)),
-      json(200, sessionOf(DEVICE_USER, AccountStatus.PENDING, 2)),
-      json(200, sessionOf(DEVICE_USER, AccountStatus.PENDING, 3)),
-      json(204, null),
-    ]);
-    await t.service.activateDevice();
-    expect(t.changes.at(-1)!.profile!.claimantPersonaId).toBeUndefined();
-    await t.service.noteClaimant(7);
-    expect((await t.profiles.read())!.claimantPersonaId).toBe(7);
-    await t.service.noteAccount(AccountStatus.PENDING);
-    await t.service.refresh();
-    expect(t.changes.at(-1)!.profile!.claimantPersonaId).toBe(7);
-    expect((await t.profiles.read())!.claimantPersonaId).toBe(7);
-
-    await t.service.noteAccount(AccountStatus.UNCLAIMED);
-    expect((await t.profiles.read())!.claimantPersonaId).toBeUndefined();
-
-    await t.service.noteClaimant(8);
-    await t.service.noteClaimant(null);
-    expect((await t.profiles.read())!.claimantPersonaId).toBeUndefined();
-
-    await t.service.noteClaimant(9);
-    await t.service.signOut();
-    expect(await t.profiles.read()).toBeNull();
-  });
-
-  it('the claimant of a phone with no session is nobody’s: nothing is written', async () => {
-    const t = setup([]);
-    await t.service.noteClaimant(7);
-    expect(await t.profiles.read()).toBeNull();
-  });
-});
-
-describe('an expired email session', () => {
-  it('is re-entered, never overwritten by the phone’s own account', async () => {
-    const t = setup([
-      json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED)),
-    ]);
-    await t.storage.setItem(
-      OnsiteStorageKey.PROFILE,
-      JSON.stringify({
-        user: EMAIL_USER,
-        client: { reportScreen: true, minVersion: null, account: null },
-        savedAt: '2026-11-30T12:00:00.000Z',
-      }),
-    );
-    const state = await t.service.restore();
-    expect(state.status).toBe(SessionStatus.EXPIRED);
-    await expect(t.service.activateDevice()).rejects.toMatchObject({
-      code: 'CONFLICT',
-    });
-    expect(t.seen).toEqual([]);
-    expect((await t.profiles.read())!.user.email).toBe('ana@example.com');
-  });
-});
+function tokensFor(sub: string) {
+  return {
+    accessToken: [
+      Buffer.from('{"alg":"HS256"}').toString('base64url'),
+      Buffer.from(
+        JSON.stringify({ sub, exp: Math.floor(NOW / 1000) + 3600 }),
+      ).toString('base64url'),
+      'sig',
+    ].join('.'),
+    refreshToken: 'r',
+  };
+}
 
 describe('a reinstall or cleared storage that left the Keychain alone', () => {
-  it('brings the account back with no owner, so the Klima side is shut for everyone until it is left and activated again', async () => {
-    const t = setup([
-      json(
-        200,
-        sessionOf(
-          { ...DEVICE_USER, role: UserRole.STOREKEEPER },
-          AccountStatus.ACTIVE,
-          2,
-        ),
-      ),
-    ]);
-    // The install mark says this is not a first start; the cached profile (and its claimant) is gone, the tokens are not.
-    await createKeychainVault().write({
-      accessToken: [
-        Buffer.from('{"alg":"HS256"}').toString('base64url'),
-        Buffer.from(
-          JSON.stringify({ sub: 'd1', exp: Math.floor(NOW / 1000) + 3600 }),
-        ).toString('base64url'),
-        'sig',
-      ].join('.'),
-      refreshToken: 'r',
-    });
+  it('brings the account back with no owner, so the Klima side is shut for everyone until it is left and entered again', async () => {
+    const t = setup([json(200, sessionOf(REPORTER, AccountStatus.ACTIVE, 2))]);
+    await createKeychainVault().write(tokensFor('d1'));
     expect(await t.profiles.read()).toBeNull();
-    const first = await t.service.restore();
-    expect(first.status).toBe(SessionStatus.RESTORING);
+    expect((await t.service.restore()).status).toBe(SessionStatus.RESTORING);
     await t.service.refresh();
 
     const state = t.changes.at(-1)!;
     expect(state.status).toBe(SessionStatus.SIGNED_IN);
     expect(state.profile!.claimantPersonaId).toBeUndefined();
     // Not even the profile that happens to be current can open it: nothing says it is hers. The way out is to leave
-    // the account and claim again as a change of phone (approved by a person); the owner's face cannot re-bind it,
-    // because with no record of the owner anyone's face would do.
+    // the account and enter again with the cédula and the PIN, which binds it to the profile that does it.
     for (const current of [1, 2, null]) {
       expect(
         claimantLockOf({

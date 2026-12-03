@@ -13,7 +13,6 @@ import { NATIVE_SCREENS } from '../../src/onsite/navigation/native-screens';
 import {
   decideEntry,
   firstRoute,
-  routeAfterAccountChange,
   routeAfterSessionChange,
 } from '../../src/shell/entry';
 import { ShellRoute } from '../../src/shell/types';
@@ -414,13 +413,14 @@ describe('routeAfterSessionChange', () => {
 
 describe('the phone’s own account in the entry decision', () => {
   function deviceProfile(
-    account: AccountStatus | null,
-    role: UserRole | '' = '',
+    role: UserRole | '' = UserRole.STOREKEEPER,
+    account: AccountStatus | null = AccountStatus.ACTIVE,
   ): CachedProfile {
     return {
       user: { ...userWith(role), email: '' },
       client: { reportScreen: true, minVersion: null, account },
       savedAt: '2026-12-04T12:00:00.000Z',
+      claimantPersonaId: 1,
     };
   }
   const signedIn = (profile: CachedProfile): AuthState => ({
@@ -435,53 +435,45 @@ describe('the phone’s own account in the entry decision', () => {
       appVersion: APP_VERSION,
     });
 
-  it('an account waiting on something opens its own screen, with or without attendance profiles', () => {
-    for (const account of [
-      AccountStatus.PENDING,
-      AccountStatus.ACTIVE,
-      AccountStatus.REJECTED,
-      AccountStatus.DEACTIVATED,
-    ]) {
-      for (const faceProfiles of [null, 0, 3]) {
-        expect(
-          decide(signedIn(deviceProfile(account)), faceProfiles),
-        ).toMatchObject({
-          route: ShellRoute.ESPERA,
-          klima: null,
-        });
-      }
-    }
-  });
-
-  it('an account that has claimed no one opens as a phone with no session: Inicio, or attendance with profiles', () => {
-    for (const account of [AccountStatus.UNCLAIMED, null]) {
-      expect(decide(signedIn(deviceProfile(account)), 0).route).toBe(
-        ShellRoute.INICIO,
-      );
-      expect(decide(signedIn(deviceProfile(account)), null).route).toBe(
-        ShellRoute.INICIO,
-      );
-      expect(decide(signedIn(deviceProfile(account)), 2).route).toBe(
-        ShellRoute.ASISTENCIA,
-      );
-    }
-  });
-
   it('an account with a role opens the home of its role, as any session does', () => {
-    const decision = decide(
-      signedIn(deviceProfile(AccountStatus.ACTIVE, UserRole.STOREKEEPER)),
-    );
+    const decision = decide(signedIn(deviceProfile()));
     expect(decision.route).toBe(ShellRoute.KLIMA);
     expect(decision.klima).toMatchObject({ kind: LandingKind.SCREEN });
   });
 
-  it('a device session the server ended opens the account’s own screen', () => {
+  it('an account the server ended (her entry moved to another phone, or it was retired) opens «Entrar a reportar», with or without attendance profiles', () => {
+    for (const faceProfiles of [null, 0, 3]) {
+      expect(
+        decide(
+          { status: SessionStatus.EXPIRED, profile: deviceProfile() },
+          faceProfiles,
+        ),
+      ).toMatchObject({ route: ShellRoute.CEDULA, klima: null });
+    }
+  });
+
+  it('an account with no role has nothing to open: «No tienes acceso», never a home', () => {
+    const decision = decide(signedIn(deviceProfile('', null)));
+    expect(decision.route).toBe(ShellRoute.KLIMA);
+    expect(decision.klima).toMatchObject({ kind: LandingKind.NO_ACCESS });
+  });
+
+  it('with no session the phone opens as it always did, and an expired email session still opens Klima to re-enter', () => {
+    expect(
+      decide({ status: SessionStatus.SIGNED_OUT, profile: null }, 0).route,
+    ).toBe(ShellRoute.INICIO);
+    expect(
+      decide({ status: SessionStatus.SIGNED_OUT, profile: null }, 2).route,
+    ).toBe(ShellRoute.ASISTENCIA);
     expect(
       decide({
         status: SessionStatus.EXPIRED,
-        profile: deviceProfile(AccountStatus.PENDING),
+        profile: profileFor(UserRole.RESIDENT, true, null),
       }).route,
-    ).toBe(ShellRoute.ESPERA);
+    ).toBe(ShellRoute.KLIMA);
+    expect(decide({ status: SessionStatus.EXPIRED, profile: null }).route).toBe(
+      ShellRoute.KLIMA,
+    );
   });
 
   it('an email session decides exactly as before, whatever account state a profile carries', () => {
@@ -497,39 +489,24 @@ describe('the phone’s own account in the entry decision', () => {
     }
   });
 
-  it('«Esperando aprobación» follows the account and nothing else is ever moved', () => {
-    expect(
-      routeAfterAccountChange({
-        current: ShellRoute.ESPERA,
-        target: ShellRoute.KLIMA,
-      }),
-    ).toBe(ShellRoute.KLIMA);
-    expect(
-      routeAfterAccountChange({
-        current: ShellRoute.ESPERA,
-        target: ShellRoute.INICIO,
-      }),
-    ).toBe(ShellRoute.INICIO);
-    expect(
-      routeAfterAccountChange({
-        current: ShellRoute.ESPERA,
-        target: ShellRoute.ESPERA,
-      }),
-    ).toBeNull();
-    for (const current of [
-      ShellRoute.ASISTENCIA,
-      ShellRoute.ACTIVAR,
-      ShellRoute.ENTRAR,
-      ShellRoute.INICIO,
-      ShellRoute.KLIMA,
-    ]) {
-      for (const target of Object.values(ShellRoute)) {
-        expect([
+  it('entering with a cédula (or the first time) opens Klima by itself once the session is live', () => {
+    for (const current of [ShellRoute.CEDULA, ShellRoute.PRIMERA_VEZ]) {
+      expect(
+        routeAfterSessionChange({
+          from: SessionStatus.EXPIRED,
+          to: SessionStatus.SIGNED_IN,
           current,
-          target,
-          routeAfterAccountChange({ current, target }),
-        ]).toEqual([current, target, null]);
-      }
+          hasFacialProfiles: true,
+        }),
+      ).toBe(ShellRoute.KLIMA);
+      expect(
+        routeAfterSessionChange({
+          from: SessionStatus.SIGNED_OUT,
+          to: SessionStatus.SIGNED_IN,
+          current,
+          hasFacialProfiles: true,
+        }),
+      ).toBe(ShellRoute.KLIMA);
     }
   });
 });
@@ -578,18 +555,5 @@ describe('the home of an approved account that reports', () => {
       approved(AccountStatus.ACTIVE, UserRole.STOREKEEPER, false),
     );
     expect(JSON.stringify(decision.klima)).toContain(OnsiteScreen.USA_LA_WEB);
-  });
-
-  it('pending, unclaimed, refused and deactivated accounts have no home: the server gives them no role, and they do not land on one', () => {
-    for (const account of [
-      AccountStatus.PENDING,
-      AccountStatus.UNCLAIMED,
-      AccountStatus.REJECTED,
-      AccountStatus.DEACTIVATED,
-    ]) {
-      const decision = decide(approved(account, '', false));
-      expect(decision.klima).toBeNull();
-      expect(decision.route).not.toBe(ShellRoute.KLIMA);
-    }
   });
 });

@@ -57,7 +57,7 @@ describe('Inicio on a short, wide screen (760×360)', () => {
     );
     expect(inside.map(node => node.props.accessibilityLabel)).toEqual([
       expect.stringMatching(/^MARCAR ASISTENCIA/),
-      'Soy residente, almacenista o SST. Activar mi cuenta',
+      'Soy residente, almacenista o SST. Entrar a reportar',
       'Soy de la oficina',
     ]);
   });
@@ -101,13 +101,13 @@ describe('Inicio as the home of a phone that only marks attendance', () => {
     );
   }
 
-  it('has the navy header of every home, with the app and what it is for', () => {
+  it('has the light header of every screen, with the app and what it is for', () => {
     const renderer = renderAt(360, 760);
     const header = renderer.root.find(
       node =>
         typeof node.type === 'string' && node.props.testID === 'screen-header',
     );
-    expect(flat(header.props.style).backgroundColor).toBe(JORNADA_COLORS.marca);
+    expect(flat(header.props.style).backgroundColor).toBe(JORNADA_COLORS.fondo);
     expect(textsOf(renderer)).toEqual(
       expect.arrayContaining([
         'Klima Onsite',
@@ -201,11 +201,11 @@ describe('Inicio as the home of a phone that only marks attendance', () => {
       );
     });
     expect(textsOf(renderer)).toContain('¿Reportas en tu obra?');
-    act(() => button(renderer, 'Activar mi cuenta').props.onPress());
+    act(() => button(renderer, 'Entrar a reportar').props.onPress());
     act(() => button(renderer, 'Ahora no').props.onPress());
     expect(onActivate).toHaveBeenCalledTimes(1);
     expect(onDismiss).toHaveBeenCalledTimes(1);
-    expect(button(renderer, 'Activar mi cuenta').props.style).toBeDefined();
+    expect(button(renderer, 'Entrar a reportar').props.style).toBeDefined();
   });
 });
 

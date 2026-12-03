@@ -13,7 +13,6 @@ export const ROUND_LINE_CHARS = 14;
 const RING = 4;
 const HALO = 8;
 const ICON_SIZE = 28;
-const DISABLED_OPACITY = 0.4;
 const PRESSED_OPACITY = 0.85;
 
 const styles = StyleSheet.create({
@@ -45,7 +44,11 @@ const styles = StyleSheet.create({
     borderColor: JORNADA_COLORS.sobreMarca,
   },
   texts: { alignItems: 'center', width: TEXT_WIDTH },
-  disabled: { opacity: DISABLED_OPACITY },
+  // Grey fill, grey ring and dark-grey words: readable on white, and plainly not the one to press.
+  disabled: {
+    backgroundColor: JORNADA_COLORS.desactivadoFondo,
+    borderColor: JORNADA_COLORS.desactivadoBorde,
+  },
   pressed: { opacity: PRESSED_OPACITY },
 });
 
@@ -69,7 +72,13 @@ export function RecordButton(props: {
 }): React.JSX.Element {
   const { recording, label, sublabel, disabled } = props;
   const quiet = !recording && props.quiet === true;
-  const tone = quiet ? TextTone.DEFAULT : TextTone.ON_BRAND;
+  const tone = disabled
+    ? TextTone.DISABLED
+    : quiet
+    ? TextTone.DEFAULT
+    : recording
+    ? TextTone.ON_BRAND
+    : TextTone.ON_ACTION;
   return (
     <View style={[styles.halo, recording && styles.haloOn]}>
       <Pressable
@@ -89,7 +98,13 @@ export function RecordButton(props: {
           <Feather
             name="mic"
             size={ICON_SIZE}
-            color={quiet ? JORNADA_COLORS.marca : JORNADA_COLORS.sobreMarca}
+            color={
+              disabled
+                ? JORNADA_COLORS.desactivadoTinta
+                : quiet
+                ? JORNADA_COLORS.marca
+                : JORNADA_COLORS.sobreMarca
+            }
           />
         )}
         <View style={styles.texts}>

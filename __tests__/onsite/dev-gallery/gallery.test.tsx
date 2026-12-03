@@ -71,6 +71,10 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 describe('the development gallery', () => {
   it('lists every state, and each opens under the banner with nothing of the phone touched', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
@@ -88,7 +92,7 @@ describe('the development gallery', () => {
     expect(mockTouched).not.toHaveBeenCalled();
   });
 
-  it('shows every state of «Activar mi cuenta» and of the account that waits, with made-up people only', () => {
+  it('shows every state of «Entrar a reportar», «Primera vez» and «Cambiar mi PIN», with made-up people only', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     const shown = (state: string) => {
       press(renderer, state);
@@ -96,39 +100,49 @@ describe('the development gallery', () => {
       press(renderer, 'Volver a la galería');
       return texts;
     };
-    expect(shown('Activar mi cuenta')).toEqual(
+    expect(shown('Entrar a reportar')).toEqual(
       expect.arrayContaining([
         BANNER,
         'Persona de prueba',
         'Cédula terminada en 0000',
-        'Código de la obra',
-        'Autorizo el uso de mis datos para darme la cuenta.',
+        'PIN',
       ]),
     );
-    expect(shown('Activar mi cuenta · sin marca de hoy')).toContain(
-      'Marca tu entrada primero',
+    expect(shown('Entrar a reportar · la cédula del perfil no se lee (se escribe)')).toContain('Cédula');
+    expect(shown('Entrar a reportar · cédula o PIN incorrectos')).toContain(
+      'La cédula o el PIN no son correctos. Si te equivocas varias veces, se bloquea un rato.',
     );
-    expect(shown('Activar mi cuenta · sin señal')).toContain(
-      'Necesitas señal para activar tu cuenta. Sin señal puedes marcar asistencia, como siempre.',
+    expect(shown('Entrar a reportar · bloqueado por intentos')).toEqual(
+      expect.arrayContaining([
+        'Demasiados intentos. Intenta de nuevo en 15 min.',
+        'Si no lo recuerdas, pídele a tu residente o a la oficina que restablezca tu acceso.',
+      ]),
     );
-    expect(shown('Activar mi cuenta · sin perfil de asistencia')).toContain(
-      'Primero tu asistencia',
+    expect(shown('Entrar a reportar · todavía no disponible')).toContain(
+      'Entrar con cédula todavía no está disponible. Intenta más tarde.',
     );
-    expect(shown('Activar mi cuenta · todavía no disponible')).toContain(
-      'Se abre pronto',
+    expect(shown('Entrar a reportar · sin señal')).toContain(
+      'Para entrar la primera vez necesitas señal. Después todo funciona sin señal.',
     );
-    expect(
-      shown('Activar mi cuenta · el código no es de ninguna obra'),
-    ).toContain('Ese código no es de ninguna obra. Pídeselo a tu residente.');
-    expect(shown('Esperando aprobación')).toContain('Esperando aprobación');
-    expect(shown('Esperando aprobación · sin señal')).toContain(
-      'Sin señal. Preguntamos cuando vuelva.',
+    expect(shown('Entrar a reportar · la autorización cambió')).toContain(
+      'La autorización de datos cambió. Léela y acéptala para entrar.',
     );
-    expect(shown('No aprobaron tu cuenta')).toContain('No aprobaron tu cuenta');
-    expect(shown('Tu cuenta está desactivada')).toContain(
-      'Tu cuenta está desactivada',
+    expect(shown('Entrar a reportar · entraste en otro teléfono')).toContain(
+      'Entraste en otro teléfono, o tu acceso se desactivó. Este ya no tiene acceso. Si es un error, habla con la oficina.',
     );
-    expect(shown('Tu cuenta fue aprobada')).toContain('Tu cuenta fue aprobada');
+    expect(shown('Entrar a reportar · sin marca de hoy')).toContain('Marca tu entrada primero');
+    expect(shown('Entrar a reportar · sin perfil de asistencia')).toContain('Primero tu asistencia');
+    expect(shown('Primera vez')).toEqual(
+      expect.arrayContaining([BANNER, 'Clave temporal', 'Elige tu PIN', 'Repite tu PIN']),
+    );
+    expect(shown('Primera vez · PIN demasiado fácil')).toContain('Elige un PIN menos fácil de adivinar');
+    expect(shown('Primera vez · clave o cédula incorrectas')).toContain(
+      'La cédula o la clave no son correctas. Si te equivocas varias veces, se bloquea un rato.',
+    );
+    expect(shown('Primera vez · todavía no disponible (autorización sin terminar)')).toContain('Se abre pronto');
+    expect(shown('Cambiar mi PIN')).toEqual(
+      expect.arrayContaining(['PIN de ahora', 'PIN nuevo', 'Repite el PIN nuevo']),
+    );
     expect(shown('Cuenta de otra persona (otro perfil tiene el teléfono)')).toContain(
       'Esta cuenta es de Persona de prueba. Para abrirla, esa persona debe marcar con su cara.',
     );
@@ -137,10 +151,13 @@ describe('the development gallery', () => {
     );
     expect(
       shown('Cuenta de otra persona · su perfil ya no está en el teléfono'),
-    ).toContain('La persona que activó esta cuenta ya no está en este teléfono.');
+    ).toContain('La persona que entró en esta cuenta ya no está en este teléfono.');
+    expect(shown('Cuenta de otra persona · no se sabe quién la activó')).toContain(
+      'No sabemos quién entró en esta cuenta en este teléfono. Para usarla, sal de ella y entra otra vez con tu cédula y tu PIN.',
+    );
     expect(
       shown(
-        'Inicio · invitación a activar la cuenta (ya hay perfil de asistencia)',
+        'Inicio · invitación a entrar a reportar (ya hay perfil de asistencia)',
       ),
     ).toContain('¿Reportas en tu obra?');
     expect(mockTouched).not.toHaveBeenCalled();
@@ -171,6 +188,11 @@ describe('the development gallery', () => {
   });
 
   it('shows the SST’s home and the storekeeper’s home and report, with their own points', () => {
+    // The safety report is named for the moment of the day: the test says it at noon, whatever hour it runs.
+    jest.useFakeTimers({
+      now: new Date('2026-12-02T12:30:00-05:00'),
+      advanceTimers: true,
+    });
     const backHandlers: Array<() => boolean | null | undefined> = [];
     jest
       .spyOn(require('react-native').BackHandler, 'addEventListener')
@@ -191,7 +213,12 @@ describe('the development gallery', () => {
     };
     const sstIdle = shown('Casa de SST · en reposo');
     expect(sstIdle.texts).toEqual(
-      expect.arrayContaining([BANNER, 'SST · 0000 · Obra de prueba']),
+      expect.arrayContaining([
+        BANNER,
+        'SST',
+        '0000 · Obra de prueba',
+        'Reporte de seguridad del mediodía',
+      ]),
     );
     expect(sstIdle.buttons).toContain(
       'Qué contar. Charla · Protección y permisos · Riesgos · Incidentes · Pendientes',
@@ -212,7 +239,12 @@ describe('the development gallery', () => {
     );
     const store = shown('Casa del almacenista');
     expect(store.texts).toEqual(
-      expect.arrayContaining([BANNER, 'Almacén · 0000']),
+      expect.arrayContaining([
+        BANNER,
+        'Almacenista',
+        '0000 · Obra de prueba',
+        'Reporte del almacén',
+      ]),
     );
     expect(store.buttons).toContain('REPORTE DE AUDIO. Cómo va el almacén');
     expect(
@@ -234,12 +266,12 @@ describe('the development gallery', () => {
     act(() => {
       arrow.props.onPress();
     });
-    expect(textsOf(renderer)).toContain('Almacén · 0000');
+    expect(textsOf(renderer)).toContain('0000 · Obra de prueba');
     press(renderer, 'REPORTE DE AUDIO');
     act(() => {
       backHandlers[backHandlers.length - 1]();
     });
-    expect(textsOf(renderer)).toContain('Almacén · 0000');
+    expect(textsOf(renderer)).toContain('0000 · Obra de prueba');
     expect(textsOf(renderer)).toContain(BANNER);
     press(renderer, 'Volver a la galería');
     expect(shown('Reporte del almacén').texts).toEqual(

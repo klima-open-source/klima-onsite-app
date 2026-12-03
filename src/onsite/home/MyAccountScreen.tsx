@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { User } from '~/types/user';
@@ -14,6 +14,13 @@ import {
   TextRole,
   TextTone,
 } from '../../ui/tokens';
+import { ChangePinSheet } from '../account/ChangePinSheet';
+import { createPinGateway } from '../account/pin-gateway';
+import { CHANGE_PIN_TEXTS } from '../account/texts';
+import { useChangePin } from '../account/use-change-pin';
+import { SessionStatus } from '../auth/auth-service';
+import { SessionKind, sessionKind } from '../auth/session-kind';
+import { useSession } from '../auth/SessionProvider';
 import { menuItems } from '../menu/menu';
 import type { MenuItem } from '../menu/menu';
 import { MenuScreen } from '../menu/MenuScreen';
@@ -53,6 +60,13 @@ export function MyAccountScreen(props: {
   onBack: () => void;
 }): React.JSX.Element {
   const { user, attendance, project, actions } = props;
+  const { state, api } = useSession();
+  // Only the phone's own account has a PIN to change; the office's email sessions have a password, on the web.
+  const hasPin =
+    state.status === SessionStatus.SIGNED_IN &&
+    sessionKind(state.profile) === SessionKind.DEVICE;
+  const [changingPin, setChangingPin] = useState(false);
+  const pin = useChangePin(useMemo(() => createPinGateway(api), [api]));
   const signOut = useSignOutState(actions.signOut);
   const { select, webFailed } = useMenuSelect({
     signingOut: signOut.signingOut,
@@ -67,16 +81,24 @@ export function MyAccountScreen(props: {
       : null,
   });
   return (
-    <MyAccountView
-      user={user}
-      project={project}
-      items={items}
-      signingOut={signOut.signingOut}
-      webFailed={webFailed}
-      onSelect={select}
-      onOpenDiagnostics={actions.openDiagnostics}
-      onBack={props.onBack}
-    />
+    <>
+      <MyAccountView
+        user={user}
+        project={project}
+        items={items}
+        signingOut={signOut.signingOut}
+        webFailed={webFailed}
+        onSelect={select}
+        onChangePin={hasPin ? () => setChangingPin(true) : undefined}
+        onOpenDiagnostics={actions.openDiagnostics}
+        onBack={props.onBack}
+      />
+      <ChangePinSheet
+        open={changingPin}
+        onClose={() => setChangingPin(false)}
+        controller={pin}
+      />
+    </>
   );
 }
 
@@ -89,6 +111,8 @@ export function MyAccountView(props: {
   /** The browser did not open for a web row. */
   webFailed: boolean;
   onSelect: (item: MenuItem) => void;
+  /** «Cambiar mi PIN»: only for the phone's own account. */
+  onChangePin?: () => void;
   onOpenDiagnostics?: () => void;
   onBack: () => void;
 }): React.JSX.Element {
@@ -117,7 +141,10 @@ export function MyAccountView(props: {
           { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
         ]}
       >
-        <Card variant={CardVariant.PLAIN} title={user.name ?? user.email}>
+        <Card
+          variant={CardVariant.PLAIN}
+          title={user.name ?? (user.email || undefined)}
+        >
           {user.name ? (
             <JText
               role={TextRole.BODY}
@@ -156,6 +183,15 @@ export function MyAccountView(props: {
               {USE_WEB_TEXTS.openFailed}
             </JText>
           </View>
+        ) : null}
+        {props.onChangePin ? (
+          <MenuRow
+            icon="lock"
+            label={CHANGE_PIN_TEXTS.row}
+            role={MenuRowRole.BUTTON}
+            disabled={signingOut}
+            onPress={props.onChangePin}
+          />
         ) : null}
         {props.onOpenDiagnostics ? (
           <MenuRow
