@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { CheckIcon, CopyIcon } from '@lucide/vue'
+import { computed } from 'vue'
 import { useClipboard } from '@vueuse/core'
 import { logger } from '~/core/logger'
+import { formatActivationKey } from '~/features/auth/activation-key'
 import { PEOPLE_TEXTS } from '~/features/people/labels'
 
 /**
@@ -17,10 +19,13 @@ const emit = defineEmits<{ dismiss: [] }>()
 
 const { copy, copied } = useClipboard({ copiedDuring: 2000 })
 
+/** Two groups of four, as it is read aloud and typed. */
+const shown = computed(() => (props.activationKey === null ? '' : formatActivationKey(props.activationKey)))
+
 async function copyKey() {
   if (props.activationKey === null) return
   try {
-    await copy(props.activationKey)
+    await copy(shown.value)
   } catch (err) {
     logger.error('people', err)
   }
@@ -38,7 +43,7 @@ async function copyKey() {
         class="rounded-lg bg-muted py-6 text-center font-mono text-3xl font-bold tracking-widest break-all select-all"
         data-testid="activation-key"
       >
-        {{ activationKey }}
+        {{ shown }}
       </p>
       <p class="text-sm font-medium">{{ PEOPLE_TEXTS.keyOnlyOnce }}</p>
       <DialogFooter class="gap-2">

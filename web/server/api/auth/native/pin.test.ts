@@ -105,11 +105,15 @@ describe('POST /api/auth/native/pin', () => {
     expect(access.changePin).not.toHaveBeenCalled()
   })
 
-  it('a wrong current PIN is the neutral 401 and a lock is a 429 with the seconds', async () => {
+  it('a wrong current PIN is the neutral 403 (never a 401: a client would renew the session and repeat it, counting twice) and a lock is a 429 with the seconds', async () => {
     access.changePin.mockResolvedValue({ ...OK, outcome: AccessOutcome.INVALID_CREDENTIALS })
     expect(await call()).toEqual({
-      status: 401,
-      result: { status: 'UNAUTHORIZED', message: 'La cédula o el PIN no son correctos.' },
+      status: 403,
+      result: {
+        status: 'FORBIDDEN',
+        message: 'La cédula o el PIN no son correctos.',
+        payload: { reason: 'invalid_credentials' },
+      },
     })
 
     access.changePin.mockResolvedValue({

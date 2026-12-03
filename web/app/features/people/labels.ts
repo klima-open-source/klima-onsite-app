@@ -52,7 +52,7 @@ export const PEOPLE_TEXTS = {
   tabImport: 'Importar listado',
 
   registerDescription:
-    'Escribe los datos de la persona. Al confirmar recibirás una clave de un solo uso para entregársela en persona.',
+    'Escribe los datos de la persona. Al confirmar recibirás una clave temporal para entregársela en persona.',
   cedulaLabel: 'Cédula',
   cedulaHint: 'Solo números. Puedes escribirla con puntos o espacios.',
   cedulaNormalized: (digits: string) => `Se registrará con el número ${digits}.`,
@@ -71,7 +71,7 @@ export const PEOPLE_TEXTS = {
   registerConfirmTitle: 'Registrar persona',
   registerConfirm: 'SÍ, REGISTRAR',
 
-  keyTitle: 'Clave de un solo uso',
+  keyTitle: 'Clave temporal',
   keyInstruction:
     'Entrégale esta clave en persona. Sirve una sola vez y vence en 7 días. Con ella entra por primera vez y elige su PIN.',
   keyOnlyOnce: 'No se vuelve a mostrar: al cerrar esta ventana ya no podrás verla.',

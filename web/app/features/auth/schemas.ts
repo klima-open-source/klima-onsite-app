@@ -66,7 +66,7 @@ export const DeviceSchema = z.object({
  */
 export const ActivateSchema = z.object({
   cedula: CedulaField,
-  key: z.string('Escribe tu clave.').trim().min(1, 'Escribe tu clave.').max(32, 'La clave no es válida.'),
+  key: z.string('Escribe la clave temporal.').trim().min(1, 'Escribe la clave temporal.').max(32, 'La clave temporal no es válida.'),
   pin: PinField,
   consentVersion: ConsentField,
 })

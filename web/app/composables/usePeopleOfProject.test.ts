@@ -9,7 +9,7 @@ function serviceWith(overrides: Record<string, unknown> = {}) {
     retire: vi.fn().mockResolvedValue(null),
     reinstate: vi.fn().mockResolvedValue(null),
     move: vi.fn().mockResolvedValue(null),
-    resetAccess: vi.fn().mockResolvedValue({ activationKey: 'NUEVA-CLAVE' }),
+    resetAccess: vi.fn().mockResolvedValue({ activationKey: '48291637' }),
     ...overrides,
   }
   return { service, typed: service as unknown as PeopleService }
@@ -25,11 +25,11 @@ describe('usePeopleOfProject', () => {
     await flow.resetAccess()
 
     expect(service.resetAccess).toHaveBeenCalledExactlyOnceWith(person().id)
-    expect(flow.key).toBe('NUEVA-CLAVE')
+    expect(flow.key).toBe('48291637')
     expect(flow.keyOwner).toBe('Luis Gómez')
     flow.dismissKey()
     expect(flow.key).toBeNull()
-    expect(JSON.stringify(flow)).not.toContain('NUEVA-CLAVE')
+    expect(JSON.stringify(flow)).not.toContain('48291637')
   })
 
   it('shows the server’s refusal of a reset and no key', async () => {
@@ -53,7 +53,7 @@ describe('usePeopleOfProject', () => {
 
     const first = flow.resetAccess()
     await flow.resetAccess()
-    answer({ activationKey: 'K' })
+    answer({ activationKey: '48291637' })
     await first
 
     expect(service.resetAccess).toHaveBeenCalledTimes(1)

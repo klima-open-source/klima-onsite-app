@@ -1,18 +1,12 @@
 /**
  * The one-time key a person is handed in person to activate her account. The server makes it, shows it once to the one
- * who registers her and keeps no copy: the database holds only the bcrypt hash of its digest (`credentialMac`).
+ * who registers her and keeps no copy: the database holds only the bcrypt hash of its digest (`credentialMac`). The
+ * format (eight digits) is the shared one: `~/features/auth/activation-key`.
  */
-import { randomBytes } from 'node:crypto'
+import { randomInt } from 'node:crypto'
+import { ACTIVATION_KEY_DIGITS } from '~/features/auth/activation-key'
 
-/** 32 characters that cannot be mistaken (no 0, O, 1 or I): 32 divides 256, so every one is equally likely. */
-const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
-const KEY_LENGTH = 8
-
+/** Eight digits, each uniformly from 0 to 9: `randomInt` draws from the system's CSPRNG without modulo bias. */
 export function newActivationKey(): string {
-  return Array.from(randomBytes(KEY_LENGTH), (byte) => ALPHABET[byte % ALPHABET.length]).join('')
-}
-
-/** A key as the person typed it: upper case, with no spaces or hyphens (its alphabet has none). */
-export function normaliseKey(typed: string): string {
-  return typed.toUpperCase().replace(/[\s-]/g, '')
+  return Array.from({ length: ACTIVATION_KEY_DIGITS }, () => String(randomInt(10))).join('')
 }

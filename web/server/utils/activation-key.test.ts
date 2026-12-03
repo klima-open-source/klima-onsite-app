@@ -1,29 +1,29 @@
 import { describe, expect, it } from 'vitest'
-import { newActivationKey, normaliseKey } from './activation-key'
+import { newActivationKey } from './activation-key'
+import { normalizeActivationKey } from '~/features/auth/activation-key'
 
 describe('newActivationKey', () => {
-  it('is 8 characters of an alphabet with no 0, O, 1 or I', () => {
-    for (let i = 0; i < 200; i++) {
-      expect(newActivationKey()).toMatch(/^[2-9A-HJ-NP-Z]{8}$/)
+  it('is eight digits, as the shared format says', () => {
+    for (let i = 0; i < 300; i++) {
+      const key = newActivationKey()
+      expect(key).toMatch(/^[0-9]{8}$/)
+      expect(normalizeActivationKey(key)).toBe(key)
     }
   })
 
-  it('does not repeat, and uses the whole alphabet', () => {
-    const keys = Array.from({ length: 500 }, () => newActivationKey())
-
-    expect(new Set(keys).size).toBe(500)
-    expect(new Set(keys.join('')).size).toBe(32)
+  it('does not repeat, and every position uses every digit (no digit is favoured)', () => {
+    const keys = Array.from({ length: 4000 }, () => newActivationKey())
+    expect(new Set(keys).size).toBe(4000)
+    for (let position = 0; position < 8; position++) {
+      const seen = new Map<string, number>()
+      for (const key of keys) seen.set(key[position]!, (seen.get(key[position]!) ?? 0) + 1)
+      expect([...seen.keys()].sort().join('')).toBe('0123456789')
+      // 400 expected for each; a fair draw stays well inside this band, a modulo-biased one would not be 10-sided at all.
+      for (const count of seen.values()) expect(count).toBeGreaterThan(300)
+    }
   })
-})
 
-describe('normaliseKey', () => {
-  it.each([
-    ['K7M2QX9A', 'K7M2QX9A'],
-    ['k7m2qx9a', 'K7M2QX9A'],
-    ['K7M2-QX9A', 'K7M2QX9A'],
-    [' k7m2 qx9a\n', 'K7M2QX9A'],
-    ['k7m2 - qx9a', 'K7M2QX9A'],
-  ])('reads %j as %j', (typed, key) => {
-    expect(normaliseKey(typed)).toBe(key)
+  it('keeps no leading zero out: a key may start with 0, and keeps it', () => {
+    expect(Array.from({ length: 2000 }, () => newActivationKey()).some((key) => key.startsWith('0'))).toBe(true)
   })
 })

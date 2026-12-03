@@ -217,7 +217,7 @@ describe('POST /api/people', () => {
 
     const answer = await register(event)
 
-    expect(answer).toEqual({ activationKey: expect.stringMatching(/^[2-9A-HJ-NP-Z]{8}$/), person: REGISTERED_PERSON.person })
+    expect(answer).toEqual({ activationKey: expect.stringMatching(/^[0-9]{8}$/), person: REGISTERED_PERSON.person })
     // The key is the route's: the database was given only its digest, and the key is nowhere else.
     expect(repository.registerPerson.mock.calls[0]?.[1].keyMac).toBe(
       createHmac('sha256', PEPPER).update(`key:${answer.activationKey}`).digest('hex'),
@@ -469,7 +469,7 @@ describe('POST /api/people/[id]/reset-access', () => {
     const answer = await resetAccess(event)
 
     // The server makes the key, shows it once, and the database is given only its digest.
-    expect(answer.activationKey).toMatch(/^[2-9A-HJ-NP-Z]{8}$/)
+    expect(answer.activationKey).toMatch(/^[0-9]{8}$/)
     expect(repository.resetAccess).toHaveBeenCalledExactlyOnceWith(
       event,
       PERSON,

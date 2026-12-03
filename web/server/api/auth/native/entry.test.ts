@@ -63,7 +63,7 @@ const answer = (outcome: AccessOutcome, extra: object = {}) => ({
   ...extra,
 })
 
-const ACTIVATE_BODY = { cedula: '52.123.456', key: 'k7m2-qx9a', pin: '7351', consentVersion: '2026-12-03' }
+const ACTIVATE_BODY = { cedula: '52.123.456', key: '4829-1637', pin: '7351', consentVersion: '2026-12-03' }
 const LOGIN_BODY = { cedula: '52.123.456', pin: '7351' }
 
 interface Door {
@@ -131,7 +131,7 @@ describe.each(DOORS)('POST /api/auth/native/$name', (door) => {
     expect(status).toBe(200)
     expect(result).toEqual({
       user: WORKER,
-      client: { reportScreen: true, minVersion: null, account: AccountStatus.ACTIVE },
+      client: { reportScreen: true, minVersion: null, account: AccountStatus.ACTIVE, endReason: null },
     })
     expect(door.attempt).toHaveBeenCalledOnce()
     expect(door.attempt.mock.calls[0]?.[0]).toBe(event)
@@ -158,8 +158,8 @@ describe.each(DOORS)('POST /api/auth/native/$name', (door) => {
     const sent = JSON.stringify(door.attempt.mock.calls[0]?.[1])
     expect(sent).toContain(DIGEST)
     expect(sent).toContain(mac('pin', '7351'))
-    if (door.name === 'activate') expect(sent).toContain(mac('key', 'K7M2QX9A'))
-    for (const typed of ['52123456', '52.123.456', 'k7m2', 'K7M2', '"7351"']) {
+    if (door.name === 'activate') expect(sent).toContain(mac('key', '48291637'))
+    for (const typed of ['52123456', '52.123.456', '4829', '1637', '"7351"']) {
       expect(sent).not.toContain(typed)
     }
   })
@@ -181,7 +181,11 @@ describe.each(DOORS)('POST /api/auth/native/$name', (door) => {
       answers.push({ status, result })
     }
 
-    expect(answers[0]).toEqual({ status: 401, result: { status: 'UNAUTHORIZED', message: door.neutral } })
+    // 403, never 401: a 401 means «no valid session», and a client that reads it so repeats the call (it counts twice).
+    expect(answers[0]).toEqual({
+      status: 403,
+      result: { status: 'FORBIDDEN', message: door.neutral, payload: { reason: 'invalid_credentials' } },
+    })
     expect(new Set(answers.map((a) => JSON.stringify(a))).size).toBe(1)
     expect(account.accountOf).not.toHaveBeenCalled()
   })
@@ -283,7 +287,7 @@ describe.each(DOORS)('POST /api/auth/native/$name', (door) => {
     await call(door.handler)
 
     const logs = JSON.stringify(logged.error.mock.calls)
-    for (const secret of ['k7m2', 'K7M2', '7351', '52123456', '52.123.456', DIGEST, 'device-token', mac('pin', '7351')]) {
+    for (const secret of ['4829', '1637', '7351', '52123456', '52.123.456', DIGEST, 'device-token', mac('pin', '7351')]) {
       expect(logs).not.toContain(secret)
     }
   })
@@ -312,15 +316,21 @@ describe('POST /api/auth/native/activate only', () => {
     expect((await call(activate)).status).toBe(200)
   })
 
-  it('reads the key as typed — upper case, no spaces or hyphens — before it is digested', async () => {
-    for (const key of ['k7m2-qx9a', 'K7M2QX9A', ' k7m2 qx9a ']) {
+  it('reads the key as typed — eight digits, any spaces or hyphens ignored — before it is digested', async () => {
+    for (const key of ['4829-1637', '48291637', ' 4829 1637 ']) {
       body = { ...ACTIVATE_BODY, key }
       await call(activate)
     }
 
     const macs = access.activateAccount.mock.calls.map(([, input]) => input.keyMac)
     expect(new Set(macs).size).toBe(1)
-    expect(macs[0]).toBe(mac('key', 'K7M2QX9A'))
+    expect(macs[0]).toBe(mac('key', '48291637'))
+  })
+
+  it('a key that is not eight digits still reaches the database as what it was typed, so the failure counts', async () => {
+    body = { ...ACTIVATE_BODY, key: 'K7M2QX9A' }
+    await call(activate)
+    expect(access.activateAccount.mock.calls.at(-1)?.[1].keyMac).toBe(mac('key', 'K7M2QX9A'))
   })
 })
 
