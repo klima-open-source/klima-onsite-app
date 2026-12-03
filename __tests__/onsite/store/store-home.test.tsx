@@ -264,6 +264,8 @@ describe('the storekeeper’s home', () => {
       'Jornada. Marca tu entrada y tu salida',
       'Avisos. Todo enviado',
       'Mi registro. Lo que registra la app y tu cuenta',
+      // After the cards, and before «Foto del día» where there is one: the spoken inventory's one action.
+      'Dictar movimientos',
     ]);
   });
 
@@ -272,7 +274,9 @@ describe('the storekeeper’s home', () => {
     await settle();
     const words = [...textsOf(renderer), ...buttonLabels(renderer)].join(' ');
     expect(words).not.toMatch(/ENTRA|SALE|VISITANTES|DESCONOCIDOS/);
-    expect(words).not.toMatch(/movimiento|registraste|entradas|salidas/i);
+    // «Inventario» only offers to dictate: it counts nothing it was not told.
+    expect(words).not.toMatch(/registraste|entradas|salidas/i);
+    expect(words.match(/movimiento/gi)).toHaveLength(2);
     expect(words.replace('0054', '')).not.toMatch(/\d/);
   });
 

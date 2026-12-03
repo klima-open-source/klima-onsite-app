@@ -9,7 +9,7 @@
  * only once a day of the month has an entry and an exit and the phone has a
  * single attendance profile; «Avisos» counts only the requests resolved since
  * the person last looked. «Foto del día» is one small card after all of them,
- * where the person is asked for it.
+ * where the person is asked for it. The storekeeper's «Inventario» goes before it.
  */
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -24,6 +24,8 @@ import { recordLine } from '../day/jornada-lines';
 import { avisosCardLine } from '../notices/requests';
 import { REQUESTS_TEXTS } from '../notices/texts';
 import { onTimeLine } from '../on-time/on-time';
+import { InventoryCard } from '../inventory/InventoryCard';
+import type { InventoryView } from '../inventory/InventoryCard';
 import { PhotoDayCard } from '../photo-day/PhotoDayCard';
 import type { PhotoDayView } from '../photo-day/PhotoDayCard';
 import { PhotoCardState } from '../photo-day/photo-day';
@@ -56,6 +58,8 @@ export function HomeCards(props: {
   disabled: boolean;
   /** «Qué contar», on a home whose report is recorded right there: its line and where it leads. */
   guide?: { line: string; onPress: () => void };
+  /** «Inventario»: one card after the others and before «Foto del día», only on the storekeeper's home. */
+  inventory?: InventoryView | null;
   /** «Foto del día»: one small card after the others, only where the person is asked for it. */
   photoDay?: PhotoDayView | null;
   onOpenJornada: () => void;
@@ -120,6 +124,16 @@ export function HomeCards(props: {
         disabled={disabled}
         onPress={props.onOpenRecord}
       />
+      {props.inventory ? (
+        <>
+          <View style={styles.gap} />
+          <InventoryCard
+            card={props.inventory.card}
+            disabled={disabled}
+            onPress={props.inventory.onPress}
+          />
+        </>
+      ) : null}
       {props.photoDay && props.photoDay.card.state !== PhotoCardState.HIDDEN ? (
         <>
           <View style={styles.gap} />

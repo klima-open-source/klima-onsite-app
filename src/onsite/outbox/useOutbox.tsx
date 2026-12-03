@@ -94,7 +94,10 @@ export function OutboxProvider(props: {
     try {
       const outbox = openOutboxDb();
       // The photos of the day a phone's account kept before it knew its person are hers too.
-      const frames = outbox.frames?.adoptOwner(adoptFrom, adoptTo) ?? 0;
+      const frames =
+        (outbox.frames?.adoptOwner(adoptFrom, adoptTo) ?? 0) +
+        // And the recordings of the spoken inventory.
+        (outbox.dictations?.adoptOwner(adoptFrom, adoptTo) ?? 0);
       outbox.store
         .adoptOwner(adoptFrom, adoptTo)
         .then(moved => {

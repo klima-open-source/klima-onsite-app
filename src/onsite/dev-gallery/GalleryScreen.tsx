@@ -74,8 +74,21 @@ import {
 } from '../presence/presence-controller';
 import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
 import { PendingReason } from '../report/capture-keeper';
+import { CAPTURE_TEXTS } from '../report/texts';
+import { RecorderPhase } from '../home/use-report';
+import { projectLabel } from '../home/casa';
+import { MovementKind } from '~/features/inventory/types';
 import { EntryScreen } from '../../shell/EntryScreen';
 import { RenameNoticeSheet } from '../../shell/RenameNotice';
+import { EditMovementView } from '../inventory/EditMovementView';
+import { InventoryHomeView } from '../inventory/InventoryHomeView';
+import { ReviewView } from '../inventory/ReviewView';
+import { SavedView } from '../inventory/SavedView';
+import { DictationRefusal } from '../inventory/dictation-verdict';
+import type { InventoryCard as InventoryCardModel } from '../inventory/inventory-card';
+import { editOf, EditProblem } from '../inventory/inventory-rows';
+import { emptyListing } from '../inventory/listing';
+import { INVENTORY_TEXTS } from '../inventory/texts';
 import { FrameConfirmScreen } from '../photo-day/FrameConfirmScreen';
 import { CreatePointView } from '../photo-day/CreatePointView';
 import { PointCameraView } from '../photo-day/PointCameraView';
@@ -95,7 +108,12 @@ import {
   SAMPLE_ON_TIME,
   SAMPLE_REQUESTS,
   SAMPLE_RESOLVED,
+  LOADED_LISTING,
+  SAMPLE_BALANCES,
+  SAMPLE_INVENTORY_CARDS,
   SAMPLE_PHOTO_CARDS,
+  SAMPLE_REVIEW_ROWS,
+  SAMPLE_TODAY,
   SAMPLE_PHOTO_POINT,
   SAMPLE_PHOTO_URI,
   SAMPLE_PROJECT,
@@ -345,6 +363,8 @@ function StoreHomeSample(props: {
   report: ReportView;
   jornada: Jornada | null;
   onTime: MonthOnTime | null;
+  inventory: InventoryCardModel | null;
+  photoCard: PhotoCard | null;
 }): React.JSX.Element {
   const [reportOpen, setReportOpen] = useState(false);
   useEffect(() => {
@@ -369,6 +389,10 @@ function StoreHomeSample(props: {
       resolved={[]}
       report={props.report}
       signingOut={false}
+      inventory={
+        props.inventory ? { card: props.inventory, onPress: noop } : null
+      }
+      photoDay={props.photoCard ? { card: props.photoCard, onPress: noop } : null}
       onOpenReport={() => setReportOpen(true)}
       onSendNow={noop}
       onOpenJornada={noop}
@@ -382,8 +406,81 @@ function storeHome(
   report: ReportView,
   jornada: Jornada | null = null,
   onTime: MonthOnTime | null = null,
+  inventory: InventoryCardModel | null = SAMPLE_INVENTORY_CARDS.idle,
+  photoCard: PhotoCard | null = null,
 ): React.JSX.Element {
-  return <StoreHomeSample report={report} jornada={jornada} onTime={onTime} />;
+  return (
+    <StoreHomeSample
+      report={report}
+      jornada={jornada}
+      onTime={onTime}
+      inventory={inventory}
+      photoCard={photoCard}
+    />
+  );
+}
+
+/** The screen of «Inventario», each state with what it is given. */
+function inventoryHome(
+  changes: Partial<React.ComponentProps<typeof InventoryHomeView>> = {},
+): React.JSX.Element {
+  return (
+    <InventoryHomeView
+      projectLabel={projectLabel(SAMPLE_PROJECT)}
+      phase={RecorderPhase.IDLE}
+      seconds={0}
+      problem={null}
+      queued={0}
+      sending={false}
+      refusal={null}
+      waiting={0}
+      unread={0}
+      nothingUnderstood={false}
+      today={LOADED_LISTING(SAMPLE_TODAY)}
+      balances={LOADED_LISTING(SAMPLE_BALANCES)}
+      onToggleRecording={noop}
+      onReview={noop}
+      onDiscardRefused={noop}
+      onMoreToday={noop}
+      onMoreBalances={noop}
+      onBack={noop}
+      {...changes}
+    />
+  );
+}
+
+function inventoryReview(
+  changes: Partial<React.ComponentProps<typeof ReviewView>> = {},
+): React.JSX.Element {
+  return (
+    <ReviewView
+      rows={SAMPLE_REVIEW_ROWS}
+      discarded={0}
+      saving={false}
+      problem={null}
+      onSaveAll={noop}
+      onEdit={noop}
+      onDiscard={noop}
+      onBack={noop}
+      {...changes}
+    />
+  );
+}
+
+function inventoryEdit(
+  rowIndex: number,
+  problem: EditProblem | null = null,
+  changes: Partial<ReturnType<typeof editOf>> = {},
+): React.JSX.Element {
+  return (
+    <EditMovementView
+      edit={{ ...editOf(SAMPLE_REVIEW_ROWS[rowIndex]!), ...changes }}
+      problem={problem}
+      onChange={noop}
+      onDone={noop}
+      onCancel={noop}
+    />
+  );
 }
 
 function myRecord(
@@ -790,6 +887,156 @@ const STATES: ReadonlyArray<{
         onRetake={noop}
       />
     ),
+  },
+  {
+    title: 'Inventario · tarjeta en la casa del almacenista · en reposo',
+    render: () =>
+      storeHome(SAMPLE_REPORTS.idle, null, null, SAMPLE_INVENTORY_CARDS.idle, SAMPLE_PHOTO_CARDS.ask),
+  },
+  {
+    title: 'Inventario · tarjeta · grabaciones esperando señal',
+    render: () => storeHome(SAMPLE_REPORTS.idle, null, null, SAMPLE_INVENTORY_CARDS.queued),
+  },
+  {
+    title: 'Inventario · tarjeta · movimientos por confirmar',
+    render: () => storeHome(SAMPLE_REPORTS.idle, null, null, SAMPLE_INVENTORY_CARDS.waiting),
+  },
+  {
+    title: 'Inventario · tarjeta · una grabación no se pudo enviar',
+    render: () => storeHome(SAMPLE_REPORTS.idle, null, null, SAMPLE_INVENTORY_CARDS.refused),
+  },
+  {
+    title: 'Inventario · pantalla · en reposo',
+    render: () => inventoryHome(),
+  },
+  {
+    title: 'Inventario · pantalla · abriendo el micrófono',
+    render: () => inventoryHome({ phase: RecorderPhase.STARTING }),
+  },
+  {
+    title: 'Inventario · pantalla · grabando',
+    render: () => inventoryHome({ phase: RecorderPhase.RECORDING, seconds: 14 }),
+  },
+  {
+    title: 'Inventario · pantalla · guardando la grabación',
+    render: () => inventoryHome({ phase: RecorderPhase.STOPPING }),
+  },
+  {
+    title: 'Inventario · pantalla · el micrófono no abrió',
+    render: () => inventoryHome({ problem: CAPTURE_TEXTS.microphoneDenied }),
+  },
+  {
+    title: 'Inventario · pantalla · grabación esperando señal',
+    render: () => inventoryHome({ queued: 1 }),
+  },
+  {
+    title: 'Inventario · pantalla · enviando lo que dijiste',
+    render: () => inventoryHome({ queued: 1, sending: true }),
+  },
+  {
+    title: 'Inventario · pantalla · una grabación todavía no se pudo leer',
+    render: () => inventoryHome({ unread: 1 }),
+  },
+  {
+    title: 'Inventario · pantalla · no entendí ningún movimiento',
+    render: () => inventoryHome({ nothingUnderstood: true }),
+  },
+  {
+    title: 'Inventario · pantalla · movimientos por confirmar',
+    render: () => inventoryHome({ waiting: 4 }),
+  },
+  {
+    title: 'Inventario · pantalla · una grabación no se pudo enviar',
+    render: () => inventoryHome({ refusal: DictationRefusal.NOT_ALLOWED }),
+  },
+  {
+    title: 'Inventario · pantalla · sin movimientos ni saldos todavía',
+    render: () =>
+      inventoryHome({ today: LOADED_LISTING([]), balances: LOADED_LISTING([]) }),
+  },
+  {
+    title: 'Inventario · pantalla · cargando las listas',
+    render: () =>
+      inventoryHome({
+        today: { ...emptyListing(), loading: true },
+        balances: { ...emptyListing(), loading: true },
+      }),
+  },
+  {
+    title: 'Inventario · pantalla · listas con «Ver más»',
+    render: () =>
+      inventoryHome({
+        today: LOADED_LISTING(SAMPLE_TODAY, true),
+        balances: LOADED_LISTING(SAMPLE_BALANCES, true),
+      }),
+  },
+  {
+    title: 'Inventario · pantalla · las listas no cargaron',
+    render: () =>
+      inventoryHome({
+        today: { ...LOADED_LISTING(SAMPLE_TODAY), failed: true },
+        balances: { ...emptyListing(), failed: true },
+      }),
+  },
+  {
+    title: 'Inventario · Esto fue lo que entendí · falta una cantidad',
+    render: () => inventoryReview(),
+  },
+  {
+    title: 'Inventario · Esto fue lo que entendí · todo con cantidad',
+    render: () => inventoryReview({ rows: SAMPLE_REVIEW_ROWS.slice(0, 3) }),
+  },
+  {
+    title: 'Inventario · Esto fue lo que entendí · guardando',
+    render: () => inventoryReview({ rows: SAMPLE_REVIEW_ROWS.slice(0, 3), saving: true }),
+  },
+  {
+    title: 'Inventario · Esto fue lo que entendí · sin señal para guardar',
+    render: () =>
+      inventoryReview({
+        rows: SAMPLE_REVIEW_ROWS.slice(0, 3),
+        problem: INVENTORY_TEXTS.needSignal,
+      }),
+  },
+  {
+    title: 'Inventario · Esto fue lo que entendí · no se pudo guardar',
+    render: () =>
+      inventoryReview({
+        rows: SAMPLE_REVIEW_ROWS.slice(0, 3),
+        problem: INVENTORY_TEXTS.notSaved,
+      }),
+  },
+  {
+    title: 'Inventario · Esto fue lo que entendí · todo descartado',
+    render: () => inventoryReview({ rows: [], discarded: 4 }),
+  },
+  {
+    title: 'Inventario · editar · lo entendido',
+    render: () => inventoryEdit(1),
+  },
+  {
+    title: 'Inventario · editar · falta la cantidad',
+    render: () => inventoryEdit(3, EditProblem.NEEDS_QUANTITY),
+  },
+  {
+    title: 'Inventario · editar · unidad propia sin decir cuál',
+    render: () => inventoryEdit(3, EditProblem.NEEDS_UNIT, { unitOther: '' }),
+  },
+  {
+    title: 'Inventario · editar · falta el artículo',
+    render: () => inventoryEdit(0, EditProblem.NEEDS_ITEM, { itemName: '' }),
+  },
+  {
+    title: 'Inventario · editar · un ajuste, con su sentido',
+    render: () => inventoryEdit(0, null, { kind: MovementKind.ADJUST }),
+  },
+  {
+    title: 'Inventario · guardado',
+    render: () => <SavedView kept={3} discarded={0} onDone={noop} />,
+  },
+  {
+    title: 'Inventario · guardado, con descartes',
+    render: () => <SavedView kept={2} discarded={1} onDone={noop} />,
   },
   {
     title: 'Buscando tu obra (sin señal)',

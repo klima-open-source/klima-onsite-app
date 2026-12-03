@@ -91,4 +91,15 @@ describe('the dictations waiting on the phone', () => {
 
     expect(queue.forOwner('ana').pending(10)).toHaveLength(1);
   });
+
+  it('what the phone’s account kept before it knew its person is adopted once, and is hers', () => {
+    const queue = createDictationQueue(freshDb());
+    queue.forOwner('cuenta-1').enqueue(dictation('d1', 'cuenta-1'));
+
+    expect(queue.adoptOwner('cuenta-1', 'persona')).toBe(1);
+    expect(queue.adoptOwner('cuenta-1', 'persona')).toBe(0);
+    expect(queue.adoptOwner('persona', 'persona')).toBe(0);
+    expect(queue.forOwner('persona').pending(10).map(item => item.id)).toEqual(['d1']);
+    expect(queue.forOwner('cuenta-1').pending(10)).toEqual([]);
+  });
 });

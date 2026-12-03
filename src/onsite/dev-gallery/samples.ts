@@ -50,6 +50,17 @@ import {
 } from '../report/capture-keeper';
 import type { PendingCapture } from '../report/capture-keeper';
 import { CAPTURE_TEXTS } from '../report/texts';
+import { inventoryCardOf } from '../inventory/inventory-card';
+import type { InventoryCard as InventoryCardModel } from '../inventory/inventory-card';
+import { DictationRefusal } from '../inventory/dictation-verdict';
+import type { ReviewRow } from '../inventory/inventory-rows';
+import type { Listing } from '../inventory/listing';
+import {
+  InventoryUnit,
+  MovementKind,
+  MovementStatus,
+} from '~/features/inventory/types';
+import type { InventoryMovement, ItemBalance } from '~/features/inventory/types';
 import { PhotoCardState } from '../photo-day/photo-day';
 import type { PhotoCard } from '../photo-day/photo-day';
 
@@ -537,3 +548,115 @@ export const SAMPLE_PHOTO_CARDS: Record<
 /** One grey pixel: stands in for the reference and for the photo, which the gallery never takes. */
 export const SAMPLE_PHOTO_URI =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mO0trb+DwAEVgJkSbZHrwAAAABJRU5ErkJggg==';
+
+// ─── «Inventario hablado» ────────────────────────────────────────────────────
+
+/** The card in each of its states, as the storekeeper's home shows it. */
+export const SAMPLE_INVENTORY_CARDS: Record<
+  'idle' | 'queued' | 'waiting' | 'refused',
+  InventoryCardModel
+> = {
+  idle: inventoryCardOf({ queued: 0, waiting: 0, refusal: null }),
+  queued: inventoryCardOf({ queued: 2, waiting: null, refusal: null }),
+  waiting: inventoryCardOf({ queued: 0, waiting: 3, refusal: null }),
+  refused: inventoryCardOf({
+    queued: 0,
+    waiting: null,
+    refusal: DictationRefusal.NOT_ALLOWED,
+  }),
+};
+
+const SAMPLE_SPOKEN_AT = '2026-12-03T15:00:00.000Z';
+
+function sampleMovement(
+  id: string,
+  changes: Partial<InventoryMovement>,
+): InventoryMovement {
+  return {
+    id: `60000000-0000-4000-8000-00000000000${id}`,
+    kind: MovementKind.IN,
+    adjustDirection: null,
+    itemName: 'paneles',
+    itemKey: 'panel',
+    quantity: 40,
+    unit: InventoryUnit.UNIT,
+    unitOther: null,
+    place: null,
+    note: null,
+    status: MovementStatus.CONFIRMED,
+    spokenAt: SAMPLE_SPOKEN_AT,
+    confirmedAt: SAMPLE_SPOKEN_AT,
+    ...changes,
+  };
+}
+
+/** What the day's list shows: the example of the owner's idea, said and confirmed. */
+export const SAMPLE_TODAY: InventoryMovement[] = [
+  sampleMovement('1', {}),
+  sampleMovement('2', {
+    kind: MovementKind.OUT,
+    quantity: 12,
+    place: 'mesa 3',
+  }),
+  sampleMovement('3', {
+    kind: MovementKind.RETURN,
+    itemName: 'cable',
+    itemKey: 'cable',
+    quantity: 2,
+    unit: InventoryUnit.ROLL,
+  }),
+];
+
+export const SAMPLE_BALANCES: ItemBalance[] = [
+  {
+    itemKey: 'cable',
+    itemName: 'cable',
+    unit: InventoryUnit.ROLL,
+    unitOther: null,
+    balance: 2,
+    movedAt: SAMPLE_SPOKEN_AT,
+  },
+  {
+    itemKey: 'panel',
+    itemName: 'paneles',
+    unit: InventoryUnit.UNIT,
+    unitOther: null,
+    balance: 28,
+    movedAt: SAMPLE_SPOKEN_AT,
+  },
+];
+
+/** The rows of «Esto fue lo que entendí»: the last one the person did not give a number for. */
+export const SAMPLE_REVIEW_ROWS: ReviewRow[] = [
+  ...SAMPLE_TODAY.map(movement => ({
+    id: movement.id,
+    kind: movement.kind,
+    adjustDirection: movement.adjustDirection,
+    itemName: movement.itemName,
+    itemKey: movement.itemKey,
+    quantity: movement.quantity,
+    unit: movement.unit,
+    unitOther: movement.unitOther,
+    place: movement.place,
+    note: movement.note,
+  })),
+  {
+    id: '60000000-0000-4000-8000-000000000004',
+    kind: MovementKind.OUT,
+    adjustDirection: null,
+    itemName: 'pintura',
+    itemKey: 'pintura',
+    quantity: null,
+    unit: InventoryUnit.OTHER,
+    unitOther: 'cuñete',
+    place: 'bloque 2',
+    note: null,
+  },
+];
+
+export const LOADED_LISTING = <T>(items: readonly T[], hasMore = false): Listing<T> => ({
+  items,
+  hasMore,
+  loading: false,
+  failed: false,
+});

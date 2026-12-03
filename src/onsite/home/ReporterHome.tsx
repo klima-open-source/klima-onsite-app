@@ -36,6 +36,8 @@ export interface ReporterHomeProps {
   onOpenRecord: () => void;
   /** «Foto del día»: where its card leads. */
   onOpenPhoto: (mode: PhotoFlowMode) => void;
+  /** «Inventario»: where the storekeeper's card leads. Only her home has the card. */
+  onOpenInventory: () => void;
   /** A band of the room around it (a newer version), under the header. */
   notice?: React.ReactNode;
   /** Tests give their own outbox folder and recorder parts. */
@@ -45,7 +47,12 @@ export interface ReporterHomeProps {
 /** Where a home's cards lead: given by the navigator. */
 export type HomeNavigation = Pick<
   ReporterHomeProps,
-  'onOpenJornada' | 'onOpenGuide' | 'onOpenAvisos' | 'onOpenRecord' | 'onOpenPhoto'
+  | 'onOpenJornada'
+  | 'onOpenGuide'
+  | 'onOpenAvisos'
+  | 'onOpenRecord'
+  | 'onOpenPhoto'
+  | 'onOpenInventory'
 >;
 
 export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {

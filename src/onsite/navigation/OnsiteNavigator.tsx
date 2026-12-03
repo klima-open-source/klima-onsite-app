@@ -19,6 +19,8 @@ import { RequestsProvider } from '../notices/use-my-requests';
 import { onTimeShown } from '../on-time/on-time';
 import { OnTimeProvider, useMyOnTime } from '../on-time/use-my-on-time';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
+import { InventoryFlow } from '../inventory/InventoryFlow';
+import { InventoryProvider } from '../inventory/use-inventory-state';
 import { PhotoDayFlow } from '../photo-day/PhotoDayFlow';
 import { isAskedForPhoto, PhotoDayProvider } from '../photo-day/use-photo-day';
 import { PresenceIntroStep } from '../presence/presence-controller';
@@ -26,6 +28,7 @@ import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
 import { usePresenceChoice, usePresenceIntro } from '../presence/usePresence';
 import type { PresenceIntro } from '../presence/usePresence';
 import { sentAsOf } from '../auth/session-kind';
+import { UserRole } from '~/types/user';
 import { OnsiteScreen } from './screens';
 import { OnsiteRoute } from './types';
 import type { OnsiteStackParams } from './types';
@@ -70,7 +73,11 @@ export default function OnsiteNavigator(
             <PhotoDayProvider
               user={isAskedForPhoto(homeUser) ? homeUser : null}
             >
-              <Screens {...props} />
+              <InventoryProvider
+                user={homeUser?.role === UserRole.STOREKEEPER ? homeUser : null}
+              >
+                <Screens {...props} />
+              </InventoryProvider>
             </PhotoDayProvider>
           </OnTimeProvider>
         </RequestsProvider>
@@ -116,6 +123,8 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
               onOpenRecord: () => navigation.navigate(OnsiteRoute.REGISTRO),
               onOpenPhoto: mode =>
                 navigation.navigate(OnsiteRoute.FOTO, { mode }),
+              onOpenInventory: () =>
+                navigation.navigate(OnsiteRoute.INVENTARIO),
             }}
           />
         )}
@@ -165,6 +174,17 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
           props.user && props.project ? (
             <PhotoDayFlow
               mode={route.params.mode}
+              user={props.user}
+              project={props.project}
+              onDone={() => navigation.goBack()}
+            />
+          ) : null
+        }
+      </Stack.Screen>
+      <Stack.Screen name={OnsiteRoute.INVENTARIO}>
+        {({ navigation }) =>
+          props.user && props.project ? (
+            <InventoryFlow
               user={props.user}
               project={props.project}
               onDone={() => navigation.goBack()}

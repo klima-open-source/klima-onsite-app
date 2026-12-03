@@ -7,7 +7,7 @@ import type { PhotoFlowMode } from '../photo-day/photo-day';
  * home, the restoring skeleton, «No tienes acceso.» or the expired-session
  * door). The reporter's home (and the store's) opens the others over it,
  * never more than two levels deep: Casa → Jornada · Qué contar · Avisos · Mi
- * registro → Qué registra la app · Mi cuenta; «Foto del día» opens from its card over the Casa. Back (the header's arrow or the
+ * registro → Qué registra la app · Mi cuenta; «Foto del día» and «Inventario» open from their cards over the Casa. Back (the header's arrow or the
  * phone's) returns one level; MARCAR, on «Jornada», leaves for attendance,
  * whose way back lands on the Casa.
  */
@@ -20,6 +20,7 @@ export enum OnsiteRoute {
   QUE_REGISTRA = 'QueRegistra',
   CUENTA = 'Cuenta',
   FOTO = 'Foto',
+  INVENTARIO = 'Inventario',
 }
 
 export type OnsiteStackParams = {
@@ -33,6 +34,8 @@ export type OnsiteStackParams = {
   [OnsiteRoute.CUENTA]: undefined;
   /** «Foto del día»: taking the photo of the point the card asked about, or creating a point. */
   [OnsiteRoute.FOTO]: { mode: PhotoFlowMode };
+  /** «Inventario»: the storekeeper's spoken stock movements, opened from its card over the Casa. */
+  [OnsiteRoute.INVENTARIO]: undefined;
 };
 
 /** What Klima's first room shows: a screen that exists natively, or one of the session's own states. */

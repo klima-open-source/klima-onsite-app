@@ -16,6 +16,7 @@ import { NavigationContext } from '@react-navigation/native';
 import { useJornada } from '../day/use-jornada';
 import { useMyRequests } from '../notices/use-my-requests';
 import { useMyOnTime } from '../on-time/use-my-on-time';
+import { useInventoryCard } from '../inventory/use-inventory-state';
 import { photoDayViewOf } from '../photo-day/photo-day-view';
 import { usePhotoDay } from '../photo-day/use-photo-day';
 import type { ReporterHomeProps } from '../home/ReporterHome';
@@ -39,6 +40,10 @@ export function StoreHome(props: StoreHomeProps): React.JSX.Element {
   const { changed } = useMyRequests();
   const onTime = useMyOnTime();
   const photoDay = photoDayViewOf(usePhotoDay(), props.onOpenPhoto);
+  const inventory = {
+    card: useInventoryCard().card,
+    onPress: props.onOpenInventory,
+  };
   const { tell } = report;
 
   const leaveReport = useCallback(() => {
@@ -92,6 +97,7 @@ export function StoreHome(props: StoreHomeProps): React.JSX.Element {
       report={report}
       signingOut={props.signingOut}
       notice={props.notice}
+      inventory={inventory}
       photoDay={photoDay}
       onOpenReport={() => setReportOpen(true)}
       onSendNow={home.sendNow}

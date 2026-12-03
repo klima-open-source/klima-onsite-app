@@ -44,6 +44,7 @@ import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
+import type { InventoryView } from '../inventory/InventoryCard';
 import type { PhotoDayView } from '../photo-day/PhotoDayCard';
 import { STORE_TEXTS } from './texts';
 
@@ -83,6 +84,8 @@ interface StoreHomeViewProps {
   signingOut: boolean;
   /** A band of the room around it (a newer version), under the header. */
   notice?: React.ReactNode;
+  /** «Inventario», after the cards and before «Foto del día»; null or absent where the spoken inventory is not there. */
+  inventory?: InventoryView | null;
   /** «Foto del día», the last card; null or absent where the person is not asked for it. */
   photoDay?: PhotoDayView | null;
   onOpenReport: () => void;
@@ -146,6 +149,7 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
           snapshot={props.snapshot}
           resolved={props.resolved}
           disabled={signingOut}
+          inventory={props.inventory}
           photoDay={props.photoDay}
           onOpenJornada={props.onOpenJornada}
           onOpenAvisos={props.onOpenAvisos}

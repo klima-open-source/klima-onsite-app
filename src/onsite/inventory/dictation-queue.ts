@@ -42,6 +42,11 @@ export interface DictationsOwnerQueue {
 
 export interface DictationQueue {
   forOwner(ownerId: string): DictationsOwnerQueue;
+  /**
+   * What a phone's account kept under its own id, before the server said which person it holds, is the person's: moved
+   * once, as the outbox's reports and the frames are. Returns how many recordings moved.
+   */
+  adoptOwner(fromOwner: string, toOwner: string): number;
 }
 
 const COLUMNS = 'id, owner_id, spoken_at, rel_path, mime, size_bytes, refused_reason';
@@ -63,6 +68,23 @@ function dictationOf(row: SqlRow): QueuedDictation {
 
 export function createDictationQueue(db: SqlDb): DictationQueue {
   return {
+    adoptOwner(fromOwner, toOwner) {
+      if (fromOwner === toOwner) return 0;
+      const moved = Number(
+        db.execute(
+          'SELECT COUNT(*) AS n FROM dictation_queue WHERE owner_id = ?',
+          [fromOwner],
+        ).rows[0]?.n ?? 0,
+      );
+      if (moved > 0) {
+        db.execute(
+          'UPDATE dictation_queue SET owner_id = ? WHERE owner_id = ?',
+          [toOwner, fromOwner],
+        );
+      }
+      return moved;
+    },
+
     forOwner(ownerId) {
       return {
         enqueue(dictation) {
