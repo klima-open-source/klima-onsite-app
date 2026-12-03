@@ -2,6 +2,7 @@
  * @jest-environment node
  */
 import path from 'path';
+import { PhotoRefusal } from '~/features/fotograma/rules';
 import { PhotoFraming } from '~/features/fotograma/types';
 import { migrateOnsiteDb } from '../../../src/onsite/outbox/db';
 import type { SqlDb } from '../../../src/onsite/outbox/sql';
@@ -19,6 +20,8 @@ function freshDb(): SqlDb {
 
 function frame(id: string, ownerId: string, changes: Partial<QueuedFrame> = {}): QueuedFrame {
   return {
+    useAsReference: false,
+    refusal: null,
     id,
     ownerId,
     projectId: 'obra',
@@ -90,8 +93,10 @@ describe('the frames waiting on the phone', () => {
         'owner_id',
         'point_id',
         'project_id',
+        'refused_reason',
         'rel_path',
         'size_bytes',
+        'use_as_reference',
       ].sort(),
     );
   });
@@ -108,5 +113,45 @@ describe('the frames waiting on the phone', () => {
       ),
     ).toThrow();
     expect(queue.pending(10).map(item => item.id)).toEqual(['a']);
+  });
+
+  it('keeps a frame the server refused, with its reason and its file, and stops sending it', () => {
+    const queue = createFramesQueue(freshDb()).forOwner('ana');
+    queue.enqueue(frame('a', 'ana'));
+    queue.enqueue(frame('b', 'ana', { capturedAt: '2026-12-03T13:00:00.000Z' }));
+
+    queue.markRefused('a', PhotoRefusal.POINT_RETIRED);
+
+    expect(queue.pending(10).map(item => item.id)).toEqual(['b']);
+    expect(queue.refused()).toEqual([
+      expect.objectContaining({
+        id: 'a',
+        refusal: PhotoRefusal.POINT_RETIRED,
+        relPath: 'onsite/media/a.jpg',
+      }),
+    ]);
+    // It is no longer a photo taken for today that waits to be sent.
+    expect(queue.pointsQueuedOn('2026-12-03')).toEqual(['p1']);
+    queue.remove('b');
+    expect(queue.pointsQueuedOn('2026-12-03')).toEqual([]);
+  });
+
+  it('never marks or lists another person’s frame as refused', () => {
+    const queue = createFramesQueue(freshDb());
+    queue.forOwner('ana').enqueue(frame('a', 'ana'));
+
+    queue.forOwner('beto').markRefused('a', PhotoRefusal.TOO_OLD);
+
+    expect(queue.forOwner('ana').refused()).toEqual([]);
+    expect(queue.forOwner('beto').refused()).toEqual([]);
+    expect(queue.forOwner('ana').pending(10)).toHaveLength(1);
+  });
+
+  it('remembers that the resident asked for a frame to become the reference', () => {
+    const queue = createFramesQueue(freshDb()).forOwner('ana');
+    queue.enqueue(frame('a', 'ana', { useAsReference: true }));
+    queue.enqueue(frame('b', 'ana'));
+
+    expect(queue.pending(10).map(item => item.useAsReference)).toEqual([true, false]);
   });
 });

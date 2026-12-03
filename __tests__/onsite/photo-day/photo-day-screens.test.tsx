@@ -12,7 +12,8 @@ import {
   FrameConfirmScreen,
 } from '../../../src/onsite/photo-day/FrameConfirmScreen';
 import { PhotoDayCard } from '../../../src/onsite/photo-day/PhotoDayCard';
-import { PhotoCardState } from '../../../src/onsite/photo-day/photo-day';
+import { PhotoRefusal } from '~/features/fotograma/rules';
+import { PhotoCardState, ReferenceStep } from '../../../src/onsite/photo-day/photo-day';
 import type { PhotoCard } from '../../../src/onsite/photo-day/photo-day';
 import {
   GHOST_OPACITY,
@@ -72,9 +73,24 @@ describe('the card of «Foto del día»', () => {
     expect(textsOf(screen)).toContain(SAMPLE_PHOTO_POINT.hint);
   });
 
+  it('says a photo could not be sent, with the reason in plain words, and offers to let it go', () => {
+    const reasons = Object.values(PhotoRefusal);
+    for (const refusal of reasons) {
+      const open = jest.fn();
+      const screen = render(
+        <PhotoDayCard card={{ state: PhotoCardState.REFUSED, point: null, refusal }} onPress={open} />,
+      );
+
+      expect(textsOf(screen)).toContain(`No se pudo enviar una foto. ${PHOTO_TEXTS.refusals[refusal]}`);
+      press(screen, PHOTO_TEXTS.discard);
+      expect(open).toHaveBeenCalledTimes(1);
+    }
+    expect(reasons.length).toBe(6);
+  });
+
   it('is nothing at all when hidden', () => {
     const screen = render(
-      <PhotoDayCard card={{ state: PhotoCardState.HIDDEN, point: null }} onPress={noop} />,
+      <PhotoDayCard card={{ state: PhotoCardState.HIDDEN, point: null, refusal: null }} onPress={noop} />,
     );
 
     expect(textsOf(screen)).toEqual([]);
@@ -131,7 +147,7 @@ describe('the home’s cards', () => {
 
     expect(textsOf(homeCardsOf(null))).toEqual(without);
     expect(
-      textsOf(homeCardsOf({ card: { state: PhotoCardState.HIDDEN, point: null }, onPress: noop })),
+      textsOf(homeCardsOf({ card: { state: PhotoCardState.HIDDEN, point: null, refusal: null }, onPress: noop })),
     ).toEqual(without);
   });
 });
@@ -211,6 +227,14 @@ describe('the camera of «Foto del día»', () => {
     expect(hasButton(screen, PHOTO_TEXTS.otherFraming)).toBe(false);
   });
 
+  it('with no reference on the phone it says so, and does not ask to match a silhouette that is not there', () => {
+    const screen = view({ ghostUri: null, guidance: PHOTO_TEXTS.noReference });
+
+    expect(textsOf(screen)).toContain(PHOTO_TEXTS.noReference);
+    expect(textsOf(screen).join(' ')).not.toContain('silueta');
+    expect(ghostsOf(screen)).toHaveLength(0);
+  });
+
   it('the shutter is off while it cannot shoot', () => {
     const screen = view({ canShoot: false });
 
@@ -250,6 +274,42 @@ describe('the confirmation', () => {
 
     expect(has(screen, CONFIRM_REFERENCE_TEST_ID)).toBe(false);
     expect(has(screen, CONFIRM_TAKEN_TEST_ID)).toBe(true);
+  });
+
+  describe('the resident’s option to make the photo the reference', () => {
+    const withStep = (step: ReferenceStep) => {
+      const handlers = { onAsk: jest.fn(), onConfirm: jest.fn(), onCancel: jest.fn() };
+      return { screen: confirm({ reference: { step, ...handlers } }), handlers };
+    };
+
+    it('is offered first, and asks twice before it changes anything', () => {
+      const { screen, handlers } = withStep(ReferenceStep.OFFERED);
+      press(screen, PHOTO_TEXTS.useAsReference);
+      expect(handlers.onAsk).toHaveBeenCalledTimes(1);
+      expect(handlers.onConfirm).not.toHaveBeenCalled();
+
+      const asking = withStep(ReferenceStep.ASKING);
+      expect(textsOf(asking.screen)).toContain(PHOTO_TEXTS.askReference);
+      press(asking.screen, PHOTO_TEXTS.confirmReference);
+      expect(asking.handlers.onConfirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('can be left as it was at either step', () => {
+      const asking = withStep(ReferenceStep.ASKING);
+      press(asking.screen, PHOTO_TEXTS.keepReference);
+      expect(asking.handlers.onCancel).toHaveBeenCalledTimes(1);
+
+      const chosen = withStep(ReferenceStep.CHOSEN);
+      expect(textsOf(chosen.screen)).toContain(PHOTO_TEXTS.referenceChosen);
+      press(chosen.screen, PHOTO_TEXTS.undoReference);
+      expect(chosen.handlers.onCancel).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not there for anyone else', () => {
+      const screen = confirm();
+
+      expect(hasButton(screen, PHOTO_TEXTS.useAsReference)).toBe(false);
+    });
   });
 
   it('sends or repeats', () => {

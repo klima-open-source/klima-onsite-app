@@ -136,6 +136,16 @@ const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS photo_frame_queue_owner_idx ON photo_frame_queue (owner_id, captured_at)',
     ],
   },
+  {
+    // «Foto del día», second step: a frame the server refused for good stays on the phone with the reason
+    // (`refused_reason`, a `PhotoRefusal` value) until the person lets it go, and a resident may ask for a frame to
+    // become the point's reference photo (`use_as_reference`). Only adds columns.
+    version: 4,
+    statements: [
+      'ALTER TABLE photo_frame_queue ADD COLUMN refused_reason TEXT',
+      'ALTER TABLE photo_frame_queue ADD COLUMN use_as_reference INTEGER NOT NULL DEFAULT 0',
+    ],
+  },
 ];
 
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

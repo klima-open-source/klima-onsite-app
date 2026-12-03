@@ -66,6 +66,14 @@ export function photoCardWords(card: PhotoCard): {
         line: PHOTO_TEXTS.covered,
         action: null,
       };
+    case PhotoCardState.REFUSED:
+      return {
+        title: PHOTO_TEXTS.cardTitle,
+        line: PHOTO_TEXTS.refusedLine(
+          card.refusal ? PHOTO_TEXTS.refusals[card.refusal] : '',
+        ).trim(),
+        action: PHOTO_TEXTS.discard,
+      };
     case PhotoCardState.HIDDEN:
       return { title: '', line: '', action: null };
   }
@@ -84,6 +92,8 @@ export function PhotoDayCard(props: {
       variant={
         card.state === PhotoCardState.COVERED
           ? CardVariant.LIME
+          : card.state === PhotoCardState.REFUSED
+          ? CardVariant.WARN
           : CardVariant.PLAIN
       }
       title={words.title}
@@ -97,7 +107,7 @@ export function PhotoDayCard(props: {
         <View style={styles.action}>
           <BigActionButton
             label={words.action}
-            icon="camera"
+            icon={card.state === PhotoCardState.REFUSED ? 'trash-2' : 'camera'}
             variant={ButtonVariant.OUTLINE}
             size={ButtonSize.L}
             soft

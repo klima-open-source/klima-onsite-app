@@ -21,6 +21,8 @@ const FRAME: QueuedFrame = {
   framing: PhotoFraming.DIFFERENT,
   capturedAt: '2026-12-03T12:00:00.000Z',
   capturedOn: '2026-12-03',
+  useAsReference: false,
+  refusal: null,
   relPath: 'onsite/media/f.jpg',
   mime: 'image/jpeg',
   size: 500,
@@ -58,6 +60,26 @@ describe('sending one frame', () => {
     expect(fields.join(' ')).not.toMatch(/lat|lon|location|gps/i);
   });
 
+  it('says so when the resident asked for it to be the reference, and only then', async () => {
+    const { api, request } = fakeApi();
+    const gateway = createFrameGateway({
+      api,
+      sizeOfUri: async () => 500,
+      signal: new AbortController().signal,
+      sentAs: 'ana',
+    });
+
+    await gateway.uploadFrame({ ...FRAME, useAsReference: true }, FILE);
+    await gateway.uploadFrame(FRAME, FILE);
+
+    const fieldsOf = (call: number) =>
+      (request.mock.calls[call] as unknown as [string, { body: { getParts(): Array<{ fieldName: string }> } }])[1].body
+        .getParts()
+        .map(part => part.fieldName);
+    expect(fieldsOf(0)).toContain('useAsReference');
+    expect(fieldsOf(1)).not.toContain('useAsReference');
+  });
+
   it('a file the phone no longer has is retry later, never a refusal', async () => {
     const { api, request } = fakeApi();
     const gateway = createFrameGateway({
@@ -92,7 +114,7 @@ describe('what the screens ask', () => {
     const good = fakeApi({
       today: '2026-12-03',
       projectId: 'obra',
-      points: [{ id: 'p', name: 'Entrada', hint: null, covered: true }],
+      points: [{ id: 'p', name: 'Entrada', hint: null, covered: true, referenceKey: 'ref-p' }],
     });
     expect(await createPhotoDayApi(good.api).fetchToday('ana')).toMatchObject({ today: '2026-12-03' });
     expect(good.request).toHaveBeenCalledWith(

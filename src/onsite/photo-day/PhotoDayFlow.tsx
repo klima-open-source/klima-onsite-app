@@ -23,11 +23,12 @@ import { bogotaDay } from '../version';
 import { CreatePointView } from './CreatePointView';
 import { FrameConfirmScreen } from './FrameConfirmScreen';
 import { createFramesQueue } from './frames-queue';
-import { PhotoFlowMode } from './photo-day';
+import { PhotoFlowMode, ReferenceStep } from './photo-day';
 import { createPhotoDayApi } from './photo-gateway';
+import { openReferenceCache } from './reference-cache-db';
 import { PointCameraScreen } from './PointCameraScreen';
 import { PHOTO_TEXTS } from './texts';
-import { usePhotoDay, usePhotoDayRefresh } from './use-photo-day';
+import { mayCreatePoint, usePhotoDay, usePhotoDayRefresh } from './use-photo-day';
 
 const LOG_SCOPE = 'photo-day';
 const FILE_SCHEME = 'file://';
@@ -35,24 +36,35 @@ const PHOTO_EXTENSION = 'jpg';
 
 const uriOfShot = (photo: CapturedPhoto) => `${FILE_SCHEME}${photo.tmpPath}`;
 
-/** The reference photo of the point as the ghost reads it; null while it comes, or when it could not. */
-function useReference(userId: string, pointId: string | null): string | null {
+/**
+ * The reference photo of the point as the ghost reads it, from the phone's disk (`reference-cache.ts`): never the
+ * network. `checked` says the disk has been looked at; `uri` is null when the phone does not have it.
+ */
+function useCachedReference(
+  userId: string,
+  point: TodayPhotoPoint,
+): { checked: boolean; uri: string | null } {
   const { api } = useSession();
-  const [uri, setUri] = useState<string | null>(null);
+  const [found, setFound] = useState<{ checked: boolean; uri: string | null }>({
+    checked: false,
+    uri: null,
+  });
   useEffect(() => {
-    if (pointId === null) return undefined;
     let current = true;
-    createPhotoDayApi(api)
-      .fetchReference(userId, pointId)
-      .then(found => {
-        if (current) setUri(found);
+    openReferenceCache(api, userId)
+      .cachedUri(point)
+      .then(uri => {
+        if (current) setFound({ checked: true, uri });
       })
-      .catch(err => logger.error(LOG_SCOPE, err));
+      .catch(err => {
+        logger.error(LOG_SCOPE, err);
+        if (current) setFound({ checked: true, uri: null });
+      });
     return () => {
       current = false;
     };
-  }, [api, userId, pointId]);
-  return uri;
+  }, [api, userId, point]);
+  return found;
 }
 
 function CaptureFlow(props: {
@@ -64,7 +76,9 @@ function CaptureFlow(props: {
   const { user, project, point, onDone } = props;
   const refresh = usePhotoDayRefresh();
   const { afterCapture } = useOutbox();
-  const reference = useReference(user.id, point.id);
+  const cached = useCachedReference(user.id, point);
+  const reference = cached.uri;
+  const [referenceStep, setReferenceStep] = useState(ReferenceStep.OFFERED);
   const [files] = useState(() => createOnsiteFiles());
   const [framing, setFraming] = useState(PhotoFraming.SAME);
   const [shot, setShot] = useState<{ photo: CapturedPhoto; at: Date } | null>(
@@ -96,6 +110,7 @@ function CaptureFlow(props: {
           relPath,
           mime: shot.photo.mime,
           size,
+          useAsReference: referenceStep === ReferenceStep.CHOSEN,
         });
       refresh();
       // Sent now if there is signal, or when it comes back: never waited for.
@@ -125,16 +140,30 @@ function CaptureFlow(props: {
         framing={framing}
         busy={busy}
         problem={problem}
+        reference={
+          // Only the resident (the database lets only her or an admin), and only a photo from the same place.
+          mayCreatePoint(user) && framing === PhotoFraming.SAME
+            ? {
+                step: referenceStep,
+                onAsk: () => setReferenceStep(ReferenceStep.ASKING),
+                onConfirm: () => setReferenceStep(ReferenceStep.CHOSEN),
+                onCancel: () => setReferenceStep(ReferenceStep.OFFERED),
+              }
+            : undefined
+        }
         onSend={send}
         onRetake={retake}
       />
     );
   }
+  // The disk is looked at before the camera opens, so the guidance is the right one from the first moment.
+  if (!cached.checked) return <></>;
   return (
     <PointCameraScreen
       ghostUri={reference}
       framing={framing}
-      guidance={PHOTO_TEXTS.matchGuide}
+      // Without the reference on the phone there is no silhouette to match: it says so and asks for the same place.
+      guidance={reference ? PHOTO_TEXTS.matchGuide : PHOTO_TEXTS.noReference}
       hint={point.hint}
       onChangeFraming={setFraming}
       onPhoto={photo => setShot({ photo, at: new Date() })}

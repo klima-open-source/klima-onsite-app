@@ -71,6 +71,7 @@ import { RenameNoticeSheet } from '../../shell/RenameNotice';
 import { FrameConfirmScreen } from '../photo-day/FrameConfirmScreen';
 import { CreatePointView } from '../photo-day/CreatePointView';
 import { PointCameraView } from '../photo-day/PointCameraView';
+import { ReferenceStep } from '../photo-day/photo-day';
 import type { PhotoCard } from '../photo-day/photo-day';
 import { PhotoFraming } from '~/features/fotograma/types';
 import { StoreHomeView } from '../store/StoreHomeView';
@@ -376,13 +377,15 @@ function photoCamera(
   ghost: boolean,
   ghostShown = true,
 ): React.JSX.Element {
+  // Without the reference on the phone there is no silhouette to match: the screen says so.
+  const guidance = ghost ? PHOTO_TEXTS.matchGuide : PHOTO_TEXTS.noReference;
   return (
     <PointCameraView
       preview={<View style={styles.cameraStandIn} />}
       ghostUri={ghost ? SAMPLE_PHOTO_URI : null}
       framing={framing}
       ghostShown={ghostShown}
-      guidance={PHOTO_TEXTS.matchGuide}
+      guidance={guidance}
       hint={SAMPLE_PHOTO_POINT.hint}
       blocked={null}
       problem={null}
@@ -393,6 +396,22 @@ function photoCamera(
       onChangeFraming={noop}
       onShoot={noop}
       onCancel={noop}
+    />
+  );
+}
+
+/** The confirmation of a photo for the resident, with her option to make it the reference in the step it is at. */
+function photoConfirm(step: ReferenceStep): React.JSX.Element {
+  return (
+    <FrameConfirmScreen
+      photoUri={SAMPLE_PHOTO_URI}
+      referenceUri={SAMPLE_PHOTO_URI}
+      framing={PhotoFraming.SAME}
+      busy={false}
+      problem={null}
+      reference={{ step, onAsk: noop, onConfirm: noop, onCancel: noop }}
+      onSend={noop}
+      onRetake={noop}
     />
   );
 }
@@ -475,6 +494,20 @@ const STATES: ReadonlyArray<{
       ),
   },
   {
+    title: 'Foto del día · tarjeta · una foto no se pudo enviar',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        [],
+        null,
+        SAMPLE_PHOTO_CARDS.refused,
+      ),
+  },
+  {
     title: 'Foto del día · tarjeta · guardada, sin señal',
     render: () =>
       home(
@@ -547,6 +580,22 @@ const STATES: ReadonlyArray<{
         onRetake={noop}
       />
     ),
+  },
+  {
+    title: 'Foto del día · cámara · sin la referencia en el teléfono',
+    render: () => photoCamera(PhotoFraming.SAME, false),
+  },
+  {
+    title: 'Foto del día · confirmar · la residente puede usarla de referencia',
+    render: () => photoConfirm(ReferenceStep.OFFERED),
+  },
+  {
+    title: 'Foto del día · confirmar · pide estar segura',
+    render: () => photoConfirm(ReferenceStep.ASKING),
+  },
+  {
+    title: 'Foto del día · confirmar · será la referencia',
+    render: () => photoConfirm(ReferenceStep.CHOSEN),
   },
   {
     title: 'Foto del día · confirmar, otro encuadre',

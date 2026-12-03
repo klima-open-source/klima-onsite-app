@@ -6,7 +6,8 @@
  *   signal and its person (`sentAs`): the client reads the token's own `sub` before each send, so a frame never
  *   goes out under someone else's session (a phone is shared). The photo goes as a file on disk, read by React
  *   Native's networking at send time. A file the phone cannot read is «retry later» (`UNKNOWN`), never a refusal.
- * - `createPhotoDayApi`: what the screens ask: the points of today, creating a point, the reference photo.
+ * - `createPhotoDayApi`: what the screens ask: the points of today and creating a point (the reference photo is
+ *   downloaded to disk by `reference-cache.ts`).
  *
  * No position travels: the only fields are the ones named in `PhotoFrameField` and `PhotoPointField`.
  */
@@ -17,7 +18,6 @@ import {
   PhotoPointField,
   PhotosEndpoint,
   photoPointFramesPath,
-  photoPointReferencePath,
 } from '~/features/fotograma/rules';
 import type { TodayPhotoPoints } from '~/features/fotograma/types';
 import { uploadTimeoutMs } from '~/features/reports/outbox-timeouts';
@@ -30,7 +30,6 @@ const SMALL_REQUEST_TIMEOUT_MS = 15_000;
 const MESSAGE_FILE_UNREADABLE =
   'El teléfono no pudo leer la foto. Se intenta de nuevo.';
 const MESSAGE_MALFORMED = 'La respuesta del servidor no es válida.';
-const MESSAGE_REFERENCE_UNREADABLE = 'No se pudo leer la foto de referencia.';
 
 /** The photo's file as the sender hands it. */
 export type FrameFile = Pick<NativeFile, 'uri' | 'mime' | 'size'>;
@@ -49,6 +48,7 @@ export const TodaySchema = z.object({
       name: z.string(),
       hint: z.string().nullable(),
       covered: z.boolean(),
+      referenceKey: z.string(),
     }),
   ),
 });
@@ -82,6 +82,9 @@ export function createFrameGateway(deps: {
       form.append(PhotoFrameField.CAPTURED_AT, frame.capturedAt);
       // What time the phone thinks it is as it sends: the server corrects a capture time written by a wrong clock.
       form.append(PhotoFrameField.CLIENT_NOW, new Date().toISOString());
+      if (frame.useAsReference) {
+        form.append(PhotoFrameField.USE_AS_REFERENCE, 'true');
+      }
       form.append(PhotoFrameField.FILE, {
         uri: file.uri,
         type: file.mime,
@@ -120,22 +123,6 @@ export interface PhotoDayApi {
   fetchToday(userId: string): Promise<TodayPhotoPoints>;
   /** Creates the point with its reference photo. Rejects without signal. */
   createPoint(userId: string, point: NewPointRequest): Promise<void>;
-  /** The reference photo of a point as a `data:` address, for the ghost over the camera. */
-  fetchReference(userId: string, pointId: string): Promise<string>;
-}
-
-/** A blob as a `data:` address: the camera's ghost needs no file and no header. */
-function blobToDataUri(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () =>
-      reject(new AppError('UNKNOWN', MESSAGE_REFERENCE_UNREADABLE));
-    reader.onloadend = () =>
-      typeof reader.result === 'string'
-        ? resolve(reader.result)
-        : reject(new AppError('UNKNOWN', MESSAGE_REFERENCE_UNREADABLE));
-    reader.readAsDataURL(blob);
-  });
 }
 
 export function createPhotoDayApi(api: OnsiteApi): PhotoDayApi {
@@ -167,14 +154,6 @@ export function createPhotoDayApi(api: OnsiteApi): PhotoDayApi {
         timeoutMs: uploadTimeoutMs(point.photo.size),
         sentAs: userId,
       });
-    },
-
-    async fetchReference(userId, pointId) {
-      const blob = await api.request<Blob>(photoPointReferencePath(pointId), {
-        timeoutMs: SMALL_REQUEST_TIMEOUT_MS,
-        sentAs: userId,
-      });
-      return blobToDataUri(blob);
     },
   };
 }

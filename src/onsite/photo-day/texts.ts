@@ -1,5 +1,6 @@
 /** The words of «Foto del día»: plain, short, and about the work — never about who looks at what. */
 import {
+  PhotoRefusal,
   PHOTO_POINT_HINT_MAX,
   PHOTO_POINT_NAME_MAX,
 } from '~/features/fotograma/rules';
@@ -12,6 +13,8 @@ export const PHOTO_TEXTS = {
   takePhoto: 'Tomar foto',
   covered: 'Lista por hoy',
   queued: 'Guardada en el teléfono. Se envía cuando haya señal.',
+  refusedLine: (why: string) => `No se pudo enviar una foto. ${why}`,
+  discard: 'Descartar',
   createLine: 'Una foto al día desde el mismo lugar arma el avance de la obra.',
   createPoint: 'Crear un punto de foto',
 
@@ -42,8 +45,25 @@ export const PHOTO_TEXTS = {
   otherFraming: 'Otro encuadre',
   sameFraming: 'Volver al mismo encuadre',
   otherFramingLine: 'Toma la foto como puedas. Cuenta para hoy.',
-  noReference: 'No se pudo traer la foto de referencia. Toma la foto igual.',
+  noReference: 'Este teléfono todavía no tiene la foto de referencia. Toma la foto desde el mismo lugar de siempre.',
   shutter: 'Tomar la foto',
+
+  /** Why the server refused a photo for good, in plain words. */
+  refusals: {
+    [PhotoRefusal.POINT_RETIRED]: 'Ese punto de foto ya se retiró.',
+    [PhotoRefusal.NOT_ALLOWED]: 'Ya no estás en esa obra.',
+    [PhotoRefusal.NOT_FOUND]: 'Ese punto de foto ya no existe.',
+    [PhotoRefusal.TOO_OLD]: 'La foto es muy antigua para enviarla.',
+    [PhotoRefusal.TIME_FUTURE]: 'La hora del teléfono no es la correcta.',
+    [PhotoRefusal.INVALID_PHOTO]: 'La foto no se pudo leer.',
+  } satisfies Record<PhotoRefusal, string>,
+
+  useAsReference: 'Usar esta como referencia',
+  askReference: '¿Cambiar la referencia por esta foto? Las fotos de antes se conservan.',
+  confirmReference: 'Sí, cambiarla',
+  keepReference: 'No',
+  referenceChosen: 'Esta foto será la referencia del punto.',
+  undoReference: 'Dejar la referencia como está',
 
   confirmTitle: 'Así quedó',
   reference: 'Referencia',

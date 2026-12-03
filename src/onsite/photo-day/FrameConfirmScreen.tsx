@@ -22,6 +22,7 @@ import {
   TextRole,
   TextTone,
 } from '../../ui/tokens';
+import { ReferenceStep } from './photo-day';
 import { PHOTO_TEXTS } from './texts';
 
 const PICTURE_ASPECT = 3 / 4;
@@ -46,6 +47,73 @@ const styles = StyleSheet.create({
 export const CONFIRM_TAKEN_TEST_ID = 'confirm-taken';
 export const CONFIRM_REFERENCE_TEST_ID = 'confirm-reference';
 
+/** «Usar esta como referencia», asked twice: the old reference is replaced, though every photo of before stays. */
+function ReferenceChoice(props: {
+  step: ReferenceStep;
+  busy: boolean;
+  onAsk: () => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+}): React.JSX.Element {
+  if (props.step === ReferenceStep.ASKING) {
+    return (
+      <View style={styles.line}>
+        <JText role={TextRole.BODY}>{PHOTO_TEXTS.askReference}</JText>
+        <View style={styles.action}>
+          <BigActionButton
+            label={PHOTO_TEXTS.confirmReference}
+            variant={ButtonVariant.OUTLINE}
+            size={ButtonSize.L}
+            soft
+            disabled={props.busy}
+            onPress={props.onConfirm}
+          />
+        </View>
+        <View style={styles.action}>
+          <BigActionButton
+            label={PHOTO_TEXTS.keepReference}
+            variant={ButtonVariant.QUIET}
+            size={ButtonSize.L}
+            disabled={props.busy}
+            onPress={props.onCancel}
+          />
+        </View>
+      </View>
+    );
+  }
+  if (props.step === ReferenceStep.CHOSEN) {
+    return (
+      <View style={styles.line}>
+        <JText role={TextRole.BODY} tone={TextTone.SUCCESS}>
+          {PHOTO_TEXTS.referenceChosen}
+        </JText>
+        <View style={styles.action}>
+          <BigActionButton
+            label={PHOTO_TEXTS.undoReference}
+            variant={ButtonVariant.QUIET}
+            size={ButtonSize.L}
+            disabled={props.busy}
+            onPress={props.onCancel}
+          />
+        </View>
+      </View>
+    );
+  }
+  return (
+    <View style={styles.action}>
+      <BigActionButton
+        label={PHOTO_TEXTS.useAsReference}
+        icon="image"
+        variant={ButtonVariant.OUTLINE}
+        size={ButtonSize.L}
+        soft
+        disabled={props.busy}
+        onPress={props.onAsk}
+      />
+    </View>
+  );
+}
+
 export function FrameConfirmScreen(props: {
   /** The shot, as an address an `Image` reads. */
   photoUri: string;
@@ -55,6 +123,13 @@ export function FrameConfirmScreen(props: {
   busy: boolean;
   /** What went wrong keeping it, in words; null when nothing did. */
   problem: string | null;
+  /** The resident's option to make this photo the point's reference: absent for everyone else. */
+  reference?: {
+    step: ReferenceStep;
+    onAsk: () => void;
+    onConfirm: () => void;
+    onCancel: () => void;
+  };
   onSend: () => void;
   onRetake: () => void;
 }): React.JSX.Element {
@@ -113,6 +188,7 @@ export function FrameConfirmScreen(props: {
             </JText>
           </View>
         ) : null}
+        {props.reference ? <ReferenceChoice {...props.reference} busy={props.busy} /> : null}
         <View style={styles.action}>
           <BigActionButton
             label={PHOTO_TEXTS.send}

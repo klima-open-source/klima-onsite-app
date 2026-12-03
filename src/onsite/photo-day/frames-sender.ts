@@ -1,35 +1,29 @@
 /**
  * Sends the frames waiting on the phone for one person, oldest first, over the gateway of the run that is sending
  * for her (`photo-gateway.ts`: every call carries her token and nobody else's). A frame leaves the queue, and its
- * file the phone, once the server has it; the same frame sent twice is one frame there.
+ * file the phone, once the server has it; the same frame sent twice is one frame there — the id the phone made is
+ * how the server recognises it, so a send that raced with its own retry is answered as stored, and counts as sent.
  *
- * Failures that say something about the connection or the session (no network, the server failing, a token that is
- * not hers, anything unknown) stop the pass and keep everything: the same frame goes later. What the server refuses
- * for good (too old, a point retired, no access to the obra) is dropped, with its file — it would be refused
- * every time — and counted. Never throws: a frame is optional and must never hold back a report.
+ * What a failure means is `frame-verdict.ts`: the connection or the session stop the pass and keep everything; a
+ * refusal for good keeps the frame AND its file, marked with the reason, for the person to read and let go
+ * (`PhotoDayCard`): a photo someone took is never dropped without telling them. Never throws: a frame is optional
+ * and must never hold back a report.
  */
-import { normalizeError } from '~/core/errors';
-import type { ErrorCode } from '~/core/errors';
 import { logger } from '~/core/logger';
+import type { ErrorCode } from '~/core/errors';
 import type { OnsiteFiles } from '../outbox/sqlite-store';
 import type { FramesOwnerQueue, QueuedFrame } from './frames-queue';
+import { frameFailureOf, FrameVerdict } from './frame-verdict';
 import type { FrameGateway } from './photo-gateway';
 
 const LOG_SCOPE = 'photo-day';
-/** A pass sends this many at most: the next trigger sends the rest. */
-export const FRAMES_PER_PASS = 20;
-
-const RETRY_LATER: readonly ErrorCode[] = [
-  'NETWORK',
-  'SERVER_ERROR',
-  'UNAUTHORIZED',
-  'UNKNOWN',
-];
+/** A pass sends this many at most (the lease is held while it does): the next trigger sends the rest. */
+export const FRAMES_PER_PASS = 5;
 
 export interface FramesSendResult {
   sent: number;
-  /** Refused for good by the server and let go. */
-  dropped: number;
+  /** Refused for good by the server: kept, with the reason, for the person. */
+  refused: number;
   /** Why the pass stopped early; null when it went through everything it took. */
   stoppedBy: ErrorCode | null;
 }
@@ -48,7 +42,7 @@ export async function sendQueuedFrames(deps: {
   files: Pick<OnsiteFiles, 'uriOf' | 'remove'>;
   gateway: FrameGateway;
 }): Promise<FramesSendResult> {
-  const result: FramesSendResult = { sent: 0, dropped: 0, stoppedBy: null };
+  const result: FramesSendResult = { sent: 0, refused: 0, stoppedBy: null };
   try {
     for (const frame of deps.queue.pending(FRAMES_PER_PASS)) {
       try {
@@ -58,15 +52,18 @@ export async function sendQueuedFrames(deps: {
           size: frame.size,
         });
       } catch (err) {
-        const error = normalizeError(err);
-        if (RETRY_LATER.includes(error.code)) {
-          result.stoppedBy = error.code;
+        const failure = frameFailureOf(err);
+        if (failure.verdict === FrameVerdict.RETRY) {
+          result.stoppedBy = failure.code;
           return result;
         }
-        logger.error(LOG_SCOPE, error);
-        result.dropped += 1;
-        await letGo(deps, frame);
-        continue;
+        if (failure.verdict === FrameVerdict.REFUSED) {
+          logger.error(LOG_SCOPE, err);
+          deps.queue.markRefused(frame.id, failure.reason);
+          result.refused += 1;
+          continue;
+        }
+        // Already stored: the same as sent.
       }
       await letGo(deps, frame);
       result.sent += 1;

@@ -6,7 +6,10 @@
  *   the app comes to the front, when the network comes back and when a flow says so.
  * - **Without signal** the last answer on the phone is shown, and a failed ask is never an error on screen.
  * - **A shared phone**: the copy is per person; when another person's copy is loaded everyone else's goes, and
- *   signing out takes hers. What the person has waiting to go out is read from her own queue only.
+ *   signing out takes hers. What the person has waiting to go out, and what the server refused, is read from her
+ *   own queue only.
+ * - **The reference photos** are downloaded to the phone's disk in the background, once, when the server's answer
+ *   arrives with signal (`reference-cache.ts`): opening the camera never downloads anything.
  *
  * `user` is null for whoever is not asked for the photo (a role that is not one of the three that report on an
  * obra): nothing at all.
@@ -24,6 +27,7 @@ import { AppState } from 'react-native';
 import { hasPermission } from '~/core/permissions';
 import { logger } from '~/core/logger';
 import { ROLE_PERMISSIONS } from '~/config/permissions';
+import type { PhotoRefusal } from '~/features/fotograma/rules';
 import type { TodayPhotoPoints } from '~/features/fotograma/types';
 import type { User } from '~/types/user';
 import { onConnectivityRegained } from '../../platform/net-state';
@@ -31,12 +35,14 @@ import { useSession } from '../auth/SessionProvider';
 import { useBeforeSignOut } from '../home/sign-out';
 import { openOnsiteDb } from '../outbox/db';
 import { bogotaDay } from '../version';
+import { createOnsiteFiles } from '../outbox/files';
 import { createFramesQueue } from './frames-queue';
 import { photoCardOf, PhotoCardState } from './photo-day';
 import type { PhotoCard } from './photo-day';
 import { createPhotoDayStore } from './photo-day-store';
 import type { PhotoDayStore } from './photo-day-store';
 import { createPhotoDayApi } from './photo-gateway';
+import { openReferenceCache } from './reference-cache-db';
 
 const LOG_SCOPE = 'photo-day';
 
@@ -54,6 +60,8 @@ export interface PhotoDayState {
   card: PhotoCard;
   /** The server's last answer, or its copy on the phone. */
   answer: TodayPhotoPoints | null;
+  /** Lets go of the first photo the server refused, once the person has read why: its file goes with it. */
+  discardRefused(): void;
 }
 
 interface PhotoDayShared {
@@ -62,8 +70,9 @@ interface PhotoDayShared {
 }
 
 const NOTHING: PhotoDayState = {
-  card: { state: PhotoCardState.HIDDEN, point: null },
+  card: { state: PhotoCardState.HIDDEN, point: null, refusal: null },
   answer: null,
+  discardRefused: () => undefined,
 };
 
 const PhotoDayContext = createContext<PhotoDayShared | null>(null);
@@ -82,9 +91,11 @@ export function PhotoDayProvider(props: {
     userId: string | null;
     value: TodayPhotoPoints | null;
   }>({ userId, value: null });
-  const [queued, setQueued] = useState<{ userId: string | null; points: string[] }>(
-    { userId, points: [] },
-  );
+  const [queued, setQueued] = useState<{
+    userId: string | null;
+    points: string[];
+    refused: PhotoRefusal[];
+  }>({ userId, points: [], refused: [] });
   const [day, setDay] = useState(() => bogotaDay());
   const store = useRef<PhotoDayStore | null>(null);
   const loadedFor = useRef<string | null>(null);
@@ -107,9 +118,11 @@ export function PhotoDayProvider(props: {
         store.current.forgetAllBut(userId);
         setAnswer({ userId, value: store.current.forOwner(userId).copy() });
       }
+      const mine = createFramesQueue(db).forOwner(userId);
       setQueued({
         userId,
-        points: createFramesQueue(db).forOwner(userId).pointsQueuedOn(today),
+        points: mine.pointsQueuedOn(today),
+        refused: mine.refused().flatMap(frame => (frame.refusal ? [frame.refusal] : [])),
       });
     } catch (err) {
       logger.error(LOG_SCOPE, err);
@@ -126,6 +139,10 @@ export function PhotoDayProvider(props: {
           logger.error(LOG_SCOPE, err);
         }
         setAnswer({ userId, value });
+        // With the server's word in hand, the reference photos come down to the phone, once, in the background.
+        openReferenceCache(client.current, userId)
+          .sync(value.points)
+          .catch(err => logger.error(LOG_SCOPE, err));
       })
       // Without signal the copy stays: a failed ask is never an error on screen.
       .catch(err => logger.error(LOG_SCOPE, err))
@@ -156,6 +173,22 @@ export function PhotoDayProvider(props: {
     }
   });
 
+  const discardRefused = useCallback(() => {
+    if (userId === null) return;
+    try {
+      const mine = createFramesQueue(openOnsiteDb()).forOwner(userId);
+      const [first] = mine.refused();
+      if (!first) return;
+      mine.remove(first.id);
+      createOnsiteFiles()
+        .remove(first.relPath)
+        .catch(err => logger.error(LOG_SCOPE, err));
+    } catch (err) {
+      logger.error(LOG_SCOPE, err);
+    }
+    refresh();
+  }, [userId, refresh]);
+
   const mineAnswer = answer.userId === userId ? answer.value : null;
   const state = useMemo<PhotoDayState>(
     () =>
@@ -168,9 +201,11 @@ export function PhotoDayProvider(props: {
               answer: mineAnswer,
               today: day,
               queuedPointIds: queued.userId === userId ? queued.points : [],
+              refusals: queued.userId === userId ? queued.refused : [],
             }),
+            discardRefused,
           },
-    [userId, canCreate, mineAnswer, day, queued],
+    [userId, canCreate, mineAnswer, day, queued, discardRefused],
   );
   const shared = useMemo(() => ({ state, refresh }), [state, refresh]);
   return (

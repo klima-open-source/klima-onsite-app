@@ -3,6 +3,7 @@
  */
 import { AppError } from '~/core/errors';
 import type { ErrorCode } from '~/core/errors';
+import { PhotoRefusal } from '~/features/fotograma/rules';
 import { PhotoFraming } from '~/features/fotograma/types';
 import { sendQueuedFrames } from '../../../src/onsite/photo-day/frames-sender';
 import type {
@@ -25,14 +26,34 @@ function frame(id: string): QueuedFrame {
     relPath: `onsite/media/${id}.jpg`,
     mime: 'image/jpeg',
     size: 10,
+    useAsReference: false,
+    refusal: null,
   };
 }
 
-function setup(ids: string[], failures: Record<string, ErrorCode> = {}) {
+/** A failure as the client gives it: the code, and the reason the server put in its payload. */
+function failure(code: ErrorCode, reason?: string): AppError {
+  return new AppError(code, undefined, {
+    context: {
+      method: 'POST',
+      url: '/x',
+      httpStatus: 400,
+      payload: reason ? { reason } : undefined,
+    },
+  });
+}
+
+function setup(ids: string[], failures: Record<string, AppError> = {}) {
   let waiting = ids.map(frame);
+  const refused = new Map<string, PhotoRefusal>();
   const queue: FramesOwnerQueue = {
     enqueue: jest.fn(),
     pending: jest.fn(() => waiting),
+    refused: jest.fn(() => []),
+    markRefused: jest.fn((id, reason) => {
+      refused.set(id, reason);
+      waiting = waiting.filter(item => item.id !== id);
+    }),
     remove: jest.fn(id => {
       waiting = waiting.filter(item => item.id !== id);
     }),
@@ -48,12 +69,12 @@ function setup(ids: string[], failures: Record<string, ErrorCode> = {}) {
   const sent: string[] = [];
   const gateway: FrameGateway = {
     uploadFrame: jest.fn(async item => {
-      const code = failures[item.id];
-      if (code) throw new AppError(code);
+      const error = failures[item.id];
+      if (error) throw error;
       sent.push(item.id);
     }),
   };
-  return { queue, files, gateway, sent, removed, waiting: () => waiting };
+  return { queue, files, gateway, sent, removed, refused, waiting: () => waiting };
 }
 
 describe('sending the waiting frames', () => {
@@ -62,7 +83,7 @@ describe('sending the waiting frames', () => {
 
     const result = await sendQueuedFrames(s);
 
-    expect(result).toEqual({ sent: 2, dropped: 0, stoppedBy: null });
+    expect(result).toEqual({ sent: 2, refused: 0, stoppedBy: null });
     expect(s.sent).toEqual(['a', 'b']);
     expect(s.removed).toEqual(['onsite/media/a.jpg', 'onsite/media/b.jpg']);
     expect(s.waiting()).toEqual([]);
@@ -83,28 +104,71 @@ describe('sending the waiting frames', () => {
   it.each<ErrorCode>(['NETWORK', 'SERVER_ERROR', 'UNAUTHORIZED', 'UNKNOWN'])(
     'a %s stops the pass and keeps everything it did not send, files too',
     async code => {
-      const s = setup(['a', 'b', 'c'], { b: code });
+      const s = setup(['a', 'b', 'c'], { b: failure(code) });
 
       const result = await sendQueuedFrames(s);
 
-      expect(result).toEqual({ sent: 1, dropped: 0, stoppedBy: code });
+      expect(result).toEqual({ sent: 1, refused: 0, stoppedBy: code });
       expect(s.waiting().map(item => item.id)).toEqual(['b', 'c']);
       expect(s.removed).toEqual(['onsite/media/a.jpg']);
     },
   );
 
-  it.each<ErrorCode>(['BAD_REQUEST', 'FORBIDDEN', 'NOT_FOUND'])(
-    'a %s is a refusal for good: the frame is let go and the rest still go',
-    async code => {
-      const s = setup(['a', 'b'], { a: code });
+  it('a send that raced with its own retry is answered as already stored, and counts as sent', async () => {
+    const s = setup(['a', 'b'], { a: failure('CONFLICT') });
+
+    const result = await sendQueuedFrames(s);
+
+    expect(result).toEqual({ sent: 2, refused: 0, stoppedBy: null });
+    expect(s.removed).toEqual(['onsite/media/a.jpg', 'onsite/media/b.jpg']);
+    expect(s.refused.size).toBe(0);
+  });
+
+  it.each([
+    ['BAD_REQUEST', PhotoRefusal.POINT_RETIRED],
+    ['BAD_REQUEST', PhotoRefusal.TOO_OLD],
+    ['BAD_REQUEST', PhotoRefusal.TIME_FUTURE],
+    ['BAD_REQUEST', PhotoRefusal.INVALID_PHOTO],
+    ['FORBIDDEN', PhotoRefusal.NOT_ALLOWED],
+    ['NOT_FOUND', PhotoRefusal.NOT_FOUND],
+  ] as const)(
+    'a %s with the reason «%s» is refused for good: the photo stays, marked, and the rest still go',
+    async (code, reason) => {
+      const s = setup(['a', 'b'], { a: failure(code, reason) });
 
       const result = await sendQueuedFrames(s);
 
-      expect(result).toEqual({ sent: 1, dropped: 1, stoppedBy: null });
-      expect(s.sent).toEqual(['b']);
-      expect(s.waiting()).toEqual([]);
+      expect(result).toEqual({ sent: 1, refused: 1, stoppedBy: null });
+      expect(s.refused.get('a')).toBe(reason);
+      // Never thrown away without telling the person: its file is still on the phone.
+      expect(s.removed).toEqual(['onsite/media/b.jpg']);
+      expect(s.queue.remove).not.toHaveBeenCalledWith('a');
     },
   );
+
+  it('with no reason from the server, the code says what it means', async () => {
+    const s = setup(['a', 'b', 'c'], {
+      a: failure('FORBIDDEN'),
+      b: failure('NOT_FOUND'),
+      c: failure('BAD_REQUEST'),
+    });
+
+    await sendQueuedFrames(s);
+
+    expect([...s.refused.entries()]).toEqual([
+      ['a', PhotoRefusal.NOT_ALLOWED],
+      ['b', PhotoRefusal.NOT_FOUND],
+      ['c', PhotoRefusal.INVALID_PHOTO],
+    ]);
+  });
+
+  it('a reason this app does not know is read by its code, never trusted', async () => {
+    const s = setup(['a'], { a: failure('BAD_REQUEST', 'algo-nuevo') });
+
+    await sendQueuedFrames(s);
+
+    expect(s.refused.get('a')).toBe(PhotoRefusal.INVALID_PHOTO);
+  });
 
   it('never throws, whatever the queue does', async () => {
     const s = setup(['a']);

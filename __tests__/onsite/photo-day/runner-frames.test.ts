@@ -75,6 +75,7 @@ async function queueFrame(phone: Phone, owner: string, id: string): Promise<void
     framing: PhotoFraming.SAME,
     capturedAt: '2026-12-03T12:00:00.000Z',
     capturedOn: '2026-12-03',
+    useAsReference: false,
     relPath,
     mime: 'image/jpeg',
     size,

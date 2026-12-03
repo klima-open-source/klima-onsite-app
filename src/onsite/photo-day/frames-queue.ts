@@ -9,6 +9,7 @@
  */
 import { AppError } from '~/core/errors';
 import { logger } from '~/core/logger';
+import { PhotoRefusal } from '~/features/fotograma/rules';
 import { PhotoFraming } from '~/features/fotograma/types';
 import type { SqlDb, SqlRow } from '../outbox/sql';
 
@@ -31,12 +32,21 @@ export interface QueuedFrame {
   relPath: string;
   mime: string;
   size: number;
+  /** The resident asked for this frame to become the point's reference photo. */
+  useAsReference: boolean;
+  /** Why the server refused it for good; null while it is still to be sent. The photo stays until the person lets it go. */
+  refusal: PhotoRefusal | null;
 }
 
 export interface FramesOwnerQueue {
-  enqueue(frame: QueuedFrame): void;
-  /** The oldest `limit` frames this person has waiting. */
+  /** Keeps a frame still to be sent; `refusal` is the queue's to set (`markRefused`), never the caller's. */
+  enqueue(frame: Omit<QueuedFrame, 'refusal'>): void;
+  /** The oldest `limit` frames this person has waiting to be sent: a refused one is not among them. */
   pending(limit: number): QueuedFrame[];
+  /** The frames the server refused for good, oldest first: they wait for the person, with their reason. */
+  refused(): QueuedFrame[];
+  /** Marks a frame refused for good; it is no longer sent, and its file stays. */
+  markRefused(id: string, reason: PhotoRefusal): void;
   remove(id: string): void;
   /** The points this person has a frame waiting for, taken on this Bogotá day. */
   pointsQueuedOn(day: string): string[];
@@ -47,8 +57,9 @@ export interface FramesQueue {
 }
 
 const COLUMNS =
-  'id, owner_id, project_id, point_id, framing, captured_at, captured_on, rel_path, mime, size_bytes';
+  'id, owner_id, project_id, point_id, framing, captured_at, captured_on, rel_path, mime, size_bytes, use_as_reference, refused_reason';
 const FRAMINGS: ReadonlySet<string> = new Set(Object.values(PhotoFraming));
+const REFUSALS: ReadonlySet<string> = new Set(Object.values(PhotoRefusal));
 
 function frameOf(row: SqlRow): QueuedFrame | null {
   const framing = String(row.framing);
@@ -64,6 +75,10 @@ function frameOf(row: SqlRow): QueuedFrame | null {
     relPath: String(row.rel_path),
     mime: String(row.mime),
     size: Number(row.size_bytes),
+    useAsReference: row.use_as_reference === 1,
+    refusal: REFUSALS.has(String(row.refused_reason))
+      ? (String(row.refused_reason) as PhotoRefusal)
+      : null,
   };
 }
 
@@ -79,7 +94,7 @@ export function createFramesQueue(db: SqlDb): FramesQueue {
             );
           }
           db.execute(
-            `INSERT OR IGNORE INTO photo_frame_queue (${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT OR IGNORE INTO photo_frame_queue (id, owner_id, project_id, point_id, framing, captured_at, captured_on, rel_path, mime, size_bytes, use_as_reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               frame.id,
               ownerId,
@@ -91,6 +106,7 @@ export function createFramesQueue(db: SqlDb): FramesQueue {
               frame.relPath,
               frame.mime,
               frame.size,
+              frame.useAsReference ? 1 : 0,
             ],
           );
         },
@@ -98,7 +114,7 @@ export function createFramesQueue(db: SqlDb): FramesQueue {
         pending(limit) {
           return db
             .execute(
-              `SELECT ${COLUMNS} FROM photo_frame_queue WHERE owner_id = ? ORDER BY captured_at, id LIMIT ?`,
+              `SELECT ${COLUMNS} FROM photo_frame_queue WHERE owner_id = ? AND refused_reason IS NULL ORDER BY captured_at, id LIMIT ?`,
               [ownerId, limit],
             )
             .rows.flatMap(row => {
@@ -114,6 +130,25 @@ export function createFramesQueue(db: SqlDb): FramesQueue {
             });
         },
 
+        refused() {
+          return db
+            .execute(
+              `SELECT ${COLUMNS} FROM photo_frame_queue WHERE owner_id = ? AND refused_reason IS NOT NULL ORDER BY captured_at, id`,
+              [ownerId],
+            )
+            .rows.flatMap(row => {
+              const frame = frameOf(row);
+              return frame ? [frame] : [];
+            });
+        },
+
+        markRefused(id, reason) {
+          db.execute(
+            'UPDATE photo_frame_queue SET refused_reason = ? WHERE id = ? AND owner_id = ?',
+            [reason, id, ownerId],
+          );
+        },
+
         remove(id) {
           db.execute(
             'DELETE FROM photo_frame_queue WHERE id = ? AND owner_id = ?',
@@ -124,7 +159,7 @@ export function createFramesQueue(db: SqlDb): FramesQueue {
         pointsQueuedOn(day) {
           return db
             .execute(
-              'SELECT DISTINCT point_id FROM photo_frame_queue WHERE owner_id = ? AND captured_on = ?',
+              'SELECT DISTINCT point_id FROM photo_frame_queue WHERE owner_id = ? AND captured_on = ? AND refused_reason IS NULL',
               [ownerId, day],
             )
             .rows.map(row => String(row.point_id));

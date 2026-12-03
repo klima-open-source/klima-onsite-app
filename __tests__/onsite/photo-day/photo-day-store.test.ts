@@ -10,7 +10,7 @@ import { openNodeSqlite, tempDir } from '../../../test-support/node-sqlite';
 const ANSWER = {
   today: '2026-12-03',
   projectId: 'obra',
-  points: [{ id: 'p1', name: 'Entrada', hint: null, covered: false }],
+  points: [{ id: 'p1', name: 'Entrada', hint: null, covered: false, referenceKey: 'ref-p1' }],
 };
 
 function freshDb(): SqlDb {

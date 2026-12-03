@@ -25,6 +25,7 @@ import {
   VarianceReason,
 } from '~/features/reports/types';
 import type { MyBlocker } from '~/features/reports/types';
+import { PhotoRefusal } from '~/features/fotograma/rules';
 import type { TodayPhotoPoint } from '~/features/fotograma/types';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
@@ -510,17 +511,27 @@ export const SAMPLE_PHOTO_POINT: TodayPhotoPoint = {
   name: 'Entrada',
   hint: 'Desde el portón, mirando a la mesa 1',
   covered: false,
+  referenceKey: 'ref-sample',
 };
 
 /** The card in each of its states, as the home shows it. */
 export const SAMPLE_PHOTO_CARDS: Record<
-  'create' | 'ask' | 'covered' | 'queued',
+  'create' | 'ask' | 'covered' | 'queued' | 'refused',
   PhotoCard
 > = {
-  create: { state: PhotoCardState.CREATE, point: null },
-  ask: { state: PhotoCardState.ASK, point: SAMPLE_PHOTO_POINT },
-  covered: { state: PhotoCardState.COVERED, point: null },
-  queued: { state: PhotoCardState.QUEUED, point: SAMPLE_PHOTO_POINT },
+  create: { state: PhotoCardState.CREATE, point: null, refusal: null },
+  ask: { state: PhotoCardState.ASK, point: SAMPLE_PHOTO_POINT, refusal: null },
+  covered: { state: PhotoCardState.COVERED, point: null, refusal: null },
+  queued: {
+    state: PhotoCardState.QUEUED,
+    point: SAMPLE_PHOTO_POINT,
+    refusal: null,
+  },
+  refused: {
+    state: PhotoCardState.REFUSED,
+    point: null,
+    refusal: PhotoRefusal.POINT_RETIRED,
+  },
 };
 
 /** One grey pixel: stands in for the reference and for the photo, which the gallery never takes. */

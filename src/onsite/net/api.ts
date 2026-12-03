@@ -2,6 +2,7 @@ import { createFetch, FetchError } from 'ofetch';
 import type { FetchResponse } from 'ofetch';
 import type { ErrorCode } from '~/core/errors';
 import { AppError, normalizeError } from '~/core/errors';
+import RNFS from 'react-native-fs';
 import { jwtClaims } from './jwt';
 
 export enum HttpMethod {
@@ -12,6 +13,16 @@ export enum HttpMethod {
 }
 
 const HTTP_UNAUTHORIZED = 401;
+const HTTP_BAD_REQUEST = 400;
+
+/** What a download that was answered with an error status means: the codes the rest of the app knows. */
+function codeOfDownloadStatus(status: number): ErrorCode {
+  if (status === HTTP_UNAUTHORIZED) return 'UNAUTHORIZED';
+  if (status === 403) return 'FORBIDDEN';
+  if (status === 404) return 'NOT_FOUND';
+  if (status === 409) return 'CONFLICT';
+  return status >= 500 ? 'SERVER_ERROR' : 'BAD_REQUEST';
+}
 /** Compared lower-cased: HTTP header names are case-insensitive. */
 const AUTHORIZATION_HEADER = 'authorization';
 const MESSAGE_CANCELLED = 'Se canceló el envío. Se intentará de nuevo.';
@@ -61,10 +72,38 @@ export interface OnsiteResponse<T> {
   body: T | undefined;
 }
 
+/** What a download is told: a deadline for the whole call, the run that may cancel it, the person it may only go out as. */
+export interface OnsiteDownload {
+  timeoutMs: number;
+  signal?: AbortSignal;
+  sentAs?: string;
+}
+
+/**
+ * The platform's way of writing a response straight into a file (react-native-fs on the phone): the call, with
+ * its headers, and a way to cancel it. What the tests replace.
+ */
+export type FileDownloader = (request: {
+  fromUrl: string;
+  toFile: string;
+  headers: Record<string, string>;
+}) => { promise: Promise<{ statusCode: number }>; cancel: () => void };
+
+const rnfsDownloader: FileDownloader = request => {
+  const { jobId, promise } = RNFS.downloadFile(request);
+  return { promise, cancel: () => RNFS.stopDownload(jobId) };
+};
+
 export interface OnsiteApi {
   request<T>(path: string, init: OnsiteRequest): Promise<T>;
   /** The same call, with the same rules, answered with its status and headers (a conditional request). */
   requestRaw<T>(path: string, init: OnsiteRequest): Promise<OnsiteResponse<T>>;
+  /**
+   * Writes the answer of a GET to `toFile`, with the same rules as a call: the bearer token, one renewal then one
+   * replay, the person it may only go out as (`sentAs`), a deadline, and the run's cancel. A photo is a file, not a
+   * body to hold in memory.
+   */
+  download(path: string, toFile: string, init: OnsiteDownload): Promise<void>;
 }
 
 /**
@@ -125,8 +164,10 @@ export function createOnsiteApi(deps: {
   baseUrl: string;
   tokens: TokenSource;
   fetchImpl?: typeof fetch;
+  downloader?: FileDownloader;
 }): OnsiteApi {
   const { fetchImpl, tokens } = deps;
+  const downloader = deps.downloader ?? rnfsDownloader;
   // `credentials: 'omit'`: on the server a cookie wins over the bearer, so no
   // cookie from the platform's HTTP stack may ever ride along.
   const client = createFetch({
@@ -216,7 +257,83 @@ export function createOnsiteApi(deps: {
     }
   }
 
+  /** One download under `token`, cancelled with `signal`. A refusal is an `AppError` of the status it answered. */
+  async function downloadWith(
+    path: string,
+    toFile: string,
+    token: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { promise, cancel } = downloader({
+      fromUrl: `${deps.baseUrl}${path}`,
+      toFile,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const stop = () => cancel();
+    signal.addEventListener('abort', stop);
+    try {
+      const { statusCode } = await promise;
+      if (statusCode >= HTTP_BAD_REQUEST) {
+        throw new AppError(codeOfDownloadStatus(statusCode));
+      }
+    } finally {
+      signal.removeEventListener('abort', stop);
+    }
+  }
+
+  async function downloadAttempt(
+    path: string,
+    toFile: string,
+    init: OnsiteDownload,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const epoch = tokens.epoch();
+    const sameEpoch = () => {
+      if (tokens.epoch() !== epoch) throw new AppError('UNAUTHORIZED');
+    };
+    const sentAsAsked = (token: string) => {
+      if (init.sentAs === undefined) return;
+      const sub = jwtClaims(token)?.sub;
+      if (typeof sub !== 'string') {
+        throw new AppError('UNAUTHORIZED', MESSAGE_TOKEN_UNREADABLE);
+      }
+      if (sub !== init.sentAs) {
+        throw new AppError('UNAUTHORIZED', MESSAGE_NOT_THEIR_SESSION);
+      }
+    };
+    const used = await tokens.accessToken();
+    sameEpoch();
+    if (!used) throw new AppError('UNAUTHORIZED');
+    sentAsAsked(used);
+    try {
+      return await downloadWith(path, toFile, used, signal);
+    } catch (err) {
+      if (!(err instanceof AppError) || err.code !== 'UNAUTHORIZED') throw err;
+    }
+    sameEpoch();
+    const current = await tokens.accessToken();
+    sameEpoch();
+    const next = current && current !== used ? current : await tokens.refresh();
+    sameEpoch();
+    if (!next) throw new AppError('UNAUTHORIZED');
+    sentAsAsked(next);
+    return downloadWith(path, toFile, next, signal);
+  }
+
   return {
+    async download(path, toFile, init) {
+      try {
+        await withDeadline(
+          signal => downloadAttempt(path, toFile, init, signal),
+          init.timeoutMs,
+          () => new AppError('NETWORK'),
+          init.signal,
+        );
+      } catch (err) {
+        throw scrubError(err);
+      }
+    },
+
     async request<T>(path: string, init: OnsiteRequest): Promise<T> {
       // As ofetch's plain call returns it: the parsed body.
       return (await call<T>(path, init))._data as T;
