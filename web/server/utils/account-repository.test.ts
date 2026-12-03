@@ -1,7 +1,7 @@
 import type { H3Event } from 'h3'
 import { FetchError } from 'ofetch'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { AccountStatus } from '~/features/people/types'
+import { AccountEndReason, AccountStatus } from '~/features/people/types'
 import { UserRole } from '~/types/user'
 import type { User } from '~/types/user'
 import { accountOf, loadAccountStatus, withAccountRole } from '~~/server/utils/account-repository'
@@ -155,7 +155,7 @@ describe('loadAccountStatus', () => {
   })
 
   it('asks once per request', async () => {
-    fetcher.mockResolvedValue('pendiente')
+    fetcher.mockResolvedValue('desactivada')
     const request = event()
 
     await loadAccountStatus(request, user(''), 'token')
@@ -204,13 +204,8 @@ describe('the reporting home of an approved claim account', () => {
     },
   )
 
-  it('a pending, unclaimed, rejected or deactivated account has no role, so no native report', async () => {
-    for (const status of [
-      AccountStatus.PENDING,
-      AccountStatus.UNCLAIMED,
-      AccountStatus.REJECTED,
-      AccountStatus.DEACTIVATED,
-    ]) {
+  it('an unclaimed or deactivated account has no role, so no native report', async () => {
+    for (const status of [AccountStatus.UNCLAIMED, AccountStatus.DEACTIVATED]) {
       expect(await screenOf('', status)).toBe(false)
     }
   })
@@ -253,7 +248,7 @@ describe('accountOf', () => {
 
     const result = await accountOf(event(), signedIn, 'token')
 
-    expect(result).toEqual({ user: signedIn, account: null })
+    expect(result).toEqual({ user: signedIn, account: null, endReason: null })
     expect(logged.error).toHaveBeenCalled()
   })
 
@@ -282,7 +277,64 @@ describe('accountOf', () => {
     expect(await accountOf(event(), resident, 'token')).toEqual({
       user: resident,
       account: AccountStatus.ACTIVE,
+      endReason: null,
     })
     expect(fetcher).not.toHaveBeenCalled()
+  })
+  it('a phone\'s account that holds a person comes with her id and her own name, asked with its own token', async () => {
+    fetcher.mockResolvedValueOnce('almacenista').mockResolvedValueOnce({ id: 'person-1', name: 'Ana Gómez' })
+
+    const result = await accountOf(event(), user(''), 'device-token')
+
+    expect(result.user).toMatchObject({ personId: 'person-1', name: 'Ana Gómez', role: UserRole.STOREKEEPER })
+    expect(fetcher.mock.calls.map(([url]) => String(url).split('/').pop())).toEqual(['my_role', 'my_person'])
+    expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ headers: { Authorization: 'Bearer device-token' } })
+  })
+
+  it('keeps a name the token already carries, and gives an e-mail account no person: its own id is hers', async () => {
+    fetcher.mockResolvedValueOnce('almacenista').mockResolvedValueOnce({ id: 'person-1', name: 'Ana Gómez' })
+    const named = await accountOf(event(), { ...user(''), name: 'Nombre propio' }, 'token')
+    expect(named.user.name).toBe('Nombre propio')
+    expect(named.user.personId).toBe('person-1')
+
+    fetcher.mockReset()
+    const office = await accountOf(event(), { ...user(UserRole.RESIDENT), email: 'ana@example.com' }, 'token')
+    expect(office.user.personId).toBeUndefined()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('an account bound to nobody has no person, and a person the database cannot give is not an error', async () => {
+    fetcher.mockResolvedValueOnce('almacenista').mockResolvedValueOnce(null)
+    expect((await accountOf(event(), user(''), 'token')).user.personId).toBeUndefined()
+
+    fetcher.mockReset()
+    fetcher.mockResolvedValueOnce('almacenista').mockRejectedValueOnce(failure(500, { message: 'down' }))
+    const result = await accountOf(event(), user(''), 'token')
+    expect(result.user.role).toBe(UserRole.STOREKEEPER)
+    expect(result.user.personId).toBeUndefined()
+    expect(logged.error).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['other_phone', AccountEndReason.OTHER_PHONE],
+    ['access_restored', AccountEndReason.ACCESS_RESTORED],
+    ['no_longer_active', AccountEndReason.NO_LONGER_ACTIVE],
+  ])('a deactivated account says why, from what the record holds (%s)', async (word, reason) => {
+    fetcher.mockResolvedValueOnce('').mockResolvedValueOnce('desactivada').mockResolvedValueOnce(word)
+
+    const result = await accountOf(event(), user(''), 'token')
+
+    expect(result.account).toBe(AccountStatus.DEACTIVATED)
+    expect(result.endReason).toBe(reason)
+  })
+
+  it('only a deactivated account is asked why; a reason it does not know, or a database that fails, is no reason', async () => {
+    fetcher.mockResolvedValueOnce('').mockResolvedValueOnce('sin_reclamar')
+    expect((await accountOf(event(), user(''), 'token')).endReason).toBeNull()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    fetcher.mockReset()
+    fetcher.mockResolvedValueOnce('').mockResolvedValueOnce('desactivada').mockResolvedValueOnce('algo_nuevo')
+    expect((await accountOf(event(), user(''), 'token')).endReason).toBeNull()
   })
 })

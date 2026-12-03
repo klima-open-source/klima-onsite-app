@@ -1,4 +1,4 @@
-import type { AccountStatus } from '~/features/people/types'
+import type { AccountEndReason, AccountStatus } from '~/features/people/types'
 import type { User } from '~/types/user'
 
 /**
@@ -29,6 +29,8 @@ export interface NativeClientConfig {
    * is not applied), which the phone reads as «no account flow here».
    */
   account: AccountStatus | null
+  /** Why a `desactivada` account no longer holds her person; null for any other state, or when the database cannot say. */
+  endReason: AccountEndReason | null
 }
 
 export interface NativeSessionTokens {

@@ -1,6 +1,6 @@
 /**
- * What the database knows about an account that its token does not say: the role an approved person has (the token
- * of a phone's anonymous account carries none) and where the account's claim stands. The only file that knows
+ * What the database knows about an account that its token does not say: the role the person it holds has (the token
+ * of a phone's anonymous account carries none), who she is, and where the account stands. The only file that knows
  * `my_role()` and `my_account_status()`.
  *
  * Every call carries the account's own token, never a service key, and is asked once per request: the answer is
@@ -12,7 +12,7 @@ import type { H3Event } from 'h3'
 import type { User } from '~/types/user'
 import { z } from 'zod'
 import { logger } from '~/core/logger'
-import { AccountStatus } from '~/features/people/types'
+import { AccountEndReason, AccountStatus } from '~/features/people/types'
 import { UserRole } from '~/types/user'
 import { apiError } from '~~/server/utils/api-error'
 import { MESSAGE_SERVER_UNREACHABLE } from '~~/server/utils/native-client'
@@ -21,6 +21,8 @@ import { isMissingFunction, SupabaseApi, supabaseRequest } from '~~/server/utils
 enum Rpc {
   MY_ROLE = '/rpc/my_role',
   MY_ACCOUNT_STATUS = '/rpc/my_account_status',
+  MY_ACCOUNT_END = '/rpc/my_account_end',
+  MY_PERSON = '/rpc/my_person',
 }
 
 const APP_ROLES: readonly string[] = Object.values(UserRole)
@@ -90,29 +92,66 @@ export async function loadAccountStatus(
   return event.context.accountStatus
 }
 
+const PersonSchema = z.object({ id: z.string().min(1), name: z.string().min(1) }).nullable()
+
+/**
+ * The person an account of a phone holds, with her own name, for the answer of a sign-in or a renewal: the phone keys
+ * what is hers by the person, and shows her name. Only for an account whose role came from the database (an email
+ * account has its own name and id). Never throws, like the rest of what follows a renewal: without it the user is as
+ * she was and the phone asks again later.
+ */
+async function withPerson(event: H3Event, user: User, accessToken: string): Promise<User> {
+  if (!APP_ROLES.includes(user.role)) return user
+  try {
+    const person = await ask(event, Rpc.MY_PERSON, accessToken, PersonSchema)
+    return person ? { ...user, personId: person.id, name: user.name ?? person.name } : user
+  } catch (err) {
+    logger.error('account', err)
+    return user
+  }
+}
+
+/** Why a deactivated account lost her person: asked only when it did. Null when the database cannot say. */
+async function endReasonOf(event: H3Event, accessToken: string): Promise<AccountEndReason | null> {
+  try {
+    return await ask(event, Rpc.MY_ACCOUNT_END, accessToken, z.enum(AccountEndReason).nullable())
+  } catch (err) {
+    logger.error('account', err)
+    return null
+  }
+}
+
 /**
  * The user and the account state to answer a sign-in or a renewal with. Asked only AFTER the auth API issued the
  * tokens — a renewal has already rotated the refresh token — so it never throws: a refresh token that is rotated
  * and not delivered is a session lost for good. When the database cannot say (it is down, or it answered something
  * this server does not know), the user keeps the role her token had (none: no permissions, fail closed) and the
- * account is null; the failure is logged and the phone asks again later.
+ * account is null; the failure is logged and the phone asks again later. A phone's account that holds a person comes
+ * with her id and her name; one that lost her, with why.
  */
 export async function accountOf(
   event: H3Event,
   signedIn: User,
   accessToken: string,
-): Promise<{ user: User; account: AccountStatus | null }> {
+): Promise<{ user: User; account: AccountStatus | null; endReason: AccountEndReason | null }> {
   let user = signedIn
   try {
     user = await withAccountRole(event, signedIn, accessToken)
   } catch (err) {
     logger.error('account', err)
   }
+  // Only an account whose role the database gave holds a person: a role in the token is the operator's, and costs no call.
+  if (!signedIn.role) user = await withPerson(event, user, accessToken)
 
   try {
-    return { user, account: await loadAccountStatus(event, user, accessToken) }
+    const account = await loadAccountStatus(event, user, accessToken)
+    return {
+      user,
+      account,
+      endReason: account === AccountStatus.DEACTIVATED ? await endReasonOf(event, accessToken) : null,
+    }
   } catch (err) {
     logger.error('account', err)
-    return { user, account: null }
+    return { user, account: null, endReason: null }
   }
 }

@@ -13148,7 +13148,7 @@ declare
     'choosable_projects', 'delete_push_subscription', 'has_accepted_terms', 'has_app_role',
     'is_admin', 'is_auditor', 'is_demo_account', 'is_om_technician', 'is_open_report_of_author', 'is_project_member',
     'is_recent_report_of_author', 'is_reminder_bot', 'is_report_author', 'is_supervisor', 'jwt_role', 'leads_project', 'leads_region',
-    'mark_media_published', 'mark_report_published', 'moment_of', 'my_account_status', 'my_role', 'my_terms_status',
+    'mark_media_published', 'mark_report_published', 'moment_of', 'my_account_end', 'my_account_status', 'my_person', 'my_role', 'my_terms_status',
     'om_media_consistent', 'om_try_uuid', 'project_board', 'project_day_board', 'record_location_pings', 'record_usage_events',
     'replace_push_subscription', 'report_clock', 'save_media_transcript', 'site_codes', 'site_projects',
     'site_status_of', 'site_thread_codes', 'texts_fit', 'visitable_farms'];
@@ -13719,17 +13719,17 @@ begin
   -- Which functions are for whom.
   assert (select array_agg(p.proname::text order by p.proname) from pg_proc p
           where p.pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', p.oid, 'execute')
-            and p.proname = any(array['register_person', 'reset_access', 'activate_account', 'sign_in_with_cedula', 'change_pin', 'my_account_status', 'my_role',
+            and p.proname = any(array['register_person', 'reset_access', 'activate_account', 'sign_in_with_cedula', 'change_pin', 'my_account_status', 'my_account_end', 'my_person', 'my_role',
                                       'approved_role', 'approved_name', 'retire_person', 'reinstate_person', 'move_person', 'erase_person', 'set_cedula_access',
                                       'people_of_my_project', 'register_people_bulk', 'access_verify', 'access_record_failure', 'access_assign', 'access_lock_person',
                                       'access_may_manage', 'access_count_issue', 'access_mac_ok', 'access_dummy_hash', 'access_enabled', 'current_consent',
                                       'account_role', 'account_meta']))
-      = array['activate_account', 'approved_name', 'approved_role', 'change_pin', 'erase_person', 'move_person', 'my_account_status', 'my_role', 'people_of_my_project',
+      = array['activate_account', 'approved_name', 'approved_role', 'change_pin', 'erase_person', 'move_person', 'my_account_end', 'my_account_status', 'my_person', 'my_role', 'people_of_my_project',
               'register_people_bulk', 'register_person', 'reinstate_person', 'reset_access', 'retire_person', 'set_cedula_access', 'sign_in_with_cedula'],
     'the functions a session may execute are exactly these: no function that compares a PIN or a key without counting is among them';
   assert (select array_agg(p.proname::text order by p.proname) from pg_proc p
           where p.pronamespace = 'public'::regnamespace and has_function_privilege('anon', p.oid, 'execute')
-            and p.proname = any(array['register_person', 'reset_access', 'activate_account', 'sign_in_with_cedula', 'change_pin', 'my_account_status', 'my_role',
+            and p.proname = any(array['register_person', 'reset_access', 'activate_account', 'sign_in_with_cedula', 'change_pin', 'my_account_status', 'my_account_end', 'my_person', 'my_role',
                                       'approved_role', 'approved_name', 'retire_person', 'reinstate_person', 'move_person', 'erase_person', 'set_cedula_access',
                                       'people_of_my_project', 'register_people_bulk', 'access_verify', 'access_record_failure', 'access_assign', 'access_lock_person',
                                       'access_may_manage', 'access_count_issue', 'access_mac_ok', 'access_dummy_hash', 'access_enabled', 'current_consent',
@@ -14466,6 +14466,43 @@ begin
   reset role;
   assert exists (select 1 from public.project_assignments where user_id = '00000000-0000-0000-0000-0000ce0000a3' and ended_at is null and project_id = v_p2),
     'the office placing her later puts her account on the project at once';
+end $$;
+rollback;
+
+\echo '176. who an account is and why it ended: the person (her id and her own name) follows the binding, and a lost account says why in a word'
+begin;
+select test.cedula_setup();
+do $$
+declare
+  v_nora constant uuid := '00000000-0000-0000-0000-0000ce0000a1';
+  v_person uuid;
+  v_new uuid := test.new_account();
+  v_key text;
+  v_mine jsonb;
+begin
+  perform test.person('nora', '1760000001', 'almacenista');
+  v_person := test.person_id('1760000001');
+  v_mine := test.json_as('nora', 'select public.my_person()');
+  assert (v_mine ->> 'id')::uuid = v_person and v_mine ->> 'name' = 'Persona nora', format('she is her person: %s', v_mine);
+  assert test.json_as('nora', 'select to_jsonb(public.my_account_end())') is null, 'nothing ended: no reason';
+  assert test.as_uid(v_new, 'select to_jsonb(public.my_person())') is null, 'an account bound to nobody has no person';
+  -- She enters on a new phone: the old account is told why, in a word, and the new one is her.
+  assert test.try_pin(v_new, '1760000001', '7351') ->> 'outcome' = 'ok', 'she enters on a new phone';
+  assert test.json_as('nora', 'select to_jsonb(public.my_account_end())') = '"other_phone"', 'the old phone: entered on another phone';
+  assert test.json_as('nora', 'select public.my_person()') is null, 'and holds no person any more';
+  assert (test.as_uid(v_new, 'select public.my_person()') ->> 'id')::uuid = v_person, 'the new account is the same person';
+  -- The office restores her access: the account she has now loses her.
+  perform test.sign_in_as('dario');
+  v_key := test.reset_key(v_person);
+  reset role;
+  assert test.as_uid(v_new, 'select to_jsonb(public.my_account_end())') = '"access_restored"', 'access restored by the office';
+  assert test.as_uid(v_new, 'select to_jsonb(public.my_account_status())') = '"desactivada"', 'the account is deactivated';
+  -- Retired: the account that had her says it is no longer active.
+  assert test.try_key(v_nora, '1760000001', v_key) ->> 'outcome' = 'ok', 'she activates again on the first phone';
+  perform test.sign_in_as('dario');
+  perform public.retire_person(v_person);
+  reset role;
+  assert test.json_as('nora', 'select to_jsonb(public.my_account_end())') = '"no_longer_active"', 'retired: no longer active';
 end $$;
 rollback;
 

@@ -957,6 +957,44 @@ $$;
 revoke execute on function public.my_account_status() from public, anon;
 grant execute on function public.my_account_status() to authenticated;
 
+-- Why this account no longer holds a person, as far as the record says: she entered on another phone, the office
+-- restored her access, or she was retired. Null when it holds one, or none was ever bound to it. The phone says so to
+-- whoever opens it, so it is a word, not a name: nothing of any other account or person leaves here.
+create function public.my_account_end() returns text
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select case e.event
+    when 'entro_en_otro_telefono' then 'other_phone'
+    when 'clave_restablecida' then 'access_restored'
+    else 'no_longer_active'
+  end
+  from public.people_events e
+  where e.account_id = auth.uid() and e.event in ('entro_en_otro_telefono', 'clave_restablecida', 'retirada')
+  order by e.created_at desc
+  limit 1
+$$;
+
+revoke execute on function public.my_account_end() from public, anon;
+grant execute on function public.my_account_end() to authenticated;
+
+-- Who this account is, for the phone to key what is hers by the PERSON and not by the account (a person who enters on a
+-- new phone is a new account, and her reports and her month follow her): her id and her own name. Null for an account
+-- bound to nobody.
+create function public.my_person() returns jsonb
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select jsonb_build_object('id', p.id, 'name', p.full_name)
+  from public.people p
+  where p.user_id = auth.uid() and p.status = 'activo'
+$$;
+
+revoke execute on function public.my_person() from public, anon;
+grant execute on function public.my_person() to authenticated;
+
 -- ─── Registering ─────────────────────────────────────────────────────────────
 
 -- Who the caller may register or reset: the office anyone; a resident only a storekeeper of the project she works on

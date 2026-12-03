@@ -1,20 +1,23 @@
 import type { ProjectOption } from '~/features/assignments/types'
 
 /**
- * Where an account stands, exactly as the database says it (`my_account_status()`): the phone reads it to know
- * whether to ask for the identity, wait for the approval or open the house.
+ * Where an account stands, exactly as the database says it (`my_account_status()`): the phone reads it to know whether
+ * the account holds a person (and so a role) or not.
  */
 export enum AccountStatus {
-  /** An account of a phone that has not claimed anyone yet. */
+  /** An account of a phone that no person has entered with. */
   UNCLAIMED = 'sin_reclamar',
-  /** A claim waits for its approver. */
-  PENDING = 'pendiente',
-  /** It holds a role of the app. */
+  /** It holds a person, and so a role of the app. */
   ACTIVE = 'activa',
-  /** The last claim was rejected or expired. */
-  REJECTED = 'rechazada',
-  /** Its person was retired, or moved to another phone. */
+  /** It held a person and no longer does: she entered on another phone, her access was restored, or she was retired. */
   DEACTIVATED = 'desactivada',
+}
+
+/** Why a `DEACTIVATED` account no longer holds her (`my_account_end()`): the only thing the phone can say about it. */
+export enum AccountEndReason {
+  OTHER_PHONE = 'other_phone',
+  ACCESS_RESTORED = 'access_restored',
+  NO_LONGER_ACTIVE = 'no_longer_active',
 }
 
 /** The roles a person is registered with. The office's are put by the operator, never by a registration. */

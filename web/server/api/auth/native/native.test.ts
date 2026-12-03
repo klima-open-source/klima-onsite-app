@@ -129,7 +129,7 @@ describe('POST /api/auth/native/login', () => {
     expect(result).toEqual({
       user: resident(true),
       session: TOKENS,
-      client: { reportScreen: true, minVersion: null, account: AccountStatus.ACTIVE },
+      client: { reportScreen: true, minVersion: null, account: AccountStatus.ACTIVE, endReason: null },
     })
     expect(authApi.signIn.mock.calls[0]?.[1]).toEqual(body)
     // A native client has no cookies: nothing may try to set any, and the
@@ -254,7 +254,7 @@ describe('POST /api/auth/native/refresh', () => {
     expect(result).toEqual({
       user: resident(),
       session: TOKENS,
-      client: { reportScreen: false, minVersion: null, account: AccountStatus.ACTIVE },
+      client: { reportScreen: false, minVersion: null, account: AccountStatus.ACTIVE, endReason: null },
     })
     expect(authApi.refreshSession.mock.calls[0]?.[1]).toBe('refresh-old')
     expect(sessionCookies.setAuthSession).not.toHaveBeenCalled()

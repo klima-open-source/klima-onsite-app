@@ -41,7 +41,7 @@ export async function enterAsDevice(
   // The middleware asked the database for this account's role before she was bound, and kept the answer for the request.
   event.context.accountRole = undefined
   event.context.accountStatus = undefined
-  const { user, account } = await accountOf(event, device, accessToken)
+  const { user, account, endReason } = await accountOf(event, device, accessToken)
   noStore(event)
-  return { user, client: nativeClientConfig(event, user, account) }
+  return { user, client: nativeClientConfig(event, user, account, endReason) }
 }

@@ -98,7 +98,7 @@ describe('POST /api/auth/native/device', () => {
       result: {
         user: CREATED,
         session: TOKENS,
-        client: { reportScreen: false, minVersion: null, account: AccountStatus.UNCLAIMED },
+        client: { reportScreen: false, minVersion: null, account: AccountStatus.UNCLAIMED, endReason: null },
       },
     })
   })
