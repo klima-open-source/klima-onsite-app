@@ -630,6 +630,24 @@ $$;
 
 revoke execute on function public.access_remember_binding(uuid, uuid, text, uuid) from public, anon, authenticated;
 
+-- Whether an email account joined to a person STILL is what it was when it was joined: email confirmed, not an anonymous
+-- account, and holding the person's own field role. Checked every time the join matters (reads, inheriting projects): the
+-- role of an account can change after it was joined (promoted to administrator, handed to someone else).
+create function public.access_linked_valid(p_account uuid, p_role public.claimable_role) returns boolean
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from auth.users u
+    where u.id = p_account
+      and u.email_confirmed_at is not null
+      and coalesce(u.raw_app_meta_data ->> 'provider', '') <> 'anonymous'
+      and u.raw_app_meta_data ->> 'role' = p_role::text)
+$$;
+
+revoke execute on function public.access_linked_valid(uuid, public.claimable_role) from public, anon, authenticated;
+
 -- Every account of the person this account belongs to (itself included): what «mine» means for anything the person did
 -- from any of her phones. Internal: the listings that need it ask it.
 create function public.accounts_of(p_account uuid) returns setof uuid
@@ -641,7 +659,9 @@ as $$
   union
   select b2.account_id from public.person_accounts b
   join public.person_accounts b2 on b2.person_id = b.person_id
+  join public.people pe on pe.id = b2.person_id
   where b.account_id = p_account
+    and (b2.source <> 'enlace_oficina' or public.access_linked_valid(b2.account_id, pe.role))
 $$;
 
 revoke execute on function public.accounts_of(uuid) from public, anon, authenticated;
@@ -656,8 +676,10 @@ set search_path = ''
 as $$
   -- The person whose binding this account is NOW, while she is active: every account that was ever hers.
   select b.account_id from public.person_accounts b
+  join public.people pe on pe.id = b.person_id
   where auth.uid() is not null
-    and b.person_id = (select p.id from public.people p where p.user_id = auth.uid() and p.status = 'activo')
+    and pe.id = (select p.id from public.people p where p.user_id = auth.uid() and p.status = 'activo')
+    and (b.source <> 'enlace_oficina' or public.access_linked_valid(b.account_id, pe.role))
   union
   -- An account that never belonged to any person (an email account nobody joined) reads its own, as always; so does an
   -- email account the office joined (it keeps working as it did). A phone account that is no longer the binding of an
@@ -923,6 +945,7 @@ begin
            'heredada de la cuenta de correo unida por la oficina'
     from public.project_assignments a
     join public.person_accounts b on b.account_id = a.user_id and b.person_id = v_person.id and b.source = 'enlace_oficina'
+      and public.access_linked_valid(b.account_id, v_person.role)
     join public.projects pr on pr.id = a.project_id and pr.active and not pr.is_test
     where a.ended_at is null and a.user_id <> p_user
       and not exists (select 1 from public.project_assignments mine where mine.user_id = p_user and mine.ended_at is null);
@@ -1421,7 +1444,10 @@ returns table (
   -- What the CALLER may do with her, computed here so the screens keep no copy of the rules.
   can_reset boolean,
   can_reinstate boolean,
-  can_move boolean
+  can_move boolean,
+  -- An email account joined to her, and whether it no longer matches (not confirmed, or no longer her field role).
+  has_linked_email boolean,
+  linked_email_mismatch boolean
 )
 language plpgsql stable
 security definer
@@ -1443,7 +1469,10 @@ begin
     ev.created_at,
     x.status <> 'retirado',
     public.jwt_role() = 'admin' and x.status = 'retirado',
-    public.jwt_role() = 'admin' and x.status <> 'retirado'
+    public.jwt_role() = 'admin' and x.status <> 'retirado',
+    exists (select 1 from public.person_accounts b where b.person_id = x.id and b.source = 'enlace_oficina'),
+    exists (select 1 from public.person_accounts b where b.person_id = x.id and b.source = 'enlace_oficina'
+            and not public.access_linked_valid(b.account_id, x.role))
   from public.people x
   left join public.projects pr on pr.id = x.project_id
   left join lateral (
@@ -1553,7 +1582,8 @@ grant execute on function public.link_person_account(uuid, text) to authenticate
 -- Takes an email account away from a person: from then on its rows are no longer in her «mine». While she has not activated
 -- it is the office's to undo without a word; once she has, it needs a reason in writing (kept with the event). The
 -- assignments she inherited stay (they are her phone's now); the email account keeps working as it did.
-create function public.unlink_person_account(p_person_id uuid, p_email text, p_reason text default null) returns public.unlink_outcome
+create function public.unlink_person_account(p_person_id uuid, p_email text, p_reason text default null)
+returns table (outcome public.unlink_outcome, ended_assignments integer)
 language plpgsql
 security definer
 set search_path = ''
@@ -1563,6 +1593,7 @@ declare
   v_account uuid;
   v_mail text := lower(btrim(coalesce(p_email, '')));
   v_reason text := nullif(btrim(coalesce(p_reason, '')), '');
+  v_ended integer := 0;
 begin
   if auth.uid() is null or not public.is_admin() then
     raise exception 'Solo la oficina desune cuentas.' using errcode = '42501';
@@ -1572,21 +1603,35 @@ begin
   end if;
   v_person := public.access_lock_person(p_person_id);
   if v_person.id is null then
-    return 'persona_no_encontrada';
+    return query select 'persona_no_encontrada'::public.unlink_outcome, 0;
+    return;
   end if;
   select b.account_id into v_account from public.person_accounts b
   join auth.users u on u.id = b.account_id
   where b.person_id = p_person_id and b.source = 'enlace_oficina' and u.email is not null and lower(u.email) = v_mail;
   if v_account is null then
-    return 'cuenta_no_unida';
+    return query select 'cuenta_no_unida'::public.unlink_outcome, 0;
+    return;
   end if;
   if v_person.status <> 'registrada' and v_reason is null then
-    return 'motivo_requerido';
+    return query select 'motivo_requerido'::public.unlink_outcome, 0;
+    return;
   end if;
   delete from public.person_accounts where account_id = v_account and person_id = p_person_id;
+  -- What the join gave her goes with it: the projects she inherited (marked by their origin) end; those the office gave
+  -- her directly stay.
+  with ended as (
+    update public.project_assignments a set ended_at = now(), ended_by = auth.uid()
+    where a.ended_at is null and a.origin = 'heredada de la cuenta de correo unida por la oficina'
+      and (a.user_id = v_person.user_id
+           or a.user_id in (select b.account_id from public.person_accounts b where b.person_id = p_person_id))
+    returning 1
+  )
+  select count(*) into v_ended from ended;
   insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id, note)
-  values (p_person_id, 'cuenta_desunida', auth.uid(), left(public.author_display_name(), 120), v_account, v_person.project_id, v_reason);
-  return 'desunida';
+  values (p_person_id, 'cuenta_desunida', auth.uid(), left(public.author_display_name(), 120), v_account, v_person.project_id,
+          left(concat_ws(' · ', v_reason, case when v_ended > 0 then format('terminó %s obra(s) heredada(s)', v_ended) end), 200));
+  return query select 'desunida'::public.unlink_outcome, v_ended;
 end;
 $$;
 
@@ -1606,6 +1651,7 @@ as $$
 declare
   v_uid uuid := auth.uid();
   v_person public.people;
+  v_ended integer;
 begin
   if v_uid is null or public.jwt_role() not in ('admin', 'residente') then
     raise exception 'No puedes retirar a esa persona.' using errcode = '42501';
@@ -1620,8 +1666,18 @@ begin
 
   update public.people set status = 'retirado', retired_at = now(), retired_by = v_uid where id = v_person.id;
   update public.person_credentials set key_hash = null, key_expires_at = null where person_id = v_person.id;
-  insert into public.people_events (person_id, event, actor, actor_name, account_id)
-  values (v_person.id, 'retirada', v_uid, left(public.author_display_name(), 120), v_person.user_id);
+  -- The email accounts the office joined to her stop working on any project too: a retired person has no project on the
+  -- web either. (Their role in Supabase is the owner's to take away; reinstating her does NOT bring these back.)
+  with ended as (
+    update public.project_assignments a set ended_at = now(), ended_by = v_uid
+    from public.person_accounts b
+    where b.person_id = v_person.id and b.source = 'enlace_oficina' and a.user_id = b.account_id and a.ended_at is null
+    returning 1
+  )
+  select count(*) into v_ended from ended;
+  insert into public.people_events (person_id, event, actor, actor_name, account_id, note)
+  values (v_person.id, 'retirada', v_uid, left(public.author_display_name(), 120), v_person.user_id,
+          case when v_ended > 0 then format('terminó %s obra(s) de su cuenta de correo unida', v_ended) end);
 end;
 $$;
 

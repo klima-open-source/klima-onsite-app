@@ -10,7 +10,7 @@ function serviceWith(overrides: Record<string, unknown> = {}) {
     reinstate: vi.fn().mockResolvedValue(null),
     move: vi.fn().mockResolvedValue(null),
     linkAccount: vi.fn().mockResolvedValue(null),
-    unlinkAccount: vi.fn().mockResolvedValue(null),
+    unlinkAccount: vi.fn().mockResolvedValue({ endedAssignments: 1 }),
     resetAccess: vi.fn().mockResolvedValue({ activationKey: '48291637' }),
     ...overrides,
   }
@@ -167,6 +167,7 @@ describe('taking an email account away', () => {
     expect(service.unlinkAccount).toHaveBeenCalledExactlyOnceWith(person().id, 'persona@prueba.test', 'Correo equivocado')
     expect(flow.unlink.target).toBeNull()
     expect(flow.notice).toContain('Luis Gómez')
+    expect(flow.notice).toContain('Terminaron 1 obra(s)')
   })
 
   it('sends no reason when none was written, and keeps the question open with the server’s words when it refuses', async () => {

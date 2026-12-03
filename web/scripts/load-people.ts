@@ -70,7 +70,8 @@ function connectionEnv(url: string): NodeJS.ProcessEnv {
 /** What the database said, as a class and nothing else: its detail lines can carry a row of the file. */
 function errorClass(stderr: string): string {
   const state = /ERROR:\s+([0-9A-Z]{5})/.exec(stderr)?.[1]
-  return state === undefined ? 'sin conexión o sin respuesta' : `SQLSTATE ${state}`
+  if (state !== undefined) return `SQLSTATE ${state}`
+  return /ERROR/.test(stderr) ? 'error de la base, sin clase' : 'sin conexión o sin respuesta'
 }
 
 /** Runs SQL read from stdin (so no row is ever in a command line) and gives back its rows, without headers. */

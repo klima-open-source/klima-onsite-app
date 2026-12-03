@@ -15301,7 +15301,7 @@ declare
   v_out text;
 begin
   perform test.sign_in_as(p_as);
-  select public.unlink_person_account(test.person_id(p_cedula), p_email, p_reason)::text into v_out;
+  select u.outcome::text || '/' || u.ended_assignments into v_out from public.unlink_person_account(test.person_id(p_cedula), p_email, p_reason) u;
   reset role;
   return v_out;
 end;
@@ -15393,9 +15393,9 @@ begin
   assert test.link('dario', '1810000002', 'ana@x.test') = 'unida', 'the right one';
   perform test.refuses('ana', format($q$select public.unlink_person_account(%L, 'ana@x.test', null)$q$, test.person_id('1810000002')));
   perform test.refuses('anon', format($q$select public.unlink_person_account(%L, 'ana@x.test', null)$q$, test.person_id('1810000002')));
-  assert test.unlink('dario', '1810000002', 'nadie@x.test') = 'cuenta_no_unida', 'an account that is not hers';
-  assert test.unlink('dario', '1779999999', 'ana@x.test') = 'persona_no_encontrada', 'a person that is not there';
-  assert test.unlink('dario', '1810000002', 'ana@x.test') = 'desunida', 'taken away while she has not activated';
+  assert test.unlink('dario', '1810000002', 'nadie@x.test') like 'cuenta_no_unida/%', 'an account that is not hers';
+  assert test.unlink('dario', '1779999999', 'ana@x.test') like 'persona_no_encontrada/%', 'a person that is not there';
+  assert test.unlink('dario', '1810000002', 'ana@x.test') like 'desunida/%', 'taken away while she has not activated';
   assert (select count(*) from public.people_events where event = 'cuenta_desunida' and actor = '00000000-0000-0000-0000-00000000000d') = 1, 'audited';
   assert not exists (select 1 from public.person_accounts where account_id = v_ana), 'and out of her history';
 
@@ -15404,14 +15404,14 @@ begin
   perform test.put_report(v_ana_report, v_p2, v_ana, 'Ana', '2026-11-26');
   assert test.link('dario', '1810000002', 'ana@x.test') = 'unida', 'joined again';
   assert test.as_uid(v_phone, format('select to_jsonb(count(*)) from public.reports where id = %L', v_ana_report)) = '1', 'her mine includes the email account''s rows';
-  assert test.unlink('dario', '1810000002', 'ana@x.test') = 'motivo_requerido', 'an activated person needs a reason';
+  assert test.unlink('dario', '1810000002', 'ana@x.test') like 'motivo_requerido/%', 'an activated person needs a reason';
   perform test.expect_error(format($q$select test.unlink('dario', '1810000002', 'ana@x.test', repeat('x', 201))$q$), '22023');
   -- One row per person in the weekly table, while both accounts hold a project.
   perform test.sign_in_as('dario');
   select count(*) into v_rows from public.weekly_compliance(current_date) w where w.user_id in (v_phone, v_ana);
   reset role;
   assert v_rows = 1, format('one row for a person with a phone and a joined email account, not %s', v_rows);
-  assert test.unlink('dario', '1810000002', 'ana@x.test', 'Correo equivocado') = 'desunida', 'with a reason it is taken away';
+  assert test.unlink('dario', '1810000002', 'ana@x.test', 'Correo equivocado') like 'desunida/%', 'with a reason it is taken away';
   assert (select note from public.people_events where event = 'cuenta_desunida' order by created_at desc limit 1) = 'Correo equivocado', 'and the reason is kept';
   assert test.as_uid(v_phone, format('select to_jsonb(count(*)) from public.reports where id = %L', v_ana_report)) = '0', 'her mine no longer includes the email account''s rows';
   assert test.json_as('ana', format('select to_jsonb(count(*)) from public.reports where id = %L', v_ana_report)) = '1', 'and the email account keeps its own';
@@ -15440,6 +15440,176 @@ begin
   assert test.try_key(v_device, '1810000003', v_key) ->> 'outcome' = 'ok', 'completed';
   assert not exists (select 1 from public.access_devices where device = v_device)
      and not exists (select 1 from public.access_attempts where device = v_device and cedula_hmac = test.hmac('1810000003')), 'only a completed binding clears them';
+end $$;
+rollback;
+
+\echo '182. the linked email account is checked every time it matters: promoted after the join, it gives the person nothing to read and nothing to inherit'
+begin;
+select test.cedula_setup();
+create function test.link(p_as text, p_cedula text, p_email text) returns text language plpgsql as $$
+declare
+  v_out text;
+begin
+  perform test.sign_in_as(p_as);
+  select public.link_person_account(test.person_id(p_cedula), p_email)::text into v_out;
+  reset role;
+  return v_out;
+end;
+$$;
+create function test.unlink(p_as text, p_cedula text, p_email text, p_reason text default null) returns text language plpgsql as $$
+declare
+  v_out text;
+begin
+  perform test.sign_in_as(p_as);
+  select u.outcome::text || '/' || u.ended_assignments into v_out from public.unlink_person_account(test.person_id(p_cedula), p_email, p_reason) u;
+  reset role;
+  return v_out;
+end;
+$$;
+create function test.put_report(p_id uuid, p_project uuid, p_author uuid, p_name text, p_date date) returns void language plpgsql as $$
+begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'reports' and column_name = 'kind' and is_nullable = 'NO') then
+    insert into public.reports (id, project_id, author_id, author_name, kind, moment, report_date, captured_at)
+    values (p_id, p_project, p_author, p_name, 'inicio', 'manana', p_date, p_date + time '12:00');
+  else
+    insert into public.reports (id, project_id, author_id, author_name, moment, report_date, captured_at)
+    values (p_id, p_project, p_author, p_name, 'manana', p_date, p_date + time '12:00');
+  end if;
+end;
+$$;
+create function test.bulk(p_as text, p_rows jsonb) returns jsonb language plpgsql as $$
+declare
+  v_out jsonb;
+begin
+  perform test.sign_in_as(p_as);
+  select coalesce(jsonb_agg(to_jsonb(r) order by r.idx), '[]') into v_out from public.register_people_bulk(p_rows) r;
+  reset role;
+  return v_out;
+end;
+$$;
+update auth.users set email_confirmed_at = now(), raw_app_meta_data = raw_app_meta_data || '{"role":"residente"}' where id = '00000000-0000-0000-0000-00000000000a';
+do $$
+declare
+  v_p2 constant uuid := '10000000-0000-0000-0000-000000000002';
+  v_ana constant uuid := '00000000-0000-0000-0000-00000000000a';
+  v_one uuid := test.new_account();
+  v_two uuid := test.new_account();
+  v_key text;
+  v_report uuid := gen_random_uuid();
+  v_list jsonb;
+begin
+  perform test.bulk('dario', jsonb_build_array(jsonb_build_object('cedula_hmac', test.hmac('1820000001'), 'last4', '0001', 'name', 'Persona Uno', 'company', 'Empresa Falsa', 'role', 'residente')));
+  perform test.put_report(v_report, v_p2, v_ana, 'Ana', '2026-11-26');
+  assert test.link('dario', '1820000001', 'ana@x.test') = 'unida', 'joined';
+  perform test.sign_in_as('dario');
+  v_key := test.reset_key(test.person_id('1820000001'));
+  reset role;
+  assert test.try_key(v_one, '1820000001', v_key) ->> 'outcome' = 'ok', 'she activates';
+  assert (select count(*) from public.project_assignments where user_id = v_one and ended_at is null) = 1, 'and inherits the project';
+  assert test.as_uid(v_one, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '1', 'she reads the email account''s rows';
+  v_list := test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(50, 0) p$q$);
+  assert (v_list -> 0 ->> 'has_linked_email')::boolean and not (v_list -> 0 ->> 'linked_email_mismatch')::boolean, 'the list says it has an email account, and that it matches';
+  -- The account is promoted after the join.
+  update auth.users set raw_app_meta_data = raw_app_meta_data || '{"role":"admin"}' where id = v_ana;
+  assert test.as_uid(v_one, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '0', 'she reads none of its rows any more';
+  assert test.as_uid(v_one, 'select to_jsonb(array(select public.my_accounts()))') = to_jsonb(array[v_one]), 'her accounts are only her phone';
+  v_list := test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(50, 0) p$q$);
+  assert (v_list -> 0 ->> 'linked_email_mismatch')::boolean, 'and the office is told the account no longer matches';
+  -- And nothing is inherited by a phone she enters on afterwards.
+  assert test.try_pin(v_two, '1820000001', '7351') ->> 'outcome' = 'ok', 'she enters on another phone';
+  assert (select count(*) from public.project_assignments where user_id = v_two and ended_at is null) = 0, 'it inherits nothing from the account that is no longer hers kind';
+  -- Not confirmed any more: the same.
+  update auth.users set raw_app_meta_data = raw_app_meta_data || '{"role":"residente"}', email_confirmed_at = null where id = v_ana;
+  assert test.as_uid(v_two, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '0', 'an account that is not confirmed any more is ignored too';
+  update auth.users set email_confirmed_at = now() where id = v_ana;
+  assert test.as_uid(v_two, format('select to_jsonb(count(*)) from public.reports where id = %L', v_report)) = '1', 'and counts again when it matches again';
+end $$;
+rollback;
+
+\echo '183. retiring a person ends the projects of her linked email account too, and reinstating does not bring them back; unlinking ends only what the join gave'
+begin;
+select test.cedula_setup();
+create function test.link(p_as text, p_cedula text, p_email text) returns text language plpgsql as $$
+declare
+  v_out text;
+begin
+  perform test.sign_in_as(p_as);
+  select public.link_person_account(test.person_id(p_cedula), p_email)::text into v_out;
+  reset role;
+  return v_out;
+end;
+$$;
+create function test.unlink(p_as text, p_cedula text, p_email text, p_reason text default null) returns text language plpgsql as $$
+declare
+  v_out text;
+begin
+  perform test.sign_in_as(p_as);
+  select u.outcome::text || '/' || u.ended_assignments into v_out from public.unlink_person_account(test.person_id(p_cedula), p_email, p_reason) u;
+  reset role;
+  return v_out;
+end;
+$$;
+create function test.put_report(p_id uuid, p_project uuid, p_author uuid, p_name text, p_date date) returns void language plpgsql as $$
+begin
+  if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'reports' and column_name = 'kind' and is_nullable = 'NO') then
+    insert into public.reports (id, project_id, author_id, author_name, kind, moment, report_date, captured_at)
+    values (p_id, p_project, p_author, p_name, 'inicio', 'manana', p_date, p_date + time '12:00');
+  else
+    insert into public.reports (id, project_id, author_id, author_name, moment, report_date, captured_at)
+    values (p_id, p_project, p_author, p_name, 'manana', p_date, p_date + time '12:00');
+  end if;
+end;
+$$;
+create function test.bulk(p_as text, p_rows jsonb) returns jsonb language plpgsql as $$
+declare
+  v_out jsonb;
+begin
+  perform test.sign_in_as(p_as);
+  select coalesce(jsonb_agg(to_jsonb(r) order by r.idx), '[]') into v_out from public.register_people_bulk(p_rows) r;
+  reset role;
+  return v_out;
+end;
+$$;
+update auth.users set email_confirmed_at = now(), raw_app_meta_data = raw_app_meta_data || '{"role":"residente"}' where id = '00000000-0000-0000-0000-00000000000a';
+do $$
+declare
+  v_ana constant uuid := '00000000-0000-0000-0000-00000000000a';
+  v_one uuid := test.new_account();
+  v_two uuid := test.new_account();
+  v_key text;
+  v_n integer;
+begin
+  perform test.bulk('dario', jsonb_build_array(jsonb_build_object('cedula_hmac', test.hmac('1830000001'), 'last4', '0001', 'name', 'Persona Uno', 'company', 'Empresa Falsa', 'role', 'residente'), jsonb_build_object('cedula_hmac', test.hmac('1830000002'), 'last4', '0002', 'name', 'Persona Dos', 'company', 'Empresa Falsa', 'role', 'residente')));
+  select count(*) into v_n from public.project_assignments where user_id = v_ana and ended_at is null;
+  assert v_n = 1, 'Ana works on a project';
+  assert test.link('dario', '1830000001', 'ana@x.test') = 'unida', 'joined';
+  perform test.sign_in_as('dario');
+  v_key := test.reset_key(test.person_id('1830000001'));
+  reset role;
+  assert test.try_key(v_one, '1830000001', v_key) ->> 'outcome' = 'ok', 'activated, inherits';
+  -- Unlinking takes back what the join gave, with the count; nothing else.
+  assert test.unlink('dario', '1830000001', 'ana@x.test', 'Correo equivocado') = 'desunida/1', 'unlinking ends the one project she inherited, and says so';
+  assert (select count(*) from public.project_assignments where user_id = v_one and ended_at is null) = 0, 'she no longer works there';
+  assert (select count(*) from public.project_assignments where user_id = v_ana and ended_at is null) = 1, 'Ana keeps hers';
+  assert (select note from public.people_events where event = 'cuenta_desunida') like 'Correo equivocado%1 obra(s) heredada(s)', 'audited with the count';
+  -- Retiring: her linked email account stops working on its project too.
+  assert test.link('dario', '1830000001', 'ana@x.test') = 'unida', 'joined again';
+  perform test.sign_in_as('dario');
+  perform public.retire_person(test.person_id('1830000001'));
+  reset role;
+  assert (select count(*) from public.project_assignments where user_id = v_ana and ended_at is null) = 0, 'a retired person has no project on the web either';
+  assert (select note from public.people_events where event = 'retirada') like '%1 obra(s)%', 'and it is audited';
+  perform test.sign_in_as('dario');
+  perform public.reinstate_person(test.person_id('1830000001'));
+  reset role;
+  assert (select count(*) from public.project_assignments where user_id = v_ana and ended_at is null) = 0, 'reinstating does not silently bring them back';
+  -- A project the office gave her directly stays when the account is taken away.
+  perform test.unlink('dario', '1830000001', 'ana@x.test', 'fin');
+  perform test.sign_in_as('dario');
+  perform public.register_person('10000000-0000-0000-0000-000000000001', test.hmac('1830000009'), '0009', 'Persona Nueve', 'Solé', 'residente', test.mac('key', 'k'));
+  reset role;
+  assert test.link('dario', '1830000009', 'ana@x.test') = 'unida', 'linked to a person with her own project';
+  assert test.unlink('dario', '1830000009', 'ana@x.test') = 'desunida/0', 'nothing inherited, nothing ended';
 end $$;
 rollback;
 

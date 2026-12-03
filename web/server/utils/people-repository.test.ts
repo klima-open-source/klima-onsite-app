@@ -120,6 +120,8 @@ describe('registerPerson', () => {
           canRetire: true,
           canReinstate: false,
           canMove: false,
+          hasLinkedEmail: false,
+          linkedEmailMismatch: false,
         },
       },
     })
@@ -309,6 +311,8 @@ const PERSON_ROW = {
   can_reset: true,
   can_reinstate: false,
   can_move: false,
+  has_linked_email: true,
+  linked_email_mismatch: false,
 }
 
 describe('listPeople', () => {
@@ -334,6 +338,8 @@ describe('listPeople', () => {
           canRetire: true,
           canReinstate: false,
           canMove: false,
+          hasLinkedEmail: true,
+          linkedEmailMismatch: false,
         },
       ],
     })
@@ -498,9 +504,12 @@ describe('joining an email account', () => {
 
 describe('taking an email account away', () => {
   it('sends the person, the email and the reason (or none), and reads what became of it', async () => {
-    fetcher.mockResolvedValue('desunida')
+    fetcher.mockResolvedValue([{ outcome: 'desunida', ended_assignments: 2 }])
 
-    expect(await unlinkPersonAccount(event, PROJECT_ID, 'persona@prueba.test', 'Correo equivocado')).toBe('desunida')
+    expect(await unlinkPersonAccount(event, PROJECT_ID, 'persona@prueba.test', 'Correo equivocado')).toEqual({
+      outcome: 'desunida',
+      endedAssignments: 2,
+    })
     expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/unlink_person_account')
     expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
       body: { p_person_id: PROJECT_ID, p_email: 'persona@prueba.test', p_reason: 'Correo equivocado' },
@@ -510,7 +519,7 @@ describe('taking an email account away', () => {
   })
 
   it('refuses an outcome it does not know', async () => {
-    fetcher.mockResolvedValue('quien sabe')
+    fetcher.mockResolvedValue([{ outcome: 'quien sabe', ended_assignments: 0 }])
     await expect(unlinkPersonAccount(event, PROJECT_ID, 'persona@prueba.test', undefined)).rejects.toThrow()
   })
 })

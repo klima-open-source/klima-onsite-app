@@ -77,6 +77,9 @@ onMounted(() => {
             {{ person.project?.name ?? PEOPLE_TEXTS.noProject }}
           </p>
           <p class="text-sm">{{ eventLine(person) }}</p>
+          <p v-if="person.hasLinkedEmail" class="text-sm" :class="person.linkedEmailMismatch ? 'font-bold text-destructive' : ''">
+            {{ person.linkedEmailMismatch ? PEOPLE_TEXTS.linkedEmailMismatch : PEOPLE_TEXTS.linkedEmail }}
+          </p>
         </div>
 
         <div

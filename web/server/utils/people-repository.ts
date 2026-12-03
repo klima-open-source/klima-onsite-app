@@ -165,6 +165,8 @@ export async function registerPerson(event: H3Event, input: RegisterInput): Prom
         canRetire: true,
         canReinstate: false,
         canMove: input.callerIsOffice,
+        hasLinkedEmail: false,
+        linkedEmailMismatch: false,
       },
     },
   }
@@ -256,6 +258,8 @@ const PersonRowSchema = z.object({
   can_reset: z.boolean(),
   can_reinstate: z.boolean(),
   can_move: z.boolean(),
+  has_linked_email: z.boolean(),
+  linked_email_mismatch: z.boolean(),
 })
 
 /** A retired person is retired; one locked out by failed attempts is «bloqueada» until it ends or she is reset. */
@@ -302,6 +306,8 @@ export async function listPeople(event: H3Event, page: number): Promise<Page<Reg
       canRetire: row.can_retire,
       canReinstate: row.can_reinstate,
       canMove: row.can_move,
+      hasLinkedEmail: row.has_linked_email,
+      linkedEmailMismatch: row.linked_email_mismatch,
     })),
   }
 }
@@ -339,22 +345,26 @@ export async function linkPersonAccount(
   return LinkOutcomeSchema.parse(await call(event, Rpc.LINK_PERSON_ACCOUNT, { p_person_id: personId, p_email: email }))
 }
 
-const UnlinkOutcomeSchema = z.enum(UnlinkOutcome)
+const UnlinkRowSchema = z.object({ outcome: z.enum(UnlinkOutcome), ended_assignments: z.number().int() })
 
-/** Takes an email account away from a person (the office); once she has activated it needs a reason in writing. */
+/**
+ * Takes an email account away from a person (the office); once she has activated it needs a reason in writing. It also
+ * ends the projects she inherited from that account, and says how many.
+ */
 export async function unlinkPersonAccount(
   event: H3Event,
   personId: string,
   email: string,
   reason: string | undefined,
-): Promise<UnlinkOutcome> {
-  return UnlinkOutcomeSchema.parse(
+): Promise<{ outcome: UnlinkOutcome; endedAssignments: number }> {
+  const [row] = z.tuple([UnlinkRowSchema]).parse(
     await call(event, Rpc.UNLINK_PERSON_ACCOUNT, {
       p_person_id: personId,
       p_email: email,
       p_reason: reason ?? null,
     }),
   )
+  return { outcome: row.outcome, endedAssignments: row.ended_assignments }
 }
 
 // ─── The kill switch ─────────────────────────────────────────────────────────

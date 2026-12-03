@@ -117,7 +117,10 @@ export const PEOPLE_TEXTS = {
   unlinkTitle: 'Quitar cuenta de correo',
   unlinkConfirm: 'SÍ, QUITAR',
   unlinkReason: 'Motivo (obligatorio si la persona ya activó su acceso)',
-  unlinkedNotice: (name: string) => `Cuenta de correo quitada: ${name}.`,
+  unlinkedNotice: (name: string, ended: number) =>
+    `Cuenta de correo quitada: ${name}.${ended > 0 ? ` Terminaron ${ended} obra(s) que había heredado de esa cuenta.` : ''}`,
+  linkedEmail: 'Tiene una cuenta de correo unida.',
+  linkedEmailMismatch: 'La cuenta de correo unida ya no coincide (sin confirmar o de otro cargo): no se lee ni se hereda de ella.',
   linkedNotice: (name: string) => `Unida con su cuenta de correo: ${name}.`,
   importEmailFailedTitle: 'Filas cuyo correo no se unió (la persona sí quedó registrada)',
 

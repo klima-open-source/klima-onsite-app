@@ -127,11 +127,14 @@ export function usePeopleOfProject(
     const email = unlinkEmail.value.trim()
     const reason = unlinkReason.value.trim()
     if (email === '') return
-    const accepted = await unlink.confirm((target) => service.unlinkAccount(target.id, email, reason || undefined))
+    let ended = 0
+    const accepted = await unlink.confirm(async (target) => {
+      ended = (await service.unlinkAccount(target.id, email, reason || undefined)).endedAssignments
+    })
     if (!accepted || person === null) return
     unlinkEmail.value = ''
     unlinkReason.value = ''
-    notice.value = PEOPLE_TEXTS.unlinkedNotice(person.name)
+    notice.value = PEOPLE_TEXTS.unlinkedNotice(person.name, ended)
     await people.reload()
   }
 

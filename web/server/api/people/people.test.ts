@@ -111,6 +111,8 @@ const REGISTERED_PERSON = {
     canRetire: true,
     canReinstate: false,
     canMove: false,
+    hasLinkedEmail: false,
+    linkedEmailMismatch: false,
   },
 }
 
@@ -197,7 +199,7 @@ describe('who is let through each door', () => {
       OFFICE,
       () => {
         body = { email: 'persona@prueba.test' }
-        repository.unlinkPersonAccount.mockResolvedValue(UnlinkOutcome.UNLINKED)
+        repository.unlinkPersonAccount.mockResolvedValue({ outcome: UnlinkOutcome.UNLINKED, endedAssignments: 2 })
       },
     ],
     ['GET access', getAccess, undefined, OFFICE, () => undefined],
@@ -598,11 +600,11 @@ describe('POST /api/people/[id]/link-account', () => {
 
 describe('POST /api/people/[id]/unlink-account', () => {
   it('takes the account away with the reason, and answers with nothing', async () => {
-    repository.unlinkPersonAccount.mockResolvedValue(UnlinkOutcome.UNLINKED)
+    repository.unlinkPersonAccount.mockResolvedValue({ outcome: UnlinkOutcome.UNLINKED, endedAssignments: 2 })
     body = { email: 'persona@prueba.test', reason: ' Correo equivocado ' }
     const event = eventFor(UserRole.ADMIN, PERSON)
 
-    await expect(unlinkAccount(event)).resolves.toBeNull()
+    await expect(unlinkAccount(event)).resolves.toEqual({ endedAssignments: 2 })
     expect(repository.unlinkPersonAccount).toHaveBeenCalledExactlyOnceWith(event, PERSON, 'persona@prueba.test', 'Correo equivocado')
   })
 
@@ -611,7 +613,7 @@ describe('POST /api/people/[id]/unlink-account', () => {
     [UnlinkOutcome.NOT_LINKED, 404],
     [UnlinkOutcome.REASON_REQUIRED, 400],
   ])('says %s with its own status', async (outcome, status) => {
-    repository.unlinkPersonAccount.mockResolvedValue(outcome)
+    repository.unlinkPersonAccount.mockResolvedValue({ outcome, endedAssignments: 0 })
     body = { email: 'persona@prueba.test' }
 
     expect(await statusOf(() => unlinkAccount(eventFor(UserRole.ADMIN, PERSON)))).toBe(status)

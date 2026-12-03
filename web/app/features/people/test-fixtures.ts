@@ -16,6 +16,8 @@ export function person(overrides: Partial<RegisteredPerson> = {}): RegisteredPer
     canRetire: true,
     canReinstate: false,
     canMove: false,
+    hasLinkedEmail: false,
+    linkedEmailMismatch: false,
     ...overrides,
   }
 }

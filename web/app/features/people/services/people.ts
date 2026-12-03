@@ -7,6 +7,7 @@ import type {
   NewPerson,
   RegisteredAccess,
   RegisteredPerson,
+  UnlinkReport,
 } from '~/features/people/types'
 import { BaseService } from '~/core/service'
 
@@ -63,7 +64,7 @@ export class PeopleService extends BaseService {
 
   /** Takes an email account away from the person (the office); `reason` is required once she has activated. */
   unlinkAccount(personId: string, email: string, reason?: string) {
-    return this.api<null>(this.personPath(personId, 'unlink-account'), {
+    return this.api<UnlinkReport>(this.personPath(personId, 'unlink-account'), {
       method: 'POST',
       body: reason ? { email, reason } : { email },
     })

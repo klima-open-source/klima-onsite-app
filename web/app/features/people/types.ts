@@ -96,6 +96,14 @@ export interface RegisteredPerson {
   canRetire: boolean
   canReinstate: boolean
   canMove: boolean
+  /** The office joined an email account to her; and it no longer matches (not confirmed, or no longer her field role). */
+  hasLinkedEmail: boolean
+  linkedEmailMismatch: boolean
+}
+
+/** What taking an email account away answers: how many projects it took back with it. */
+export interface UnlinkReport {
+  endedAssignments: number
 }
 
 /** The one-time key a registration or a reset returns, once: never read again, never stored. */
