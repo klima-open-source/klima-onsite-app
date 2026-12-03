@@ -100,13 +100,18 @@ enum AuthEndpoint {
 const AUTH_REQUEST_TIMEOUT_MS = SUBMIT_REQUEST_TIMEOUT_MS;
 /**
  * A renewal whose answer was lost must be retried while Supabase still accepts
- * the old refresh token (its "reuse interval", 10 s by default). So each attempt
- * has its own short deadline and all three fit inside that window:
- * 3 x 2.5 s + 2 x 0.25 s = 8 s. Owner/ops: check that setting (plan, Phase 1 notes).
+ * the old refresh token (its "reuse interval", 10 s by default): the server
+ * rotates the token even when the answer never arrives. A field network takes
+ * seconds for the round trip (the server renews and then reads the account), so
+ * each attempt has 8 s; two attempts start 8.5 s apart, inside that window:
+ * the second goes out at 8 s + 0.5 s, before the 10 s are over.
+ * Owner/ops: check that setting (plan, Phase 1 notes).
  */
-const REFRESH_ATTEMPT_TIMEOUT_MS = 2_500;
-const REFRESH_ATTEMPTS = 3;
-const REFRESH_RETRY_DELAY_MS = 250;
+export const REFRESH_ATTEMPT_TIMEOUT_MS = 8_000;
+export const REFRESH_ATTEMPTS = 2;
+export const REFRESH_RETRY_DELAY_MS = 500;
+/** What Supabase's reuse interval is assumed to be: the second attempt must start inside it. */
+export const REFRESH_REUSE_WINDOW_MS = 10_000;
 /**
  * Signing out is best effort: the remote part (renew + revoke) never keeps the
  * person waiting longer than this. With the durable marker written alongside
@@ -543,13 +548,25 @@ export function createAuthService(deps: {
         timeoutMs: REFRESH_ATTEMPT_TIMEOUT_MS,
       });
     } catch (err) {
-      if (!isRefused(err)) throw err;
+      if (!isRefused(err)) {
+        // This token may have been rotated by the server even though the answer never came back.
+        if (isTransient(err)) maybeRotated = stored.refreshToken;
+        throw err;
+      }
       if (stale()) return null;
       const current = await currentTokens();
       if (stale()) return null;
       if (current && current.refreshToken !== stored.refreshToken) {
         observe(current);
         return current.accessToken;
+      }
+      if (maybeRotated === stored.refreshToken) {
+        // A refusal of a token an earlier lost answer may have rotated says nothing sure about the session: it is
+        // said once as «try later», not as the end. A refusal of a token that never failed in transit does end it.
+        maybeRotated = null;
+        const unsure = new AppError('NETWORK');
+        notRetried.add(unsure);
+        throw unsure;
       }
       return expire(started);
     }
@@ -611,7 +628,11 @@ export function createAuthService(deps: {
         if (stored === undefined) stored = await currentTokens();
         return await renewOnce(started, stored);
       } catch (err) {
-        if (attempt < REFRESH_ATTEMPTS && isTransient(err)) {
+        if (
+          attempt < REFRESH_ATTEMPTS &&
+          isTransient(err) &&
+          !notRetried.has(err as object)
+        ) {
           await sleep(REFRESH_RETRY_DELAY_MS);
           continue;
         }
@@ -627,6 +648,11 @@ export function createAuthService(deps: {
       }
     }
   }
+
+  /** The refresh token of the last renewal that failed in transit: the server may already have rotated it. */
+  let maybeRotated: string | null = null;
+  /** Failures that are said once and not retried inside the same renewal (a retry would only be refused again). */
+  const notRetried = new WeakSet<object>();
 
   function refresh(): Promise<string | null> {
     const started = generation;
