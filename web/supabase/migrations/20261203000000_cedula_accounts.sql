@@ -1,107 +1,105 @@
--- Acceso por cédula: people, claims and approval (acceso-por-cedula §A, §B, §E; task S1).
+-- Acceso por cédula y PIN: people, one-time keys and PINs (acceso-por-cedula, «Cambio del 3 de
+-- diciembre: cédula y PIN»; tasks S1 and its rework).
 --
--- The account of a phone is an anonymous Supabase account that has no role, so it can do nothing. It claims a
--- person with a cédula (only the server's HMAC of it arrives here; the digits are never in the database), the
--- resident of the project approves a storekeeper with one tap, and the office approves residents and SST. Nobody
--- approves her own claim, and no role of the office can ever come out of a claim.
+-- The owner's rule: «la cédula es el usuario y se pone además un PIN» (four digits or more, like a bank card's). A trusted person REGISTERS the worker (the
+-- office any of the three field roles for any project; a resident only a storekeeper of her own project) and hands
+-- over a ONE-TIME KEY. The worker enters with cédula + key the first time and sets her own PIN; on a new phone
+-- or after a reinstall she enters with cédula + PIN. Nobody asks for access and waits: there is no queue.
+--
+-- The account of a phone stays an anonymous Supabase account with no role, so it can do nothing by itself. Only the
+-- server's HMAC of the cédula arrives here (the digits are never in the database). A person is bound to ONE account at
+-- a time; signing in on another phone moves the binding and the old phone loses its role at once.
 --
 -- HOW THE ROLE REACHES THE POLICIES. Nothing here writes `auth.users`: a definer function able to write
--- `raw_app_meta_data` would turn any bug of it into «any user makes herself admin». The approved role lives in
--- `people.role` (a column of the type `claimable_role`, three values, so no role of the office fits in it), and
--- `jwt_role()` — the one place every policy and function reads the role from — answers «the claim of the token
--- first, else the approved role of `auth.uid()`». An operator's account is exactly as it was; an approved one
--- has its role the moment the approval commits, with no token to refresh. The functions that read the role of
--- OTHER people from `auth.users` (listings, reminders, the weekly table, assigning) read it through
--- `account_meta(id, raw_app_meta_data)`, which gives the token's metadata untouched when it has a role and adds the
--- approved role and name when it has none.
+-- `raw_app_meta_data` would turn any bug of it into «any user makes herself admin». The role lives in `people.role`
+-- (a column of the type `claimable_role`, three values, so no role of the office fits in it), and `jwt_role()` — the
+-- one place every policy and function reads the role from — answers «the claim of the token first, else the role of
+-- the active person bound to `auth.uid()`». An operator's account is exactly as it was. The functions that read the
+-- role of OTHER people from `auth.users` (listings, reminders, the weekly table, assigning) read it through
+-- `account_meta(id, raw_app_meta_data)`.
 --
 -- THE DATABASE IS THE ONLY TRUSTED SWITCH. GoTrue and PostgREST answer to the public key directly, so no flag of the
--- server's routes can be enforced. `claim_settings` (one row) decides: claims are CLOSED until an admin opens them, a
--- project code is REQUIRED (stored as a digest), and the queue of a project is bounded (a window the approver sees,
--- caps per project, per day and per cédula digest, and an expiry). Rejected and expired claims of strangers are
--- blanked after a retention, and every foreign key to `auth.users` of these tables lets the account be deleted.
+-- server's routes can be enforced. `access_settings` (one row) holds the kill switch: while `cedula_access_enabled` is
+-- false (its default) nobody activates or signs in. The text of the consent must be published too: fail closed.
 --
--- The claims never tell the one who makes them anything about the cédula: they are not readable by their author,
--- `claim_account` does the same lookups and the same insert whether the cédula is known or not, and only the
--- approvers' list says «esta cédula ya tiene un teléfono». No API role reads a digest, by column.
+-- CREDENTIALS. Neither a key nor a PIN is ever stored: only `crypt(…, gen_salt('bf', 12))` of `pgcrypto` (it lives
+-- in the schema `extensions`, where Supabase installs it). A key is 8 characters of an alphabet with no 0, O, 1 or I,
+-- single use, valid 7 days. Failures are counted PER CÉDULA DIGEST — a person known or not, so the counter tells
+-- nothing — and 3 in a row lock it for 15 minutes, doubling up to 24 hours: many anonymous accounts cannot brute-force
+-- one person. A wrong key, an expired or used one, an unknown cédula and a retired person give the SAME answer, and
+-- each runs exactly one `crypt` (a fixed dummy hash when there is nothing to compare), so timing says nothing either.
+-- No table of credentials is readable by any API role.
 --
 -- Three writers that needed no role (location pings, usage events, push subscriptions) now do: with the anonymous
--- sign-up open to the internet, anyone could fill them. A role-less account is refused there by a trigger. (A pending
--- claimant therefore cannot register push: the phone asks `my_account_status()` instead.)
+-- sign-up open to the internet, anyone could fill them. A role-less account is refused there by a trigger.
 --
--- Additive: new tables, types and functions; `jwt_role`, `author_display_name`, `can_report_in` and the readers of
--- the role are replaced keeping their signature and their answer for everyone who has a role in the token. Run it in
--- its own transaction (`begin; <this file>; commit;`) after 20261202090000, off peak: its foreign keys hold SHARE ROW
--- EXCLUSIVE on `auth.users` and `projects` until the commit. Its first statement sets `lock_timeout` for it. (Run
--- outside a transaction, as the local test does, that statement only warns.)
+-- Run it in its own transaction (`begin; <this file>; commit;`) after 20261202090000, off peak: its foreign keys hold
+-- SHARE ROW EXCLUSIVE on `auth.users` and `projects` until the commit. Its first statement sets `lock_timeout` for it.
+-- (Run outside a transaction, as the local test does, that statement only warns.)
 
 set local lock_timeout = '3s';
 
+-- `crypt` and `gen_salt`: Supabase installs pgcrypto in the schema `extensions`. Nothing else here may stand in for
+-- them, so the migration stops now if they are not there.
+create extension if not exists pgcrypto with schema extensions;
+do $$
+begin
+  if to_regprocedure('extensions.crypt(text, text)') is null or to_regprocedure('extensions.gen_salt(text, integer)') is null then
+    raise exception 'pgcrypto must be installed in the schema "extensions" (crypt and gen_salt) before this migration.';
+  end if;
+end $$;
+
 -- ─── Types ───────────────────────────────────────────────────────────────────
 
-create type public.person_status as enum ('activo', 'retirado');
--- The roles a claim can end in. The ones of the office are not here, nor can they be added by a function: they are
--- put by the operator, as before. `trabajador` and `vigilante` enter with their consumer.
+-- `registrada`: registered, with a key and no account yet (or after a reset); `activo`: bound to an account, with a
+-- PIN; `retirado`: retired by the office or by the resident of her project.
+create type public.person_status as enum ('registrada', 'activo', 'retirado');
+-- The roles a person can be registered with. The ones of the office are not here, nor can they be added by a
+-- function: they are put by the operator, as before.
 create type public.claimable_role as enum ('residente', 'sst', 'almacenista');
-create type public.claim_kind as enum ('nuevo', 'cambio_de_telefono', 'traslado');
-create type public.claim_status as enum ('pendiente', 'aprobada', 'rechazada', 'vencida');
--- What `claim_account` answers: the phone is told these and nothing more.
-create type public.claim_outcome as enum (
-  'recibido', 'obra_desconocida', 'consentimiento_no_publicado', 'consentimiento_desactualizado', 'solicitud_pendiente',
-  'demasiadas_solicitudes', 'demasiados_codigos', 'reclamos_cerrados', 'cola_llena'
+-- What the phone is told about its own account: nothing yet, working, or replaced (retired, or the person entered
+-- on another phone).
+create type public.account_status as enum ('sin_reclamar', 'activa', 'desactivada');
+create type public.person_event as enum (
+  'registrada', 'activada', 'clave_restablecida', 'pin_cambiado', 'entro_en_otro_telefono', 'bloqueada', 'movida',
+  'retirada', 'reinstalada', 'borrada'
 );
-create type public.account_status as enum ('sin_reclamar', 'pendiente', 'activa', 'rechazada', 'desactivada');
-create type public.person_event as enum ('retirada', 'reinstalada');
--- Why an approver turned a claim down. Kept with the decision for the office; the claimant is told only «no aprobada».
-create type public.claim_reject_reason as enum ('no_es_de_aqui', 'datos_incorrectos', 'no_lo_conozco');
+-- What the entry functions answer instead of raising, so that a failed attempt is counted and kept.
+create type public.access_outcome as enum (
+  'ok', 'credenciales_invalidas', 'bloqueada', 'no_disponible', 'consentimiento_requerido', 'pin_no_valido'
+);
+-- What a person is checked against: her one-time key, or her PIN.
+create type public.access_credential as enum ('clave', 'pin');
+-- What registering a person answers besides raising.
+create type public.register_outcome as enum ('registrada', 'ya_registrada');
 
 -- ─── Tables ──────────────────────────────────────────────────────────────────
--- Every foreign key to `auth.users` is `on delete set null` (the claim attempts, which are only a counter, cascade):
--- deleting an account in the Supabase dashboard is never blocked by what these tables remember about it.
+-- Every foreign key to `auth.users` is `on delete set null`: deleting an account in the Supabase dashboard is never
+-- blocked by what these tables remember about it.
 
--- The switches and the named limits, one row. Written by `set_claim_settings` (admin) and by migrations.
-create table public.claim_settings (
+-- The kill switch, one row. Written by `set_cedula_access` (admin) and by migrations.
+create table public.access_settings (
   id boolean primary key default true check (id),
-  -- Closed until an admin opens it: `claim_account` answers `reclamos_cerrados` to everyone.
-  claims_open boolean not null default false,
-  -- A project's code is required to claim; the place chosen in the attendance alone is not enough (its id is no secret).
-  claim_requires_code boolean not null default true,
-  -- How many pending claims of a project the approver sees, oldest first; the rest the office sees.
-  approver_window integer not null default 25 check (approver_window between 1 and 200),
-  -- Pending claims of a project: past this, new ones are told `cola_llena`.
-  max_pending_per_project integer not null default 100 check (max_pending_per_project >= 1),
-  -- Claims of a project from the last 24 hours that are still pending or were approved: a claim an approver rejected
-  -- (or that expired) frees its place at once, so the limit is not a lever to lock a project out.
-  max_claims_per_project_day integer not null default 40 check (max_claims_per_project_day >= 1),
-  -- Claims one ACCOUNT makes in 24 hours, whatever became of them.
-  max_claims_per_account_day integer not null default 5 check (max_claims_per_account_day >= 1),
-  -- Claims one account makes with the SAME cédula digest in 24 hours (correcting itself over and over). Nothing
-  -- counts across accounts: someone else's claims never stop a person from claiming her own cédula.
-  max_claims_per_digest_account_day integer not null default 3 check (max_claims_per_digest_account_day >= 1),
-  -- A claim nobody decides is closed after these days.
-  pending_days integer not null default 14 check (pending_days >= 1),
-  -- A rejected or expired claim keeps its name and digest for these days, then it is blanked.
-  retention_days integer not null default 30 check (retention_days >= 1),
-  -- When the queue's upkeep (expiry, blanking, attempts) last ran: at most once a minute.
-  maintenance_at timestamptz not null default '-infinity',
+  -- Closed until an admin opens it: activation and sign-in answer `no_disponible` to everyone.
+  cedula_access_enabled boolean not null default false,
   updated_at timestamptz not null default now(),
   updated_by uuid references auth.users (id) on delete set null
 );
-create index claim_settings_updated_by_idx on public.claim_settings (updated_by);
-insert into public.claim_settings (id) values (true);
+create index access_settings_updated_by_idx on public.access_settings (updated_by);
+insert into public.access_settings (id) values (true);
 
--- Every change of the switches and the limits, as it was: who, when, from what to what. Nobody rewrites it.
-create table public.claim_settings_log (
+-- Every change of the switch, as it was: who, when, from what to what. Nobody rewrites it.
+create table public.access_settings_log (
   id uuid primary key default gen_random_uuid(),
   changed_by uuid references auth.users (id) on delete set null,
   changed_by_name text,
-  changed_at timestamptz not null default now(),
+  changed_at timestamptz not null default clock_timestamp(),
   before jsonb not null,
   after jsonb not null
 );
-create index claim_settings_log_changed_by_idx on public.claim_settings_log (changed_by);
+create index access_settings_log_changed_by_idx on public.access_settings_log (changed_by);
 
--- A person, created when someone approves her. One per cédula digest, one per account.
+-- A person, registered by someone who knows her. One per cédula digest, one per account.
 create table public.people (
   id uuid primary key default gen_random_uuid(),
   full_name text not null check (char_length(full_name) between 3 and 120),
@@ -109,18 +107,52 @@ create table public.people (
   cedula_hmac text not null unique check (cedula_hmac ~ '^[0-9a-f]{64}$'),
   cedula_last4 text not null check (cedula_last4 ~ '^[0-9]{4}$'),
   company text not null check (char_length(company) between 1 and 80),
-  -- The role of the account of this person: what `jwt_role()` falls back on. Only `approve_claim` writes it.
+  -- The role of the account of this person: what `jwt_role()` falls back on. Only the functions below write it.
   role public.claimable_role not null,
+  -- Where she works; an assignment of her account to it is made when she activates or enters on a phone.
+  project_id uuid not null references public.projects (id),
+  -- The account she is bound to now: one at a time.
   user_id uuid unique references auth.users (id) on delete set null,
-  status public.person_status not null default 'activo',
+  status public.person_status not null default 'registrada',
   created_by uuid references auth.users (id) on delete set null,
   created_at timestamptz not null default now(),
+  activated_at timestamptz,
   retired_at timestamptz,
   retired_by uuid references auth.users (id) on delete set null,
+  -- Set when the office blanks a person who never activated: her name is gone and her digest replaced.
+  erased_at timestamptz,
   constraint people_retired_check check ((status = 'retirado') = (retired_at is not null))
 );
 create index people_created_by_idx on public.people (created_by);
 create index people_retired_by_idx on public.people (retired_by);
+create index people_project_idx on public.people (project_id);
+
+-- The secrets of a person: the hash of her PIN and of her outstanding one-time key. NO grant to any API role.
+create table public.person_credentials (
+  person_id uuid primary key references public.people (id),
+  -- crypt(PIN, gen_salt('bf', 12)); null before she sets one and after a reset.
+  pin_hash text,
+  pin_set_at timestamptz,
+  -- crypt(key, gen_salt('bf', 12)); null once used, replaced or after a retirement.
+  key_hash text,
+  key_issued_at timestamptz,
+  key_expires_at timestamptz,
+  -- The consent text she accepted, and when.
+  consent_version text,
+  consented_at timestamptz,
+  constraint person_credentials_key_check check ((key_hash is null) = (key_expires_at is null))
+);
+
+-- Failed attempts per cédula digest, known or not: three in a row lock it, the lock doubling. Nobody reads it.
+create table public.access_attempts (
+  cedula_hmac text primary key check (cedula_hmac ~ '^[0-9a-f]{64}$'),
+  failures integer not null default 0,
+  -- How many times it has been locked since the last success: the lock lasts 15 minutes × 2^(level-1), up to a day.
+  lock_level integer not null default 0,
+  locked_until timestamptz,
+  updated_at timestamptz not null default now()
+);
+create index access_attempts_updated_idx on public.access_attempts (updated_at);
 
 -- What happened to a person, as it happened.
 create table public.people_events (
@@ -130,144 +162,54 @@ create table public.people_events (
   actor uuid references auth.users (id) on delete set null,
   -- Who the actor was called when she did it: the record outlives her account.
   actor_name text check (char_length(actor_name) <= 120),
-  created_at timestamptz not null default now()
+  -- The account the event ended or started (the one that lost the binding, or the one that got it).
+  account_id uuid references auth.users (id) on delete set null,
+  -- The project of a registration or a move.
+  project_id uuid references public.projects (id),
+  -- The real clock, not the transaction's: what happens in one transaction keeps its order.
+  created_at timestamptz not null default clock_timestamp()
 );
 create index people_events_person_idx on public.people_events (person_id);
 create index people_events_actor_idx on public.people_events (actor);
+create index people_events_account_idx on public.people_events (account_id);
+create index people_events_project_idx on public.people_events (project_id);
 
--- The text the person agrees to when she claims; a row enters in its own migration when legal approves it. The
--- newest one is the one a claim must name.
+-- The text the person agrees to when she activates; a row enters in its own migration when legal approves it. The
+-- newest one is the one an activation must name.
 create table public.account_consent_versions (
   version text primary key check (version ~ '^\d{4}-\d{2}-\d{2}$'),
   text_sha256 text not null check (text_sha256 ~ '^[0-9a-f]{64}$'),
   published_at timestamptz not null default now()
 );
-
--- The code of a project, as a digest: it is shown once, when it is set or rotated.
-create table public.project_join_codes (
-  project_id uuid primary key references public.projects (id),
-  -- sha256(salt || ':' || code), with a random salt of its own per project and per rotation.
-  code_sha256 text not null check (code_sha256 ~ '^[0-9a-f]{64}$'),
-  code_salt text not null check (code_salt ~ '^[0-9a-f]{32}$'),
-  rotated_at timestamptz not null default now(),
-  rotated_by uuid references auth.users (id) on delete set null
-);
-create index project_join_codes_rotated_by_idx on public.project_join_codes (rotated_by);
-
-create table public.account_claims (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid references auth.users (id) on delete set null,
-  project_id uuid not null references public.projects (id),
-  -- What the phone sent to find the project, when it was not the code.
-  solarverso_id integer,
-  requested_role public.claimable_role not null,
-  kind public.claim_kind not null,
-  cedula_hmac text not null check (cedula_hmac ~ '^[0-9a-f]{64}$'),
-  cedula_last4 text not null check (cedula_last4 ~ '^[0-9]{4}$'),
-  claimed_name text not null check (char_length(claimed_name) between 3 and 120),
-  company text not null check (char_length(company) between 1 and 80),
-  -- The person this cédula already is, if any. Never shown to the one who claims.
-  person_id uuid references public.people (id),
-  consent_version text not null references public.account_consent_versions (version),
-  status public.claim_status not null default 'pendiente',
-  created_at timestamptz not null default now(),
-  -- Null while pending, and for an expiry (nobody decided it).
-  decided_by uuid references auth.users (id) on delete set null,
-  decided_at timestamptz,
-  decided_role public.claimable_role,
-  -- A rejected or expired claim, once its name and digest were blanked.
-  erased_at timestamptz,
-  constraint account_claims_decided_check check ((status = 'pendiente') = (decided_at is null)),
-  constraint account_claims_pending_check check (status <> 'pendiente' or decided_by is null),
-  constraint account_claims_role_check check ((status = 'aprobada') = (decided_role is not null)),
-  constraint account_claims_erased_check check (erased_at is null or status in ('rechazada', 'vencida'))
-);
--- One pending claim per account.
-create unique index account_claims_one_pending_idx on public.account_claims (user_id) where status = 'pendiente';
--- The approver's window: the pending ones of a project, oldest first.
-create index account_claims_project_pending_idx on public.account_claims (project_id, created_at, id) where status = 'pendiente';
--- The day's counts of a project, and the expiry.
-create index account_claims_project_created_idx on public.account_claims (project_id, created_at);
-create index account_claims_pending_created_idx on public.account_claims (created_at) where status = 'pendiente';
--- The daily limit of an account, and the account's last word.
-create index account_claims_user_created_idx on public.account_claims (user_id, created_at desc);
-create index account_claims_cedula_idx on public.account_claims (cedula_hmac, created_at);
-create index account_claims_person_idx on public.account_claims (person_id);
-create index account_claims_decided_by_idx on public.account_claims (decided_by);
-create index account_claims_consent_idx on public.account_claims (consent_version);
--- What the retention blanks.
-create index account_claims_to_erase_idx on public.account_claims (decided_at)
-  where erased_at is null and status in ('rechazada', 'vencida');
-
--- Every decision, as it was taken: who, when, what. Nobody rewrites it.
-create table public.claim_decisions (
-  id uuid primary key default gen_random_uuid(),
-  claim_id uuid not null references public.account_claims (id),
-  decision public.claim_status not null check (decision <> 'pendiente'),
-  -- Null for an expiry, and once the account of the one who decided was deleted.
-  decided_by uuid references auth.users (id) on delete set null,
-  -- What the one who decided was called at that moment: the record outlives her account.
-  decided_by_name text check (char_length(decided_by_name) <= 120),
-  decided_role public.claimable_role,
-  -- In a phone change, the account that lost the link.
-  previous_user_id uuid references auth.users (id) on delete set null,
-  decided_at timestamptz not null default now(),
-  -- Why a rejection was one; only the approver's rejection has it (an expiry or a withdrawal leaves it empty).
-  reject_reason public.claim_reject_reason,
-  constraint claim_decisions_role_check check ((decision = 'aprobada') = (decided_role is not null)),
-  constraint claim_decisions_reason_check check (reject_reason is null or decision = 'rechazada')
-);
-create index claim_decisions_claim_idx on public.claim_decisions (claim_id);
--- Also the approver's rate: twenty decisions a minute.
-create index claim_decisions_decided_by_idx on public.claim_decisions (decided_by, decided_at desc);
-create index claim_decisions_previous_user_idx on public.claim_decisions (previous_user_id);
-
--- Codes of a project that an account tried and that were no project's: five a day per account, so a code is
--- not guessed. Nobody reads them; they are deleted after a week.
-create table public.claim_attempts (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users (id) on delete cascade,
-  created_at timestamptz not null default now()
-);
-create index claim_attempts_user_created_idx on public.claim_attempts (user_id, created_at desc);
-create index claim_attempts_created_idx on public.claim_attempts (created_at);
+create index person_credentials_consent_idx on public.person_credentials (consent_version);
+alter table public.person_credentials
+  add constraint person_credentials_consent_fkey foreign key (consent_version) references public.account_consent_versions (version);
 
 -- ─── Privileges and policies ─────────────────────────────────────────────────
--- Nobody writes a table: every write goes through a function. Nobody reads a digest: the columns that hold one
--- are left out of the grant, so not even the office reads them by `select`. The one who claims reads nothing of
--- the claims (it would tell her whether the cédula has a phone); the office reads them.
+-- Nobody writes a table: every write goes through a function. Nobody reads a digest or a hash: the columns that hold
+-- one are left out of the grant (the credentials and the attempts are not granted at all).
 
-alter table public.claim_settings enable row level security;
-alter table public.claim_settings_log enable row level security;
+alter table public.access_settings enable row level security;
+alter table public.access_settings_log enable row level security;
 alter table public.people enable row level security;
+alter table public.person_credentials enable row level security;
+alter table public.access_attempts enable row level security;
 alter table public.people_events enable row level security;
 alter table public.account_consent_versions enable row level security;
-alter table public.project_join_codes enable row level security;
-alter table public.account_claims enable row level security;
-alter table public.claim_decisions enable row level security;
-alter table public.claim_attempts enable row level security;
 
-revoke all on public.claim_settings, public.claim_settings_log, public.people, public.people_events, public.account_consent_versions,
-  public.project_join_codes, public.account_claims, public.claim_decisions, public.claim_attempts from anon, authenticated;
+revoke all on public.access_settings, public.access_settings_log, public.people, public.person_credentials,
+  public.access_attempts, public.people_events, public.account_consent_versions from anon, authenticated;
 
-grant select on public.claim_settings, public.claim_settings_log, public.people_events, public.claim_decisions, public.account_consent_versions
+grant select on public.access_settings, public.access_settings_log, public.people_events, public.account_consent_versions
   to authenticated;
-grant select (id, full_name, cedula_last4, company, role, user_id, status, created_by, created_at, retired_at, retired_by)
+grant select (id, full_name, cedula_last4, company, role, project_id, user_id, status, created_by, created_at, activated_at,
+              retired_at, retired_by, erased_at)
   on public.people to authenticated;
-grant select (id, user_id, project_id, solarverso_id, requested_role, kind, cedula_last4, claimed_name, company, person_id,
-              consent_version, status, created_at, decided_by, decided_at, decided_role, erased_at)
-  on public.account_claims to authenticated;
--- The code itself is not here (only its digest, which nobody reads): who sets it is told it once.
-grant select (project_id, rotated_at, rotated_by) on public.project_join_codes to authenticated;
 
-create policy claim_settings_select on public.claim_settings for select to authenticated using (public.is_admin());
-create policy claim_settings_log_select on public.claim_settings_log for select to authenticated using (public.is_admin());
+create policy access_settings_select on public.access_settings for select to authenticated using (public.is_admin());
+create policy access_settings_log_select on public.access_settings_log for select to authenticated using (public.is_admin());
 create policy people_select on public.people for select to authenticated using (public.is_admin());
 create policy people_events_select on public.people_events for select to authenticated using (public.is_admin());
-create policy account_claims_select on public.account_claims for select to authenticated using (public.is_admin());
-create policy claim_decisions_select on public.claim_decisions for select to authenticated using (public.is_admin());
-create policy project_join_codes_select on public.project_join_codes for select to authenticated
-  using (public.is_admin() or (public.jwt_role() = 'residente' and public.is_project_member(project_id)));
 -- A published text, with no personal data: any account may read which version is current.
 create policy account_consent_versions_select on public.account_consent_versions for select to authenticated using (true);
 
@@ -275,45 +217,21 @@ create policy account_consent_versions_select on public.account_consent_versions
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'service_role') then
-    revoke insert, update, delete, truncate on public.claim_decisions, public.people_events, public.claim_settings_log from service_role;
+    revoke insert, update, delete, truncate on public.people_events, public.access_settings_log from service_role;
   end if;
 end $$;
 
 -- ─── What is never rewritten ─────────────────────────────────────────────────
-
--- A decision is never changed or deleted. The one thing that happens to it is the database's own: when the account of
--- who decided (or of the account that lost a link) is deleted, that column becomes null.
-create function public.claim_decisions_append_only() returns trigger
-language plpgsql
-set search_path = ''
-as $$
-begin
-  if tg_op = 'UPDATE'
-     and (new.decided_by is null or new.decided_by = old.decided_by)
-     and (new.previous_user_id is null or new.previous_user_id = old.previous_user_id)
-     and (to_jsonb(new) - 'decided_by' - 'previous_user_id') = (to_jsonb(old) - 'decided_by' - 'previous_user_id') then
-    return new;
-  end if;
-  raise exception 'Las decisiones sobre reclamos solo se agregan: no se cambian ni se borran.';
-end;
-$$;
-
-revoke execute on function public.claim_decisions_append_only() from public, anon, authenticated;
-
-create trigger claim_decisions_append_only
-  before update or delete on public.claim_decisions
-  for each row execute function public.claim_decisions_append_only();
-create trigger claim_decisions_no_truncate
-  before truncate on public.claim_decisions
-  for each statement execute function public.claim_decisions_append_only();
 
 create function public.people_events_append_only() returns trigger
 language plpgsql
 set search_path = ''
 as $$
 begin
+  -- Only the deletion of an account may touch a row, and only to null the reference to it.
   if tg_op = 'UPDATE' and (new.actor is null or new.actor = old.actor)
-     and (to_jsonb(new) - 'actor') = (to_jsonb(old) - 'actor') then
+     and (new.account_id is null or new.account_id = old.account_id)
+     and (to_jsonb(new) - 'actor' - 'account_id') = (to_jsonb(old) - 'actor' - 'account_id') then
     return new;
   end if;
   raise exception 'Lo que le pasó a una persona solo se agrega: no se cambia ni se borra.';
@@ -329,7 +247,7 @@ create trigger people_events_no_truncate
   before truncate on public.people_events
   for each statement execute function public.people_events_append_only();
 
-create function public.claim_settings_log_append_only() returns trigger
+create function public.access_settings_log_append_only() returns trigger
 language plpgsql
 set search_path = ''
 as $$
@@ -338,66 +256,28 @@ begin
      and (to_jsonb(new) - 'changed_by') = (to_jsonb(old) - 'changed_by') then
     return new;
   end if;
-  raise exception 'El registro de cambios de los límites solo se agrega: no se cambia ni se borra.';
+  raise exception 'El registro de cambios solo se agrega: no se cambia ni se borra.';
 end;
 $$;
 
-revoke execute on function public.claim_settings_log_append_only() from public, anon, authenticated;
+revoke execute on function public.access_settings_log_append_only() from public, anon, authenticated;
 
-create trigger claim_settings_log_append_only
-  before update or delete on public.claim_settings_log
-  for each row execute function public.claim_settings_log_append_only();
-create trigger claim_settings_log_no_truncate
-  before truncate on public.claim_settings_log
-  for each statement execute function public.claim_settings_log_append_only();
+create trigger access_settings_log_append_only
+  before update or delete on public.access_settings_log
+  for each row execute function public.access_settings_log_append_only();
+create trigger access_settings_log_no_truncate
+  before truncate on public.access_settings_log
+  for each statement execute function public.access_settings_log_append_only();
 
--- A claim changes in three ways only: once, from pending to decided (the columns of the decision); when the database
--- blanks a rejected or expired one (name, company, digest, project hint, erased_at); and when the account it names is
--- deleted (that column becomes null).
-create function public.account_claims_guard() returns trigger
-language plpgsql
-set search_path = ''
-as $$
-declare
-  v_old jsonb := to_jsonb(old);
-  v_new jsonb := to_jsonb(new);
-begin
-  if tg_op <> 'UPDATE' then
-    raise exception 'Los reclamos no se borran.';
-  end if;
-  if (new.user_id is null or new.user_id = old.user_id) and (new.decided_by is null or new.decided_by = old.decided_by)
-     and (v_new - 'user_id' - 'decided_by') = (v_old - 'user_id' - 'decided_by') then
-    return new;
-  end if;
-  if old.status = 'pendiente' and new.status <> 'pendiente'
-     and (v_new - 'status' - 'decided_by' - 'decided_at' - 'decided_role') = (v_old - 'status' - 'decided_by' - 'decided_at' - 'decided_role') then
-    return new;
-  end if;
-  if old.erased_at is null and new.erased_at is not null and old.status in ('rechazada', 'vencida') and new.status = old.status
-     and (v_new - 'erased_at' - 'claimed_name' - 'company' - 'cedula_hmac' - 'cedula_last4' - 'person_id' - 'solarverso_id')
-       = (v_old - 'erased_at' - 'claimed_name' - 'company' - 'cedula_hmac' - 'cedula_last4' - 'person_id' - 'solarverso_id') then
-    return new;
-  end if;
-  raise exception 'Un reclamo solo pasa una vez de pendiente a decidido, y no cambia más.';
-end;
-$$;
-
-revoke execute on function public.account_claims_guard() from public, anon, authenticated;
-
-create trigger account_claims_guard
-  before update or delete on public.account_claims
-  for each row execute function public.account_claims_guard();
-create trigger account_claims_no_truncate
-  before truncate on public.account_claims
-  for each statement execute function public.account_claims_guard();
-
--- A person is retired, never deleted, and her cédula digest never changes.
+-- A person is retired, never deleted, and her cédula digest never changes — but for the one erasure of a person who
+-- never activated, which says so in `erased_at`.
 create function public.people_guard() returns trigger
 language plpgsql
 set search_path = ''
 as $$
 begin
-  if tg_op <> 'UPDATE' or new.cedula_hmac is distinct from old.cedula_hmac or new.id is distinct from old.id then
+  if tg_op <> 'UPDATE' or new.id is distinct from old.id
+     or (new.cedula_hmac is distinct from old.cedula_hmac and not (new.erased_at is not null and old.erased_at is null)) then
     raise exception 'Una persona no se borra ni cambia su cédula: se retira.';
   end if;
   return new;
@@ -591,164 +471,463 @@ begin
 end $$;
 
 -- ─── Inner helpers ───────────────────────────────────────────────────────────
+-- None of these is for an API role: they are called by the functions below, which run with the owner's rights.
 
--- Whether a pending claim is among the first `approver_window` of its project, oldest first: the ones a resident
--- sees. It is not stored: it moves as claims are decided, so nothing is held for good.
-create function public.claim_in_window(p_project_id uuid, p_created_at timestamptz, p_id uuid) returns boolean
-language sql stable
-set search_path = ''
-as $$
-  select (select count(*) from public.account_claims c
-          where c.project_id = p_project_id and c.status = 'pendiente' and (c.created_at, c.id) < (p_created_at, p_id))
-         < (select s.approver_window from public.claim_settings s)
-$$;
-
-revoke execute on function public.claim_in_window(uuid, timestamptz, uuid) from public, anon, authenticated;
-
--- Whether the caller may even see (and so reject) a pending claim: the office all of them; a resident those of her
--- project's window.
-create function public.claim_visible_ok(p_project_id uuid, p_created_at timestamptz, p_id uuid) returns boolean
-language sql stable
-set search_path = ''
-as $$
-  select case public.jwt_role()
-    when 'admin' then true
-    when 'residente' then public.is_project_member(p_project_id) and public.claim_in_window(p_project_id, p_created_at, p_id)
-    else false
-  end
-$$;
-
-revoke execute on function public.claim_visible_ok(uuid, timestamptz, uuid) from public, anon, authenticated;
-
--- Whether the caller may give that role (the one the person will end up with) to that claim: the office the three; a
--- resident only almacenista, on a claim she sees. Everyone else, none. `lider_regional` is not here: the document does
--- not say she approves, and the restrictive reading wins.
-create function public.claim_decider_ok(p_project_id uuid, p_role public.claimable_role, p_created_at timestamptz, p_id uuid)
-returns boolean
-language sql stable
-set search_path = ''
-as $$
-  select case public.jwt_role()
-    when 'admin' then true
-    when 'residente' then p_role = 'almacenista' and public.claim_visible_ok(p_project_id, p_created_at, p_id)
-    else false
-  end
-$$;
-
-revoke execute on function public.claim_decider_ok(uuid, public.claimable_role, timestamptz, uuid) from public, anon, authenticated;
-
--- Twenty decisions a minute per approver: a script cannot approve a crowd. Serialized per approver.
-create function public.check_decider_rate() returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform pg_advisory_xact_lock(hashtextextended('claim_decisions:' || auth.uid()::text, 0));
-  if (select count(*) from public.claim_decisions d
-      where d.decided_by = auth.uid() and d.decided_at > clock_timestamp() - interval '1 minute') >= 20 then
-    raise exception 'Estás decidiendo muy rápido. Espera un minuto.' using errcode = '54000';
-  end if;
-end;
-$$;
-
-revoke execute on function public.check_decider_rate() from public, anon, authenticated;
-
--- A code of six characters from 32 that cannot be mistaken (no 0, O, 1 or I), from the database's own strong
--- random: 32 divides 256, so every character is equally likely.
-create function public.new_join_code() returns text
+-- A one-time key: 8 characters from the 32 that cannot be mistaken (no 0, O, 1 or I), from pgcrypto's strong random:
+-- 32 divides 256, so every character is equally likely.
+create function public.new_activation_key() returns text
 language sql volatile
 security definer
 set search_path = ''
 as $$
   select string_agg(substr('23456789ABCDEFGHJKLMNPQRSTUVWXYZ', 1 + (get_byte(b.bytes, i) % 32), 1), '' order by i)
-  from (select uuid_send(gen_random_uuid()) as bytes) b, generate_series(0, 5) as i
+  from (select extensions.gen_random_bytes(8) as bytes) b, generate_series(0, 7) as i
 $$;
 
-revoke execute on function public.new_join_code() from public, anon, authenticated;
+revoke execute on function public.new_activation_key() from public, anon, authenticated;
 
--- The digest a code is stored and looked up by.
-create function public.join_code_digest(p_salt text, p_code text) returns text
+-- A key as the person typed it: upper case, with no spaces or hyphens (its alphabet has none).
+create function public.access_normalise_key(p_key text) returns text
 language sql immutable
 set search_path = ''
 as $$
-  select encode(sha256(convert_to(p_salt || ':' || p_code, 'UTF8')), 'hex')
+  select upper(regexp_replace(coalesce(p_key, ''), '[\s-]', '', 'g'))
 $$;
 
-revoke execute on function public.join_code_digest(text, text) from public, anon, authenticated;
+revoke execute on function public.access_normalise_key(text) from public, anon, authenticated;
 
--- What keeps the queue bounded without a job: the expiry of claims nobody decided, the blanking of rejected and
--- expired ones after the retention, and the deletion of the wrong-code counter after a week. Each does at most a few
--- hundred rows (indexed) and runs from the calls that touch the queue, so nothing waits for a cron.
-create function public.claims_maintenance() returns void
+-- The PIN policy the database holds: 4 to 8 digits and nothing else (a PIN is typed on a number pad, in the field), and not
+-- one that is easy to guess: all one digit, a run up or down (1234, 4321, 7890), a block repeated (1212, 6969, 123123, 12341234), two
+-- pairs (1122), a year from 1940 to 2030, or one of the few PINs people choose most. 4 digits are only 10,000
+-- combinations, so the protection is the lockout (3 failures) and that nobody can read the hash; the server adds what the
+-- database cannot know — the digits of the person's own cédula — and mirrors these rules in `pin.ts`.
+create function public.access_common_pins() returns text[]
+language sql immutable
+set search_path = ''
+as $$
+  select array['2580', '1004', '2000', '1010', '0852', '1313', '2222', '1357', '2468', '1379', '1590', '1478', '1236',
+               '6174', '1020', '1030', '0007', '0001', '1007', '1024', '1230', '1580', '5683', '1717', '2323', '3030',
+               '1515', '2020', '1414', '8520', '0258', '1596', '7410', '3698']::text[]
+$$;
+
+revoke execute on function public.access_common_pins() from public, anon, authenticated;
+
+create function public.access_pin_ok(p_pin text) returns boolean
+language sql immutable
+set search_path = ''
+as $$
+  select p_pin is not null
+     and p_pin ~ '^[0-9]{4,8}$'
+     and p_pin !~ '^(.)\1*$'
+     and strpos('0123456789012345', p_pin) = 0
+     and strpos('9876543210987654', p_pin) = 0
+     and p_pin !~ '^(.{2,4})\1+$'
+     and p_pin !~ '^(.)\1(.)\2$'
+     and not (p_pin ~ '^[0-9]{4}$' and p_pin::integer between 1940 and 2030)
+     and p_pin <> all (public.access_common_pins())
+$$;
+
+revoke execute on function public.access_pin_ok(text) from public, anon, authenticated;
+
+-- The hash every check compares against when there is nothing real to compare (an unknown cédula, a retired person, a
+-- key already used): `crypt` runs once, at the same cost, whatever the answer, so timing says nothing about who exists.
+create function public.access_dummy_hash() returns text
+language sql immutable
+set search_path = ''
+as $$
+  select '$2a$12$2i/5clezjoF/nhsIz5Nk3ezF38h1zwaFet082HPA11qX21mPA4A8e'::text
+$$;
+
+revoke execute on function public.access_dummy_hash() from public, anon, authenticated;
+
+create function public.access_enabled() returns boolean
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((select s.cedula_access_enabled from public.access_settings s), false)
+$$;
+
+revoke execute on function public.access_enabled() from public, anon, authenticated;
+
+-- The consent text an activation must name: the newest published; null while none is (everything answers «no disponible»).
+create function public.current_consent() returns text
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select v.version from public.account_consent_versions v order by v.published_at desc, v.version desc limit 1
+$$;
+
+revoke execute on function public.current_consent() from public, anon, authenticated;
+
+-- Counts a failed attempt against a cédula digest, known or not (so the count tells nothing): three in a row lock it for
+-- 15 minutes, and each new lock doubles, up to a day. The counter of a digest nobody touched for a day is forgotten, a
+-- few at a time.
+create function public.access_record_failure(p_digest text) returns void
 language plpgsql
 security definer
 set search_path = ''
 as $$
 declare
-  s public.claim_settings;
+  c_threshold constant integer := 3;
+  c_first_lock constant interval := interval '15 minutes';
+  c_longest_lock constant interval := interval '24 hours';
+  v_row public.access_attempts;
 begin
-  select * into s from public.claim_settings;
-  -- At most once a minute, by one caller (the others go on): the cost of a call is reading this one row. The gate is
-  -- stamped BEFORE the work and outside the protected block, so an upkeep that fails is not tried again by every call.
-  if s.maintenance_at > now() - interval '1 minute' or not pg_try_advisory_xact_lock(hashtextextended('claims_maintenance', 0)) then
-    return;
+  delete from public.access_attempts a
+  where a.cedula_hmac in (select x.cedula_hmac from public.access_attempts x
+                          where x.updated_at < now() - interval '1 day' and (x.locked_until is null or x.locked_until < now())
+                          limit 100);
+  insert into public.access_attempts (cedula_hmac, failures) values (p_digest, 1)
+  on conflict (cedula_hmac) do update set failures = public.access_attempts.failures + 1, updated_at = now()
+  returning * into v_row;
+  if v_row.failures >= c_threshold then
+    update public.access_attempts
+    set failures = 0, lock_level = v_row.lock_level + 1, updated_at = now(),
+        locked_until = now() + least(c_first_lock * power(2, least(v_row.lock_level, 10)), c_longest_lock)
+    where cedula_hmac = p_digest;
+    -- A person who is locked out leaves a trace her approvers can read: someone may be guessing her PIN.
+    insert into public.people_events (person_id, event)
+    select p.id, 'bloqueada' from public.people p where p.cedula_hmac = p_digest;
   end if;
-  update public.claim_settings set maintenance_at = now();
-
-  -- The work is three statements over partial indexes, each limited to 300 rows, so a backlog is cleared over several
-  -- minutes. It is never worth the call that triggers it: whatever goes wrong inside is logged and the caller goes on
-  -- (the failed pass rolls back whole, and the next minute tries again).
-  begin
-    with expired as (
-      update public.account_claims c
-      set status = 'vencida', decided_at = now()
-      where c.id in (select x.id from public.account_claims x
-                     where x.status = 'pendiente' and x.created_at < now() - make_interval(days => s.pending_days)
-                     order by x.created_at limit 300)
-        and c.status = 'pendiente'
-      returning c.id
-    )
-    insert into public.claim_decisions (claim_id, decision) select id, 'vencida' from expired;
-
-    update public.account_claims c
-    set claimed_name = 'Borrado', company = 'Borrado', cedula_hmac = repeat('0', 64), cedula_last4 = '0000',
-        person_id = null, solarverso_id = null, erased_at = now()
-    where c.id in (select x.id from public.account_claims x
-                   where x.erased_at is null and x.status in ('rechazada', 'vencida')
-                     and x.decided_at < now() - make_interval(days => s.retention_days)
-                   order by x.decided_at limit 300);
-
-    delete from public.claim_attempts a
-    where a.id in (select x.id from public.claim_attempts x where x.created_at < now() - interval '7 days' limit 300);
-  exception when others then
-    raise warning 'claims_maintenance: % (%)', sqlerrm, sqlstate;
-  end;
 end;
 $$;
 
-revoke execute on function public.claims_maintenance() from public, anon, authenticated;
+revoke execute on function public.access_record_failure(text) from public, anon, authenticated;
 
--- What a phone needs to know BEFORE it makes an anonymous account: whether claims are open and whether the consent
--- text is published (the claim names the latest one). Two booleans, no counts, for anyone: a visitor can ask, so nobody
--- needs a session — and a phone that learns «closed» makes no account that would wait for nothing.
-create function public.claim_availability() returns table (claims_open boolean, consent_published boolean)
-language sql stable
+-- THE ONE CHECK of a credential, for every entry point. Serialized per digest, so a flood in parallel cannot step over the
+-- count. A locked digest answers `bloqueada` with the seconds left and checks nothing. Otherwise `crypt` runs ONCE
+-- against the person's hash — the key (status `registrada`, not used, not expired) or the PIN (status `activo`) — or
+-- against the dummy hash when there is none; a wrong answer is counted and always the same `credenciales_invalidas`;
+-- a right one clears the count. It answers a value and never raises, so the count it just made is kept.
+create function public.access_verify(p_digest text, p_credential public.access_credential, p_secret text)
+returns table (outcome public.access_outcome, retry integer, person uuid)
+language plpgsql
 security definer
 set search_path = ''
 as $$
-  select s.claims_open, exists (select 1 from public.account_consent_versions)
-  from public.claim_settings s
+#variable_conflict use_column
+declare
+  v_row public.access_attempts;
+  v_person public.people;
+  v_credentials public.person_credentials;
+  v_hash text;
+  v_ok boolean;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('access:' || p_digest, 0));
+  select * into v_row from public.access_attempts a where a.cedula_hmac = p_digest;
+  if found and v_row.locked_until is not null and v_row.locked_until > now() then
+    return query select 'bloqueada'::public.access_outcome, ceil(extract(epoch from v_row.locked_until - now()))::integer, null::uuid;
+    return;
+  end if;
+
+  select * into v_person from public.people p where p.cedula_hmac = p_digest;
+  if found then
+    select * into v_credentials from public.person_credentials c where c.person_id = v_person.id;
+  end if;
+  v_hash := case
+    when v_person.id is null then null
+    when p_credential = 'clave' then
+      case when v_person.status = 'registrada' and v_credentials.key_hash is not null and v_credentials.key_expires_at > now()
+           then v_credentials.key_hash end
+    else
+      case when v_person.status = 'activo' then v_credentials.pin_hash end
+  end;
+  v_ok := v_hash is not null
+          and extensions.crypt(coalesce(p_secret, ''), v_hash) = v_hash;
+  if v_hash is null then
+    -- The same work for nothing: the answer is already known, the time must not say so.
+    perform extensions.crypt(coalesce(p_secret, ''), public.access_dummy_hash());
+  end if;
+
+  if v_ok then
+    delete from public.access_attempts a where a.cedula_hmac = p_digest;
+    return query select 'ok'::public.access_outcome, null::integer, v_person.id;
+  else
+    perform public.access_record_failure(p_digest);
+    return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::uuid;
+  end if;
+end;
 $$;
 
-revoke execute on function public.claim_availability() from public;
-grant execute on function public.claim_availability() to anon, authenticated;
+revoke execute on function public.access_verify(text, public.access_credential, text) from public, anon, authenticated;
+
+-- Binds an account to a person: her assignment to her project, on this account. Called with the account locked out of
+-- any other person (the unique key of `people.user_id` says one account, one person).
+create function public.access_assign(p_person public.people, p_user uuid) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended('project_assignments:' || p_user::text, 0));
+  if not exists (select 1 from public.project_assignments a
+                 where a.user_id = p_user and a.ended_at is null and a.project_id = p_person.project_id) then
+    update public.project_assignments set ended_at = now(), ended_by = auth.uid() where user_id = p_user and ended_at is null;
+    insert into public.project_assignments (user_id, user_name, project_id, assigned_by)
+    values (p_user, left(p_person.full_name, 120), p_person.project_id, p_person.created_by);
+  end if;
+end;
+$$;
+
+revoke execute on function public.access_assign(public.people, uuid) from public, anon, authenticated;
+
+-- ─── Entering ────────────────────────────────────────────────────────────────
+
+-- Checks a cédula and a key WITHOUT binding anything: the same verification and the same counting as `activate_account`,
+-- for the server to call before it creates the account of a phone, so a wrong attempt makes no account at all. It is
+-- open to a visitor (the server asks with the public key), and the server does not trust it: `activate_account` checks
+-- again with the new account's session.
+create function public.precheck_activation(p_cedula_hmac text, p_key text, p_consent_version text)
+returns table (outcome public.access_outcome, retry_after_seconds integer, required_consent text)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_current text := public.current_consent();
+  v_check record;
+begin
+  if p_cedula_hmac is null or p_cedula_hmac !~ '^[0-9a-f]{64}$' then
+    raise exception 'La solicitud está incompleta.' using errcode = '22023';
+  end if;
+  if not public.access_enabled() or v_current is null then
+    return query select 'no_disponible'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
+  select * into v_check from public.access_verify(p_cedula_hmac, 'clave', public.access_normalise_key(p_key));
+  if v_check.outcome <> 'ok' then
+    return query select v_check.outcome, v_check.retry, null::text;
+  elsif p_consent_version is distinct from v_current then
+    return query select 'consentimiento_requerido'::public.access_outcome, null::integer, v_current;
+  else
+    return query select 'ok'::public.access_outcome, null::integer, null::text;
+  end if;
+end;
+$$;
+
+revoke execute on function public.precheck_activation(text, text, text) from public;
+grant execute on function public.precheck_activation(text, text, text) to anon, authenticated;
+
+create function public.precheck_sign_in(p_cedula_hmac text, p_pin text, p_consent_version text)
+returns table (outcome public.access_outcome, retry_after_seconds integer, required_consent text)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_current text := public.current_consent();
+  v_check record;
+  v_accepted text;
+begin
+  if p_cedula_hmac is null or p_cedula_hmac !~ '^[0-9a-f]{64}$' then
+    raise exception 'La solicitud está incompleta.' using errcode = '22023';
+  end if;
+  if not public.access_enabled() or v_current is null then
+    return query select 'no_disponible'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
+  select * into v_check from public.access_verify(p_cedula_hmac, 'pin', p_pin);
+  if v_check.outcome <> 'ok' then
+    return query select v_check.outcome, v_check.retry, null::text;
+    return;
+  end if;
+  select c.consent_version into v_accepted from public.person_credentials c where c.person_id = v_check.person;
+  if v_accepted is distinct from v_current and p_consent_version is distinct from v_current then
+    return query select 'consentimiento_requerido'::public.access_outcome, null::integer, v_current;
+  else
+    return query select 'ok'::public.access_outcome, null::integer, null::text;
+  end if;
+end;
+$$;
+
+revoke execute on function public.precheck_sign_in(text, text, text) from public;
+grant execute on function public.precheck_sign_in(text, text, text) to anon, authenticated;
+
+-- The first entry of a registered person: her cédula, the one-time key and a PIN of her own. Called with the
+-- session of the (anonymous) account of her phone. A wrong key, an expired or used one and an unknown cédula answer the
+-- same, and are counted against the cédula, not against the account. It needs the CURRENT consent text, recorded with
+-- its time. Binds this account to her, activates her and puts the account on her project: the role applies from now on.
+create function public.activate_account(p_cedula_hmac text, p_key text, p_pin text, p_consent_version text)
+returns table (outcome public.access_outcome, retry_after_seconds integer, required_consent text)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_uid uuid := auth.uid();
+  v_current text := public.current_consent();
+  v_check record;
+  v_person public.people;
+begin
+  if v_uid is null then
+    raise exception 'Inicia sesión.' using errcode = '42501';
+  end if;
+  -- An account an operator gave a role to is not one of these.
+  if nullif(auth.jwt() -> 'app_metadata' ->> 'role', '') is not null then
+    raise exception 'Esta cuenta ya tiene un rol.' using errcode = '42501';
+  end if;
+  if p_cedula_hmac is null or p_cedula_hmac !~ '^[0-9a-f]{64}$' then
+    raise exception 'La solicitud está incompleta.' using errcode = '22023';
+  end if;
+  if not public.access_enabled() or v_current is null then
+    return query select 'no_disponible'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
+  if not public.access_pin_ok(p_pin) then
+    return query select 'pin_no_valido'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
+
+  select * into v_check from public.access_verify(p_cedula_hmac, 'clave', public.access_normalise_key(p_key));
+  if v_check.outcome <> 'ok' then
+    return query select v_check.outcome, v_check.retry, null::text;
+    return;
+  end if;
+  if p_consent_version is distinct from v_current then
+    return query select 'consentimiento_requerido'::public.access_outcome, null::integer, v_current;
+    return;
+  end if;
+  if exists (select 1 from public.people x where x.user_id = v_uid) then
+    raise exception 'Esta cuenta ya es de otra persona.' using errcode = '42501';
+  end if;
+
+  select * into v_person from public.people p where p.id = v_check.person for update;
+  update public.person_credentials
+  set pin_hash = extensions.crypt(p_pin, extensions.gen_salt('bf', 12)), pin_set_at = now(),
+      key_hash = null, key_expires_at = null, consent_version = v_current, consented_at = now()
+  where person_id = v_person.id;
+  update public.people set user_id = v_uid, status = 'activo', activated_at = now() where id = v_person.id;
+  perform public.access_assign(v_person, v_uid);
+  insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
+  values (v_person.id, 'activada', v_uid, left(v_person.full_name, 120), v_uid, v_person.project_id);
+  return query select 'ok'::public.access_outcome, null::integer, null::text;
+end;
+$$;
+
+revoke execute on function public.activate_account(text, text, text, text) from public, anon;
+grant execute on function public.activate_account(text, text, text, text) to authenticated;
+
+-- A person who already has a PIN enters on a new phone (or after a reinstall): cédula and PIN, from the
+-- session of the new account. The same counting and the same answers as the key; a retired person, or one with no
+-- PIN, answers like a wrong one. The binding MOVES to this account: the old phone loses its role at once, its
+-- assignment ends in the same statement and its `my_account_status()` says it was replaced. When the consent text
+-- changed since she accepted, nothing moves until the new version is named.
+create function public.sign_in_with_cedula(p_cedula_hmac text, p_pin text, p_consent_version text default null)
+returns table (outcome public.access_outcome, retry_after_seconds integer, required_consent text)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_uid uuid := auth.uid();
+  v_current text := public.current_consent();
+  v_check record;
+  v_person public.people;
+  v_accepted text;
+  v_previous uuid;
+begin
+  if v_uid is null then
+    raise exception 'Inicia sesión.' using errcode = '42501';
+  end if;
+  if nullif(auth.jwt() -> 'app_metadata' ->> 'role', '') is not null then
+    raise exception 'Esta cuenta ya tiene un rol.' using errcode = '42501';
+  end if;
+  if p_cedula_hmac is null or p_cedula_hmac !~ '^[0-9a-f]{64}$' then
+    raise exception 'La solicitud está incompleta.' using errcode = '22023';
+  end if;
+  if not public.access_enabled() or v_current is null then
+    return query select 'no_disponible'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
+
+  select * into v_check from public.access_verify(p_cedula_hmac, 'pin', p_pin);
+  if v_check.outcome <> 'ok' then
+    return query select v_check.outcome, v_check.retry, null::text;
+    return;
+  end if;
+  select c.consent_version into v_accepted from public.person_credentials c where c.person_id = v_check.person;
+  if v_accepted is distinct from v_current and p_consent_version is distinct from v_current then
+    return query select 'consentimiento_requerido'::public.access_outcome, null::integer, v_current;
+    return;
+  end if;
+  if exists (select 1 from public.people x where x.user_id = v_uid and x.id <> v_check.person) then
+    raise exception 'Esta cuenta ya es de otra persona.' using errcode = '42501';
+  end if;
+
+  select * into v_person from public.people p where p.id = v_check.person for update;
+  if v_accepted is distinct from v_current then
+    update public.person_credentials set consent_version = v_current, consented_at = now() where person_id = v_person.id;
+  end if;
+  if v_person.user_id is distinct from v_uid then
+    v_previous := v_person.user_id;
+    update public.people set user_id = v_uid where id = v_person.id;
+    perform public.access_assign(v_person, v_uid);
+    insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
+    values (v_person.id, 'entro_en_otro_telefono', v_uid, left(v_person.full_name, 120), v_previous, v_person.project_id);
+  end if;
+  return query select 'ok'::public.access_outcome, null::integer, null::text;
+end;
+$$;
+
+revoke execute on function public.sign_in_with_cedula(text, text, text) from public, anon;
+grant execute on function public.sign_in_with_cedula(text, text, text) to authenticated;
+
+-- The bound account changes its PIN: the current one is checked as at the door (same counting, same lock).
+create function public.change_pin(p_current text, p_new text)
+returns table (outcome public.access_outcome, retry_after_seconds integer, required_consent text)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_uid uuid := auth.uid();
+  v_person public.people;
+  v_check record;
+begin
+  if v_uid is null then
+    raise exception 'Inicia sesión.' using errcode = '42501';
+  end if;
+  select * into v_person from public.people p where p.user_id = v_uid and p.status = 'activo';
+  if not found then
+    raise exception 'Esta cuenta no tiene un PIN que cambiar.' using errcode = '42501';
+  end if;
+  if not public.access_enabled() then
+    return query select 'no_disponible'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
+  if not public.access_pin_ok(p_new) then
+    return query select 'pin_no_valido'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
+  select * into v_check from public.access_verify(v_person.cedula_hmac, 'pin', p_current);
+  if v_check.outcome <> 'ok' then
+    return query select v_check.outcome, v_check.retry, null::text;
+    return;
+  end if;
+  update public.person_credentials
+  set pin_hash = extensions.crypt(p_new, extensions.gen_salt('bf', 12)), pin_set_at = now()
+  where person_id = v_person.id;
+  insert into public.people_events (person_id, event, actor, actor_name, account_id)
+  values (v_person.id, 'pin_cambiado', v_uid, left(v_person.full_name, 120), v_uid);
+  return query select 'ok'::public.access_outcome, null::integer, null::text;
+end;
+$$;
+
+revoke execute on function public.change_pin(text, text) from public, anon;
+grant execute on function public.change_pin(text, text) to authenticated;
 
 -- ─── The account's own functions ─────────────────────────────────────────────
 
--- Where the account stands. `activa` when it has a role of the app (a token's or an approved one); then, from what
--- the database knows about this account alone: its person retired or moved to another phone, a claim waiting, the
--- last one rejected or expired, or nothing yet. This is also how a phone learns it was approved: it asks.
+-- Where the account stands: `activa` when it has a role of the app (a token's or its person's); `desactivada` when it
+-- is tied to a person who was retired, or was the account of one who entered on another phone or whose access was
+-- reset; `sin_reclamar` otherwise. This is also how a phone learns it was replaced: it asks.
 create function public.my_account_status() returns public.account_status
 language plpgsql stable
 security definer
@@ -764,15 +943,9 @@ begin
     return 'activa';
   end if;
   if exists (select 1 from public.people p where p.user_id = v_uid)
-     or exists (select 1 from public.claim_decisions d where d.previous_user_id = v_uid) then
+     or exists (select 1 from public.people_events e
+                where e.account_id = v_uid and e.event in ('entro_en_otro_telefono', 'clave_restablecida', 'retirada', 'movida')) then
     return 'desactivada';
-  end if;
-  if exists (select 1 from public.account_claims c where c.user_id = v_uid and c.status = 'pendiente') then
-    return 'pendiente';
-  end if;
-  if (select c.status from public.account_claims c where c.user_id = v_uid order by c.created_at desc, c.id limit 1)
-     in ('rechazada', 'vencida') then
-    return 'rechazada';
   end if;
   return 'sin_reclamar';
 end;
@@ -781,263 +954,182 @@ $$;
 revoke execute on function public.my_account_status() from public, anon;
 grant execute on function public.my_account_status() to authenticated;
 
--- The claim. The server sends the digest of the cédula, never the cédula; the project comes from its code or, when the
--- settings do not require the code, from the id the place chosen in the attendance has in Solarverso (the code wins
--- when both come). It answers an outcome instead of raising for what the phone must be told, so that a wrong code is
--- counted: an error would roll the count back. Whether the cédula exists, or has a phone, is never said: the same
--- lookups, the same insert, the same answer; the cap of claims per digest answers as the cap of the account does.
--- Serialized per account. While the settings say closed, it answers `reclamos_cerrados` to everyone.
-create function public.claim_account(
+-- ─── Registering ─────────────────────────────────────────────────────────────
+
+-- Who the caller may register or reset: the office anyone; a resident only a storekeeper of the project she works on
+-- today (that project exactly, not the terrain). The one message for every refusal.
+create function public.access_may_manage(p_role public.claimable_role, p_project_id uuid) returns boolean
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select case public.jwt_role()
+    when 'admin' then true
+    when 'residente' then p_role = 'almacenista' and exists (
+      select 1 from public.project_assignments mine
+      where mine.user_id = auth.uid() and mine.ended_at is null and mine.project_id = p_project_id)
+    else false
+  end
+$$;
+
+revoke execute on function public.access_may_manage(public.claimable_role, uuid) from public, anon, authenticated;
+
+-- A cap on how many keys one actor can ask for in a day, registering or resetting, and on how many cédulas she can
+-- try: without it a resident could use «ya está registrada» to ask the company which cédulas it knows. Nobody reads it.
+create table public.access_issues (
+  id uuid primary key default gen_random_uuid(),
+  actor uuid not null references auth.users (id) on delete cascade,
+  issued_at timestamptz not null default now()
+);
+create index access_issues_actor_idx on public.access_issues (actor, issued_at desc);
+alter table public.access_issues enable row level security;
+revoke all on public.access_issues from anon, authenticated;
+
+create function public.access_count_issue() returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  c_per_day constant integer := 100;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('access_issues:' || auth.uid()::text, 0));
+  delete from public.access_issues i where i.id in (select x.id from public.access_issues x where x.issued_at < now() - interval '2 days' limit 100);
+  if (select count(*) from public.access_issues i where i.actor = auth.uid() and i.issued_at > now() - interval '1 day') >= c_per_day then
+    raise exception 'Pediste muchas claves hoy. Intenta mañana.' using errcode = '54000';
+  end if;
+  insert into public.access_issues (actor) values (auth.uid());
+end;
+$$;
+
+revoke execute on function public.access_count_issue() from public, anon, authenticated;
+
+-- Registers a person for a project and hands back her ONE-TIME KEY, once: 8 characters, kept only as a salted bcrypt
+-- hash, valid 7 days, single use. A cédula that is already a person is NOT registered again: it answers
+-- `ya_registrada`, with the project and status only for the office (a resident sees them only when it is her own
+-- project). The audit event keeps who registered her, by the name she had.
+create function public.register_person(
+  p_project_id uuid,
   p_cedula_hmac text,
   p_last4 text,
   p_name text,
   p_company text,
-  p_consent_version text,
-  p_requested_role public.claimable_role,
-  p_solarverso_id integer default null,
-  p_code text default null
-) returns public.claim_outcome
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid := auth.uid();
-  v_name text := btrim(coalesce(p_name, ''));
-  v_company text := btrim(coalesce(p_company, ''));
-  s public.claim_settings;
-  v_project uuid;
-  v_consent text;
-  v_person public.people;
-  v_mine public.people;
-  v_kind public.claim_kind;
-  v_role public.claimable_role := p_requested_role;
-begin
-  if v_uid is null then
-    raise exception 'Inicia sesión.' using errcode = '42501';
-  end if;
-  select * into s from public.claim_settings;
-  if not s.claims_open then
-    return 'reclamos_cerrados';
-  end if;
-  -- What the phone built wrong, whatever the database knows.
-  if p_cedula_hmac is null or p_cedula_hmac !~ '^[0-9a-f]{64}$' or p_last4 is null or p_last4 !~ '^[0-9]{4}$'
-     or char_length(v_name) not between 3 and 120 or char_length(v_company) not between 1 and 80
-     or p_requested_role is null or p_consent_version is null then
-    raise exception 'La solicitud está incompleta.' using errcode = '22023';
-  end if;
-  if p_code is null and p_solarverso_id is null then
-    raise exception 'Falta la obra: el lugar o el código.' using errcode = '22023';
-  end if;
-  -- An account an operator gave a role to is not one of these.
-  if nullif(auth.jwt() -> 'app_metadata' ->> 'role', '') is not null then
-    raise exception 'Esta cuenta ya tiene un rol.' using errcode = '42501';
-  end if;
-
-  perform public.claims_maintenance();
-  perform pg_advisory_xact_lock(hashtextextended('account_claims:' || v_uid::text, 0));
-
-  if (select count(*) from public.claim_attempts a where a.user_id = v_uid and a.created_at > now() - interval '24 hours') >= 5 then
-    return 'demasiados_codigos';
-  end if;
-
-  -- The project: by its code (a digest lookup; case, spaces and hyphens are not part of a code: the alphabet has none) or, if the settings allow it, by the place's id. A wrong or missing
-  -- code, where it is required, answers like any wrong code and is counted.
-  if p_code is not null or s.claim_requires_code then
-    select j.project_id into v_project
-    from public.project_join_codes j join public.projects p on p.id = j.project_id
-    where j.code_sha256 = public.join_code_digest(j.code_salt, upper(regexp_replace(coalesce(p_code, ''), '[\s-]', '', 'g'))) and p.active;
-  else
-    select p.id into v_project from public.projects p where p.solarverso_id = p_solarverso_id and p.active;
-  end if;
-  if v_project is null then
-    insert into public.claim_attempts (user_id) values (v_uid);
-    return 'obra_desconocida';
-  end if;
-
-  select v.version into v_consent from public.account_consent_versions v order by v.published_at desc, v.version desc limit 1;
-  if v_consent is null then
-    return 'consentimiento_no_publicado';
-  end if;
-  if p_consent_version <> v_consent then
-    return 'consentimiento_desactualizado';
-  end if;
-  if exists (select 1 from public.account_claims c where c.user_id = v_uid and c.status = 'pendiente') then
-    return 'solicitud_pendiente';
-  end if;
-  -- The limits of THIS account only: nothing another account did can stop her, so nothing here tells her whether
-  -- a cédula had activity today.
-  if (select count(*) from public.account_claims c where c.user_id = v_uid and c.created_at > now() - interval '24 hours')
-       >= s.max_claims_per_account_day
-     or (select count(*) from public.account_claims c
-         where c.user_id = v_uid and c.cedula_hmac = p_cedula_hmac and c.created_at > now() - interval '24 hours')
-        >= s.max_claims_per_digest_account_day then
-    return 'demasiadas_solicitudes';
-  end if;
-  -- The project's queue: what waits and what was approved today. A rejected or expired claim frees its place.
-  if (select count(*) from public.account_claims c where c.project_id = v_project and c.status = 'pendiente') >= s.max_pending_per_project
-     or (select count(*) from public.account_claims c
-         where c.project_id = v_project and c.status in ('pendiente', 'aprobada')
-           and c.created_at > now() - interval '24 hours') >= s.max_claims_per_project_day then
-    return 'cola_llena';
-  end if;
-
-  -- What this account is, and what the cédula is: always both asked, so the work is the same.
-  select * into v_mine from public.people p where p.user_id = v_uid;
-  select * into v_person from public.people p where p.cedula_hmac = p_cedula_hmac;
-  v_kind := case
-    when v_mine.id is not null and v_mine.id is not distinct from v_person.id then 'traslado'
-    when v_person.id is not null and v_person.user_id is not null and v_person.user_id <> v_uid then 'cambio_de_telefono'
-    else 'nuevo'
-  end;
-  if v_kind = 'traslado' then
-    -- Her role is hers; she asks only for another project.
-    v_role := v_mine.role;
-    if exists (select 1 from public.project_assignments a
-               where a.user_id = v_uid and a.ended_at is null and a.project_id = v_project) then
-      raise exception 'Ya estás en esa obra.' using errcode = '22023';
-    end if;
-  end if;
-
-  insert into public.account_claims (
-    user_id, project_id, solarverso_id, requested_role, kind, cedula_hmac, cedula_last4, claimed_name, company,
-    person_id, consent_version
-  ) values (
-    v_uid, v_project, case when p_code is not null then null else p_solarverso_id end, v_role, v_kind, p_cedula_hmac,
-    p_last4, v_name, v_company, v_person.id, p_consent_version
-  );
-  return 'recibido';
-end;
-$$;
-
-revoke execute on function public.claim_account(text, text, text, text, text, public.claimable_role, integer, text) from public, anon;
-grant execute on function public.claim_account(text, text, text, text, text, public.claimable_role, integer, text) to authenticated;
-
--- «Corregir mis datos»: the pending claim is withdrawn. It counts for the day's five.
-create function public.cancel_my_claim() returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_claim uuid;
-begin
-  if auth.uid() is null then
-    raise exception 'Inicia sesión.' using errcode = '42501';
-  end if;
-  perform pg_advisory_xact_lock(hashtextextended('account_claims:' || auth.uid()::text, 0));
-  update public.account_claims
-  set status = 'rechazada', decided_by = auth.uid(), decided_at = now()
-  where user_id = auth.uid() and status = 'pendiente'
-  returning id into v_claim;
-  if v_claim is not null then
-    insert into public.claim_decisions (claim_id, decision, decided_by) values (v_claim, 'rechazada', auth.uid());
-  end if;
-end;
-$$;
-
-revoke execute on function public.cancel_my_claim() from public, anon;
-grant execute on function public.cancel_my_claim() to authenticated;
-
--- ─── What the approver sees ──────────────────────────────────────────────────
-
--- The pending claims of the projects of the caller: a resident's, the first of her project's window, oldest first;
--- the office's, all of them, saying which wait beyond the window. Never her own. The name is the one REGISTERED for
--- the person when the cédula is already one (a name typed later is only flagged), the last four digits, and whether
--- the cédula already has a phone — the digest itself never comes out. `effective_role` is what approving would give.
--- A resident sees the registered name and role of a person, and whether the same cédula waits elsewhere, only when
--- that person works at one of HER projects (or the claim is the person's own, a transfer): an accomplice account could
--- otherwise probe cédulas against the whole company. The office sees all of it.
-create function public.pending_claims(p_limit integer, p_offset integer)
-returns table (
-  id uuid,
-  claimed_name text,
-  name_differs boolean,
-  cedula_last4 text,
-  company text,
-  project_id uuid,
-  project_code text,
-  project_name text,
-  requested_role public.claimable_role,
-  effective_role public.claimable_role,
-  kind public.claim_kind,
-  cedula_linked boolean,
-  person_orphaned boolean,
-  duplicate_pending boolean,
-  held_for_office boolean,
-  can_decide boolean,
-  -- Why the caller cannot decide it, in words for her screen; null when she can.
-  cannot_decide_reason text,
-  created_at timestamptz,
-  -- How many pending claims the caller may see in all (not only this page); 0 on a page past the end.
-  total integer
+  p_role public.claimable_role
+) returns table (
+  outcome public.register_outcome,
+  person_id uuid,
+  activation_key text,
+  existing_project_code text,
+  existing_project_name text,
+  existing_status public.person_status
 )
 language plpgsql
 security definer
 set search_path = ''
 as $$
 #variable_conflict use_column
+declare
+  c_key_days constant integer := 7;
+  v_uid uuid := auth.uid();
+  v_name text := btrim(coalesce(p_name, ''));
+  v_company text := btrim(coalesce(p_company, ''));
+  v_existing public.people;
+  v_own_project boolean;
+  v_id uuid;
+  v_key text;
 begin
-  if auth.uid() is null or public.jwt_role() not in ('admin', 'residente') then
-    raise exception 'Solo quien aprueba personas ve las solicitudes.' using errcode = '42501';
+  if v_uid is null or p_role is null or p_project_id is null or not public.access_may_manage(p_role, p_project_id) then
+    raise exception 'No puedes registrar a esa persona.' using errcode = '42501';
   end if;
-  perform public.claims_maintenance();
+  if p_cedula_hmac is null or p_cedula_hmac !~ '^[0-9a-f]{64}$' or p_last4 is null or p_last4 !~ '^[0-9]{4}$'
+     or char_length(v_name) not between 3 and 120 or char_length(v_company) not between 1 and 80 then
+    raise exception 'La solicitud está incompleta.' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.projects p where p.id = p_project_id and p.active) then
+    raise exception 'La obra no existe o ya no está activa.' using errcode = '22023';
+  end if;
+  perform public.access_count_issue();
+  perform pg_advisory_xact_lock(hashtextextended('people:' || p_cedula_hmac, 0));
 
-  return query
-  with pending as (
-    select c.*, row_number() over (partition by c.project_id order by c.created_at, c.id) as pos
-    from public.account_claims c
-    where c.status = 'pendiente'
-  )
-  select
-    c.id,
-    case when v.registered_shown then coalesce(x.full_name, c.claimed_name) else c.claimed_name end,
-    v.registered_shown and x.id is not null and x.full_name is distinct from c.claimed_name,
-    c.cedula_last4, c.company, c.project_id, p.code, p.name, c.requested_role,
-    case when v.registered_shown then coalesce(x.role, c.requested_role) else c.requested_role end,
-    c.kind,
-    x.user_id is not null,
-    x.id is not null and x.user_id is null and x.status = 'activo',
-    exists (select 1 from public.account_claims d
-            where d.cedula_hmac = c.cedula_hmac and d.status = 'pendiente' and d.id <> c.id and d.user_id is distinct from c.user_id
-              and (public.jwt_role() = 'admin' or public.is_project_member(d.project_id))),
-    c.pos > (select s.approver_window from public.claim_settings s),
-    v.reason is null,
-    v.reason,
-    c.created_at,
-    (count(*) over ())::integer
-  from pending c
-  join public.projects p on p.id = c.project_id
-  left join public.people x on x.cedula_hmac = c.cedula_hmac
-  cross join lateral (
-    select public.jwt_role() = 'admin'
-           or x.user_id = c.user_id
-           or exists (select 1 from public.project_assignments a
-                      where a.user_id = x.user_id and a.ended_at is null and public.is_project_member(a.project_id)) as registered_shown,
-           case
-             when public.jwt_role() = 'admin' then null
-             when x.id is not null then 'Es una persona ya registrada (otro teléfono, otra obra o sin cuenta): lo resuelve la oficina.'
-             when c.requested_role <> 'almacenista' then 'Solo la oficina da el rol de residente o de SST.'
-           end as reason
-  ) v
-  where c.user_id <> auth.uid()
-    and (public.jwt_role() = 'admin'
-         or (public.is_project_member(c.project_id) and c.pos <= (select s.approver_window from public.claim_settings s)))
-  order by c.created_at, c.id
-  limit least(greatest(p_limit, 1), 200)
-  offset greatest(p_offset, 0);
+  select * into v_existing from public.people x where x.cedula_hmac = p_cedula_hmac;
+  if found then
+    v_own_project := public.jwt_role() = 'admin' or v_existing.project_id = p_project_id;
+    return query
+    select 'ya_registrada'::public.register_outcome,
+           case when v_own_project then v_existing.id end,
+           null::text,
+           (select p.code from public.projects p where p.id = v_existing.project_id and v_own_project),
+           (select p.name from public.projects p where p.id = v_existing.project_id and v_own_project),
+           case when v_own_project then v_existing.status end;
+    return;
+  end if;
+
+  v_key := public.new_activation_key();
+  insert into public.people (full_name, cedula_hmac, cedula_last4, company, role, project_id, created_by)
+  values (v_name, p_cedula_hmac, p_last4, v_company, p_role, p_project_id, v_uid)
+  returning id into v_id;
+  insert into public.person_credentials (person_id, key_hash, key_issued_at, key_expires_at)
+  values (v_id, extensions.crypt(v_key, extensions.gen_salt('bf', 12)), now(), now() + make_interval(days => c_key_days));
+  insert into public.people_events (person_id, event, actor, actor_name, project_id)
+  values (v_id, 'registrada', v_uid, left(public.author_display_name(), 120), p_project_id);
+
+  return query select 'registrada'::public.register_outcome, v_id, v_key, null::text, null::text, null::public.person_status;
 end;
 $$;
 
-revoke execute on function public.pending_claims(integer, integer) from public, anon;
-grant execute on function public.pending_claims(integer, integer) to authenticated;
+revoke execute on function public.register_person(uuid, text, text, text, text, public.claimable_role) from public, anon;
+grant execute on function public.register_person(uuid, text, text, text, text, public.claimable_role) to authenticated;
 
--- ─── The people an approver can retire ───────────────────────────────────────
+-- Gives a person back her way in: the PIN and any key outstanding stop working, the account she was bound to
+-- loses its role AT ONCE (and its assignment, through the trigger), the count of failed attempts is cleared (a locked
+-- person can be reset), and a new one-time key comes back, once. The same authority as retiring: the office anyone, a
+-- resident her own project's storekeepers. A retired person is reinstated first.
+create function public.reset_access(p_person_id uuid) returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  c_key_days constant integer := 7;
+  v_uid uuid := auth.uid();
+  v_person public.people;
+  v_key text;
+begin
+  if v_uid is null or public.jwt_role() not in ('admin', 'residente') then
+    raise exception 'No puedes restablecer a esa persona.' using errcode = '42501';
+  end if;
+  select * into v_person from public.people p where p.id = p_person_id for update;
+  if not found or not public.access_may_manage(v_person.role, v_person.project_id) then
+    raise exception 'No puedes restablecer a esa persona.' using errcode = '42501';
+  end if;
+  if v_person.status = 'retirado' then
+    raise exception 'Esa persona está retirada.' using errcode = '22023';
+  end if;
+  perform public.access_count_issue();
 
--- The people of the caller's project, so that a resident has the id `retire_person` takes: the storekeepers with a
--- place on her own project (exactly the one `retire_person` checks), not herself; the office, every person, retired
--- and orphaned included. `can_retire` says whether she may retire that one (a resident only a storekeeper). Never the
--- digest. Oldest names first, a page at a time.
+  v_key := public.new_activation_key();
+  update public.people set status = 'registrada', user_id = null where id = v_person.id;
+  update public.person_credentials
+  set pin_hash = null, pin_set_at = null,
+      key_hash = extensions.crypt(v_key, extensions.gen_salt('bf', 12)), key_issued_at = now(),
+      key_expires_at = now() + make_interval(days => c_key_days)
+  where person_id = v_person.id;
+  delete from public.access_attempts a where a.cedula_hmac = v_person.cedula_hmac;
+  insert into public.people_events (person_id, event, actor, actor_name, account_id)
+  values (v_person.id, 'clave_restablecida', v_uid, left(public.author_display_name(), 120), v_person.user_id);
+  return v_key;
+end;
+$$;
+
+revoke execute on function public.reset_access(uuid) from public, anon;
+grant execute on function public.reset_access(uuid) to authenticated;
+
+-- ─── The people an approver can manage ───────────────────────────────────────
+
+-- The people of the caller's project, so that a resident has the id `retire_person` and `reset_access` take: the
+-- storekeepers of the project she works on today, registered or active, not the retired; the office, every person.
+-- `can_retire` says whether the caller may retire her (and reset her); the last security event says whether someone
+-- entered on another phone or the person was locked out by failed attempts, so an intrusion is noticed. Never the digest. Names first, a page at a time.
 create function public.people_of_my_project(p_limit integer, p_offset integer)
 returns table (
   id uuid,
@@ -1050,7 +1142,11 @@ returns table (
   project_code text,
   project_name text,
   since timestamptz,
-  can_retire boolean
+  can_retire boolean,
+  -- The last thing worth an approver's attention in the last 14 days (`entro_en_otro_telefono` or `bloqueada`), since
+  -- the last reset; null when there is none.
+  last_security_event public.person_event,
+  last_security_event_at timestamptz
 )
 language plpgsql stable
 security definer
@@ -1059,21 +1155,29 @@ as $$
 #variable_conflict use_column
 begin
   if auth.uid() is null or public.jwt_role() not in ('admin', 'residente') then
-    raise exception 'Solo quien aprueba personas ve a las personas de la obra.' using errcode = '42501';
+    raise exception 'Solo quien registra personas ve a las personas de la obra.' using errcode = '42501';
   end if;
 
   return query
   select
-    x.id, x.full_name, x.cedula_last4, x.company, x.role, x.status, a.project_id, pr.code, pr.name,
-    coalesce(a.assigned_at, x.created_at),
-    x.status = 'activo'
+    x.id, x.full_name, x.cedula_last4, x.company, x.role, x.status, x.project_id, pr.code, pr.name,
+    coalesce(x.activated_at, x.created_at),
+    x.status <> 'retirado',
+    sec.event,
+    sec.created_at
   from public.people x
-  left join public.project_assignments a on a.user_id = x.user_id and a.ended_at is null
-  left join public.projects pr on pr.id = a.project_id
-  where public.jwt_role() = 'admin'
-     or (x.status = 'activo' and x.role = 'almacenista' and x.user_id is distinct from auth.uid()
-         and exists (select 1 from public.project_assignments mine
-                     where mine.user_id = auth.uid() and mine.ended_at is null and mine.project_id = a.project_id))
+  join public.projects pr on pr.id = x.project_id
+  left join lateral (
+    select e.event, e.created_at from public.people_events e
+    where e.person_id = x.id and e.event in ('entro_en_otro_telefono', 'bloqueada') and e.created_at > now() - interval '14 days'
+      and not exists (select 1 from public.people_events r where r.person_id = x.id and r.event = 'clave_restablecida' and r.created_at > e.created_at)
+    order by e.created_at desc limit 1
+  ) sec on true
+  where x.erased_at is null
+    and (public.jwt_role() = 'admin'
+         or (x.status <> 'retirado' and x.role = 'almacenista'
+             and exists (select 1 from public.project_assignments mine
+                         where mine.user_id = auth.uid() and mine.ended_at is null and mine.project_id = x.project_id)))
   order by x.full_name, x.id
   limit least(greatest(p_limit, 1), 200)
   offset greatest(p_offset, 0);
@@ -1083,158 +1187,11 @@ $$;
 revoke execute on function public.people_of_my_project(integer, integer) from public, anon;
 grant execute on function public.people_of_my_project(integer, integer) to authenticated;
 
--- ─── Deciding ────────────────────────────────────────────────────────────────
-
--- Approves: the person exists (or her phone moves), the role is hers from this commit on, and she works on the
--- project of the claim. One answer for «not yours» and «no such claim». The approver may change the role asked,
--- within what she may give; a transfer or a phone change keeps the role the person has.
-create function public.approve_claim(p_claim_id uuid, p_role public.claimable_role) returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid := auth.uid();
-  v_claim public.account_claims;
-  v_person public.people;
-  v_mine public.people;
-  v_role public.claimable_role := p_role;
-  v_previous uuid;
-  v_name text;
-  v_person_id uuid;
-begin
-  if v_uid is null or public.jwt_role() not in ('admin', 'residente') then
-    raise exception 'No puedes decidir esa solicitud.' using errcode = '42501';
-  end if;
-  perform public.claims_maintenance();
-
-  select * into v_claim from public.account_claims c where c.id = p_claim_id for update;
-  if not found or v_claim.user_id is not distinct from v_uid
-     or not public.claim_visible_ok(v_claim.project_id, v_claim.created_at, v_claim.id) then
-    raise exception 'No puedes decidir esa solicitud.' using errcode = '42501';
-  end if;
-  if v_claim.status <> 'pendiente' or v_claim.user_id is null
-     or v_claim.created_at < now() - make_interval(days => (select s.pending_days from public.claim_settings s)) then
-    raise exception 'Esa solicitud ya se decidió.' using errcode = '22023';
-  end if;
-
-  -- What the claim says about the cédula, again, at the moment of deciding.
-  perform pg_advisory_xact_lock(hashtextextended('people:' || v_claim.cedula_hmac, 0));
-  select * into v_person from public.people p where p.cedula_hmac = v_claim.cedula_hmac;
-  select * into v_mine from public.people p where p.user_id = v_claim.user_id;
-
-  if v_person.id is not null and v_person.status = 'retirado' then
-    raise exception 'La persona está retirada. Lo resuelve la oficina.' using errcode = '22023';
-  end if;
-  if v_mine.id is not null and v_mine.id is distinct from v_person.id then
-    raise exception 'Esta cuenta ya está ligada a otra persona. Lo resuelve la oficina.' using errcode = '22023';
-  end if;
-  if v_person.id is not null and v_person.user_id is not null and v_person.user_id <> v_claim.user_id
-     and v_claim.kind <> 'cambio_de_telefono' then
-    raise exception 'Esa cédula ya tiene cuenta. Lo resuelve la oficina.' using errcode = '22023';
-  end if;
-  -- A person who exists keeps her role: a transfer, a phone change or a new account for her moves her, it does not
-  -- promote her. A person whose account was deleted is bound to a new one only by the office.
-  if v_person.id is not null then
-    v_role := v_person.role;
-    -- A person who already exists — a new phone, an orphaned person, a move to another project — is the office's:
-    -- a resident cannot re-bind or move someone, whichever project she is at, or an accomplice account with a known
-    -- cédula would take over a storekeeper of any project.
-    if public.jwt_role() <> 'admin' then
-      raise exception 'Esa persona ya está registrada. Lo resuelve la oficina.' using errcode = '42501';
-    end if;
-  end if;
-
-  if not public.claim_decider_ok(v_claim.project_id, v_role, v_claim.created_at, v_claim.id) then
-    raise exception 'No puedes dar ese rol.' using errcode = '42501';
-  end if;
-  -- An account an operator gave a role to is never overwritten (nor given a second one).
-  if exists (select 1 from auth.users u
-             where u.id = v_claim.user_id and coalesce(u.raw_app_meta_data ->> 'role', '') <> '') then
-    raise exception 'Esa cuenta ya tiene un rol.' using errcode = '22023';
-  end if;
-  if not exists (select 1 from public.projects p where p.id = v_claim.project_id and p.active) then
-    raise exception 'La obra no existe o ya no está activa.' using errcode = '22023';
-  end if;
-  perform public.check_decider_rate();
-
-  if v_person.id is null then
-    insert into public.people (full_name, cedula_hmac, cedula_last4, company, role, user_id, created_by)
-    values (v_claim.claimed_name, v_claim.cedula_hmac, v_claim.cedula_last4, v_claim.company, v_role, v_claim.user_id, v_uid)
-    returning id into v_person_id;
-  else
-    v_person_id := v_person.id;
-    if v_person.user_id is distinct from v_claim.user_id then
-      -- A phone change: the link moves; the old account has no person any more, so no role at once, and the
-      -- trigger of `people` ends its assignment.
-      v_previous := v_person.user_id;
-      update public.people set user_id = v_claim.user_id, role = v_role where id = v_person.id;
-    end if;
-  end if;
-  -- The registered name, never a later typed one.
-  select p.full_name into v_name from public.people p where p.id = v_person_id;
-
-  -- Her project: the one of the claim, ending the one she had (same lock as `assign_project`).
-  perform pg_advisory_xact_lock(hashtextextended('project_assignments:' || v_claim.user_id::text, 0));
-  if not exists (select 1 from public.project_assignments a
-                 where a.user_id = v_claim.user_id and a.ended_at is null and a.project_id = v_claim.project_id) then
-    update public.project_assignments set ended_at = now(), ended_by = v_uid
-    where user_id = v_claim.user_id and ended_at is null;
-    insert into public.project_assignments (user_id, user_name, project_id, assigned_by)
-    values (v_claim.user_id, left(v_name, 120), v_claim.project_id, v_uid);
-  end if;
-
-  update public.account_claims
-  set status = 'aprobada', decided_by = v_uid, decided_at = now(), decided_role = v_role
-  where id = v_claim.id;
-  insert into public.claim_decisions (claim_id, decision, decided_by, decided_by_name, decided_role, previous_user_id)
-  values (v_claim.id, 'aprobada', v_uid, left(public.author_display_name(), 120), v_role, v_previous);
-end;
-$$;
-
-revoke execute on function public.approve_claim(uuid, public.claimable_role) from public, anon;
-grant execute on function public.approve_claim(uuid, public.claimable_role) to authenticated;
-
--- «No es de aquí»: whoever sees a claim may reject it (the safe direction). It leaves the account as it was, free
--- to ask again within its daily limit.
-create function public.reject_claim(p_claim_id uuid, p_reason public.claim_reject_reason default null) returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_uid uuid := auth.uid();
-  v_claim public.account_claims;
-begin
-  if v_uid is null or public.jwt_role() not in ('admin', 'residente') then
-    raise exception 'No puedes decidir esa solicitud.' using errcode = '42501';
-  end if;
-  perform public.claims_maintenance();
-  select * into v_claim from public.account_claims c where c.id = p_claim_id for update;
-  if not found or v_claim.user_id is not distinct from v_uid
-     or not public.claim_visible_ok(v_claim.project_id, v_claim.created_at, v_claim.id) then
-    raise exception 'No puedes decidir esa solicitud.' using errcode = '42501';
-  end if;
-  if v_claim.status <> 'pendiente'
-     or v_claim.created_at < now() - make_interval(days => (select s.pending_days from public.claim_settings s)) then
-    raise exception 'Esa solicitud ya se decidió.' using errcode = '22023';
-  end if;
-  perform public.check_decider_rate();
-
-  update public.account_claims set status = 'rechazada', decided_by = v_uid, decided_at = now() where id = v_claim.id;
-  insert into public.claim_decisions (claim_id, decision, decided_by, decided_by_name, reject_reason)
-  values (v_claim.id, 'rechazada', v_uid, left(public.author_display_name(), 120), p_reason);
-end;
-$$;
-
-revoke execute on function public.reject_claim(uuid, public.claim_reject_reason) from public, anon;
-grant execute on function public.reject_claim(uuid, public.claim_reject_reason) to authenticated;
-
--- ─── Revoking and erasing ────────────────────────────────────────────────────
+-- ─── Revoking, moving and erasing ────────────────────────────────────────────
 
 -- Retires a person: her role stops applying at once (`jwt_role()` asks for an active person), her assignment ends
--- through the trigger of `people`, and the event is kept. The office retires anyone; a resident, the storekeeper of
--- the project she works on today (that project exactly, not the terrain). A retired person is never approved again.
+-- through the trigger of `people`, any key outstanding stops working and the event is kept. The office retires anyone;
+-- a resident, the storekeeper of the project she works on today. A retired person cannot enter again.
 create function public.retire_person(p_person_id uuid) returns void
 language plpgsql
 security definer
@@ -1248,32 +1205,61 @@ begin
     raise exception 'No puedes retirar a esa persona.' using errcode = '42501';
   end if;
   select * into v_person from public.people p where p.id = p_person_id for update;
-  if not found
-     or (public.jwt_role() = 'residente' and not (
-           v_person.role = 'almacenista' and exists (
-             select 1 from public.project_assignments mine
-             join public.project_assignments hers on hers.project_id = mine.project_id
-             where mine.user_id = v_uid and mine.ended_at is null
-               and hers.user_id = v_person.user_id and hers.ended_at is null))) then
+  if not found or not public.access_may_manage(v_person.role, v_person.project_id) then
     raise exception 'No puedes retirar a esa persona.' using errcode = '42501';
   end if;
   if v_person.status = 'retirado' then
     raise exception 'Esa persona ya está retirada.' using errcode = '22023';
   end if;
-  perform public.check_decider_rate();
 
   update public.people set status = 'retirado', retired_at = now(), retired_by = v_uid where id = v_person.id;
-  insert into public.people_events (person_id, event, actor, actor_name)
-  values (v_person.id, 'retirada', v_uid, left(public.author_display_name(), 120));
+  update public.person_credentials set key_hash = null, key_expires_at = null where person_id = v_person.id;
+  insert into public.people_events (person_id, event, actor, actor_name, account_id)
+  values (v_person.id, 'retirada', v_uid, left(public.author_display_name(), 120), v_person.user_id);
 end;
 $$;
 
 revoke execute on function public.retire_person(uuid) from public, anon;
 grant execute on function public.retire_person(uuid) to authenticated;
 
--- Undoes a retirement made by mistake: only the office. The role applies again at once; the project does not come
--- back (the office assigns it again), and the event is kept next to the retirement.
+-- Undoes a retirement made by mistake: only the office. A person who had a PIN is active again, on the account she
+-- was bound to, and her project comes back; one who never activated is registered again and needs a new key
+-- (`reset_access`). The event is kept next to the retirement.
 create function public.reinstate_person(p_person_id uuid) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_person public.people;
+  v_active boolean;
+begin
+  if not public.is_admin() then
+    raise exception 'Solo la oficina reintegra a una persona.' using errcode = '42501';
+  end if;
+  select * into v_person from public.people p where p.id = p_person_id for update;
+  if not found or v_person.status <> 'retirado' or v_person.erased_at is not null then
+    raise exception 'Esa persona no está retirada.' using errcode = '22023';
+  end if;
+  select c.pin_hash is not null into v_active from public.person_credentials c where c.person_id = v_person.id;
+  update public.people
+  set status = case when v_active and user_id is not null then 'activo'::public.person_status else 'registrada'::public.person_status end,
+      retired_at = null, retired_by = null
+  where id = v_person.id;
+  if v_active and v_person.user_id is not null then
+    perform public.access_assign(v_person, v_person.user_id);
+  end if;
+  insert into public.people_events (person_id, event, actor, actor_name, account_id)
+  values (v_person.id, 'reinstalada', auth.uid(), left(public.author_display_name(), 120), v_person.user_id);
+end;
+$$;
+
+revoke execute on function public.reinstate_person(uuid) from public, anon;
+grant execute on function public.reinstate_person(uuid) to authenticated;
+
+-- Moves a person to another project: only the office. Her account, if she has one, leaves the old project and
+-- joins the new one in the same statement. The event keeps the new project.
+create function public.move_person(p_person_id uuid, p_project_id uuid) returns void
 language plpgsql
 security definer
 set search_path = ''
@@ -1282,89 +1268,67 @@ declare
   v_person public.people;
 begin
   if not public.is_admin() then
-    raise exception 'Solo la oficina reintegra a una persona.' using errcode = '42501';
+    raise exception 'Solo la oficina cambia a una persona de obra.' using errcode = '42501';
   end if;
   select * into v_person from public.people p where p.id = p_person_id for update;
-  if not found or v_person.status <> 'retirado' then
-    raise exception 'Esa persona no está retirada.' using errcode = '22023';
+  if not found or v_person.status = 'retirado' then
+    raise exception 'Esa persona no está registrada o está retirada.' using errcode = '22023';
   end if;
-  update public.people set status = 'activo', retired_at = null, retired_by = null where id = v_person.id;
+  if p_project_id is null or p_project_id = v_person.project_id
+     or not exists (select 1 from public.projects p where p.id = p_project_id and p.active) then
+    raise exception 'La obra no existe, no está activa o ya es la de la persona.' using errcode = '22023';
+  end if;
+  update public.people set project_id = p_project_id where id = v_person.id;
+  v_person.project_id := p_project_id;
+  if v_person.status = 'activo' and v_person.user_id is not null then
+    perform public.access_assign(v_person, v_person.user_id);
+  end if;
+  insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
+  values (v_person.id, 'movida', auth.uid(), left(public.author_display_name(), 120), v_person.user_id, p_project_id);
+end;
+$$;
+
+revoke execute on function public.move_person(uuid, uuid) from public, anon;
+grant execute on function public.move_person(uuid, uuid) to authenticated;
+
+-- Blanks a person who never activated (Ley 1581: the name, the company and the digest of someone who was registered
+-- and never came): the row stays, retired and marked, and the cédula can be registered again. Only the office.
+create function public.erase_person(p_person_id uuid) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_person public.people;
+  v_used boolean;
+begin
+  if not public.is_admin() then
+    raise exception 'Solo la oficina borra a una persona.' using errcode = '42501';
+  end if;
+  select * into v_person from public.people p where p.id = p_person_id for update;
+  select c.pin_set_at is not null into v_used from public.person_credentials c where c.person_id = p_person_id;
+  if not found or v_person.erased_at is not null or v_used then
+    raise exception 'Solo se borra a una persona que nunca activó su cuenta.' using errcode = '22023';
+  end if;
+  update public.people
+  set full_name = 'Borrado', company = 'Borrado', cedula_last4 = '0000',
+      cedula_hmac = encode(sha256(extensions.gen_random_bytes(32)), 'hex'),
+      status = 'retirado', retired_at = coalesce(retired_at, now()), retired_by = coalesce(retired_by, auth.uid()), erased_at = now()
+  where id = v_person.id;
+  update public.person_credentials set key_hash = null, key_expires_at = null where person_id = v_person.id;
   insert into public.people_events (person_id, event, actor, actor_name)
-  values (v_person.id, 'reinstalada', auth.uid(), left(public.author_display_name(), 120));
+  values (v_person.id, 'borrada', auth.uid(), left(public.author_display_name(), 120));
 end;
 $$;
 
-revoke execute on function public.reinstate_person(uuid) from public, anon;
-grant execute on function public.reinstate_person(uuid) to authenticated;
+revoke execute on function public.erase_person(uuid) from public, anon;
+grant execute on function public.erase_person(uuid) to authenticated;
 
--- Blanks the name, company and digest of one claim of a stranger (rejected or expired), keeping the row and its
--- decisions: what remains is that it happened, when and who decided. The office, or the operator at the SQL editor
--- (no session at all: `auth.uid()` is null there, and anon and the API's sessions never reach it).
-create function public.erase_claim(p_claim_id uuid) returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_status public.claim_status;
-begin
-  if auth.uid() is not null and not public.is_admin() then
-    raise exception 'Solo la oficina borra solicitudes.' using errcode = '42501';
-  end if;
-  select c.status into v_status from public.account_claims c where c.id = p_claim_id for update;
-  if not found then
-    raise exception 'Esa solicitud no existe.' using errcode = '22023';
-  end if;
-  if v_status not in ('rechazada', 'vencida') then
-    raise exception 'Solo se borra una solicitud rechazada o vencida.' using errcode = '22023';
-  end if;
-  update public.account_claims c
-  set claimed_name = 'Borrado', company = 'Borrado', cedula_hmac = repeat('0', 64), cedula_last4 = '0000',
-      person_id = null, solarverso_id = null, erased_at = coalesce(c.erased_at, now())
-  where c.id = p_claim_id;
-end;
-$$;
+-- ─── The switch ──────────────────────────────────────────────────────────────
 
-revoke execute on function public.erase_claim(uuid) from public, anon;
-grant execute on function public.erase_claim(uuid) to authenticated;
-
--- Before deleting the account of a stranger in the Supabase dashboard: closes what she had pending and blanks her
--- claims that were not approved (the approved ones belong to a person). Deleting the account is never blocked by these
--- tables: their keys to it become null.
-create function public.erase_claims_of(p_user_id uuid) returns integer
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_n integer;
-begin
-  if auth.uid() is not null and not public.is_admin() then
-    raise exception 'Solo la oficina borra solicitudes.' using errcode = '42501';
-  end if;
-  with closed as (
-    update public.account_claims c set status = 'rechazada', decided_at = now()
-    where c.user_id = p_user_id and c.status = 'pendiente'
-    returning c.id
-  )
-  insert into public.claim_decisions (claim_id, decision, decided_by) select id, 'rechazada', auth.uid() from closed;
-  update public.account_claims c
-  set claimed_name = 'Borrado', company = 'Borrado', cedula_hmac = repeat('0', 64), cedula_last4 = '0000',
-      person_id = null, solarverso_id = null, erased_at = coalesce(c.erased_at, now())
-  where c.user_id = p_user_id and c.status in ('rechazada', 'vencida');
-  get diagnostics v_n = row_count;
-  return v_n;
-end;
-$$;
-
-revoke execute on function public.erase_claims_of(uuid) from public, anon;
-grant execute on function public.erase_claims_of(uuid) to authenticated;
-
--- ─── The switch and the code of the project ──────────────────────────────────
-
--- Opens or closes claims, and says whether the project's code is required. Only an admin, through this function (the
--- operator may also update the row at the SQL editor).
-create function public.set_claim_settings(p_claims_open boolean, p_claim_requires_code boolean) returns void
+-- Opens or closes the way in for everyone: while closed, activation and sign-in answer `no_disponible`. Only the
+-- office; every change is kept, with who made it.
+create function public.set_cedula_access(p_enabled boolean) returns void
 language plpgsql
 security definer
 set search_path = ''
@@ -1373,173 +1337,18 @@ begin
   if not public.is_admin() then
     raise exception 'Solo la oficina cambia esto.' using errcode = '42501';
   end if;
-  if p_claims_open is null or p_claim_requires_code is null then
+  if p_enabled is null then
     raise exception 'Faltan datos.' using errcode = '22023';
   end if;
-  insert into public.claim_settings_log (changed_by, changed_by_name, before, after)
-  select auth.uid(), left(public.author_display_name(), 120), to_jsonb(s) - 'maintenance_at',
-         to_jsonb(s) - 'maintenance_at' || jsonb_build_object('claims_open', p_claims_open, 'claim_requires_code', p_claim_requires_code)
-  from public.claim_settings s;
-  update public.claim_settings
-  set claims_open = p_claims_open, claim_requires_code = p_claim_requires_code, updated_at = now(), updated_by = auth.uid();
+  insert into public.access_settings_log (changed_by, changed_by_name, before, after)
+  select auth.uid(), left(public.author_display_name(), 120), to_jsonb(s), to_jsonb(s) || jsonb_build_object('cedula_access_enabled', p_enabled)
+  from public.access_settings s;
+  update public.access_settings set cedula_access_enabled = p_enabled, updated_at = now(), updated_by = auth.uid();
 end;
 $$;
 
-revoke execute on function public.set_claim_settings(boolean, boolean) from public, anon;
-grant execute on function public.set_claim_settings(boolean, boolean) to authenticated;
-
--- Changes the named limits, within sane ranges; only an admin, and every change is kept. The ranges keep a mistake (or
--- an account that was taken) from opening the queue wide or shutting it for good; beyond them, a migration.
--- The bounds of each limit, in one place: `set_claim_limits` checks against them and the office's screen reads them,
--- so the page never keeps a copy that could drift.
-create function public.claim_limit_ranges() returns table (limit_name text, min_value integer, max_value integer)
-language plpgsql stable
-security definer
-set search_path = ''
-as $$
-begin
-  if not public.is_admin() then
-    raise exception 'Solo la oficina ve esto.' using errcode = '42501';
-  end if;
-  return query
-  select v.n, v.lo, v.hi from (values
-    ('approver_window', 5, 100),
-    ('max_pending_per_project', 10, 1000),
-    ('max_claims_per_project_day', 10, 500),
-    ('max_claims_per_account_day', 1, 10),
-    ('max_claims_per_digest_account_day', 1, 10),
-    ('pending_days', 3, 60),
-    ('retention_days', 7, 365)
-  ) as v (n, lo, hi);
-end;
-$$;
-
-revoke execute on function public.claim_limit_ranges() from public, anon;
-grant execute on function public.claim_limit_ranges() to authenticated;
-
-create function public.set_claim_limits(
-  p_approver_window integer,
-  p_max_pending_per_project integer,
-  p_max_claims_per_project_day integer,
-  p_max_claims_per_account_day integer,
-  p_max_claims_per_digest_account_day integer,
-  p_pending_days integer,
-  p_retention_days integer
-) returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  if not public.is_admin() then
-    raise exception 'Solo la oficina cambia esto.' using errcode = '42501';
-  end if;
-  if exists (
-    select 1
-    from (values
-      ('approver_window', p_approver_window),
-      ('max_pending_per_project', p_max_pending_per_project),
-      ('max_claims_per_project_day', p_max_claims_per_project_day),
-      ('max_claims_per_account_day', p_max_claims_per_account_day),
-      ('max_claims_per_digest_account_day', p_max_claims_per_digest_account_day),
-      ('pending_days', p_pending_days),
-      ('retention_days', p_retention_days)
-    ) as v (n, val)
-    join public.claim_limit_ranges() r on r.limit_name = v.n
-    where v.val is null or v.val not between r.min_value and r.max_value
-  ) then
-    raise exception 'Un límite está fuera de lo razonable.' using errcode = '22023';
-  end if;
-  insert into public.claim_settings_log (changed_by, changed_by_name, before, after)
-  select auth.uid(), left(public.author_display_name(), 120), to_jsonb(s) - 'maintenance_at',
-         to_jsonb(s) - 'maintenance_at' || jsonb_build_object(
-           'approver_window', p_approver_window, 'max_pending_per_project', p_max_pending_per_project,
-           'max_claims_per_project_day', p_max_claims_per_project_day, 'max_claims_per_account_day', p_max_claims_per_account_day,
-           'max_claims_per_digest_account_day', p_max_claims_per_digest_account_day, 'pending_days', p_pending_days,
-           'retention_days', p_retention_days)
-  from public.claim_settings s;
-  update public.claim_settings
-  set approver_window = p_approver_window, max_pending_per_project = p_max_pending_per_project,
-      max_claims_per_project_day = p_max_claims_per_project_day, max_claims_per_account_day = p_max_claims_per_account_day,
-      max_claims_per_digest_account_day = p_max_claims_per_digest_account_day, pending_days = p_pending_days,
-      retention_days = p_retention_days, updated_at = now(), updated_by = auth.uid();
-end;
-$$;
-
-revoke execute on function public.set_claim_limits(integer, integer, integer, integer, integer, integer, integer) from public, anon;
-grant execute on function public.set_claim_limits(integer, integer, integer, integer, integer, integer, integer) to authenticated;
-
--- When the code of the caller's project was last set (null if never): the code itself is stored as a digest and
--- cannot be read again.
-create function public.join_code_status() returns timestamptz
-language plpgsql stable
-security definer
-set search_path = ''
-as $$
-begin
-  if auth.uid() is null or public.jwt_role() not in ('admin', 'residente') then
-    raise exception 'Solo un residente o la oficina ve esto.' using errcode = '42501';
-  end if;
-  return (select j.rotated_at from public.project_join_codes j
-          join public.project_assignments a on a.project_id = j.project_id
-          where a.user_id = auth.uid() and a.ended_at is null);
-end;
-$$;
-
-revoke execute on function public.join_code_status() from public, anon;
-grant execute on function public.join_code_status() to authenticated;
-
--- Sets or rotates the code of a project and returns it, once: the old one stops working at once. A resident does it for
--- the project she works on today; the office for any (`p_project_id`) or, without it, for its own.
-create function public.rotate_join_code(p_project_id uuid default null) returns text
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  v_own uuid;
-  v_project uuid;
-  v_code text;
-  v_salt text;
-  i integer;
-begin
-  if auth.uid() is null or public.jwt_role() not in ('admin', 'residente') then
-    raise exception 'Solo un residente o la oficina cambia el código de una obra.' using errcode = '42501';
-  end if;
-  select a.project_id into v_own
-  from public.project_assignments a where a.user_id = auth.uid() and a.ended_at is null;
-  v_project := coalesce(p_project_id, v_own);
-  if v_project is null then
-    raise exception 'No tienes una obra asignada.' using errcode = '22023';
-  end if;
-  if public.jwt_role() = 'residente' and v_project is distinct from v_own then
-    raise exception 'Solo cambias el código de tu obra.' using errcode = '42501';
-  end if;
-  if not exists (select 1 from public.projects p where p.id = v_project and p.active) then
-    raise exception 'La obra no existe o ya no está activa.' using errcode = '22023';
-  end if;
-
-  perform pg_advisory_xact_lock(hashtextextended('project_join_codes:' || v_project::text, 0));
-  for i in 1..10 loop
-    begin
-      v_code := public.new_join_code();
-      -- Never a code another project already has (salts differ, so it is looked up digest by digest).
-      continue when exists (select 1 from public.project_join_codes j
-                            where j.project_id <> v_project and j.code_sha256 = public.join_code_digest(j.code_salt, v_code));
-      v_salt := encode(uuid_send(gen_random_uuid()), 'hex');
-      insert into public.project_join_codes (project_id, code_sha256, code_salt, rotated_by)
-      values (v_project, public.join_code_digest(v_salt, v_code), v_salt, auth.uid())
-      on conflict (project_id) do update
-        set code_sha256 = excluded.code_sha256, code_salt = excluded.code_salt, rotated_at = now(), rotated_by = excluded.rotated_by;
-      return v_code;
-    end;
-  end loop;
-  raise exception 'No se pudo crear el código. Intenta otra vez.' using errcode = '55000';
-end;
-$$;
-
-revoke execute on function public.rotate_join_code(uuid) from public, anon;
-grant execute on function public.rotate_join_code(uuid) to authenticated;
+revoke execute on function public.set_cedula_access(boolean) from public, anon;
+grant execute on function public.set_cedula_access(boolean) to authenticated;
 
 -- ─── The listings that read someone else's role ──────────────────────────────
 -- Each is the function as it was, with every `<alias>.raw_app_meta_data` read through
