@@ -642,6 +642,10 @@ obra, topes por obra) **ya no existe**.
 Justo después va **`20261203010000_terms_v2`** (sola, como las demás): publica la fila de los términos versión 2 (`2026-12-03`) si
 `terms_versions` existe, y no hace nada —lo dice— si no. Ver el paso 9 («Para encender después», O&M).
 
+Después de las dos van **`20261203020000_photo_of_the_day`** y **`20261203021000_photo_of_the_day_storage`** (la foto del día, ver
+el paso 11), **cada una sola, en su propia transacción**, en ese orden. Necesitan `my_accounts()` de esta migración (una persona
+que entra en otro teléfono sigue siendo dueña de sus fotos), así que no se aplican antes.
+
 Va **después** del paso 5 y **antes** del paso 7 (depende de `has_app_role`, `terms_versions` y `project_assignments` de esa
 tanda), sola, en su propia transacción, como las demás y **fuera de hora pico** (sus llaves toman un bloqueo
 `SHARE ROW EXCLUSIVE` sobre `auth.users` y `projects` hasta el commit). Solo agrega; reemplaza `jwt_role`,
@@ -738,7 +742,13 @@ existente (el depósito de los reportes queda como estaba).
    minutos). Tras 5 reclamaciones el cuadro se aparta (`publish_gave_up_at`) y ya no se reintenta; un administrador lo reabre con «Publicar de nuevo» (`reopen_photo_frame_publication`; queda quién y cuándo). El reintento es el cuadro
    siguiente de la obra, que prueba hasta 3 pendientes, los menos intentados primero. **No hay ruta programada:** los reportes
    tampoco la tienen para reintentarse (los reintenta el teléfono). Sin hilo en la obra no se publica.
-7. **Prueba:** `./scripts/test-db.sh` (bloque 172) y, en el proyecto de pruebas, que una persona de otra obra no lea ni mande, y
+7. **Dueña de sus fotos:** «mía» es la persona, con cualquier cuenta que haya tenido (`my_accounts()`, de la migración de cédula):
+   quien entra en otro teléfono reintenta con la cuenta nueva un cuadro que mandó la vieja y se le contesta «ya está guardado»;
+   otra persona no. `taken_by` sigue siendo la cuenta que actuó.
+8. **Prueba de humo tras desplegar (obligatoria):** subir un archivo al depósito `photo-day` con el token de un usuario y leer
+   `storage.objects.owner_id`: debe ser el uid de la sesión. Todo el diseño (`owns_photo_object` y el borrado) depende de eso;
+   si viniera nulo, crear un punto y mandar un cuadro responderían «la foto no está subida».
+9. **Prueba:** `./scripts/test-db.sh` (bloques 172 y 172b) y, en el proyecto de pruebas, que una persona de otra obra no lea ni mande, y
    que un administrador sin obra pueda crear un punto.
 
 ### Acceso por cédula y PIN: encendido

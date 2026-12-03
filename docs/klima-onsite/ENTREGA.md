@@ -22,6 +22,7 @@ sin tocar) y envía los reportes diarios por audio. Entra con cédula y PIN. La 
 | Página «Personas» e «Importar listado» | `web/app/features/people/**` | Construido esta noche; lógica probada, la página no se ha abierto en un navegador |
 | Registro de llegada a la minigranja | `src/onsite/presence/**`, servidor `site_presence` | Construido y revisado. La parte con la app cerrada va apagada en release |
 | Servidor de O&M, SST y almacenista, cinco puntos del audio | `web/**` | Construido y revisado |
+| Foto del día (una foto al día por punto de la obra, fotograma en la web) | `src/onsite/photo-day/**`, `web/app/features/fotograma/**`, `web/server/api/photo-points/**`, `photo-frames/**`, migraciones `20261203020000`/`021000` | Construido; dos rondas de revisión, especificación aprobada. Ver «Foto del día» |
 
 No está en la rama: la ráfaga de ubicación al llegar (rama `geo-rafaga`, con una ronda de arreglos pendiente).
 
@@ -130,12 +131,42 @@ real.
 falta decidir **cuándo** y **en qué orden** se les pasa a cédula, quién les entrega la clave, y si la web deja de ofrecerles el
 correo. Los residentes que solo tienen cédula (sin correo) siguen sin poder usar «Personas»: no se resolvió.
 
+## Foto del día
+
+**Qué es.** Cada día se le pide a la gente de una obra (residente, SST, almacenista) **una** foto desde el mismo lugar, para que con las
+semanas los cuadros armen un fotograma de la construcción. Cada obra tiene hasta 3 puntos con nombre; el residente crea el punto desde
+el teléfono (nombre, pista y foto de referencia) y la oficina lo renombra o retira desde `/fotograma`. En la cámara la referencia se ve
+en transparencia sobre la vista en vivo para encuadrar igual; hay «Otro encuadre» cuando no se puede. El primer cuadro del día de cada
+punto se publica en el hilo de Discord de la obra. Es opcional y callada: una tarjeta pequeña al final de la casa; nunca frena un reporte
+ni la asistencia.
+
+**Dónde está.** Teléfono: `src/onsite/photo-day/**` (la cola de cuadros vive en `onsite.db` y sale con la bandeja de salida, por
+**persona**, con la misma regla que los reportes). Servidor: `web/server/api/photo-points/**` y `photo-frames/**`,
+`web/server/utils/photos-repository.ts`, `publish-photo-frame.ts`. Web: `web/app/features/fotograma/**` y `web/app/pages/fotograma.vue`.
+Base: `20261203020000_photo_of_the_day` y `20261203021000_photo_of_the_day_storage` (después de la de cédula y la de términos; cada una sola,
+en su transacción). Detalle en `web/docs/operacion.md` §11 y `web/docs/ARCHITECTURE.md`.
+
+**Estado de revisión.** Dos rondas de revisión independiente; la especificación quedó aprobada. Límites que quedan, dichos sin adorno:
+la base no puede leer bytes (quien se salte el servidor puede dejar un archivo propio sin limpiar en la carpeta de su obra; nada sale
+crudo del servidor); un post a Discord que salió y cuya marca no se escribió puede repetirse pasados 5 minutos; no hay prueba de
+concurrencia real contra Postgres del tope de 3 ni del primero del día; no se arregló que una tarjeta de «no se pudo enviar» reemplace la
+petición del día (el descarte es de un toque) ni que la hora de captura de una foto tardía sea palabra del teléfono (igual que en los
+reportes).
+
+**Prueba de humo obligatoria tras desplegar:** subir un archivo al depósito `photo-day` con el token de un usuario y leer
+`storage.objects.owner_id`: debe ser el uid de la sesión. Si viniera nulo, crear un punto y mandar un cuadro fallarían.
+
+**Nunca se probó** en un teléfono real ni en un Supabase o Discord alojados: la cámara con la referencia en transparencia, la descarga
+de la referencia con `RNFS.downloadFile` (cabecera de autorización), el orden de las políticas del depósito en Storage real, el
+reproductor en un navegador.
+
 ## Base de datos y despliegue
 
 - Producción tiene las migraciones hasta `20261201000000_site_groups` (comprobado el 2 de diciembre, 8:11 p. m.).
 - `web/docs/operacion.md`, sección «Despliegue de diciembre de 2026», es el único instructivo. `web/scripts/apply-december.sh`
   aplica sus 14 migraciones una por una; está ensayado contra una copia local, no contra producción. Al escribir esto no se había corrido contra producción.
 - `20261203000000_cedula_accounts` y `20261203010000_terms_v2` **no** hacen parte de ese despliegue. Van después de la revisión de identidad.
+- Tras ellas, y cada una sola: `20261203020000_photo_of_the_day` y `20261203021000_photo_of_the_day_storage` (foto del día; usan `my_accounts()`).
 - `20261130130000_drop_legacy` no se aplica todavía.
 - Nunca `service_role`. Nunca `supabase db push` ni `apply_migration` (no ponen el tiempo de espera de candados).
 
