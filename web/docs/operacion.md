@@ -671,7 +671,15 @@ tanda), sola, en su propia transacción, como las demás y **fuera de hora pico*
 4. **El rol de la persona vive en `people.role`**, no en `auth.users`: `jwt_role()` lee primero el del token y, si no hay, el de
    la persona activa ligada a la cuenta. Esta migración no escribe `auth.users`.
 5. **Sin texto de consentimiento publicado no se puede activar** (falla cerrado): hace falta una fila en
-   `account_consent_versions` (`insert into public.account_consent_versions (version, text_sha256) values ('<versión>', '<sha256>');`).
+   `account_consent_versions`. El texto del teléfono (`src/onsite/account/consent.ts`, versión `2026-12-03`: el dueño dio el correo de datos
+   `info@sole.tech` y la política en `sole.tech`, y el área legal aún debe leerlo completo) se publica con esta fila, cuyo SHA-256 es el de ese
+   texto exacto (lo comprueba `__tests__/onsite/account/consent-publication.test.ts`; si el texto cambia, cambia la versión y esta fila):
+
+   ```sql
+   insert into public.account_consent_versions (version, text_sha256) values ('2026-12-03', '102ffd2715cd7988ec61d352f28135bf3fc9eb36bbb44d87b1ce9b6929102421');
+   ```
+
+   La versión es un día (la tabla lo exige), así que otra versión del texto es otro día. El servidor compara la versión, no el texto.
    Quien ya activó y entra en un teléfono nuevo solo ve el texto otra vez si cambió la versión publicada.
 6. **Los números del bloqueo** (todo cuenta por **dispositivo** — la cuenta anónima del teléfono — y por **cédula**, conocida o
    no, y por separado para la clave y para el PIN): **3 fallos seguidos desde un dispositivo contra una cédula lo bloquean 15 minutos**
@@ -770,7 +778,7 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
    - `NUXT_DEVICE_CAPTCHA_REQUIRED`: se deja **vacía** (no se exige; el teléfono no manda ningún token de CAPTCHA). El CAPTCHA protege `POST /api/auth/native/device`, que es lo único
      que crea cuentas anónimas por este servidor: se puede encender (`true`) si hay abuso, y solo entonces el teléfono necesita la
      vista web que lo resuelve. Si el teléfono manda un token se pasa a Supabase.
-2. **Texto de autorización de datos publicado por jurídica** (paso 10, punto 5). Sin él, activar responde «todavía no está disponible».
+2. **Texto de autorización de datos publicado** (paso 10, punto 5: la fila de `2026-12-03` con su SHA-256). Sin ella, activar responde «todavía no está disponible». El texto ya trae el correo de datos y la política que dio el dueño; `npm run check:release` lo comprueba en la compilación.
 3. **«Allow anonymous sign-ins»** en Supabase (Authentication › Sign In / Providers): **hay que encenderlo**, porque cada
    teléfono tiene una cuenta anónima sin rol que no puede nada y **la crea ANTES de intentar entrar** (`POST /api/auth/native/device`),
    para que cada intento fallido se cuente contra ese dispositivo. **Lo que acota la creación de cuentas es el límite de Supabase
@@ -855,8 +863,8 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
 - **El PIN de 4 números es débil por naturaleza** (10.000 combinaciones): lo que protege es que 3 intentos fallidos bloquean a la
   persona 15 minutos (y el bloqueo se duplica hasta un día), y que nadie, ni la oficina, puede leer el PIN guardado. Si el PIN es
   fácil de adivinar el sistema no lo acepta.
-- Con todo apagado nada cambia hoy. Antes de abrir hacen falta: la pimienta en Vercel (con respaldo), el texto de autorización de
-  jurídica y «Allow anonymous sign-ins» en Supabase, y confirmar con Supabase que la cuota de cuentas anónimas alcanza.
+- Con todo apagado nada cambia hoy. Antes de abrir hacen falta: la pimienta en Vercel (con respaldo), la fila del texto de autorización publicada
+  (`2026-12-03`) y «Allow anonymous sign-ins» en Supabase, y confirmar con Supabase que la cuota de cuentas anónimas alcanza.
 - Un residente registra a sus almacenistas y entrega la clave en persona; si ve algo raro, restablece con un toque. **Un residente que solo tiene cédula (sin correo) no puede usar «Personas»**: esa pantalla pide una sesión de correo.
 
 ### Quien pide eliminar su cuenta, corregir un cargo, y las claves del día

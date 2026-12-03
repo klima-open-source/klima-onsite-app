@@ -13,8 +13,9 @@ dónde empezar. Nada de esta rama está desplegado en producción.
   **Nunca corrió en un teléfono real, contra un Supabase alojado, en un navegador ni en iOS.** Eso es lo que falta para producción.
 - **Las revisiones las hizo un modelo, no una persona.** La identidad (cédula y PIN) necesita una revisión humana de seguridad
   antes de encenderse. Va apagada por defecto.
-- **Lo que bloquea hoy a un usuario nuevo:** el texto de consentimiento tiene dos valores del área legal sin llenar; mientras
-  falten, «Primera vez» está cerrada a propósito.
+- **Lo que ya no bloquea a un usuario nuevo:** el texto de consentimiento tiene el correo de datos y la política (los dio el
+  dueño el 3 de diciembre) y «Primera vez» ya no está cerrada por el texto; sigue detrás del interruptor `cedula_access_enabled`.
+  Falta publicar su fila en `account_consent_versions` (`web/docs/operacion.md`, paso 5) y que el área legal lea el texto completo.
 
 **La primera mañana, en este orden:**
 
@@ -237,8 +238,9 @@ reproductor en un navegador.
 1. Revisar identidad (migración `20261203…`, repositorio de personas, rutas, `src/onsite/auth/**`).
 2. Probar en un teléfono Android real contra un Supabase de pruebas: primera vez, entrar, PIN equivocado, bloqueo,
    teléfono nuevo, sin señal.
-3. Texto de consentimiento de datos (`account_consent_versions`) del área legal. Mientras no esté publicado, «Primera vez»
-   muestra «Se abre pronto». (Los términos de O&M versión 2 son otra cosa: ya no traen valores pendientes.)
+3. Publicar la fila del texto de consentimiento (`account_consent_versions`, versión `2026-12-03`; la fila exacta está en
+   `web/docs/operacion.md`, paso 5) y que el área legal lea el texto completo. Mientras no esté publicada, activar responde
+   «todavía no está disponible». (Los términos de O&M versión 2 son otra cosa: no traen valores pendientes.)
 4. Fuente Montserrat (no está empaquetada) y comparar contra el Figma «app Solé», al que este trabajo no tuvo acceso.
    `@klima-ds/icons-react` es SVG para web; no sirve en React Native tal cual.
 5. Compilar iOS por primera vez.
@@ -247,14 +249,26 @@ reproductor en un navegador.
 
 ## Lo que el dueño todavía debe decidir o hacer
 
-- Activar el inicio de sesión anónimo en Supabase y fijar su límite; crear y custodiar `NUXT_CEDULA_PEPPER`; y antes de encender el interruptor, **decidir cómo se limitan las ráfagas de `/device`**: regla de límite de tasa en el WAF de Vercel (A) o que el teléfono cree su cuenta anónima directo contra Supabase (B) — ver «`/device` y las ráfagas» arriba.
+- Activar el inicio de sesión anónimo en Supabase y fijar su límite de inicios anónimos; crear y custodiar `NUXT_CEDULA_PEPPER`. (Las ráfagas de `/device`: ver la decisión (c) de «Decisiones del dueño del 3 de diciembre».)
 - **El área legal debe confirmar la versión 2 del texto de O&M (`2026-12-03`, `web/app/features/terms/text.ts`) antes de encender O&M — y `20261203010000_terms_v2` NO se aplica hasta que lo confirme:** esa migración publica una fila que vuelve inmutable un texto que jurídica todavía no ha confirmado (si cambia una palabra después, hay que hacer una versión 3). Fuera de eso la migración es independiente del resto (solo inserta una fila en `terms_versions`, y no hace nada si la tabla no existe). El texto no trae NIT, correo de datos ni dirección de la política: si los quiere, es una versión 3 con su propia migración.
 - **El área legal debe confirmar que conservar el nombre en los reportes ya enviados es correcto frente a una solicitud de eliminación.** «Borrar a esta persona» quita su nombre de su ficha, de sus eventos y de las asignaciones de su teléfono, pero conserva el de los reportes y las fotos ya enviados (es el registro de quién hizo el trabajo) y no toca lo ya publicado en Discord; el detalle exacto está en `web/docs/operacion.md`. El plazo de respuesta a una solicitud también lo define el área legal.
-- **Cuántos números debe tener el PIN para entrar en un teléfono nuevo (decisión del dueño).** Hoy son 4 a 8 y quien lo adivina recibe el rol y la historia de la persona (reportes, visitantes, mes). La cuenta de la revisión: 10 intentos por persona en total, sin olvido por tiempo; para un PIN de 4 números elegido por una persona (los fáciles ya se rechazan) la probabilidad de acierto es del orden de **1 a 3 %** por persona, y rociando una nómina de 300 cédulas se esperan de 3 a 9 cuentas tomadas (cada una cuesta una cuenta anónima). Opciones: exigir **6 números** al menos para entrar en un teléfono nuevo, o poner **una espera o un aviso** (a la persona y a la oficina) antes de que la cuenta nueva reciba la historia. Mientras no se decida, queda como está.
 - Agregar al listado de personal el código de obra de cada persona, y decidir si los ingenieros de proyectos reportan.
 - Confirmar el festivo del 9 de julio en el conteo de reportes a tiempo y los 15 días de gracia de `can_report_in`.
 - Las condiciones previas de los cinco puntos del audio (instructivo, paso 1.1).
 - Dónde acepta los términos del registro de llegada quien entra solo con cédula (jurídica), y la transición de los residentes a cédula (ver «Pendiente de diseño»).
+
+## Decisiones del dueño del 3 de diciembre
+
+- **(a) Texto de consentimiento.** El correo de datos es `info@sole.tech` y la política está en `sole.tech` (se abre
+  `https://sole.tech`). «Primera vez» ya no está cerrada por el texto (sigue detrás del interruptor `cedula_access_enabled`); el área
+  legal aún debe leer el texto completo. La versión sigue siendo `2026-12-03` (la tabla pide un día y esa versión nunca se publicó);
+  la fila exacta, con el SHA-256 del texto, está en `web/docs/operacion.md`, paso 5. `npm run check:release` sale en 0.
+- **(b) PIN.** Se queda de 4 a 8 números, también para entrar en un teléfono nuevo. El riesgo se acepta con las cifras de la revisión:
+  10 intentos por persona en total, de **1 a 3 %** de acierto por persona con un PIN de 4 números, y de 3 a 9 cuentas tomadas al rociar
+  una nómina de 300 cédulas.
+- **(c) Límite de creación de cuentas de teléfono.** No se considera crítico porque no hay datos sensibles detrás: se despliega con el
+  límite de inicios de sesión anónimos de Supabase y sin regla adicional (ni WAF ni cuenta directa contra Supabase). Queda como mejora.
+- **(d) Base de datos.** Los cambios de base de diciembre están autorizados para aplicarse.
 
 ## Lo que nunca se abrió en un navegador
 
