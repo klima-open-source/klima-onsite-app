@@ -1,4 +1,5 @@
 import { AccountEndReason, AccountStatus } from '~/features/people/types';
+import type { User } from '~/types/user';
 import type { CachedProfile } from './profile-cache';
 
 /**
@@ -96,4 +97,13 @@ export function ownerKeyOf(
   if (user.personId) return user.personId;
   if (sessionKind(profile) === SessionKind.EMAIL) return user.id;
   return hasNoRole(profile) ? null : user.id;
+}
+
+/**
+ * The key a request is sent «as» (`sentAs`), and the key a person's data is kept under, for a user already in hand:
+ * the owner key when there is one, the account's own id otherwise. The only way to say «as whom» to the net layer: a
+ * raw `user.id` is the ACCOUNT, which for a phone's own account is not who the session is checked against.
+ */
+export function sentAsOf(user: User): string {
+  return ownerKeyOf({ user }) ?? user.id;
 }

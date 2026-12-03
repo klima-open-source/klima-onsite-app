@@ -243,9 +243,9 @@ function front(
   while (at && at.type !== ScreenHeader && at.type !== HomeHeader) {
     at = at.parent;
   }
-  return (at?.type === HomeHeader
-    ? at.parent?.parent
-    : at?.parent) as TestRenderer.ReactTestInstance;
+  return (
+    at?.type === HomeHeader ? at.parent?.parent : at?.parent
+  ) as TestRenderer.ReactTestInstance;
 }
 
 function frontTexts(renderer: TestRenderer.ReactTestRenderer): string[] {
@@ -348,6 +348,41 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
       '/api/projects',
       expect.objectContaining({ sentAs: 'ana' }),
     );
+  });
+
+  it('a cédula session asks its project, its month and its requests as the PERSON, never as the account', async () => {
+    const base = resident().profile as NonNullable<AuthState['profile']>;
+    mockAuth = {
+      status: SessionStatus.SIGNED_IN,
+      profile: {
+        ...base,
+        user: {
+          ...base.user,
+          id: 'cuenta-ana',
+          email: '',
+          personId: 'persona-ana',
+        },
+        claimantPersonaId: 1,
+      },
+    } as AuthState;
+    mockOnTime = { month: '2026-12', onTime: 3, expected: 4 };
+    await openHome();
+    await settle();
+    for (const path of [
+      '/api/projects',
+      '/api/reports/on-time/mine',
+      '/api/blockers/mine',
+    ]) {
+      expect([
+        path,
+        mockRequest.mock.calls.some(
+          ([called, init]) => called === path && init?.sentAs === 'persona-ana',
+        ),
+        mockRequest.mock.calls.some(
+          ([called, init]) => called === path && init?.sentAs === 'cuenta-ana',
+        ),
+      ]).toEqual([path, true, false]);
+    }
   });
 
   it.each([

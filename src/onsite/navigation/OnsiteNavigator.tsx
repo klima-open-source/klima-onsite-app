@@ -25,6 +25,7 @@ import { PresenceIntroStep } from '../presence/presence-controller';
 import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
 import { usePresenceChoice, usePresenceIntro } from '../presence/usePresence';
 import type { PresenceIntro } from '../presence/usePresence';
+import { sentAsOf } from '../auth/session-kind';
 import { OnsiteScreen } from './screens';
 import { OnsiteRoute } from './types';
 import type { OnsiteStackParams } from './types';
@@ -64,9 +65,11 @@ export default function OnsiteNavigator(
         }
       >
         <HoursReadOnReturn />
-        <RequestsProvider userId={homeUser?.id ?? null}>
-          <OnTimeProvider userId={homeUser?.id ?? null}>
-            <PhotoDayProvider user={isAskedForPhoto(homeUser) ? homeUser : null}>
+        <RequestsProvider userId={homeUser ? sentAsOf(homeUser) : null}>
+          <OnTimeProvider userId={homeUser ? sentAsOf(homeUser) : null}>
+            <PhotoDayProvider
+              user={isAskedForPhoto(homeUser) ? homeUser : null}
+            >
               <Screens {...props} />
             </PhotoDayProvider>
           </OnTimeProvider>
@@ -111,7 +114,8 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
                 navigation.navigate(OnsiteRoute.GUIA, { moment, type }),
               onOpenAvisos: () => navigation.navigate(OnsiteRoute.AVISOS),
               onOpenRecord: () => navigation.navigate(OnsiteRoute.REGISTRO),
-              onOpenPhoto: mode => navigation.navigate(OnsiteRoute.FOTO, { mode }),
+              onOpenPhoto: mode =>
+                navigation.navigate(OnsiteRoute.FOTO, { mode }),
             }}
           />
         )}

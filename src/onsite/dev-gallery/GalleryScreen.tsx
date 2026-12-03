@@ -38,7 +38,9 @@ import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import { ChangePinSheet } from '../account/ChangePinSheet';
+import { DeleteAccountSheet } from '../account/DeleteAccountSheet';
 import { DeviceSignOutView } from '../account/DeviceSignOutSheet';
+import { DELETE_ACCOUNT_TEXTS } from '../account/texts';
 import { ClaimantLock } from '../account/claimant-lock';
 import { FirstTimeView, LoginView } from '../account/EntryView';
 import { EMPTY_ENTRY_FORM, endedLine, EntryStage } from '../account/entry-form';
@@ -416,6 +418,29 @@ function photoCamera(
   );
 }
 
+function deleteSheet(
+  back: () => void,
+  patch: {
+    requestedOn?: string | null;
+    busy?: boolean;
+    message?: string | null;
+  } = {},
+): React.JSX.Element {
+  return (
+    <DeleteAccountSheet
+      open
+      onClose={back}
+      controller={{
+        requestedOn: null,
+        busy: false,
+        message: null,
+        request: noopAsync,
+        ...patch,
+      }}
+    />
+  );
+}
+
 function leaveSheet(
   back: () => void,
   state: { waiting: number | null; online: boolean },
@@ -452,8 +477,11 @@ function photoConfirm(step: ReferenceStep): React.JSX.Element {
 function AccountSample(props: {
   withPin: boolean;
   back: () => void;
+  /** The day the request to erase the account went out, when it did. */
+  requestedOn?: string;
 }): React.JSX.Element {
   const [leaving, setLeaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [changing, setChanging] = useState(false);
   return (
     <>
@@ -473,6 +501,14 @@ function AccountSample(props: {
           }
         }}
         onChangePin={props.withPin ? () => setChanging(true) : undefined}
+        deleteAccount={
+          props.withPin
+            ? {
+                requestedOn: props.requestedOn ?? null,
+                onOpen: () => setDeleting(true),
+              }
+            : undefined
+        }
         onOpenDiagnostics={noop}
         onBack={noop}
       />
@@ -487,6 +523,16 @@ function AccountSample(props: {
           busy: false,
           set: noop,
           submit: noopAsync,
+        }}
+      />
+      <DeleteAccountSheet
+        open={deleting}
+        onClose={() => setDeleting(false)}
+        controller={{
+          requestedOn: null,
+          busy: false,
+          message: null,
+          request: noopAsync,
         }}
       />
       {leaving ? (
@@ -1245,6 +1291,39 @@ const STATES: ReadonlyArray<{
   {
     title: 'Mi cuenta · sesión de correo (sin «Cambiar mi PIN»)',
     render: back => <AccountSample withPin={false} back={back} />,
+  },
+  {
+    title: 'Eliminar mi cuenta · lo que pasa, antes de confirmar',
+    render: back => deleteSheet(back),
+  },
+  {
+    title: 'Eliminar mi cuenta · enviando',
+    render: back => deleteSheet(back, { busy: true }),
+  },
+  {
+    title: 'Eliminar mi cuenta · solicitud enviada',
+    render: back => deleteSheet(back, { requestedOn: '2026-12-04' }),
+  },
+  {
+    title: 'Eliminar mi cuenta · sin señal',
+    render: back =>
+      deleteSheet(back, { message: DELETE_ACCOUNT_TEXTS.offline }),
+  },
+  {
+    title: 'Eliminar mi cuenta · la cuenta no está ligada a una persona',
+    render: back =>
+      deleteSheet(back, { message: DELETE_ACCOUNT_TEXTS.notBound }),
+  },
+  {
+    title: 'Eliminar mi cuenta · el servicio no responde',
+    render: back =>
+      deleteSheet(back, { message: DELETE_ACCOUNT_TEXTS.serverDown }),
+  },
+  {
+    title: 'Mi cuenta · con la solicitud de eliminar ya enviada',
+    render: back => (
+      <AccountSample withPin back={back} requestedOn="2026-12-04" />
+    ),
   },
   {
     title: 'Salir de esta cuenta · con reportes sin enviar',

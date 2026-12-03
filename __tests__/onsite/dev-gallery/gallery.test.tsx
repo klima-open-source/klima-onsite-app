@@ -97,6 +97,15 @@ describe('the development gallery', () => {
     const sheets = [
       ['Cambiar mi PIN', 'Cancelar'],
       ['Cambiar mi PIN · acceso bloqueado, hay que restablecerlo', 'Cancelar'],
+      ['Eliminar mi cuenta · lo que pasa, antes de confirmar', 'No pedirlo'],
+      ['Eliminar mi cuenta · enviando', 'No pedirlo'],
+      ['Eliminar mi cuenta · solicitud enviada', 'Cerrar'],
+      ['Eliminar mi cuenta · sin señal', 'No pedirlo'],
+      [
+        'Eliminar mi cuenta · la cuenta no está ligada a una persona',
+        'No pedirlo',
+      ],
+      ['Eliminar mi cuenta · el servicio no responde', 'No pedirlo'],
       ['Salir de esta cuenta · con reportes sin enviar', 'No salir'],
       ['Salir de esta cuenta · sin reportes sin enviar', 'No salir'],
       [

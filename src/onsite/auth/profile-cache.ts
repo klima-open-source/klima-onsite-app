@@ -13,6 +13,8 @@ export enum OnsiteStorageKey {
   MY_PROJECT = 'klima-onsite:my-project',
   /** The person closed the invitation to activate an account on Inicio. Not personal. */
   ACCOUNT_INVITE_DISMISSED = 'klima-onsite:account-invite-dismissed',
+  /** Prefix of the Bogotá day a person asked the office to erase her account; the person's key follows `:`. */
+  DELETE_REQUESTED = 'klima-onsite:delete-requested',
 }
 
 /** Not a secret: who signed in and what the server told the app, kept to open and record without signal. */

@@ -158,3 +158,49 @@ export const INVITE_TEXTS = {
   activate: 'Entrar a reportar',
   notNow: 'Ahora no',
 } as const;
+
+const MONTHS = [
+  'enero',
+  'febrero',
+  'marzo',
+  'abril',
+  'mayo',
+  'junio',
+  'julio',
+  'agosto',
+  'septiembre',
+  'octubre',
+  'noviembre',
+  'diciembre',
+] as const;
+
+/** «4 de diciembre de 2026» for a Bogotá day `YYYY-MM-DD`. */
+export function longDay(day: string): string {
+  const [year, month, date] = day.split('-').map(Number);
+  return `${date} de ${MONTHS[month - 1]} de ${year}`;
+}
+
+/** «Eliminar mi cuenta»: what happens, in plain words, and what each answer says. */
+export const DELETE_ACCOUNT_TEXTS = {
+  row: 'Eliminar mi cuenta',
+  title: 'Eliminar mi cuenta',
+  whatHappens:
+    'Si sigues, la oficina recibe tu solicitud y borra tu cuenta y tus datos en esta app.',
+  unsent:
+    'Los reportes de este teléfono que no se hayan enviado no se enviarán.',
+  attendance:
+    'La asistencia con tu cara en este teléfono es un registro aparte, que maneja tu empresa.',
+  confirm: 'PEDIR QUE ELIMINEN MI CUENTA',
+  keep: 'No pedirlo',
+  close: 'Cerrar',
+  sending: 'Enviando…',
+  sent: (day: string) => `Solicitud enviada el ${longDay(day)}.`,
+  sentHint: 'La oficina se encarga. No hay nada más que hacer aquí.',
+  offline: 'Para enviar la solicitud necesitas señal.',
+  serverDown:
+    'El servicio no está respondiendo. Intenta de nuevo en un momento.',
+  notBound:
+    'Esta cuenta todavía no está ligada a una persona. Entra con tu cédula y tu PIN, y vuelve a intentarlo.',
+  other:
+    'No pudimos enviar la solicitud ahora. Intenta de nuevo en un momento.',
+} as const;

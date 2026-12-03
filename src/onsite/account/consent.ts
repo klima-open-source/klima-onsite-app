@@ -28,7 +28,16 @@ export const ACCOUNT_CONSENT: AccountConsent = {
   text: ACCOUNT_CONSENT_TEXT,
 };
 
-/** Whether legal has filled the text in: the only text a person may be asked to accept. */
+/** What of the text is still to be filled in, as written in it (`{CORREO_DATOS}`, `{URL_POLITICA}`, …). */
+export function consentMissingValues(consent: AccountConsent): string[] {
+  const found = consent.text.match(new RegExp(UNFINISHED.source, 'g'));
+  return found ? [...new Set(found)] : [];
+}
+
+/**
+ * «Consent text complete»: whether legal has filled the text in. The ONLY gate on offering the authorization: until
+ * it holds, «Primera vez» says «Se abre pronto» and nothing is sent. Nothing here invents the missing values.
+ */
 export function consentIsReady(consent: AccountConsent): boolean {
-  return !UNFINISHED.test(consent.text);
+  return consentMissingValues(consent).length === 0;
 }

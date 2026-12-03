@@ -148,3 +148,23 @@ describe('whose account it is', () => {
     expect(lock(office as AuthState, null).lock).toBe(ClaimantLock.OPEN);
   });
 });
+
+describe('a re-read of attendance never opens an account on the answer before it', () => {
+  const auth = device(1);
+  const ana = phone(1, ANA, LUIS);
+  const of = (read: 'reading' | 'ok' | 'failed') =>
+    claimantLockOf({ auth, settled: true, snapshot: ana, read }).lock;
+
+  it('opens only when the last read succeeded; while one is in flight it is checking, after a failed one it is unreadable', () => {
+    expect(of('ok')).toBe(ClaimantLock.OPEN);
+    expect(of('reading')).toBe(ClaimantLock.CHECKING);
+    expect(of('failed')).toBe(ClaimantLock.UNREADABLE);
+  });
+
+  it('even with a kept snapshot that says this person holds the phone', () => {
+    expect(
+      claimantLockOf({ auth, settled: true, snapshot: ana, read: 'failed' })
+        .lock,
+    ).not.toBe(ClaimantLock.OPEN);
+  });
+});
