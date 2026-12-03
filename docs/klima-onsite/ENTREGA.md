@@ -70,7 +70,7 @@ npm run android             # compilación debug
 - **No:** un teléfono real; el Supabase alojado; el servidor desplegado; iOS; la cámara y el rostro de verdad; el GPS; la
   compilación release.
 
-El 3 de diciembre, sobre el commit `6e78a2b` (el último de código de esta rama), `npm run verify -- --db` terminó en
+El 3 de diciembre, sobre el commit `8d261aa`, `npm run verify -- --db` terminó en
 «verify-all: todo en verde»: 2318 pruebas de la app (1 omitida), 138 archivos de pruebas de la web y el servidor (1 omitido) y
 todas las comprobaciones de acceso contra el Postgres local.
 
@@ -93,7 +93,7 @@ PIN solo se pide en un teléfono nuevo. Todo está detrás del interruptor `cedu
 
 **Revisión.** Una revisión de seguridad (hecha por un modelo, no por una persona) encontró cinco problemas importantes y
 ninguno crítico. **Ya están arreglados en el código de esta rama** (el commit «ronda 1» de identidad y los que le siguen),
-y se leyó otras cuatro veces. **Las cinco lecturas las hizo un modelo, ninguna una persona: antes de encender el interruptor hace falta una revisión humana de seguridad de la identidad** (migración `20261203000000`, repositorio de personas, rutas, `src/onsite/auth/**`). Qué cerró cada ronda:
+y se leyó otras cinco veces. **Las seis lecturas las hizo un modelo, ninguna una persona: antes de encender el interruptor hace falta una revisión humana de seguridad de la identidad** (migración `20261203000000`, repositorio de personas, rutas, `src/onsite/auth/**`). Qué cerró cada ronda:
 
 - **Ronda 1:** cinco problemas importantes (escalera de bloqueo, carreras de registro/retiro, contadores por credencial, funciones abiertas a `anon`, HMAC con pimienta).
 - **Ronda 2:** un fallo importante y menores (la escalera se olvidaba tras su último paso, tope por dispositivo, contador de la persona sin olvido, hash con la huella, solo cuentas anónimas, términos v2, cargador, historial por persona).
@@ -102,8 +102,9 @@ y se leyó otras cuatro veces. **Las cinco lecturas las hizo un modelo, ninguna 
 
 - **Ronda 5 (última):** tres importantes en el código de la última tanda: borrar a una persona ahora hace todo lo que hace
   retirarla (incluida su cuenta de correo unida) y quita su nombre de su ficha, sus eventos y sus asignaciones; el canario de la
-  clave secreta solo lo escribe un administrador o el dueño de la base, y tiene una vía de reparación. **Esta ronda no tuvo
-  relectura.**
+  clave secreta solo lo escribe un administrador o el dueño de la base, y tiene una vía de reparación. Una sexta lectura
+  la confirmó y encontró un caso más (el nombre de un residente borrado seguía en los eventos de quienes él registró), ya
+  arreglado; **ese último arreglo no tuvo relectura.**
 
 Qué se hizo en las dos primeras:
 
