@@ -10,7 +10,7 @@ desbloquea cada día** y el PIN solo se pide en un teléfono nuevo o tras reinst
 `/api/auth/native/pin`. No hay aprobación ni código de obra, y el teléfono no manda CAPTCHA (solo se pasaría si el servidor lo exigiera, hoy
 no). La asistencia (`src/facial/**`, congelada) nunca espera nada de esto.
 
-**Primero la cuenta del teléfono.** Al entrar, el teléfono pide su cuenta (`POST /api/auth/native/device`, sin cuerpo) y **con esa sesión como
+**Primero la cuenta del teléfono.** Al entrar, el teléfono pide su cuenta (`POST /api/auth/native/device`; el teléfono manda `{}` porque el servidor exige `content-type: application/json`) y **con esa sesión como
 Bearer** manda `activate` o `cedula-login`; estos responden `{ user, client }` **sin sesión nueva**: el servidor ata la cuenta a la persona. La
 sesión del teléfono sobrevive a un intento fallido, se reutiliza en el siguiente (un PIN equivocado es exactamente una petición) y se renueva
 como cualquiera; si el servidor la da por muerta (401) se pide una nueva una sola vez. Una cuenta recién creada, sin rol ni dueño, es
@@ -103,3 +103,21 @@ con datos de prueba y el aviso «DATOS DE PRUEBA». La galería no entra al paqu
 **Cuenta de dispositivo cerrada.** Un 403 con `payload.reason: device_closed` (20 fallos en total desde esa cuenta, o una cuenta que ya
 sirvió a otra persona) hace que el teléfono pida una cuenta nueva (`/device`) y repita la entrada **una sola vez**; un segundo cierre es la
 respuesta del intento.
+
+## Ronda final (revisión del teléfono)
+
+- **«Como quién» se dice de una sola manera** (`sentAsOf(user)` en `session-kind.ts`): la llave de dueño, no el id de la cuenta. Todo
+  llamador la usa (la casa, «Lo que pediste», el conteo a tiempo, la presencia, la foto del día), y `request()` y `download()` aplican la
+  misma regla (`checkSentAs`, que traduce con `ownerOf`). `__tests__/repo/sent-as-guard.test.ts` falla si alguien pasa un `user.id` crudo.
+- **El candado por perfil falla cerrado de verdad**: la relectura de asistencia es `AttendanceRead.READING | OK | FAILED`; mientras se relee, o si
+  falló, ninguna cuenta del teléfono se abre con la respuesta anterior (`ClaimantGate`, `claimantLockOf({ read })`).
+- **Una renovación sin `personId` es «sin cambios»**: la llave de dueño no salta de la persona a la cuenta; solo suelta a la persona cuando el
+  servidor dice que el vínculo terminó (`account: desactivada` con su motivo).
+- **Renovación de sesión**: 8 s por intento, 2 intentos con 0,5 s entre ellos (el segundo sale dentro de los 10 s de la «reuse interval» de
+  Supabase), un solo vuelo compartido, un plazo vencido deja la sesión como estaba, y la negativa de un token cuya respuesta anterior se perdió se
+  dice una vez como «inténtalo luego» (el servidor pudo rotarlo) antes de tomarse como el fin.
+- **«Eliminar mi cuenta»** (Mi cuenta, al final, solo cuenta del teléfono): explica qué pasa, pide confirmar y manda
+  `POST /api/auth/native/delete-request` (sin cuerpo; 200 `{ requestedAt }`, idempotente; 403 si la cuenta no está ligada). Solo se guarda el día,
+  por persona (`delete-request-store.ts`), y desde ahí la fila se cambia por «Solicitud enviada el …»; el teléfono no la cancela, la oficina se encarga.
+- **Texto de autorización**: sigue cerrado mientras falten `{CORREO_DATOS}` y `{URL_POLITICA}` (legal los da; nada se inventa).
+  `consentMissingValues` los nombra y una corrida de salida con `KLIMA_REQUIRE_CONSENT=1` falla diciendo cuáles faltan.

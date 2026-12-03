@@ -47,11 +47,11 @@ const PROFILES = [
   { personaId: 1, name: 'Ana' },
   { personaId: 2, name: 'Beto' },
 ];
-let answers: Array<() => Promise<Snap>> = [];
+let mockAnswers: Array<() => Promise<Snap>> = [];
 jest.mock('../../src/facial/bridge', () => ({
   ATTENDANCE_BRIDGE_TIMEOUT_MS: 1_500,
   createAttendanceBridge: () => ({
-    snapshot: () => (answers.shift() as () => Promise<Snap>)(),
+    snapshot: () => (mockAnswers.shift() as () => Promise<Snap>)(),
     marks: jest.fn(),
   }),
 }));
@@ -90,43 +90,43 @@ function open() {
 
 describe('the lock of an account fails closed when attendance is re-read', () => {
   it('Ana holds the phone: her home. Beto marks and the re-read is in flight: nothing of Ana’s; it fails: still nothing; it answers: «other»', async () => {
-    answers = [current(1)];
+    mockAnswers = [current(1)];
     const r = open();
     await flush();
     expect(textsOf(r)).toContain('ANA-HOME');
 
     // The re-read after Beto marked: in flight.
-    let finish: (snap: Snap) => void = () => undefined;
-    answers = [() => new Promise<Snap>(resolve => (finish = resolve))];
+    let fail: (error: Error) => void = () => undefined;
+    mockAnswers = [() => new Promise<Snap>((_, reject) => (fail = reject))];
     act(() => refresh());
     expect(textsOf(r)).not.toContain('ANA-HOME');
 
-    // It fails (the bridge answers nothing usable): the old answer must not open the account again.
-    await act(async () => finish(undefined as unknown as Snap));
+    // It fails (the bridge mockAnswers nothing usable): the old answer must not open the account again.
+    await act(async () => fail(new Error('the bridge failed')));
     await flush();
     expect(textsOf(r)).not.toContain('ANA-HOME');
     expect(textsOf(r)).toContain('locked:unreadable');
 
     // A read that succeeds says who holds it: Beto, so it is Ana's, not his.
-    answers = [current(2)];
+    mockAnswers = [current(2)];
     act(() => refresh());
     await flush();
     expect(textsOf(r)).not.toContain('ANA-HOME');
     expect(textsOf(r)).toContain('locked:other');
 
     // And Ana back: open again.
-    answers = [current(1)];
+    mockAnswers = [current(1)];
     act(() => refresh());
     await flush();
     expect(textsOf(r)).toContain('ANA-HOME');
   });
 
   it('a read that answers late and is no longer the newest does not open the account', async () => {
-    answers = [current(1)];
+    mockAnswers = [current(1)];
     const r = open();
     await flush();
     let late: (snap: Snap) => void = () => undefined;
-    answers = [
+    mockAnswers = [
       () => new Promise<Snap>(resolve => (late = resolve)),
       current(2),
     ];
