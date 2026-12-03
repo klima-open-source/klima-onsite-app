@@ -97,8 +97,7 @@ acumula cuentas anónimas. Detalle en `web/docs/operacion.md`, «Acceso por céd
 Contrato con el teléfono, tal como queda: el teléfono pide primero su cuenta (`/api/auth/native/device`); `activate` y
 `cedula-login` exigen esa sesión y responden `{ user, client }` sin sesión nueva; un fallo de credenciales es 403
 `invalid_credentials` (nunca 401), un 429 es ese teléfono bloqueado, una credencial cerrada es 403 `reset_required`, un dispositivo cerrado (20 fallos en total, o una cuenta que ya
-sirvió a otra persona) es 403 `device_closed` —**el teléfono debe descartar esa cuenta y pedir una nueva**; hoy lo trata como credenciales
-incorrectas y no lo hace—, y la clave temporal son 8 números.
+sirvió a otra persona) es 403 `device_closed` —el teléfono descarta esa cuenta y pide una nueva, una sola vez por intento (`auth-service.ts`)—, y la clave temporal son 8 números.
 
 **Límites conocidos** (verificados leyendo el código, no resueltos):
 

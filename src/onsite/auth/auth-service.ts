@@ -133,6 +133,9 @@ const EXPIRY_SKEW_MS = 30_000;
 const MESSAGE_SESSION_OPEN = 'Ya hay una sesión abierta en este teléfono.';
 /** The only HTTP status that ends a session. */
 const HTTP_UNAUTHORIZED = 401;
+const HTTP_FORBIDDEN = 403;
+/** What the 403 says in `payload.reason` when the phone's account can no longer enter anyone (too many failures, or it served another person). */
+const DEVICE_CLOSED_REASON = 'device_closed';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -866,6 +869,15 @@ export function createAuthService(deps: {
     return tokens.accessToken;
   }
 
+  function isReplaceableAccount(err: AppError): boolean {
+    const status = err.context?.httpStatus;
+    return (
+      status === HTTP_UNAUTHORIZED ||
+      (status === HTTP_FORBIDDEN &&
+        err.context?.payload?.reason === DEVICE_CLOSED_REASON)
+    );
+  }
+
   async function performEnterWithCedula(
     entry: CedulaEntry,
   ): Promise<CachedProfile> {
@@ -894,11 +906,9 @@ export function createAuthService(deps: {
     try {
       raw = await send(await deviceToken());
     } catch (err) {
-      // A 401 is «no valid session» — the phone's account is gone (revoked, or never took): one new one, and once.
-      if (
-        !(err instanceof AppError) ||
-        err.context?.httpStatus !== HTTP_UNAUTHORIZED
-      ) {
+      // A 401 is «no valid session» — the phone's account is gone (revoked, or never took); a 403 `device_closed` is an
+      // account that can no longer enter anyone (twenty failures, or it already served another person): one new one, and once.
+      if (!(err instanceof AppError) || !isReplaceableAccount(err)) {
         throw err;
       }
       await establish(AuthEndpoint.DEVICE, {});

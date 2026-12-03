@@ -99,3 +99,7 @@ pantallas. Entrar exige una marca de hoy: marcar necesita la cara.
 
 Solo en compilaciones de desarrollo: en la app, mantén pulsado el logo de Inicio → Diagnóstico → «Galería de pantallas». Cada estado nuevo está ahí
 con datos de prueba y el aviso «DATOS DE PRUEBA». La galería no entra al paquete de producción (se pide con `require` tras `__DEV__`).
+
+**Cuenta de dispositivo cerrada.** Un 403 con `payload.reason: device_closed` (20 fallos en total desde esa cuenta, o una cuenta que ya
+sirvió a otra persona) hace que el teléfono pida una cuenta nueva (`/device`) y repita la entrada **una sola vez**; un segundo cierre es la
+respuesta del intento.

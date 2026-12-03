@@ -364,6 +364,57 @@ describe('entering with a cédula: the phone’s own account first, then the per
     expect(profile.user.id).toBe('d2');
   });
 
+  it('a 403 «device_closed» means this account can no longer enter anyone: one new account, and the entry is made again once', async () => {
+    const t = setup([
+      DEVICE(),
+      json(403, {
+        status: 'FORBIDDEN',
+        message: 'Este teléfono quedó bloqueado por demasiados intentos. Vuelve a abrir la app.',
+        payload: { reason: 'device_closed' },
+      }),
+      json(
+        200,
+        sessionOf({ ...DEVICE_USER, id: 'd2' }, AccountStatus.UNCLAIMED, 2),
+      ),
+      json(200, entryOf({ ...REPORTER, id: 'd2' }, AccountStatus.ACTIVE)),
+    ]);
+    const profile = await t.service.enterWithCedula(LOGIN);
+    expect(t.seen.map(path)).toEqual([
+      '/api/auth/native/device',
+      '/api/auth/native/cedula-login',
+      '/api/auth/native/device',
+      '/api/auth/native/cedula-login',
+    ]);
+    expect(profile.user.id).toBe('d2');
+  });
+
+  it('a closed account is replaced once per attempt: a second closing answer is the attempt’s answer', async () => {
+    const closed = () =>
+      json(403, {
+        status: 'FORBIDDEN',
+        message: 'Este teléfono quedó bloqueado por demasiados intentos. Vuelve a abrir la app.',
+        payload: { reason: 'device_closed' },
+      });
+    const t = setup([
+      DEVICE(),
+      closed(),
+      json(
+        200,
+        sessionOf({ ...DEVICE_USER, id: 'd2' }, AccountStatus.UNCLAIMED, 2),
+      ),
+      closed(),
+    ]);
+    await expect(t.service.enterWithCedula(LOGIN)).rejects.toMatchObject({
+      context: { httpStatus: 403 },
+    });
+    expect(t.seen.map(path)).toEqual([
+      '/api/auth/native/device',
+      '/api/auth/native/cedula-login',
+      '/api/auth/native/device',
+      '/api/auth/native/cedula-login',
+    ]);
+  });
+
   it('a session that is about to expire is renewed first, as any session is', async () => {
     const t = setup([
       json(200, sessionOf(DEVICE_USER, AccountStatus.UNCLAIMED, 1, true)),
