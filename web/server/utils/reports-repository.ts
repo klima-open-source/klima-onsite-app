@@ -33,6 +33,7 @@ import type {
   OperatingFarmItem,
   ProjectSchedule,
   SolarversoProject,
+  SolarversoReport,
   SolarversoSyncItem,
 } from '~/features/schedule/types'
 import { z } from 'zod'
@@ -103,6 +104,8 @@ enum Rpc {
   FORGET_PUSH_SUBSCRIPTION = '/rpc/forget_push_subscription',
   APPLY_SOLARVERSO_SYNC = '/rpc/apply_solarverso_sync',
   APPLY_OPERATING_FARMS = '/rpc/apply_operating_farms',
+  SOLARVERSO_REPORT_TARGETS = '/rpc/solarverso_report_targets',
+  APPLY_SOLARVERSO_REPORTS = '/rpc/apply_solarverso_reports',
 }
 
 /** One project per person: the database allows no more. */
@@ -1294,6 +1297,40 @@ export async function applyOperatingFarms(
   return { updated: result.updated, added: result.added }
 }
 
+/**
+ * The projects of Solarverso worth asking the report of: under construction and with someone assigned, by
+ * Solarverso id. Only an admin's token, or the robot's (`token`), gets an answer.
+ */
+export async function listSolarversoReportTargets(event: H3Event, token?: string): Promise<number[]> {
+  const rows = await supabaseRequest(event, SupabaseApi.REST, Rpc.SOLARVERSO_REPORT_TARGETS, {
+    method: 'POST',
+    accessToken: token,
+    body: {},
+  })
+  return z
+    .array(z.object({ solarverso_id: z.number() }))
+    .parse(rows)
+    .map((row) => row.solarverso_id)
+}
+
+/**
+ * Hands the database the reports read, each to its obra, with the day they were read. A report not sent leaves the
+ * obra's previous one as it was. Same rules as the copy: an admin's token, or the robot's (`token`).
+ */
+export async function applySolarversoReports(
+  event: H3Event,
+  reports: Array<{ solarversoId: number; report: SolarversoReport }>,
+  token?: string,
+): Promise<number> {
+  const rows = await supabaseRequest(event, SupabaseApi.REST, Rpc.APPLY_SOLARVERSO_REPORTS, {
+    method: 'POST',
+    accessToken: token,
+    body: { p_reports: reports },
+  })
+  const [result] = z.tuple([z.object({ updated: z.number() })]).parse(rows)
+  return result.updated
+}
+
 const OperatingFarmRowSchema = z.object({ id: z.string(), code: z.string() })
 
 async function loadOperatingFarmRows(event: H3Event) {
@@ -1343,6 +1380,7 @@ const SnapshotSchema = z.object({
       progress: NullableNumber,
       expectedProgress: NullableNumber,
       plannedEnd: NullableText,
+      projectedEnd: NullableText.optional(),
       isDelayed: z.boolean(),
     })
     .nullable(),
@@ -1409,7 +1447,17 @@ const ProjectScheduleRowSchema = z.object({
   id: z.string(),
   solarverso_snapshot: z.unknown(),
   solarverso_synced_at: z.string().nullable(),
+  solarverso_report: z.unknown(),
+  solarverso_report_at: z.string().nullable(),
 })
+
+/** What `solarverso_report` holds: a `SolarversoReport`, as the parser reduced it. */
+const ReportSchema = z.object({
+  plannedOperationDate: NullableText,
+  progress: NullableNumber,
+  activities: z.array(z.object({ name: z.string(), edt: z.string(), progress: z.number() })),
+  supplies: z.array(z.object({ name: z.string(), text: z.string() })),
+}) satisfies z.ZodType<SolarversoReport>
 
 /**
  * How one obra stands against its schedule, from the copy of Solarverso the daily job left on its row, with the day
@@ -1424,7 +1472,7 @@ export async function loadProjectSchedule(
   const rows = z.array(ProjectScheduleRowSchema).parse(
     await supabaseRequest(event, SupabaseApi.REST, Table.PROJECTS, {
       query: {
-        select: 'id,solarverso_snapshot,solarverso_synced_at',
+        select: 'id,solarverso_snapshot,solarverso_synced_at,solarverso_report,solarverso_report_at',
         id: `eq.${projectId}`,
         limit: 1,
       },
@@ -1434,9 +1482,18 @@ export async function loadProjectSchedule(
   if (!row) return null
 
   const snapshot = SnapshotSchema.safeParse(row.solarverso_snapshot)
-  if (snapshot.success) return scheduleOf(row.id, snapshot.data, row.solarverso_synced_at)
-  if (row.solarverso_snapshot !== null) logger.error('solarverso', snapshot.error)
-  return scheduleOf(row.id, null, null)
+  if (!snapshot.success && row.solarverso_snapshot !== null) logger.error('solarverso', snapshot.error)
+  const report = ReportSchema.safeParse(row.solarverso_report)
+  if (!report.success && row.solarverso_report !== null) logger.error('solarverso', report.error)
+
+  return scheduleOf(
+    row.id,
+    snapshot.success ? snapshot.data : null,
+    snapshot.success ? row.solarverso_synced_at : null,
+    report.success && row.solarverso_report_at !== null
+      ? { report: report.data, readAt: row.solarverso_report_at }
+      : null,
+  )
 }
 
 // ─── Reminders on the phone ──────────────────────────────────────────────────

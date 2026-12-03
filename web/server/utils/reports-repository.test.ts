@@ -810,16 +810,19 @@ describe('loadProjectSchedule', () => {
     supplies: [],
     pendingProcedures: [],
   })
-  const row = (solarverso_snapshot: unknown, solarverso_synced_at: string | null = SYNCED) => [
-    { id: PROJECT, solarverso_snapshot, solarverso_synced_at },
-  ]
+  const row = (
+    solarverso_snapshot: unknown,
+    solarverso_synced_at: string | null = SYNCED,
+    solarverso_report: unknown = null,
+    solarverso_report_at: string | null = null,
+  ) => [{ id: PROJECT, solarverso_snapshot, solarverso_synced_at, solarverso_report, solarverso_report_at }]
 
   it('asks for that one obra with the caller\'s rights, and no more than its row', async () => {
     supabaseRequest.mockResolvedValue(row(snapshot(null)))
     await loadProjectSchedule(event, PROJECT)
 
     expect(supabaseRequest.mock.calls[0]![3]?.query).toEqual({
-      select: 'id,solarverso_snapshot,solarverso_synced_at',
+      select: 'id,solarverso_snapshot,solarverso_synced_at,solarverso_report,solarverso_report_at',
       id: `eq.${PROJECT}`,
       limit: 1,
     })
@@ -827,15 +830,63 @@ describe('loadProjectSchedule', () => {
 
   it('reads the milestone and the day of the copy from the row', async () => {
     supabaseRequest.mockResolvedValue(
-      row(snapshot({ name: 'Hincado', progress: 40, expectedProgress: 60, plannedEnd: null, isDelayed: true })),
+      row(snapshot({ name: 'Hincado', progress: 40, expectedProgress: 60, plannedEnd: null, projectedEnd: null, isDelayed: true })),
     )
 
     expect(await loadProjectSchedule(event, PROJECT)).toEqual({
       projectId: PROJECT,
       progress: 61.5,
       syncedAt: SYNCED,
-      milestones: [{ name: 'Hincado', progress: 40, expected: 60, delta: -20, status: MilestoneStatus.BEHIND }],
+      activities: [],
+      plannedOperationDate: null,
+      supplies: [],
+      milestones: [
+        {
+          name: 'Hincado',
+          progress: 40,
+          expected: 60,
+          delta: -20,
+          status: MilestoneStatus.BEHIND,
+          plannedEnd: null,
+          projectedEnd: null,
+          delayed: true,
+        },
+      ],
     })
+  })
+
+  it('reads the report apart from the copy, and a copy made before the projected end was read still fits', async () => {
+    const report = {
+      plannedOperationDate: '2027-03-04',
+      progress: 32.5,
+      activities: [{ name: 'Cimentaciones', edt: '6.1.6', progress: 39 }],
+      supplies: [{ name: 'Paneles', text: 'En zona franca, llegada al proyecto 2026-12-04' }],
+    }
+    supabaseRequest.mockResolvedValue(
+      row(
+        snapshot({ name: 'Hincado', progress: 40, expectedProgress: 60, plannedEnd: '2026-12-10', isDelayed: false }),
+        SYNCED,
+        report,
+        '2026-12-01T09:00:00+00:00',
+      ),
+    )
+
+    const schedule = await loadProjectSchedule(event, PROJECT)
+    expect(schedule).toMatchObject({
+      activities: report.activities,
+      supplies: report.supplies,
+      plannedOperationDate: '2027-03-04',
+      syncedAt: '2026-12-01T09:00:00+00:00',
+    })
+    expect(schedule?.milestones[0]).toMatchObject({ plannedEnd: '2026-12-10', projectedEnd: null, delayed: false })
+  })
+
+  it('a report that no longer fits is logged and left out; the rest still answers', async () => {
+    supabaseRequest.mockResolvedValue(row(snapshot(null), SYNCED, { activities: 'x' }, SYNCED))
+
+    const schedule = await loadProjectSchedule(event, PROJECT)
+    expect(schedule).toMatchObject({ progress: 61.5, activities: [], syncedAt: SYNCED })
+    expect(logger.error).toHaveBeenCalledWith('solarverso', expect.any(Error))
   })
 
   it('a milestone without an expected value is no_plan, never behind', async () => {
@@ -859,6 +910,9 @@ describe('loadProjectSchedule', () => {
       projectId: PROJECT,
       progress: null,
       milestones: [],
+      activities: [],
+      plannedOperationDate: null,
+      supplies: [],
       syncedAt: null,
     })
     expect(logger.error).not.toHaveBeenCalled()

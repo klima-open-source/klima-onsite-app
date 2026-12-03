@@ -15890,4 +15890,61 @@ begin
 end $$;
 rollback;
 
+-- The report of Solarverso (activities and supplies) is copied apart from the projects: who asks for it, who writes it,
+-- and that a failed one leaves the previous as it was.
+\echo 'The Solarverso report is written only by the admin and the robot, for the works that have people'
+begin;
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-00000000c711', 'crr1@x.test', '{"role":"residente","name":"Crr Uno"}'),
+  ('00000000-0000-0000-0000-00000000c712', 'crr2@x.test', '{"role":"residente","name":"Crr Dos"}'),
+  ('00000000-0000-0000-0000-00000000c713', 'crr3@x.test', '{"role":"admin","name":"Crr Admin"}');
+insert into public.projects (id, code, name, solarverso_id, under_construction) values
+  ('10000000-0000-0000-0000-00000000c711', 'C711', 'En obra con gente', 97011, true),
+  ('10000000-0000-0000-0000-00000000c712', 'C712', 'En obra sin gente', 97012, true),
+  ('10000000-0000-0000-0000-00000000c713', 'C713', 'Con gente, fuera de obra', 97013, false);
+insert into public.project_assignments (user_id, user_name, project_id) values
+  ('00000000-0000-0000-0000-00000000c711', 'Crr Uno', '10000000-0000-0000-0000-00000000c711'),
+  ('00000000-0000-0000-0000-00000000c712', 'Crr Dos', '10000000-0000-0000-0000-00000000c713');
+
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+do $$
+begin
+  assert (select array_agg(solarverso_id) from public.solarverso_report_targets() where solarverso_id between 97011 and 97013)
+    = array[97011], 'the robot is told only the work under construction that has someone assigned';
+  assert (select updated from public.apply_solarverso_reports('[
+      {"solarversoId":97011,"report":{"plannedOperationDate":"2027-03-04","progress":30,"activities":[{"name":"Cimentaciones","edt":"6.1.6","progress":39}],"supplies":[]}},
+      {"solarversoId":99999999,"report":{}}
+    ]')) = 1, 'a report goes to its obra; an id no obra has is skipped';
+end $$;
+reset role;
+do $$
+begin
+  assert (select solarverso_report -> 'activities' -> 0 ->> 'name' from public.projects where code = 'C711') = 'Cimentaciones'
+    and (select solarverso_report_at is not null from public.projects where code = 'C711'), 'stored with the day it was read';
+  assert (select solarverso_report is null and solarverso_report_at is null from public.projects where code = 'C712'),
+    'the obra not sent keeps what it had: here, nothing';
+end $$;
+
+select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
+select updated from public.apply_solarverso_reports('[]');
+reset role;
+do $$
+begin
+  assert (select solarverso_report ->> 'progress' from public.projects where code = 'C711') = '30',
+    'a delivery that does not name an obra leaves its previous report as it was';
+end $$;
+
+select test.sign_in('00000000-0000-0000-0000-00000000c711', 'residente');
+do $$
+begin
+  assert (select solarverso_report -> 'activities' -> 0 ->> 'progress' from public.projects where code = 'C711') = '39',
+    'a resident reads the report of her own obra';
+  assert (select count(*) from public.projects where code in ('C712', 'C713')) = 0, 'and nobody else''s';
+  perform test.expect_error($q$select * from public.solarverso_report_targets()$q$, '42501');
+  perform test.expect_error($q$select * from public.apply_solarverso_reports('[]')$q$, '42501');
+  update public.projects set solarverso_report = '{}'::jsonb where code = 'C711';
+  assert not found, 'and cannot write it by hand: only the two functions do';
+end $$;
+rollback;
+
 \echo 'ALL ACCESS CHECKS PASSED'

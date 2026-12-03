@@ -536,9 +536,17 @@ residentes nunca hablan con Solarverso y la app nunca lo espera para dejar repor
   nunca «atrás». Los hitos salen del más atrasado al más adelantado, y los «sin plan» al final. La
   fecha es la de la última copia de **esa** obra (`solarverso_synced_at`). La base decide qué obra
   puede leer cada quien (RLS de `projects`): una que no es suya responde 404, igual que una que no
-  existe. **Lo que hoy trae la copia es solo el hito en curso (`next_milestone`)**, no la lista de
-  hitos: la lista tendrá más de uno el día que la lectura de Solarverso traiga todos, sin cambiar el
-  contrato. El teléfono lo muestra en una tarjeta de la casa y en su pantalla
+  existe. El hito en curso viene de la copia de los proyectos (`next_milestone`, ahora con fin
+  planeado, fin proyectado y si Solarverso lo da por retrasado); las **actividades de construcción**
+  (por número de EDT, en orden numérico), los **suministros** (texto tal cual) y la fecha de operación
+  prevista vienen del **reporte del proyecto** de Solarverso
+  (`/project/:id/activities/report_project/`), que se lee aparte, una vez al día, solo de las obras en
+  construcción con alguien asignado (`solarverso_report_targets`), una llamada por obra y en serie, y se
+  guarda en `projects.solarverso_report` con su hora (`apply_solarverso_reports`). Un reporte que falla
+  (403, 404, lento) se registra con el ámbito `cronograma` y la obra conserva el anterior; nunca falla
+  la copia. El grupo de ingeniería no se guarda ni se manda al teléfono. La fecha que se muestra es la
+  más vieja de las dos lecturas. El teléfono lo muestra en una tarjeta de la casa (hito en curso,
+  actividad en marcha y, en la casa del almacenista, el próximo suministro con fecha) y en su pantalla
   (`src/onsite/schedule/`); con datos de más de 3 días dice la fecha tal cual.
 - Solarverso devuelve también cédulas y correos de personas; el parser los descarta y nunca llegan
   a la base.

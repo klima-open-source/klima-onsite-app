@@ -8,7 +8,12 @@
  * numbers and emails, and those never leave this file.
  */
 import type { H3Event } from 'h3'
-import type { SolarversoProject } from '~/features/schedule/types'
+import type {
+  ScheduleActivity,
+  ScheduleSupply,
+  SolarversoProject,
+  SolarversoReport,
+} from '~/features/schedule/types'
 import { z } from 'zod'
 import { logger } from '~/core/logger'
 import { siteOf } from '~/features/reports/location'
@@ -18,7 +23,11 @@ const SOLARVERSO_TIMEOUT_MS = 20_000
 
 enum SolarversoPath {
   PROJECTS = '/solarverse/project_management/v2/',
+  /** `/project/:id/activities/report_project/`: the report of one project. */
+  PROJECT = '/project/',
 }
+
+const REPORT_PATH_TAIL = '/activities/report_project/'
 
 const PAGE_SIZE = 100
 
@@ -63,6 +72,7 @@ const ProjectSchema = z.object({
       percentage_progress: nullableNumber,
       expected_percentage_progress: nullableNumber,
       planned_end_date: nullableText,
+      projected_end_date: nullableText,
       is_delayed: z.boolean().nullable().optional(),
     })
     .nullable()
@@ -118,6 +128,7 @@ function toProject(raw: z.infer<typeof ProjectSchema>): SolarversoProject {
           progress: milestone.percentage_progress ?? null,
           expectedProgress: milestone.expected_percentage_progress ?? null,
           plannedEnd: milestone.planned_end_date ?? null,
+          projectedEnd: milestone.projected_end_date ?? null,
           isDelayed: milestone.is_delayed ?? false,
         }
       : null,
@@ -211,4 +222,102 @@ export async function listSolarversoProjects(
   }
 
   return projects
+}
+
+// ─── The project report ──────────────────────────────────────────────────────
+
+/** Solarverso's name of the group whose activities the app shows; the engineering group is left out. */
+const CONSTRUCTION_GROUP = 'estado de construcción'
+const PERCENT_MAX = 100
+const MAX_ACTIVITIES = 200
+const MAX_SUPPLIES = 60
+const NAME_MAX = 120
+const EDT_MAX = 24
+const SUPPLY_TEXT_MAX = 240
+const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}/
+const EDT_PATTERN = /^\d+(\.\d+)*$/
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Trimmed and cut to `max`; null when it is not text or is empty. */
+function capped(value: unknown, max: number): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim().slice(0, max).trim()
+  return text === '' ? null : text
+}
+
+function percentOf(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return Math.min(PERCENT_MAX, Math.max(0, value))
+}
+
+/** Compares two breakdown numbers («6.1.6») segment by segment, as numbers; one without a number goes last. */
+export function compareEdt(a: string, b: string): number {
+  if (a === '' || b === '') return a === b ? 0 : a === '' ? 1 : -1
+  const left = a.split('.').map(Number)
+  const right = b.split('.').map(Number)
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const difference = (left[i] ?? -1) - (right[i] ?? -1)
+    if (difference !== 0) return difference
+  }
+  return 0
+}
+
+function toActivities(groups: unknown): ScheduleActivity[] {
+  if (!Array.isArray(groups)) return []
+  const group = groups.find(
+    (candidate) => isRecord(candidate) && capped(candidate.title, NAME_MAX)?.toLowerCase() === CONSTRUCTION_GROUP,
+  )
+  if (!isRecord(group) || !Array.isArray(group.items)) return []
+  const activities: ScheduleActivity[] = []
+  for (const item of group.items.slice(0, MAX_ACTIVITIES)) {
+    if (!isRecord(item)) continue
+    const name = capped(item.name, NAME_MAX)
+    const progress = percentOf(item.percentage)
+    if (name === null || progress === null) continue
+    const edt = capped(item.edt, EDT_MAX)
+    activities.push({ name, edt: edt !== null && EDT_PATTERN.test(edt) ? edt : '', progress })
+  }
+  return activities.sort((a, b) => compareEdt(a.edt, b.edt))
+}
+
+function toSupplies(supplies: unknown): ScheduleSupply[] {
+  if (!isRecord(supplies)) return []
+  const rows: ScheduleSupply[] = []
+  for (const [key, value] of Object.entries(supplies).slice(0, MAX_SUPPLIES)) {
+    const name = capped(key, NAME_MAX)
+    const text = capped(value, SUPPLY_TEXT_MAX)
+    if (name !== null && text !== null) rows.push({ name, text })
+  }
+  return rows.sort((a, b) => a.name.localeCompare(b.name, 'es'))
+}
+
+/**
+ * Solarverso's project report, reduced to what the app shows. Every part is read on its own and one that does not fit
+ * is left out, so an odd report never throws; null only when there is no `result` to read at all. The engineering
+ * group, the procedures, the policies and the evidence link are not read.
+ */
+export function parseProjectReport(raw: unknown): SolarversoReport | null {
+  if (!isRecord(raw) || !isRecord(raw.result)) return null
+  const { result } = raw
+  const day = typeof result.fpo === 'string' ? DAY_PATTERN.exec(result.fpo.trim())?.[0] : undefined
+  return {
+    plannedOperationDate: day ?? null,
+    progress: percentOf(result.project_progress),
+    activities: toActivities(result.activities_percentage),
+    supplies: toSupplies(result.supplies),
+  }
+}
+
+/**
+ * The report of one project, read like the list: with the account's token, never while a request waits. Null when the
+ * answer has no report in it; a refusal or a failure throws, and the sync logs it and keeps the report it had.
+ */
+export async function fetchSolarversoReport(
+  event: H3Event,
+  solarversoId: number,
+): Promise<SolarversoReport | null> {
+  return parseProjectReport(await get(event, `${SolarversoPath.PROJECT}${solarversoId}${REPORT_PATH_TAIL}`))
 }

@@ -29,9 +29,12 @@ describe('GET /api/projects/:id/schedule', () => {
       projectId: PROJECT,
       progress: 61,
       syncedAt: '2026-12-02T09:00:00+00:00',
+      activities: [{ name: 'Cimentaciones', edt: '6.1.6', progress: 39 }],
+      plannedOperationDate: '2027-03-04',
+      supplies: [{ name: 'Paneles', text: 'En zona franca' }],
       milestones: [
-        { name: 'Cableado', progress: 20, expected: 60, delta: -40, status: MilestoneStatus.BEHIND },
-        { name: 'Hincado', progress: 80, expected: 60, delta: 20, status: MilestoneStatus.AHEAD },
+        { name: 'Cableado', progress: 20, expected: 60, delta: -40, status: MilestoneStatus.BEHIND, plannedEnd: null, projectedEnd: null, delayed: false },
+        { name: 'Hincado', progress: 80, expected: 60, delta: 20, status: MilestoneStatus.AHEAD, plannedEnd: null, projectedEnd: null, delayed: false },
       ],
     }
     repository.loadProjectSchedule.mockResolvedValue(answer)

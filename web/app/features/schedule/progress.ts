@@ -1,4 +1,10 @@
-import type { MilestoneProgress, ProjectSchedule, SolarversoProject } from '~/features/schedule/types'
+import type {
+  MilestoneProgress,
+  ProjectSchedule,
+  SolarversoMilestone,
+  SolarversoProject,
+  SolarversoReport,
+} from '~/features/schedule/types'
 import { MilestoneStatus } from '~/features/schedule/types'
 
 /** Within this many points of the plan, either way, a milestone is on track. */
@@ -24,38 +30,52 @@ export function mostBehindFirst(milestones: readonly MilestoneProgress[]): Miles
   return [...milestones].sort((a, b) => (a.delta ?? NO_DELTA_LAST) - (b.delta ?? NO_DELTA_LAST))
 }
 
-function toMilestone(
-  name: string,
-  progress: number | null,
-  expected: number | null,
-): MilestoneProgress {
+function toMilestone(milestone: SolarversoMilestone): MilestoneProgress {
+  const { progress, expectedProgress: expected } = milestone
   return {
-    name,
+    name: milestone.name,
     progress,
     expected,
     delta: progress !== null && expected !== null ? progress - expected : null,
     status: milestoneStatus(progress, expected),
+    plannedEnd: milestone.plannedEnd,
+    projectedEnd: milestone.projectedEnd ?? null,
+    delayed: milestone.isDelayed,
   }
 }
 
+/** The report Solarverso gave for the obra, and when the app read it. */
+export interface ReadReport {
+  report: SolarversoReport
+  readAt: string
+}
+
+/** The older of two instants: what is shown is only as fresh as its oldest part. */
+function older(a: string, b: string): string {
+  return Date.parse(a) <= Date.parse(b) ? a : b
+}
+
 /**
- * What the app keeps of Solarverso for an obra, as its schedule. Solarverso's read gives the obra's overall progress
- * and the milestone it is working on (`nextMilestone`); every milestone there is goes in the list, so the day the read
- * brings more of them nothing here changes.
+ * What the app keeps of Solarverso for an obra, as its schedule. The read of the projects gives the overall progress
+ * and the milestone the obra is working on (`nextMilestone`); the project report, read apart, gives the construction
+ * activities, the supplies and the planned operation date. Every milestone there is goes in the list. Either part may
+ * be missing, and the date is the older of the two.
  */
 export function scheduleOf(
   projectId: string,
   snapshot: SolarversoProject | null,
   syncedAt: string | null,
+  read: ReadReport | null,
 ): ProjectSchedule {
-  if (snapshot === null) return { projectId, progress: null, milestones: [], syncedAt: null }
-  const milestones = snapshot.nextMilestone
-    ? [toMilestone(snapshot.nextMilestone.name, snapshot.nextMilestone.progress, snapshot.nextMilestone.expectedProgress)]
-    : []
+  const milestones = snapshot?.nextMilestone ? [toMilestone(snapshot.nextMilestone)] : []
+  const dated = snapshot === null ? null : syncedAt
   return {
     projectId,
-    progress: snapshot.progress,
+    progress: snapshot?.progress ?? read?.report.progress ?? null,
     milestones: mostBehindFirst(milestones),
-    syncedAt,
+    activities: read?.report.activities ?? [],
+    plannedOperationDate: read?.report.plannedOperationDate ?? null,
+    supplies: read?.report.supplies ?? [],
+    syncedAt: dated !== null && read !== null ? older(dated, read.readAt) : (dated ?? read?.readAt ?? null),
   }
 }

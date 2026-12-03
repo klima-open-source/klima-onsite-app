@@ -23,12 +23,18 @@ function snapshot(overrides: Partial<SolarversoProject> = {}): SolarversoProject
   }
 }
 
-const milestone = (progress: number | null, expectedProgress: number | null, name = 'Hincado') => ({
+const milestone = (
+  progress: number | null,
+  expectedProgress: number | null,
+  name = 'Hincado',
+  detailed = false,
+) => ({
   name,
   progress,
   expectedProgress,
-  plannedEnd: null,
-  isDelayed: false,
+  plannedEnd: detailed ? '2026-12-10' : null,
+  projectedEnd: detailed ? '2027-01-05' : null,
+  isDelayed: detailed,
 })
 
 describe('milestoneStatus', () => {
@@ -63,6 +69,9 @@ describe('mostBehindFirst', () => {
     expected,
     delta: progress !== null && expected !== null ? progress - expected : null,
     status: milestoneStatus(progress, expected),
+    plannedEnd: null,
+    projectedEnd: null,
+    delayed: false,
   })
 
   it('puts the most behind first, then the on track, then the ahead, and the ones without a plan last', () => {
@@ -83,29 +92,80 @@ describe('mostBehindFirst', () => {
   })
 })
 
+const REPORT = {
+  plannedOperationDate: '2027-03-04',
+  progress: 32.5,
+  activities: [{ name: 'Cimentaciones', edt: '6.1.6', progress: 39 }],
+  supplies: [{ name: 'Paneles', text: 'En zona franca, llegada al proyecto 2026-12-04' }],
+}
+
 describe('scheduleOf', () => {
   const SYNCED = '2026-12-02T09:00:00+00:00'
 
   it('maps the progress and the milestone Solarverso gave, with its delta and status', () => {
-    const schedule = scheduleOf('p1', snapshot({ nextMilestone: milestone(40, 60) }), SYNCED)
+    const schedule = scheduleOf('p1', snapshot({ nextMilestone: milestone(40, 60, 'Hincado', true) }), SYNCED, null)
     expect(schedule).toEqual({
       projectId: 'p1',
       progress: 73.75,
       syncedAt: SYNCED,
-      milestones: [{ name: 'Hincado', progress: 40, expected: 60, delta: -20, status: MilestoneStatus.BEHIND }],
+      milestones: [
+        {
+          name: 'Hincado',
+          progress: 40,
+          expected: 60,
+          delta: -20,
+          status: MilestoneStatus.BEHIND,
+          plannedEnd: '2026-12-10',
+          projectedEnd: '2027-01-05',
+          delayed: true,
+        },
+      ],
+      activities: [],
+      plannedOperationDate: null,
+      supplies: [],
     })
   })
 
   it('a milestone without an expected value has no delta and is no_plan', () => {
-    const [only] = scheduleOf('p1', snapshot({ nextMilestone: milestone(40, null) }), SYNCED).milestones
+    const [only] = scheduleOf('p1', snapshot({ nextMilestone: milestone(40, null) }), SYNCED, null).milestones
     expect(only).toMatchObject({ delta: null, status: MilestoneStatus.NO_PLAN })
   })
 
   it('has no milestones when Solarverso named none, and keeps the obra progress', () => {
-    expect(scheduleOf('p1', snapshot(), SYNCED)).toMatchObject({ progress: 73.75, milestones: [] })
+    expect(scheduleOf('p1', snapshot(), SYNCED, null)).toMatchObject({ progress: 73.75, milestones: [] })
   })
 
   it('an obra with no copy yet has nothing and no date', () => {
-    expect(scheduleOf('p1', null, null)).toEqual({ projectId: 'p1', progress: null, milestones: [], syncedAt: null })
+    expect(scheduleOf('p1', null, null, null)).toEqual({
+      projectId: 'p1',
+      progress: null,
+      milestones: [],
+      activities: [],
+      plannedOperationDate: null,
+      supplies: [],
+      syncedAt: null,
+    })
+  })
+
+  it('puts the report beside the milestone, and dates the whole by the older of the two reads', () => {
+    const schedule = scheduleOf('p1', snapshot({ nextMilestone: milestone(40, 60) }), SYNCED, {
+      report: REPORT,
+      readAt: '2026-11-30T09:00:00+00:00',
+    })
+    expect(schedule).toMatchObject({
+      activities: REPORT.activities,
+      supplies: REPORT.supplies,
+      plannedOperationDate: '2027-03-04',
+      syncedAt: '2026-11-30T09:00:00+00:00',
+    })
+    expect(
+      scheduleOf('p1', snapshot(), SYNCED, { report: REPORT, readAt: '2026-12-02T10:00:00+00:00' }).syncedAt,
+    ).toBe(SYNCED)
+  })
+
+  it('a report without the copy of the projects still says its activities, with its own date', () => {
+    const schedule = scheduleOf('p1', null, null, { report: REPORT, readAt: SYNCED })
+    expect(schedule).toMatchObject({ progress: 32.5, milestones: [], syncedAt: SYNCED })
+    expect(schedule.activities).toHaveLength(1)
   })
 })

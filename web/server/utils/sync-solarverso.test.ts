@@ -9,11 +9,14 @@ import { syncSolarverso } from '~~/server/utils/sync-solarverso'
 const repository = vi.hoisted(() => ({
   applySolarversoSync: vi.fn<typeof Repository.applySolarversoSync>(),
   applyOperatingFarms: vi.fn<typeof Repository.applyOperatingFarms>(),
+  listSolarversoReportTargets: vi.fn<typeof Repository.listSolarversoReportTargets>(),
+  applySolarversoReports: vi.fn<typeof Repository.applySolarversoReports>(),
 }))
 vi.mock('~~/server/utils/reports-repository', () => repository)
 
 const solarverso = vi.hoisted(() => ({
   listSolarversoProjects: vi.fn<typeof Solarverso.listSolarversoProjects>(),
+  fetchSolarversoReport: vi.fn<typeof Solarverso.fetchSolarversoReport>(),
 }))
 vi.mock('~~/server/utils/solarverso', () => solarverso)
 
@@ -59,6 +62,11 @@ beforeEach(() => {
   repository.applySolarversoSync.mockResolvedValue({ updated: 2, added: 0 })
   repository.applyOperatingFarms.mockReset()
   repository.applyOperatingFarms.mockResolvedValue({ updated: 2, added: 1 })
+  repository.listSolarversoReportTargets.mockReset()
+  repository.listSolarversoReportTargets.mockResolvedValue([])
+  repository.applySolarversoReports.mockReset()
+  repository.applySolarversoReports.mockResolvedValue(0)
+  solarverso.fetchSolarversoReport.mockReset()
   vi.mocked(logger.error).mockClear()
   solarverso.listSolarversoProjects.mockReset()
   solarverso.listSolarversoProjects.mockResolvedValue(
@@ -160,5 +168,65 @@ describe('syncSolarverso', () => {
 
     await expect(syncSolarverso(event, 'robot-token')).rejects.toMatchObject({ statusCode: 502 })
     expect(repository.applySolarversoSync).not.toHaveBeenCalled()
+  })
+})
+
+describe('syncSolarverso: the project reports', () => {
+  const REPORT = {
+    plannedOperationDate: '2027-03-04',
+    progress: 32.5,
+    activities: [{ name: 'Cimentaciones', edt: '6.1.6', progress: 39 }],
+    supplies: [{ name: 'Paneles', text: 'En zona franca, llegada al proyecto 2026-12-04' }],
+  }
+
+  it('asks the report only of the targets the database named, with the same session, after the copy', async () => {
+    repository.listSolarversoReportTargets.mockResolvedValue([5401])
+    solarverso.fetchSolarversoReport.mockResolvedValue(REPORT)
+
+    await syncSolarverso(event, 'robot-token')
+
+    expect(repository.listSolarversoReportTargets).toHaveBeenCalledWith(event, 'robot-token')
+    expect(solarverso.fetchSolarversoReport).toHaveBeenCalledTimes(1)
+    expect(solarverso.fetchSolarversoReport).toHaveBeenCalledWith(event, 5401)
+    expect(repository.applySolarversoReports).toHaveBeenCalledWith(
+      event,
+      [{ solarversoId: 5401, report: REPORT }],
+      'robot-token',
+    )
+    expect(repository.applySolarversoSync.mock.invocationCallOrder[0]).toBeLessThan(
+      repository.listSolarversoReportTargets.mock.invocationCallOrder[0]!,
+    )
+  })
+
+  it('a report that fails or is refused is logged as cronograma and skipped: the others go and the sync stands', async () => {
+    repository.listSolarversoReportTargets.mockResolvedValue([1, 2, 3])
+    solarverso.fetchSolarversoReport
+      .mockRejectedValueOnce(Object.assign(new Error('403'), { response: { status: 403 } }))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(REPORT)
+
+    const result = await syncSolarverso(event, 'robot-token')
+
+    expect(result).toEqual({ updated: 2, added: 0, farms: { updated: 2, added: 1 } })
+    expect(logger.error).toHaveBeenCalledWith('cronograma', expect.any(Error))
+    expect(repository.applySolarversoReports.mock.calls[0]![1]).toEqual([{ solarversoId: 3, report: REPORT }])
+  })
+
+  it('sends nothing when no report came back, and never fails the sync when the database refuses them', async () => {
+    repository.listSolarversoReportTargets.mockResolvedValue([1])
+    solarverso.fetchSolarversoReport.mockResolvedValue(null)
+    await syncSolarverso(event, 'robot-token')
+    expect(repository.applySolarversoReports).not.toHaveBeenCalled()
+
+    solarverso.fetchSolarversoReport.mockResolvedValue(REPORT)
+    repository.applySolarversoReports.mockRejectedValue(new Error('db'))
+    await expect(syncSolarverso(event, 'robot-token')).resolves.toMatchObject({ updated: 2 })
+    expect(logger.error).toHaveBeenCalledWith('cronograma', expect.any(Error))
+  })
+
+  it('a database that cannot name the targets (migration not applied yet) does not fail the sync either', async () => {
+    repository.listSolarversoReportTargets.mockRejectedValue(new Error('404'))
+    await expect(syncSolarverso(event, 'robot-token')).resolves.toMatchObject({ updated: 2 })
+    expect(solarverso.fetchSolarversoReport).not.toHaveBeenCalled()
   })
 })

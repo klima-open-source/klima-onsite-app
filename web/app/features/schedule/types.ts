@@ -20,7 +20,35 @@ export interface SolarversoMilestone {
   expectedProgress: number | null
   /** `YYYY-MM-DD`. */
   plannedEnd: string | null
+  /** `YYYY-MM-DD`: where Solarverso now projects it to end. Absent in copies made before it was read. */
+  projectedEnd?: string | null
   isDelayed: boolean
+}
+
+/** One activity of the construction, with how much of it is done (0–100). */
+export interface ScheduleActivity {
+  name: string
+  /** The activity's number in the work breakdown (`6.1.6`); empty when Solarverso gave none. */
+  edt: string
+  progress: number
+}
+
+/** A supply Solarverso follows, with its state as it writes it: «En zona franca, llegada al proyecto 2026-12-04». */
+export interface ScheduleSupply {
+  name: string
+  text: string
+}
+
+/**
+ * What Solarverso's project report says, reduced to what the app shows: the construction activities in the order of
+ * their breakdown number (the engineering ones are left out), the supplies by name, the overall progress and the
+ * planned operation date.
+ */
+export interface SolarversoReport {
+  plannedOperationDate: string | null
+  progress: number | null
+  activities: ScheduleActivity[]
+  supplies: ScheduleSupply[]
 }
 
 export interface SolarversoProject {
@@ -156,6 +184,11 @@ export interface MilestoneProgress {
   /** `progress − expected`; null whenever either is missing. */
   delta: number | null
   status: MilestoneStatus
+  /** `YYYY-MM-DD` of the plan, and of where Solarverso now projects the end; null when not given. */
+  plannedEnd: string | null
+  projectedEnd: string | null
+  /** Solarverso itself says it is delayed. */
+  delayed: boolean
 }
 
 /**
@@ -168,5 +201,11 @@ export interface ProjectSchedule {
   /** The obra's overall progress, in percent. */
   progress: number | null
   milestones: MilestoneProgress[]
+  /** The construction activities, in the order of their breakdown number; empty before the report was ever read. */
+  activities: ScheduleActivity[]
+  plannedOperationDate: string | null
+  /** The supplies, by name. */
+  supplies: ScheduleSupply[]
+  /** When the data were read: the older of the copy of the projects and the report, when there is one. */
   syncedAt: string | null
 }
