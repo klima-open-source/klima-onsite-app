@@ -29,6 +29,7 @@ import {
 } from '../../../src/onsite/presence/presence-store';
 import type { PresenceStore } from '../../../src/onsite/presence/presence-store';
 import type { PresenceSyncOutcome } from '../../../src/onsite/presence/presence-sync';
+import { GEOFENCE_LOITERING_MS } from '../../../src/onsite/presence/platform-geofences';
 import { ARRIVAL_DWELL_MS, FarmPhase } from '../../../src/onsite/presence/tracker';
 import { openNodeSqlite, tempDir } from '../../../test-support/node-sqlite';
 
@@ -450,7 +451,7 @@ describe('the real task: who it is for, from what the phone keeps', () => {
     expect(store.tracker().farms.a?.phase).toBe(FarmPhase.ARRIVING);
     expect(mockReplaceGeofences).toHaveBeenCalledWith(
       [expect.objectContaining({ farmId: 'a', watch: GeofenceWatch.ARRIVAL })],
-      ARRIVAL_DWELL_MS,
+      GEOFENCE_LOITERING_MS,
     );
   });
 });
@@ -513,6 +514,57 @@ describe('the arrival burst, after the system says the phone came to a farm', ()
     expect(circles.map(circle => [circle.latitude, circle.longitude])).toEqual(
       circles.map(() => [FARM_POINT.latitude, FARM_POINT.longitude]),
     );
+  });
+
+  describe('with the system’s own timing: the DWELL comes a loitering delay after the ENTER, not after the burst’s sighting', () => {
+    const ENTER_AT = T0 + 60_000;
+    const SIGHTED_AT = ENTER_AT + 5_000;
+    const arrivals = (h: Harness) =>
+      h.store.forOwner('tec').pending(10).map(fact => [fact.kind, fact.occurredAt]);
+
+    async function run(loiterMs: number, dwellReading: 'sharp' | 'vague') {
+      const h = harness();
+      const lands = (make: (at: number) => unknown, at: number) => async () => {
+        h.setNow(at);
+        return make(at);
+      };
+      h.read.mockImplementationOnce(lands(sharpReading, SIGHTED_AT));
+      await h.handle(enter(ENTER_AT));
+      const dwellAt = ENTER_AT + loiterMs;
+      h.setNow(dwellAt);
+      if (dwellReading === 'sharp') {
+        await h.handle({ ...sharpReading(dwellAt), transition: 'dwell', circleIds: ['arrival:a'] });
+      } else {
+        h.read.mockImplementationOnce(lands(sharpReading, dwellAt + 4_000));
+        await h.handle(dwell(dwellAt));
+      }
+      return h;
+    }
+
+    it.each(['sharp', 'vague'] as const)(
+      'a DWELL a minute later than the dwell, %s: the arrival is confirmed, dated at the burst’s first sighting',
+      async dwellReading => {
+        const h = await run(GEOFENCE_LOITERING_MS, dwellReading);
+        expect(arrivals(h)).toEqual([[PresenceKind.ARRIVAL, new Date(SIGHTED_AT).toISOString()]]);
+      },
+    );
+
+    it('the burst stops at the sighting of the ENTER: one request, it does not try to confirm by itself', async () => {
+      const h = harness();
+      h.read.mockImplementationOnce(async () => {
+        h.setNow(SIGHTED_AT);
+        return sharpReading(SIGHTED_AT);
+      });
+      await h.handle(enter(ENTER_AT));
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(arrivals(h)).toEqual([]);
+      expect(h.store.forOwner('tec').tracker().farms.a?.phase).toBe(FarmPhase.ARRIVING);
+    });
+
+    it('control: a DWELL at the old delay lands under the dwell and confirms nothing', async () => {
+      const h = await run(ARRIVAL_DWELL_MS, 'sharp');
+      expect(arrivals(h)).toEqual([]);
+    });
   });
 
   it('nothing fresh in time: one request, and the transition’s own reading is all there is', async () => {

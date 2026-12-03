@@ -18,6 +18,14 @@ import { ANDROID_GEOFENCE_SLOTS, IOS_GEOFENCE_SLOTS } from './catalog';
 import type { PresenceGeofences } from './presence-controller';
 import { ARRIVAL_DWELL_MS } from './tracker';
 
+/**
+ * How long the system waits inside an arrival circle before its DWELL. A minute
+ * more than the tracker's dwell: a burst dates the arrival a few seconds after
+ * the ENTER, and the DWELL must land at least `ARRIVAL_DWELL_MS` after that to
+ * confirm it — at the same delay it would land just under.
+ */
+export const GEOFENCE_LOITERING_MS = ARRIVAL_DWELL_MS + 60_000;
+
 export function platformGeofences(): PresenceGeofences {
   return {
     available: geofencesAvailable(),
@@ -25,8 +33,7 @@ export function platformGeofences(): PresenceGeofences {
     asksInSettings: backgroundAskOpensSettings(),
     askBackground: askBackgroundLocationAccess,
     canWatch: canWatchInBackground,
-    // The system confirms an arrival after the same dwell the tracker asks for.
-    replace: regions => replaceGeofences(regions, ARRIVAL_DWELL_MS),
+    replace: regions => replaceGeofences(regions, GEOFENCE_LOITERING_MS),
     clear: clearGeofences,
     epoch: currentWatchEpoch,
   };
