@@ -23,6 +23,8 @@ describe('normalizeCedula', () => {
     ['1 065 834 187', '1065834187'],
     ["1'065'834'187", '1065834187'],
     ['52.123.456', '52123456'],
+    ['1\u00a0065\u00a0834\u00a0187', '1065834187'],
+    ['1 065\u00a0834 187', '1065834187'],
     ['123.456', '123456'],
     ['-12345-', '12345'],
     ['123456789012', '123456789012'],
@@ -62,6 +64,10 @@ describe('normalizeCedula', () => {
     ['.1065834187', 'a leading separator'],
     ['1065834187.', 'a trailing separator'],
     ['1 234 5678', 'a last group of four'],
+    ['1.065,834.187', 'a dot and a comma in one number'],
+    ["1'065.834", 'an apostrophe and a dot'],
+    ['1,065.834', 'a comma and a dot'],
+    ['1065834,187', 'a decimal with three digits, after a first group of seven'],
     ['١٢٣٤٥٦٧٨', 'Arabic-Indic digits'],
   ])('refuses %j (%s)', (typed) => {
     expect(normalizeCedula(typed)).toBeNull()

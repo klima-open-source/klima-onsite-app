@@ -13974,7 +13974,7 @@ begin
   assert exists (select 1 from public.project_assignments where user_id = v_new and ended_at is null and project_id = '10000000-0000-0000-0000-000000000001'), 'the new one has the project';
   assert (select count(*) from public.people where cedula_hmac = test.hmac('1620000001') and user_id = v_new) = 1, 'one person, one account at a time';
   assert (select account_id from public.people_events where event = 'entro_en_otro_telefono') = v_nora, 'the event says whose binding moved';
-  assert (select actor_name from public.people_events where event = 'entro_en_otro_telefono') = 'Persona nora', 'and who entered';
+  assert (select actor = v_new and actor_name is null from public.people_events where event = 'entro_en_otro_telefono' limit 1), 'and who entered, by reference to the account and not by a copy of her name';
   -- Back on the first phone: it moves again; the second is replaced in turn.
   assert test.try_pin(v_nora, '1620000001', '7351') ->> 'outcome' = 'ok', 'she can go back';
   assert test.as_uid(v_new, 'select to_jsonb(public.my_role())') = '""', 'and the one in between loses it';
@@ -15685,23 +15685,35 @@ do $$
 declare
   v_a text := repeat('a', 64);
   v_b text := repeat('b', 64);
+  v_owner text;
   v_p1 constant uuid := '10000000-0000-0000-0000-000000000001';
   v_out jsonb;
   v_key text;
 begin
-  -- A phone's account never writes the first one.
-  assert test.as_uid(test.new_account(), format('select to_jsonb(public.access_check_pepper(%L))', v_a)) = '"ok"', 'ok without writing';
-  assert not exists (select 1 from public.access_pepper_canary), 'nothing was written by a phone';
+  -- Neither a phone's account nor a resident writes the first one: they are told there is none yet.
+  assert test.as_uid(test.new_account(), format('select to_jsonb(public.access_check_pepper(%L))', v_a)) = '"sin_canario"', 'a phone writes nothing';
   perform test.refuses('anon', format($q$select public.access_check_pepper(%L)$q$, v_a));
-  assert test.json_as('ana', format('select to_jsonb(public.access_check_pepper(%L))', v_a)) = '"ok"', 'a resident writes the first one';
-  assert (select mac from public.access_pepper_canary) = v_a, 'kept';
-  assert test.json_as('dario', format('select to_jsonb(public.access_check_pepper(%L))', v_a)) = '"ok"', 'the same pepper agrees';
-  assert test.json_as('dario', format('select to_jsonb(public.access_check_pepper(%L))', v_b)) = '"mismatch"', 'another pepper is told';
-  assert test.as_uid(test.new_account(), format('select to_jsonb(public.access_check_pepper(%L))', v_b)) = '"mismatch"', 'to a phone too';
+  assert test.json_as('ana', format('select to_jsonb(public.access_check_pepper(%L))', v_b)) = '"sin_canario"', 'a resident cannot set a (wrong) first value';
+  assert not exists (select 1 from public.access_pepper_canary), 'and nothing was written';
+  assert test.json_as('dario', format('select to_jsonb(public.access_check_pepper(%L))', v_b)) = '"ok"', 'an administrator writes the first one';
+  assert (select mac from public.access_pepper_canary) = v_b, 'kept';
+  assert test.json_as('dario', format('select to_jsonb(public.access_check_pepper(%L))', v_a)) = '"mismatch"', 'another pepper is told';
+  assert test.json_as('ana', format('select to_jsonb(public.access_check_pepper(%L))', v_a)) = '"mismatch"', 'to a resident too';
+  assert test.as_uid(test.new_account(), format('select to_jsonb(public.access_check_pepper(%L))', v_a)) = '"mismatch"', 'and to a phone';
   perform test.expect_error($q$select public.access_check_pepper('corto')$q$, '22023');
   assert not has_table_privilege('authenticated', 'public.access_pepper_canary', 'select'), 'nobody reads the table';
-  -- The owner (no session) checks too.
-  assert public.access_check_pepper(v_a) = 'ok' and public.access_check_pepper(v_b) = 'mismatch', 'the owner too';
+  -- A wrong first value is replaced by the owner, and only by the owner; the reset is on the maintenance log.
+  perform test.refuses('dario', 'select public.reset_pepper_canary()');
+  perform test.refuses('ana', 'select public.reset_pepper_canary()');
+  perform test.refuses('anon', 'select public.reset_pepper_canary()');
+  assert not has_function_privilege('authenticated', 'public.reset_pepper_canary()', 'execute') and not has_function_privilege('anon', 'public.reset_pepper_canary()', 'execute'), 'no API role may';
+  perform set_config('request.jwt.claims', '', true);
+  perform public.reset_pepper_canary();
+  assert not exists (select 1 from public.access_pepper_canary), 'reset';
+  assert (select count(*) from public.people_maintenance_loads where action = 'canario_restablecido' and rows_received = 0) = 1, 'and logged, with who and when and no secret';
+  v_owner := public.access_check_pepper(v_a);
+  assert v_owner = 'ok' and (select mac from public.access_pepper_canary) = v_a, format('the owner writes the right one: %s / %s / %s', v_owner, current_user, auth.uid());
+  assert public.access_check_pepper(v_b) = 'mismatch', 'the owner is told too';
 
   -- A corrected name updates a person who has not activated, and says so; an activated person is never changed.
   perform test.bulk('dario', jsonb_build_array(jsonb_build_object('cedula_hmac', test.hmac('1850000001'), 'last4', '0001', 'name', 'Persona Gamez', 'company', 'Empresa Falsa', 'role', 'almacenista')));
@@ -15733,6 +15745,86 @@ begin
   assert jsonb_array_length(test.json_as('dario', $q$select coalesce(jsonb_agg(to_jsonb(p)), '[]') from public.people_of_my_project(50, 0, null, null, null, '10000000-0000-0000-0000-0000000000ee') p$q$)) = 0, 'filter by project';
   v_key := test.register('dario', '1850000003');
   assert test.json_as('dario', 'select to_jsonb(k) from public.keys_given_today() k') = '{"used": 2, "cap": 100}'::jsonb, 'the keys handed out today, and the cap';
+  -- Nor to one who activated and was then reset (back to «registrada», with her history).
+  perform test.sign_in_as('dario');
+  perform public.reset_access(test.person_id('1850000002'), test.mac('key', 'k'));
+  reset role;
+  perform test.refuses('dario', format($q$select public.change_person_role(%L, 'sst')$q$, test.person_id('1850000002')), '22023');
+end $$;
+rollback;
+
+\echo '186. erasing a person does everything retiring does, takes the email account links away, removes the name copies that identify her, and nothing else can rewrite an event'
+begin;
+select test.cedula_setup();
+update auth.users set email_confirmed_at = now(), raw_app_meta_data = raw_app_meta_data || '{"role":"residente"}' where id = '00000000-0000-0000-0000-00000000000a';
+create function test.link(p_as text, p_cedula text, p_email text) returns text language plpgsql as $$
+declare
+  v_out text;
+begin
+  perform test.sign_in_as(p_as);
+  select public.link_person_account(test.person_id(p_cedula), p_email)::text into v_out;
+  reset role;
+  return v_out;
+end;
+$$;
+do $$
+declare
+  v_ana constant uuid := '00000000-0000-0000-0000-00000000000a';
+  v_phone uuid := test.new_account();
+  v_key text;
+  v_old uuid;
+  v_new uuid;
+  v_before integer;
+begin
+  v_key := test.register('dario', '1860000001', 'residente', '10000000-0000-0000-0000-000000000001', 'Persona Borrable');
+  assert test.try_key(v_phone, '1860000001', v_key) ->> 'outcome' = 'ok', 'activated';
+  assert test.link('dario', '1860000001', 'ana@x.test') = 'unida', 'with an email account joined';
+  v_old := test.person_id('1860000001');
+  select count(*) into v_before from public.project_assignments where user_id = v_ana and ended_at is null;
+  assert v_before = 1, 'whose account works on a project';
+  -- A copy of her name on an event she generated (an older record) and on her assignment.
+  insert into public.people_events (person_id, event, actor, actor_name) values (v_old, 'pin_cambiado', v_phone, 'Persona Borrable');
+  assert exists (select 1 from public.project_assignments where user_id = v_phone and user_name = 'Persona Borrable'), 'her assignment carries her name';
+
+  perform test.sign_in_as('dario');
+  perform public.erase_person(v_old);
+  reset role;
+  -- Everything retiring does.
+  assert test.json_as('ana', 'select to_jsonb(public.my_role())') = '"residente"' and (select count(*) from public.project_assignments where user_id = v_ana and ended_at is null) = 0, 'the email account stopped working on its project';
+  assert test.as_uid(v_phone, 'select to_jsonb(public.my_role())') = '""' and not exists (select 1 from public.project_assignments where user_id = v_phone and ended_at is null), 'and the phone has neither role nor project';
+  assert (select note from public.people_events where event = 'borrada' and person_id = v_old) like '%1 obra(s)%', 'audited with the count';
+  -- Her links to email accounts go; her phone stays «for life», serving nobody.
+  assert not exists (select 1 from public.person_accounts where account_id = v_ana), 'the email account is free';
+  assert exists (select 1 from public.person_accounts where account_id = v_phone), 'the phone account stays';
+  -- The copies of her name that identify her as a record go.
+  assert not exists (select 1 from public.project_assignments where user_name = 'Persona Borrable'), 'no assignment carries her name';
+  assert not exists (select 1 from public.people_events where actor_name = 'Persona Borrable'), 'no event of hers carries her name';
+  assert (select count(*) from public.people_events where person_id = v_old and actor_name = 'Persona eliminada') >= 1, 'it says so';
+  assert (select actor_name from public.people_events where person_id = v_old and event = 'registrada') = 'Darío Admin', 'what the administrator did keeps the administrator''s name';
+  -- A new registration with the same cédula is a new person who inherits nothing; the freed account can be joined to her.
+  v_key := test.register('dario', '1860000001', 'residente', '10000000-0000-0000-0000-000000000001', 'Persona Nueva');
+  v_new := test.person_id('1860000001');
+  assert v_new <> v_old, 'a new person';
+  assert test.as_uid(v_phone, 'select to_jsonb(array(select public.my_accounts()))') = '[]'::jsonb, 'the old phone reads nothing';
+  assert test.try_key(v_phone, '1860000001', v_key) ->> 'outcome' = 'dispositivo_cerrado', 'and is closed for the new person: it served nobody, for life';
+  assert test.link('dario', '1860000001', 'ana@x.test') = 'unida', 'the email account can be joined to the right person';
+  assert (select count(*) from public.person_accounts where person_id = v_new) = 1, 'and she has only that';
+end $$;
+-- Nothing else can rewrite an event.
+do $$
+declare
+  v_id uuid := (select id from public.people_events where event = 'borrada' limit 1);
+  v_person uuid := (select person_id from public.people_events where id = v_id);
+begin
+  perform test.expect_error(format($q$update public.people_events set actor_name = 'Persona eliminada' where id = %L$q$, v_id), 'P0001');
+  perform set_config('klima.erasing', gen_random_uuid()::text, true);
+  perform test.expect_error(format($q$update public.people_events set actor_name = 'Persona eliminada' where id = %L$q$, v_id), 'P0001');
+  perform set_config('klima.erasing', v_person::text, true);
+  perform test.expect_error(format($q$update public.people_events set actor_name = 'Otro nombre' where id = %L$q$, v_id), 'P0001');
+  perform test.expect_error(format($q$update public.people_events set note = 'x', actor_name = 'Persona eliminada' where id = %L$q$, v_id), 'P0001');
+  perform test.expect_error(format($q$update public.people_events set event = 'registrada' where id = %L$q$, v_id), 'P0001');
+  perform test.expect_error($q$delete from public.people_events$q$, 'P0001');
+  perform set_config('klima.erasing', '', true);
 end $$;
 rollback;
 

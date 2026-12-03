@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   ACCESS_STATUS_LABELS,
+  eraseSummary,
   eventLine,
   moveSummary,
   needsAttention,
@@ -65,5 +66,19 @@ describe('the texts of «Personas»', () => {
 
   it('never says «contraseña»', () => {
     expect(JSON.stringify(PEOPLE_TEXTS).toLowerCase()).not.toContain('contraseña')
+  })
+})
+
+describe('what erasing a person says it does', () => {
+  it('says what is erased, what is kept as the record of the work and that Discord is not touched', () => {
+    const text = eraseSummary(person())
+    expect(text).toContain('Se borra su nombre, su empresa, su cédula, su PIN y su clave')
+    expect(text).toContain('reportes y las fotos ya enviados')
+    expect(text).toContain('Discord, que este botón no toca')
+    expect(text).not.toContain('correo')
+  })
+
+  it('names the linked email account when there is one', () => {
+    expect(eraseSummary(person({ hasLinkedEmail: true }))).toContain('cuenta de correo unida deja de trabajar')
   })
 })

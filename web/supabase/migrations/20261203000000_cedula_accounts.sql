@@ -318,6 +318,13 @@ begin
      and (to_jsonb(new) - 'actor' - 'account_id') = (to_jsonb(old) - 'actor' - 'account_id') then
     return new;
   end if;
+  -- And erasing a person may replace the name copies on the events she herself generated, nothing else: only inside
+  -- `erase_person`, which names the person in a setting that lasts one transaction.
+  if tg_op = 'UPDATE' and new.actor_name = 'Persona eliminada'
+     and current_setting('klima.erasing', true) = old.person_id::text
+     and (to_jsonb(new) - 'actor_name') = (to_jsonb(old) - 'actor_name') then
+    return new;
+  end if;
   raise exception 'Lo que le pasó a una persona solo se agrega: no se cambia ni se borra.';
 end;
 $$;
@@ -725,8 +732,8 @@ revoke execute on function public.cedula_access_open() from public;
 grant execute on function public.cedula_access_open() to anon, authenticated;
 
 -- Checks the canary: `ok` when it agrees (or when it was just written), `mismatch` when the pepper is not the one the people
--- were registered with. Only the office, a resident or the database's owner (no session) write the first one; an account of a
--- phone only checks. Nothing but a yes or a no leaves.
+-- were registered with, `sin_canario` when there is none yet and the caller may not write it. Only an administrator or the
+-- database's owner write the first one. Nothing but one of those words leaves.
 create function public.access_check_pepper(p_mac text) returns text
 language plpgsql
 security definer
@@ -740,8 +747,10 @@ begin
   end if;
   select c.mac into v_mac from public.access_pepper_canary c;
   if not found then
-    if auth.uid() is not null and public.jwt_role() not in ('admin', 'residente') then
-      return 'ok';
+    -- Only an administrator or the database's owner (no session) write the first one: never a resident or a phone account,
+    -- who would only be able to set a wrong value. They are told there is none yet, and nothing is written.
+    if not (auth.uid() is null or public.is_admin()) then
+      return 'sin_canario';
     end if;
     insert into public.access_pepper_canary (mac) values (p_mac) on conflict (id) do nothing;
     select c.mac into v_mac from public.access_pepper_canary c;
@@ -1079,7 +1088,7 @@ begin
   perform public.access_assign(v_person.id, v_uid);
   perform public.access_clear_counters(v_uid, p_cedula_hmac, 'clave');
   insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
-  values (v_person.id, 'activada', v_uid, left(v_person.full_name, 120), v_uid, v_person.project_id);
+  values (v_person.id, 'activada', v_uid, null, v_uid, v_person.project_id);
   return query select 'ok'::public.access_outcome, null::integer, null::text;
 end;
 $$;
@@ -1151,7 +1160,7 @@ begin
     perform public.access_remember_binding(v_person.id, v_uid, 'otro_telefono', v_uid);
     perform public.access_assign(v_person.id, v_uid);
     insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
-    values (v_person.id, 'entro_en_otro_telefono', v_uid, left(v_person.full_name, 120), v_previous, v_person.project_id);
+    values (v_person.id, 'entro_en_otro_telefono', v_uid, null, v_previous, v_person.project_id);
   end if;
   perform public.access_clear_counters(v_uid, p_cedula_hmac, 'pin');
   return query select 'ok'::public.access_outcome, null::integer, null::text;
@@ -1204,7 +1213,7 @@ begin
   set pin_hash = extensions.crypt(v_person.cedula_hmac || ':' || p_new_mac, extensions.gen_salt('bf', 10)), pin_set_at = now()
   where person_id = v_person.id;
   insert into public.people_events (person_id, event, actor, actor_name, account_id)
-  values (v_person.id, 'pin_cambiado', v_uid, left(v_person.full_name, 120), v_uid);
+  values (v_person.id, 'pin_cambiado', v_uid, null, v_uid);
   perform public.access_clear_counters(v_uid, v_person.cedula_hmac, 'pin');
   return query select 'ok'::public.access_outcome, null::integer, null::text;
 end;
@@ -1551,8 +1560,8 @@ begin
   ) ev on true
   where x.erased_at is null
     and (nullif(btrim(p_search), '') is null
-         or lower(x.full_name) like lower(btrim(p_search)) || '%'
-         or lower(x.full_name) like '% ' || lower(btrim(p_search)) || '%'
+         or lower(x.full_name) like replace(replace(replace(lower(btrim(p_search)), '\', '\\'), '%', '\%'), '_', '\_') || '%'
+         or lower(x.full_name) like '% ' || replace(replace(replace(lower(btrim(p_search)), '\', '\\'), '%', '\%'), '_', '\_') || '%'
          or x.cedula_last4 = btrim(p_search))
     and (p_status is null or x.status = p_status)
     and (p_role is null or x.role = p_role)
@@ -1714,6 +1723,29 @@ grant execute on function public.unlink_person_account(uuid, text, text) to auth
 
 -- ─── Revoking, moving and erasing ────────────────────────────────────────────
 
+-- What retiring and erasing share beyond the status: the email accounts the office joined to her stop working on any project
+-- (the phone's assignments end by the trigger of `people`). Returns how many ended. Reinstating does not bring them back.
+create function public.access_end_linked_assignments(p_person uuid, p_actor uuid) returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_ended integer;
+begin
+  with ended as (
+    update public.project_assignments a set ended_at = now(), ended_by = p_actor
+    from public.person_accounts b
+    where b.person_id = p_person and b.source = 'enlace_oficina' and a.user_id = b.account_id and a.ended_at is null
+    returning 1
+  )
+  select count(*) into v_ended from ended;
+  return v_ended;
+end;
+$$;
+
+revoke execute on function public.access_end_linked_assignments(uuid, uuid) from public, anon, authenticated;
+
 -- Retires a person: her role stops applying at once (`jwt_role()` asks for an active person), her assignment ends
 -- through the trigger of `people`, any key outstanding stops working and the event is kept. The office retires anyone;
 -- a resident, the storekeeper of the project she works on today. A retired person cannot enter again.
@@ -1742,13 +1774,7 @@ begin
   update public.person_credentials set key_hash = null, key_expires_at = null where person_id = v_person.id;
   -- The email accounts the office joined to her stop working on any project too: a retired person has no project on the
   -- web either. (Their role in Supabase is the owner's to take away; reinstating her does NOT bring these back.)
-  with ended as (
-    update public.project_assignments a set ended_at = now(), ended_by = v_uid
-    from public.person_accounts b
-    where b.person_id = v_person.id and b.source = 'enlace_oficina' and a.user_id = b.account_id and a.ended_at is null
-    returning 1
-  )
-  select count(*) into v_ended from ended;
+  v_ended := public.access_end_linked_assignments(v_person.id, v_uid);
   insert into public.people_events (person_id, event, actor, actor_name, account_id, note)
   values (v_person.id, 'retirada', v_uid, left(public.author_display_name(), 120), v_person.user_id,
           case when v_ended > 0 then format('terminó %s obra(s) de su cuenta de correo unida', v_ended) end);
@@ -1836,6 +1862,8 @@ set search_path = ''
 as $$
 declare
   v_person public.people;
+  v_ended integer;
+  v_phones uuid[];
 begin
   if not public.is_admin() then
     raise exception 'Solo la oficina borra a una persona.' using errcode = '42501';
@@ -1844,10 +1872,23 @@ begin
   if v_person.id is null or v_person.erased_at is not null then
     raise exception 'Esa persona no existe o ya fue borrada.' using errcode = '22023';
   end if;
-  -- What goes: her name, her company, her cédula (the digest and the last four), her PIN and her key, her place on the
-  -- project and the tie of her phone (the person is retired). What stays, on purpose: the reports, photos and visit
-  -- records she wrote (under the name they were signed with, and kept for the time the terms say), the audit of what
-  -- was done to her record, and her phone's anonymous account, which holds no role.
+  -- Everything retiring does: her phone loses its role and its project (the trigger of `people`), the email accounts joined
+  -- to her stop working on any project, and any key outstanding stops.
+  v_ended := public.access_end_linked_assignments(v_person.id, auth.uid());
+  select coalesce(array_agg(x.a), '{}') into v_phones from (
+    select b.account_id as a from public.person_accounts b where b.person_id = v_person.id and b.source <> 'enlace_oficina'
+    union select v_person.user_id where v_person.user_id is not null) x;
+  -- Then the erasing: what goes is her name, company, cédula (the digest and the last four), PIN and key, the copies of her
+  -- name on her own events and on the assignments of her phones, and her links to email accounts (so that such an account
+  -- can be joined to the right person later). Her phones' accounts stay, serving nobody. What stays, on purpose: what she
+  -- wrote — `reports.author_name`, the taker of her photos and what was already posted to Discord are records of who did
+  -- the work — and the audit of what was done to her record.
+  perform set_config('klima.erasing', v_person.id::text, true);
+  update public.people_events set actor_name = 'Persona eliminada'
+  where person_id = v_person.id and actor_name is not null and (actor = any (v_phones) or actor_name = v_person.full_name);
+  perform set_config('klima.erasing', '', true);
+  update public.project_assignments set user_name = 'Persona eliminada' where user_id = any (v_phones);
+  delete from public.person_accounts where person_id = v_person.id and source = 'enlace_oficina';
   update public.people
   set full_name = 'Borrado', company = 'Borrado', cedula_last4 = '0000',
       cedula_hmac = encode(sha256(extensions.gen_random_bytes(32)), 'hex'),
@@ -1855,8 +1896,9 @@ begin
       deletion_requested_at = null
   where id = v_person.id;
   update public.person_credentials set key_hash = null, key_expires_at = null, pin_hash = null where person_id = v_person.id;
-  insert into public.people_events (person_id, event, actor, actor_name)
-  values (v_person.id, 'borrada', auth.uid(), left(public.author_display_name(), 120));
+  insert into public.people_events (person_id, event, actor, actor_name, note)
+  values (v_person.id, 'borrada', auth.uid(), left(public.author_display_name(), 120),
+          case when v_ended > 0 then format('terminó %s obra(s) de su cuenta de correo unida', v_ended) end);
 end;
 $$;
 
@@ -1890,7 +1932,7 @@ begin
     update public.people set deletion_requested_at = clock_timestamp() where id = v_person.id
     returning deletion_requested_at into v_person.deletion_requested_at;
     insert into public.people_events (person_id, event, actor, actor_name, account_id)
-    values (v_person.id, 'eliminacion_solicitada', v_uid, left(v_person.full_name, 120), v_uid);
+    values (v_person.id, 'eliminacion_solicitada', v_uid, null, v_uid);
   end if;
   return v_person.deletion_requested_at;
 end;
@@ -1916,7 +1958,7 @@ begin
   if v_person.id is null or v_person.erased_at is not null then
     raise exception 'Esa persona no existe.' using errcode = '22023';
   end if;
-  if v_person.status <> 'registrada' then
+  if v_person.status <> 'registrada' or v_person.activated_at is not null then
     raise exception 'El cargo solo se cambia a quien todavía no activó su cuenta.' using errcode = '22023';
   end if;
   if v_person.role = p_role then
@@ -2080,6 +2122,8 @@ create table public.people_maintenance_loads (
   id uuid primary key default gen_random_uuid(),
   loaded_at timestamptz not null default clock_timestamp(),
   loaded_by text not null default session_user,
+  -- `carga`, or `canario_restablecido` when the owner replaced the pepper canary (counts then all zero).
+  action text not null default 'carga' check (action in ('carga', 'canario_restablecido')),
   rows_received integer not null,
   created integer not null,
   already_registered integer not null,
@@ -2087,6 +2131,23 @@ create table public.people_maintenance_loads (
 );
 alter table public.people_maintenance_loads enable row level security;
 revoke all on public.people_maintenance_loads from public, anon, authenticated;
+
+-- The database owner replaces the pepper canary: when the first value written was a wrong pepper (a load or a first
+-- registration with the wrong one), or the pepper was changed on purpose with every person registered again. The next trusted
+-- use writes the new one. It leaves a line in the maintenance log with who and when, and no secret. No API role may call it.
+create function public.reset_pepper_canary() returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.access_pepper_canary;
+  insert into public.people_maintenance_loads (action, rows_received, created, already_registered, refused)
+  values ('canario_restablecido', 0, 0, 0, 0);
+end;
+$$;
+
+revoke execute on function public.reset_pepper_canary() from public, anon, authenticated;
 
 create function public.maintenance_register_people(p_rows jsonb) returns table (idx integer, outcome public.import_outcome, email_outcome public.link_outcome)
 language plpgsql
@@ -2117,6 +2178,7 @@ begin
   if exists (select 1 from pg_roles where rolname = 'service_role') then
     revoke execute on function public.maintenance_register_people(jsonb) from service_role;
     revoke execute on function public.access_register_rows(jsonb, uuid, text) from service_role;
+    revoke execute on function public.reset_pepper_canary() from service_role;
     revoke all on public.people_maintenance_loads from service_role;
     revoke all on public.access_pepper_canary from service_role;
   end if;

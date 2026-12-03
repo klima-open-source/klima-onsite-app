@@ -43,6 +43,15 @@ describe('requirePepperCanary', () => {
     expect(repository.checkPepper).toHaveBeenCalledTimes(1)
   })
 
+  it('with no canary yet it lets the request go on and does not remember: it asks again next time', async () => {
+    repository.checkPepper.mockResolvedValue('sin_canario')
+    const requirePepperCanary = await load()
+
+    await requirePepperCanary(event)
+    await requirePepperCanary(event)
+    expect(repository.checkPepper).toHaveBeenCalledTimes(2)
+  })
+
   it('fails closed with an operational error when the pepper is another one, and says nothing of it', async () => {
     repository.checkPepper.mockResolvedValue('mismatch')
     const requirePepperCanary = await load()

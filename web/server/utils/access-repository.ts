@@ -140,15 +140,16 @@ export async function isCedulaAccessOpen(event: H3Event): Promise<boolean> {
   return answer === true
 }
 
-/** Whether the database's canary agrees with this server's pepper (`ok`), or says the pepper is another one (`mismatch`). */
-export async function checkPepper(event: H3Event, canary: string): Promise<'ok' | 'mismatch'> {
+/** Whether the database's canary agrees with this server's pepper (`ok`), says it is another one (`mismatch`), or has none yet that this caller may write (`sin_canario`). */
+export async function checkPepper(event: H3Event, canary: string): Promise<'ok' | 'mismatch' | 'sin_canario'> {
   const answer = await supabaseRequest(event, SupabaseApi.REST, Rpc.CHECK_PEPPER, {
     method: 'POST',
     body: { p_mac: canary },
     // A database that does not have it yet has no people to mismatch.
     tolerate: isMissingFunction,
   })
-  return answer === 'mismatch' ? 'mismatch' : 'ok'
+  if (answer === 'mismatch' || answer === 'sin_canario') return answer
+  return 'ok'
 }
 
 const MESSAGE_NOT_BOUND = 'Esta cuenta no está ligada a una persona activa.'

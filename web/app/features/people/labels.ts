@@ -220,7 +220,10 @@ export const LINK_OUTCOME_LABELS: Record<LinkOutcome, string> = {
 
 /** What the office is told before erasing a person: what goes and what stays, as `erase_person` does it. */
 export function eraseSummary(person: RegisteredPerson): string {
-  return `Vas a borrar a ${person.name}: su nombre, su empresa, su cédula, su PIN y su clave se borran, queda retirada y su teléfono se queda sin acceso. Lo que escribió (reportes, fotos y registros de visita) se conserva con el nombre con que se firmó, como dicen los términos, y también el registro de lo que se hizo con su ficha. No se puede deshacer.`
+  const email = person.hasLinkedEmail
+    ? ' Su cuenta de correo unida deja de trabajar en las obras y se separa de ella (el rol de esa cuenta en Supabase sigue siendo del dueño).'
+    : ''
+  return `Vas a borrar a ${person.name}. Se borra su nombre, su empresa, su cédula, su PIN y su clave, y su nombre en las copias de sus eventos y de sus obras. Queda retirada: su teléfono se queda sin acceso y sin obra.${email} Se conserva, porque es el registro del trabajo («quién reportó»): el nombre con que firmó los reportes y las fotos ya enviados, los registros de visita y los mensajes que ya se publicaron en Discord, que este botón no toca; y el registro de lo que se hizo con su ficha. No se puede deshacer.`
 }
 
 export function moveSummary(person: RegisteredPerson, projectName: string): string {

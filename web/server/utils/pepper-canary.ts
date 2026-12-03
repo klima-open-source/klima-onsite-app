@@ -19,12 +19,14 @@ let agreed: string | null = null
 export async function requirePepperCanary(event: H3Event): Promise<void> {
   const canary = pepperCanaryOf(event)
   if (agreed === canary) return
-  if ((await checkPepper(event, canary)) === 'mismatch') {
+  const verdict = await checkPepper(event, canary)
+  if (verdict === 'mismatch') {
     logger.error(
       'cedula',
       new Error('NUXT_CEDULA_PEPPER is not the pepper this database was registered with (the canary does not match).'),
     )
     throw apiError('SERVER_ERROR', MESSAGE_PEPPER_MISMATCH)
   }
-  agreed = canary
+  // With no canary yet (and no administrator to write it) nothing was agreed: ask again next time.
+  if (verdict === 'ok') agreed = canary
 }
