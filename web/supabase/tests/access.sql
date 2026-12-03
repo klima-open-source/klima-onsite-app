@@ -15925,9 +15925,12 @@ insert into public.projects (id, code, name, solarverso_id, under_construction, 
    '{"activities":[{},{},{}],"supplies":[]}', '2000-01-01 00:00:00+00'),
   ('10000000-0000-0000-0000-00000000c715', 'C715', 'Con reporte nuevo', 97015, true,
    '{"activities":[],"supplies":[]}', '2030-01-01 00:00:00+00');
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-00000000c716', 'crr6@x.test', '{"role":"residente","name":"Crr Seis"}'),
+  ('00000000-0000-0000-0000-00000000c717', 'crr7@x.test', '{"role":"residente","name":"Crr Siete"}');
 insert into public.project_assignments (user_id, user_name, project_id) values
-  ('00000000-0000-0000-0000-00000000c713', 'Crr Admin', '10000000-0000-0000-0000-00000000c714'),
-  ('00000000-0000-0000-0000-00000000c713', 'Crr Admin', '10000000-0000-0000-0000-00000000c715');
+  ('00000000-0000-0000-0000-00000000c716', 'Crr Seis', '10000000-0000-0000-0000-00000000c714'),
+  ('00000000-0000-0000-0000-00000000c717', 'Crr Siete', '10000000-0000-0000-0000-00000000c715');
 select test.sign_in('00000000-0000-0000-0000-000000000010', 'robot_recordatorios');
 do $$
 begin
