@@ -24,6 +24,7 @@ import { createProfileCache, OnsiteStorageKey } from '../auth/profile-cache';
 import { createKeychainVault } from '../auth/session-store';
 import { ONSITE_API_BASE_URLS, ONSITE_ENVIRONMENT } from '../config/api';
 import { createOnsiteApi } from '../net/api';
+import type { TokenSource } from '../net/api';
 import { jwtClaims } from '../net/jwt';
 import { usableFarms } from './catalog';
 import { geofencePlan, watchedFarmIds } from './geofence-plan';
@@ -68,7 +69,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-const TRANSITIONS: ReadonlySet<string> = new Set(Object.values(SystemTransition));
+const TRANSITIONS: ReadonlySet<string> = new Set(
+  Object.values(SystemTransition),
+);
 
 function numberOr(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -133,7 +136,10 @@ async function handle(deps: TransitionDeps, payload: unknown): Promise<void> {
   const store = deps.open().forOwner(ownerId);
   const farms = usableFarms(store, deps.now());
   const keep = (
-    step: (state: TrackerState) => { state: TrackerState; events: PresenceEvent[] },
+    step: (state: TrackerState) => {
+      state: TrackerState;
+      events: PresenceEvent[];
+    },
   ) =>
     store.track(state => {
       const result = step(state);
@@ -202,23 +208,37 @@ async function keptOwner(): Promise<string | null> {
   return presenceOwner({ status: SessionStatus.SIGNED_IN, profile });
 }
 
+/**
+ * What the task sends with: the session the phone keeps, never renewed here (the app does that, and only the app), and
+ * the same owner rule as the app (`ownerOf`): the account of a phone's own account is the person it holds, so the
+ * request goes «as» the owner key. Only the kept profile's own account is translated; any other token is its own.
+ */
+export function backgroundTokens(
+  vault: { read(): Promise<{ accessToken: string } | null> },
+  accountId: string | null,
+  ownerId: string,
+): TokenSource {
+  return {
+    accessToken: async () => (await vault.read())?.accessToken ?? null,
+    refresh: async () => null,
+    epoch: () => 0,
+    ownerOf: sub => (sub === accountId ? ownerId : sub),
+  };
+}
+
 /** The real task, registered in `index.js`. */
 export const handlePresenceTransition = createTransitionHandler({
   owner: keptOwner,
   open: openPresenceStore,
   geofences: platformGeofences(),
-  sync: ownerId => {
-    const vault = createKeychainVault();
+  sync: async ownerId => {
+    const accountId =
+      (await createProfileCache(AsyncStorage).read())?.user.id ?? null;
     return createPresenceSync({
       open: openPresenceStore,
       api: createOnsiteApi({
         baseUrl: ONSITE_API_BASE_URLS[ONSITE_ENVIRONMENT],
-        // Never renews: the app does that, and only the app.
-        tokens: {
-          accessToken: async () => (await vault.read())?.accessToken ?? null,
-          refresh: async () => null,
-          epoch: () => 0,
-        },
+        tokens: backgroundTokens(createKeychainVault(), accountId, ownerId),
       }),
       tokens: { epoch: () => 0 },
       ownerId: () => ownerId,
