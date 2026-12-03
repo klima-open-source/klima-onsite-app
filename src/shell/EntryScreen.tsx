@@ -1,6 +1,5 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import Feather from 'react-native-vector-icons/Feather';
+import { Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import {
   useSafeAreaFrame,
   useSafeAreaInsets,
@@ -21,10 +20,11 @@ import {
   TextTone,
 } from '../ui/tokens';
 import { INVITE_TEXTS } from '../onsite/account/texts';
+import { LOOK_ICONS } from '../onsite/look/icons';
 import { ENTRY_TEXTS } from './texts';
 
-const LOGO_BADGE = 48;
-const LOGO_SIZE = 28;
+const LOGO_WIDTH = 78;
+const LOGO_HEIGHT = 29;
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
@@ -35,15 +35,8 @@ const styles = StyleSheet.create({
     paddingTop: JORNADA_SPACE.lg,
     justifyContent: 'space-between',
   },
-  badge: {
-    width: LOGO_BADGE,
-    height: LOGO_BADGE,
-    borderRadius: LOGO_BADGE / 2,
-    backgroundColor: JORNADA_COLORS.acento,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   invite: { marginBottom: JORNADA_SPACE.lg },
+  logo: { width: LOGO_WIDTH, height: LOGO_HEIGHT, resizeMode: 'contain' },
   doors: { alignSelf: 'stretch', marginTop: JORNADA_SPACE.lg },
   doorsSideBySide: { flexDirection: 'row', alignItems: 'center' },
   door: { flex: 1 },
@@ -86,17 +79,13 @@ export function EntryScreen(props: {
   const frame = useSafeAreaFrame();
   // Landscape: the two ways side by side, so both are in view without scrolling.
   const landscape = frame.width > frame.height;
-  const logo = (
-    <View style={styles.badge}>
-      <Feather name="sun" size={LOGO_SIZE} color={JORNADA_COLORS.marca} />
-    </View>
-  );
+  const logo = <Image source={LOOK_ICONS.logo} style={styles.logo} />;
   return (
     <View style={styles.screen}>
       <ScreenHeader
         title={ENTRY_TEXTS.title}
         subtitle={ENTRY_TEXTS.tagline}
-        trailing={
+        above={
           props.onLogoLongPress ? (
             // Not a control: out of the focus order, or Android paints its grey
             // focus square on it once the phone leaves touch mode (a key, then a rotation).
@@ -166,6 +155,7 @@ export function EntryScreen(props: {
                 icon="log-in"
                 variant={ButtonVariant.FILLED}
                 size={ButtonSize.DOOR}
+                soft
                 onPress={props.onAttendance}
               />
             </View>

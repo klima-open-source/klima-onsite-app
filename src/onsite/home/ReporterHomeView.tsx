@@ -1,10 +1,10 @@
 /**
- * How the reporter's home looks, from the approved prototype: the navy header
- * with the project and the report of the moment; AUDIO, then FOTO and ENVIAR
- * on one row; then the cards — «Qué contar», «Jornada», «Avisos» and «Mi
- * registro». Recording takes the home over in place (the clock, the points,
- * «Toca para parar»); after ENVIAR the home itself says how the report
- * stands, and what the review heard once it has heard it.
+ * How the reporter's home looks, in the attendance's light look: the avatar,
+ * logo and role; the place pill and the report of the moment; AUDIO, then
+ * FOTO and ENVIAR on one row; then the soft cards in their order — «Qué
+ * contar», «Jornada», «Avisos» and «Mi registro». Recording takes the home over
+ * in place (the clock, the points, «Toca para parar»); after ENVIAR the home itself says how the report stands, and what the review
+ * heard once it has heard it.
  *
  * The same home for the resident and for the SST (`type`): only whose report
  * it is changes — the header («SST · …», «Reporte de seguridad de la
@@ -20,7 +20,6 @@ import { CHECKLIST_TITLES, checklistFor } from '~/features/reports/checklist';
 import type { ReportMoment, ReportType } from '~/features/reports/types';
 import { Card, CardVariant } from '../../ui/Card';
 import { JText } from '../../ui/JText';
-import { ScreenHeader } from '../../ui/ScreenHeader';
 import {
   JORNADA_COLORS,
   JORNADA_SPACE,
@@ -30,19 +29,25 @@ import {
 import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
+import type { User } from '~/types/user';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import {
   guideLine,
-  homeTitle,
   momentOnScreen,
   projectLabel,
   reportWindowLine,
 } from './casa';
 import type { AttendanceSummary } from './casa';
 import { HomeCards } from './HomeCards';
+import { HomeTop } from './HomeTop';
 import type { ReporterType } from './homes';
 import type { HomeProject } from './my-project';
-import { PHASE_LINE, ReportBands, ReportPanel, SentCards } from './ReportPanel';
+import {
+  PHASE_LINE,
+  ReportBands,
+  ReportPanel,
+  SentCards,
+} from './ReportPanel';
 import { CASA_TEXTS } from './texts';
 import { RecorderPhase } from './use-report';
 import type { ReportView } from './use-report';
@@ -56,6 +61,8 @@ const styles = StyleSheet.create({
 export interface ReporterHomeViewProps {
   /** Whose report the home records: the site's (resident) or the SST's. */
   type: ReporterType;
+  /** Whose home it is: the avatar's letters and the role under the logo. */
+  user: User;
   project: HomeProject;
   attendance: AttendanceSummary | null;
   /** The hours of this phone's marks, for the Jornada and «Mi registro» cards. */
@@ -90,9 +97,10 @@ export function ReporterHomeView(
 
   return (
     <View style={styles.screen}>
-      <ScreenHeader
-        title={homeTitle(type, project)}
-        subtitle={
+      <HomeTop
+        user={props.user}
+        project={project}
+        caption={
           phase === RecorderPhase.IDLE
             ? reportWindowLine(type, moment)
             : PHASE_LINE[phase]

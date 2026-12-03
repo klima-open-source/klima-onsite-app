@@ -279,7 +279,9 @@ describe('ReporterHome: what it shows before anything is said', () => {
     const { renderer } = home();
     await settle();
 
-    expect(textsOf(renderer).slice(0, 2)).toEqual([
+    expect(textsOf(renderer).slice(0, 4)).toEqual([
+      'A',
+      'Residente',
       '0054 · Magangué Occidente',
       'Reporte del mediodía',
     ]);
@@ -1048,8 +1050,10 @@ describe('ReporterHome for the SST', () => {
       user: SST,
     });
     await settle();
-    expect(textsOf(renderer).slice(0, 2)).toEqual([
-      'SST · 0054 · Magangué Occidente',
+    expect(textsOf(renderer).slice(0, 4)).toEqual([
+      'A',
+      'SST',
+      '0054 · Magangué Occidente',
       'Reporte de seguridad del mediodía',
     ]);
     expect(buttonLabels(renderer)).toEqual([

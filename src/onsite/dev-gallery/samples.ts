@@ -22,6 +22,7 @@ import { ReviewStatus } from '~/features/reports/review';
 import {
   BlockerStatus,
   MediaKind,
+  ReportType,
   VarianceReason,
 } from '~/features/reports/types';
 import type { MyBlocker } from '~/features/reports/types';
@@ -56,6 +57,23 @@ export const SAMPLE_USER: User = {
   role: UserRole.RESIDENT,
   created_at: '2026-01-01T00:00:00.000Z',
   updated_at: '2026-01-01T00:00:00.000Z',
+};
+
+/** Whose home each sample home is: the role under the logo says it. */
+export const SAMPLE_USER_OF: Record<ReportType, User> = {
+  [ReportType.SITE]: SAMPLE_USER,
+  [ReportType.SAFETY]: {
+    ...SAMPLE_USER,
+    email: 'sst.prueba@example.com',
+    name: 'SST de prueba',
+    role: UserRole.SAFETY_OFFICER,
+  },
+  [ReportType.STORE]: {
+    ...SAMPLE_USER,
+    email: 'almacenista.prueba@example.com',
+    name: 'Almacenista de prueba',
+    role: UserRole.STOREKEEPER,
+  },
 };
 
 export const SAMPLE_PROJECT: HomeProject = {

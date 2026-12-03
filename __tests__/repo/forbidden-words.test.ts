@@ -26,16 +26,40 @@ const root = path.resolve(__dirname, '..', '..');
 const ALLOWED: ReadonlyMap<string, string> = new Map([
   // «revisión»: the report's review (Claude reading the report), never a review of a person.
   ['La revisión tardó demasiado.', 'outbox: the report review timed out'],
-  ['La respuesta de la revisión no es válida.', 'outbox: the report review answered badly'],
-  ['Revisando el audio…', 'report screen: the report review is reading the audio'],
-  ['revisado', 'ReviewStatus value of the report review, stored, never shown as is'],
-  ['Casa · enviado, con lo que oyó la revisión', 'dev gallery title: the report review'],
-  ['Casa de SST · enviado, con lo que oyó la revisión', 'dev gallery title: the report review'],
-  ['Casa del almacenista · enviado, con lo que oyó la revisión', 'dev gallery title: the report review'],
+  [
+    'La respuesta de la revisión no es válida.',
+    'outbox: the report review answered badly',
+  ],
+  [
+    'Revisando el audio…',
+    'report screen: the report review is reading the audio',
+  ],
+  [
+    'revisado',
+    'ReviewStatus value of the report review, stored, never shown as is',
+  ],
+  [
+    'Casa · enviado, con lo que oyó la revisión',
+    'dev gallery title: the report review',
+  ],
+  [
+    'Casa de SST · enviado, con lo que oyó la revisión',
+    'dev gallery title: the report review',
+  ],
+  [
+    'Casa del almacenista · enviado, con lo que oyó la revisión',
+    'dev gallery title: the report review',
+  ],
   // «revisar»: check something of one's own (the signal, the form), not being looked at.
-  ['Sin conexión. Revisa la señal e intenta de nuevo.', 'check the phone signal'],
+  [
+    'Sin conexión. Revisa la señal e intenta de nuevo.',
+    'check the phone signal',
+  ],
   ['Hay datos que revisar.', 'check the form'],
-  ['No se pudo enviar el aviso. Revisa tu conexión e inténtalo de nuevo.', 'check the connection'],
+  [
+    'No se pudo enviar el aviso. Revisa tu conexión e inténtalo de nuevo.',
+    'check the connection',
+  ],
   // «riesgos»: the SST's third point, the hazards seen on the works (identidad §3.9.1).
   ['riesgos', 'SafetyPoint value: the hazards seen'],
   ['Riesgos', 'SST checklist title'],
@@ -60,13 +84,33 @@ describe('the words a person may read (the owner’s rule)', () => {
 
   it('reads every kind of place, from disk', () => {
     const origins = found.map(({ origin }) => origin);
-    expect(origins.some(origin => origin.startsWith('src/onsite/home/texts.ts'))).toBe(true);
-    expect(origins.some(origin => origin.startsWith('src/onsite/outbox/native-gateway.ts'))).toBe(true);
-    expect(origins.some(origin => origin.startsWith('web/app/features/reports/checklist.ts'))).toBe(true);
-    expect(origins.some(origin => origin.endsWith('NSCameraUsageDescription'))).toBe(true);
-    expect(origins.some(origin => origin.endsWith('NSMicrophoneUsageDescription'))).toBe(true);
-    expect(origins.some(origin => origin.endsWith('NSLocationWhenInUseUsageDescription'))).toBe(true);
-    expect(origins.some(origin => origin.endsWith('strings.xml app_name'))).toBe(true);
+    expect(
+      origins.some(origin => origin.startsWith('src/onsite/home/texts.ts')),
+    ).toBe(true);
+    expect(
+      origins.some(origin =>
+        origin.startsWith('src/onsite/outbox/native-gateway.ts'),
+      ),
+    ).toBe(true);
+    expect(
+      origins.some(origin =>
+        origin.startsWith('web/app/features/reports/checklist.ts'),
+      ),
+    ).toBe(true);
+    expect(
+      origins.some(origin => origin.endsWith('NSCameraUsageDescription')),
+    ).toBe(true);
+    expect(
+      origins.some(origin => origin.endsWith('NSMicrophoneUsageDescription')),
+    ).toBe(true);
+    expect(
+      origins.some(origin =>
+        origin.endsWith('NSLocationWhenInUseUsageDescription'),
+      ),
+    ).toBe(true);
+    expect(
+      origins.some(origin => origin.endsWith('strings.xml app_name')),
+    ).toBe(true);
     // Never the frozen attendance module.
     expect(origins.some(origin => origin.startsWith('src/facial'))).toBe(false);
   });
@@ -87,13 +131,22 @@ describe('the words a person may read (the owner’s rule)', () => {
       fs.mkdirSync(path.dirname(path.join(fixture, file)), { recursive: true });
       fs.writeFileSync(path.join(fixture, file), content);
     };
-    write('tsconfig.shared.json', '{ "files": ["web/app/features/visitors/labels.ts"] }');
-    write('src/onsite/visitors/texts.ts', "export const T = { title: 'Vigilancia de ingreso' } as const;\n");
+    write(
+      'tsconfig.shared.json',
+      '{ "files": ["web/app/features/visitors/labels.ts"] }',
+    );
+    write(
+      'src/onsite/visitors/texts.ts',
+      "export const T = { title: 'Vigilancia de ingreso' } as const;\n",
+    );
     write(
       'src/onsite/visitors/Arrival.tsx',
       'export const A = () => <Text accessibilityLabel="Ingreso sospechoso">De noche</Text>;\n',
     );
-    write('web/app/features/visitors/labels.ts', 'export const L = `Alerta de ${1} robo`\n');
+    write(
+      'web/app/features/visitors/labels.ts',
+      'export const L = `Alerta de ${1} robo`\n',
+    );
     write(
       'ios/App/Info.plist',
       '<dict><key>NSContactsUsageDescription</key><string>Para el monitoreo</string></dict>',
@@ -132,7 +185,9 @@ describe('the words a person may read (the owner’s rule)', () => {
   it('a shared module left out because the phone does not show it stays out only while the phone imports nothing else of it', () => {
     const imported = appSourceFiles(root).flatMap(file =>
       Object.entries(NOT_SHOWN_BY_THE_PHONE).flatMap(([module, allowed]) => {
-        const specifier = `~/${module.replace(/^web\/app\//, '').replace(/\.ts$/, '')}`;
+        const specifier = `~/${module
+          .replace(/^web\/app\//, '')
+          .replace(/\.ts$/, '')}`;
         return [
           ...fs
             .readFileSync(file, 'utf8')

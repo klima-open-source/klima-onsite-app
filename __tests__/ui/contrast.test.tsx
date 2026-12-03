@@ -11,12 +11,17 @@ import {
 } from '../../src/ui/BigActionButton';
 import { Card, CARD_TEXT, CardVariant } from '../../src/ui/Card';
 import { JText } from '../../src/ui/JText';
+import { HomeHeader } from '../../src/ui/HomeHeader';
 import { MenuRow, MenuRowRole } from '../../src/ui/MenuRow';
+import { PlacePill } from '../../src/ui/PlacePill';
+import { RegistryCard, RegistryTone } from '../../src/ui/RegistryCard';
 import { RecordButton } from '../../src/ui/RecordButton';
 import { ScreenHeader } from '../../src/ui/ScreenHeader';
 import { Sheet } from '../../src/ui/Sheet';
 import { BandTone, StatusBand } from '../../src/ui/StatusBand';
 import { StatusCard } from '../../src/ui/StatusCard';
+import { SyncBanner } from '../../src/ui/SyncBanner';
+import { WeekDayState, WeekStrip } from '../../src/ui/WeekStrip';
 import { JORNADA_COLORS, TextRole } from '../../src/ui/tokens';
 import { contrast } from '../../test-support/contrast';
 import { render } from '../../test-support/screen';
@@ -61,6 +66,7 @@ function pairsOf(element: React.ReactElement, screen: string) {
 }
 
 const noop = () => undefined;
+const ICON = 1;
 
 /** Every piece of `src/ui` in every variant it has, on the screens it is drawn on. */
 const PIECES: ReadonlyArray<[string, React.ReactElement]> = [
@@ -102,29 +108,27 @@ const PIECES: ReadonlyArray<[string, React.ReactElement]> = [
     />,
   ]),
   // Compositions: what goes inside each card that holds actions (a quiet link, an outlined button,
-  // its body text). A navy card shows a value and holds no button: a dark quiet link on it would not read.
-  ...Object.values(CardVariant)
-    .filter(variant => variant !== CardVariant.NAVY)
-    .map((variant): [string, React.ReactElement] => [
-      `Card ${variant} with its buttons`,
-      <Card variant={variant} title="Título">
-        <JText role={TextRole.BODY} tone={CARD_TEXT[variant].body}>
-          Cuerpo
-        </JText>
-        <BigActionButton
-          label="Descartar"
-          variant={ButtonVariant.QUIET}
-          size={ButtonSize.L}
-          onPress={noop}
-        />
-        <BigActionButton
-          label="Reintentar"
-          variant={ButtonVariant.OUTLINE}
-          size={ButtonSize.L}
-          onPress={noop}
-        />
-      </Card>,
-    ]),
+  // its body text).
+  ...Object.values(CardVariant).map((variant): [string, React.ReactElement] => [
+    `Card ${variant} with its buttons`,
+    <Card variant={variant} title="Título">
+      <JText role={TextRole.BODY} tone={CARD_TEXT[variant].body}>
+        Cuerpo
+      </JText>
+      <BigActionButton
+        label="Descartar"
+        variant={ButtonVariant.QUIET}
+        size={ButtonSize.L}
+        onPress={noop}
+      />
+      <BigActionButton
+        label="Reintentar"
+        variant={ButtonVariant.OUTLINE}
+        size={ButtonSize.L}
+        onPress={noop}
+      />
+    </Card>,
+  ]),
   [
     'RecordButton quiet',
     <RecordButton
@@ -159,7 +163,7 @@ const PIECES: ReadonlyArray<[string, React.ReactElement]> = [
       title="Avisos"
       subtitle="0054"
       back={{ label: 'Volver', onPress: noop }}
-      trailing={<Text style={{ color: JORNADA_COLORS.sobreMarca }}>x</Text>}
+      trailing={<Text style={{ color: JORNADA_COLORS.tinta }}>x</Text>}
     />,
   ],
   [
@@ -171,6 +175,70 @@ const PIECES: ReadonlyArray<[string, React.ReactElement]> = [
       trailing="Ana"
       badge={2}
       role={MenuRowRole.BUTTON}
+      onPress={noop}
+    />,
+  ],
+  [
+    'HomeHeader',
+    <HomeHeader initials="AM" name="Ana María" role="Residente" logo={ICON} />,
+  ],
+  ['PlacePill', <PlacePill label="0054 · Magangué Occidente" icon={ICON} />],
+  [
+    'WeekStrip',
+    <WeekStrip
+      days={Object.values(WeekDayState).flatMap(state =>
+        [false, true].map(today => ({
+          key: `${state}-${today}`,
+          initial: 'L',
+          number: '15',
+          state,
+          today,
+          label: 'lunes',
+          glyph: '✓',
+        })),
+      )}
+    />,
+  ],
+  ...Object.values(RegistryTone).flatMap(
+    (tone): [string, React.ReactElement][] => [
+      [
+        `RegistryCard ${tone} pending`,
+        <RegistryCard
+          tone={tone}
+          title="Entrada"
+          icon={ICON}
+          doneAt={null}
+          pendingLabel="Pendiente"
+        />,
+      ],
+      [
+        `RegistryCard ${tone} done, inside a card`,
+        <RegistryCard
+          inside
+          tone={tone}
+          title="Salida"
+          icon={ICON}
+          doneAt="5:10 p. m."
+          pendingLabel="Pendiente"
+        />,
+      ],
+    ],
+  ),
+  [
+    'SyncBanner',
+    <SyncBanner
+      title="Por enviar"
+      line="2 reportes guardados."
+      action={{ label: 'Enviar ahora', onPress: noop }}
+    />,
+  ],
+  [
+    'StatusCard with an icon',
+    <StatusCard
+      variant={CardVariant.PLAIN}
+      title="Qué contar"
+      line="Logrado"
+      icon="list"
       onPress={noop}
     />,
   ],

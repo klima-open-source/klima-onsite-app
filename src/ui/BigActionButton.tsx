@@ -6,6 +6,7 @@ import {
   JORNADA_BORDER,
   JORNADA_COLORS,
   JORNADA_RADIUS,
+  JORNADA_SHADOW,
   JORNADA_SPACE,
   PRESS_SETTLE_MS,
   TONE_COLOR,
@@ -40,7 +41,7 @@ const LABEL_ROLE: Record<ButtonSize, TextRole> = {
 };
 
 const VARIANT_TONE: Record<ButtonVariant, TextTone> = {
-  [ButtonVariant.FILLED]: TextTone.ON_BRAND,
+  [ButtonVariant.FILLED]: TextTone.ON_ACTION,
   [ButtonVariant.OUTLINE]: TextTone.DEFAULT,
   [ButtonVariant.DANGER]: TextTone.DANGER,
   [ButtonVariant.QUIET]: TextTone.DEFAULT,
@@ -76,6 +77,14 @@ const SIZE_STYLE = StyleSheet.create({
 });
 
 const styles = StyleSheet.create({
+  /** The attendance's soft shape: 23 dp round, a soft shadow, a faint edge instead of the 2 dp border. */
+  soft: {
+    borderRadius: JORNADA_RADIUS.tarjeta,
+    borderWidth: StyleSheet.hairlineWidth * 2,
+    borderColor: JORNADA_COLORS.divisorSuave,
+    ...JORNADA_SHADOW.tarjeta,
+  },
+  softFilled: { borderColor: JORNADA_COLORS.marca },
   base: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -113,6 +122,8 @@ export interface BigActionButtonProps {
   accessibilityHint?: string;
   /** The verb keeps to one line, shrinking rather than breaking a word (two buttons side by side). */
   singleLine?: boolean;
+  /** The soft look (radius 23, soft shadow, no hard border) instead of the pill with a 2 dp border. */
+  soft?: boolean;
 }
 
 /**
@@ -157,6 +168,8 @@ export function BigActionButton(
         styles.base,
         VARIANT_STYLE[variant],
         SIZE_STYLE[size],
+        props.soft && styles.soft,
+        props.soft && variant === ButtonVariant.FILLED && styles.softFilled,
         focused && styles.focused,
         disabled && styles.disabled,
         pressed && styles.pressed,

@@ -71,6 +71,10 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 describe('the development gallery', () => {
   it('lists every state, and each opens under the banner with nothing of the phone touched', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
@@ -171,6 +175,11 @@ describe('the development gallery', () => {
   });
 
   it('shows the SST’s home and the storekeeper’s home and report, with their own points', () => {
+    // The safety report is named for the moment of the day: the test says it at noon, whatever hour it runs.
+    jest.useFakeTimers({
+      now: new Date('2026-12-02T12:30:00-05:00'),
+      advanceTimers: true,
+    });
     const backHandlers: Array<() => boolean | null | undefined> = [];
     jest
       .spyOn(require('react-native').BackHandler, 'addEventListener')
@@ -191,7 +200,12 @@ describe('the development gallery', () => {
     };
     const sstIdle = shown('Casa de SST · en reposo');
     expect(sstIdle.texts).toEqual(
-      expect.arrayContaining([BANNER, 'SST · 0000 · Obra de prueba']),
+      expect.arrayContaining([
+        BANNER,
+        'SST',
+        '0000 · Obra de prueba',
+        'Reporte de seguridad del mediodía',
+      ]),
     );
     expect(sstIdle.buttons).toContain(
       'Qué contar. Charla · Protección y permisos · Riesgos · Incidentes · Pendientes',
@@ -212,7 +226,12 @@ describe('the development gallery', () => {
     );
     const store = shown('Casa del almacenista');
     expect(store.texts).toEqual(
-      expect.arrayContaining([BANNER, 'Almacén · 0000']),
+      expect.arrayContaining([
+        BANNER,
+        'Almacenista',
+        '0000 · Obra de prueba',
+        'Reporte del almacén',
+      ]),
     );
     expect(store.buttons).toContain('REPORTE DE AUDIO. Cómo va el almacén');
     expect(
@@ -234,12 +253,12 @@ describe('the development gallery', () => {
     act(() => {
       arrow.props.onPress();
     });
-    expect(textsOf(renderer)).toContain('Almacén · 0000');
+    expect(textsOf(renderer)).toContain('0000 · Obra de prueba');
     press(renderer, 'REPORTE DE AUDIO');
     act(() => {
       backHandlers[backHandlers.length - 1]();
     });
-    expect(textsOf(renderer)).toContain('Almacén · 0000');
+    expect(textsOf(renderer)).toContain('0000 · Obra de prueba');
     expect(textsOf(renderer)).toContain(BANNER);
     press(renderer, 'Volver a la galería');
     expect(shown('Reporte del almacén').texts).toEqual(

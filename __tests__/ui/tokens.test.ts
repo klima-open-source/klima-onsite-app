@@ -1,6 +1,7 @@
 /**
  * @jest-environment node
  */
+import { values } from '@klima-ds/tokens';
 import fs from 'fs';
 import path from 'path';
 import { BUTTON_HEIGHT } from '../../src/ui/BigActionButton';
@@ -16,6 +17,7 @@ import {
 } from '../../src/ui/tokens';
 import { contrast } from '../../test-support/contrast';
 
+const DS = values.light;
 const root = path.resolve(__dirname, '..', '..');
 
 const TEXT_MINIMUM = 7;
@@ -72,9 +74,6 @@ describe('Jornada tokens, Solé skin (identidad §1.3)', () => {
       ['marca on acento', C.marca, C.acento],
       ['tinta on marcaSuave', C.tinta, C.marcaSuave],
       ['tinta on peligroFondo', C.tinta, C.peligroFondo],
-      ['tinta on tarjetaVerde', C.tinta, C.tarjetaVerde],
-      ['tinta on tarjetaAzul', C.tinta, C.tarjetaAzul],
-      ['tinta on tarjetaLima', C.tinta, C.tarjetaLima],
       [
         'camaraTinta on camaraFondo',
         TONE_COLOR[TextTone.ON_CAMERA],
@@ -104,51 +103,59 @@ describe('Jornada tokens, Solé skin (identidad §1.3)', () => {
     expect(Object.values(TextTone).every(tone => TONE_COLOR[tone])).toBe(true);
   });
 
-  it("the brand colors are the attendance's", () => {
+  it("the brand triad is the design system's and still the attendance's", () => {
     // Read as text: src/ui may not import the attendance module.
     const theme = fs.readFileSync(
       path.join(root, 'src/facial/constants/theme.ts'),
       'utf8',
     );
     const value = (key: string) =>
-      new RegExp(`\\b${key}:\\s*'(#[0-9A-Fa-f]{6})'`).exec(theme)?.[1];
+      new RegExp(`\\b${key}:\\s*'(#[0-9A-Fa-f]{6})'`)
+        .exec(theme)?.[1]
+        ?.toLowerCase();
     expect({
       marca: C.marca,
       acento: C.acento,
       camaraAcento: C.camaraAcento,
-      cieloBorde: C.cieloBorde,
-      exitoFondo: C.exitoFondo,
-      marcaSuave: C.marcaSuave,
       acentoBorde: C.acentoBorde,
-      fondoSuave: C.fondoSuave,
+      marcaSuave: C.marcaSuave,
     }).toEqual({
       marca: value('brandNavy'),
       acento: value('brandLime'),
       camaraAcento: value('brandSky'),
-      cieloBorde: value('brandSky'),
-      exitoFondo: value('brandGreenLight'),
-      marcaSuave: value('brandIndigoLight'),
       acentoBorde: value('brandLimeBorder'),
-      fondoSuave: value('brandSkyLight'),
+      marcaSuave: value('brandIndigoLight'),
     });
+    expect(C.marca).toBe(DS['brand.sole.indigo.400']);
+    expect(C.sobreAccion).toBe(DS['brand.sole.green.400']);
   });
 
-  it('buttons are pills, text fields and cards are not', () => {
+  it('every colour of the module is a value of the design system or a derivation of one', () => {
+    const dsValues = new Set<string>(Object.values(DS));
+    const strangers = Object.entries(C)
+      .filter(([, colour]) => !colour.startsWith('rgba('))
+      .filter(([, colour]) => !dsValues.has(colour))
+      .map(([name]) => name);
+    expect(strangers).toEqual([]);
+  });
+
+  it('buttons are pills, text fields are not, cards are the attendance’s 23 dp and its chips 11', () => {
     expect(JORNADA_RADIUS).toEqual({
       control: 9999,
       campo: 12,
-      tarjeta: 20,
+      tarjeta: 23,
+      chip: 11,
       sheet: 24,
     });
   });
 
   it('cards and sheets carry the soft shadows of the attendance', () => {
     expect(JORNADA_SHADOW.tarjeta).toEqual({
-      shadowColor: '#000000',
-      shadowOffset: { width: 0, height: 4 },
-      shadowOpacity: 0.07,
-      shadowRadius: 10,
-      elevation: 4,
+      shadowColor: DS['color.neutral.950'],
+      shadowOffset: { width: 0, height: 6 },
+      shadowOpacity: 0.04,
+      shadowRadius: 4.5,
+      elevation: 2,
     });
     expect(JORNADA_SHADOW.hoja.shadowColor).toBe(C.marca);
   });

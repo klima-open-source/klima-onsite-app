@@ -19,8 +19,6 @@ export enum CardVariant {
   LIME = 'lime',
   /** Something to look at. */
   WARN = 'warn',
-  /** The value of something, at a glance. */
-  NAVY = 'navy',
 }
 
 /** The tones of a card's title and body: each reaches 7:1 on its background. */
@@ -32,13 +30,12 @@ export const CARD_TEXT: Record<
   [CardVariant.SKY]: { title: TextTone.DEFAULT, body: TextTone.SOFT },
   [CardVariant.LIME]: { title: TextTone.DEFAULT, body: TextTone.SOFT },
   [CardVariant.WARN]: { title: TextTone.DEFAULT, body: TextTone.WARNING },
-  [CardVariant.NAVY]: { title: TextTone.ON_BRAND, body: TextTone.ON_BRAND },
 };
 
 export const CARD_STYLE = StyleSheet.create({
   [CardVariant.PLAIN]: {
     backgroundColor: JORNADA_COLORS.fondo,
-    borderColor: JORNADA_COLORS.divisor,
+    borderColor: JORNADA_COLORS.divisorSuave,
   },
   [CardVariant.SKY]: {
     backgroundColor: JORNADA_COLORS.fondoSuave,
@@ -50,11 +47,7 @@ export const CARD_STYLE = StyleSheet.create({
   },
   [CardVariant.WARN]: {
     backgroundColor: JORNADA_COLORS.aviso,
-    borderColor: JORNADA_COLORS.avisoTinta,
-  },
-  [CardVariant.NAVY]: {
-    backgroundColor: JORNADA_COLORS.marca,
-    borderColor: JORNADA_COLORS.marca,
+    borderColor: JORNADA_COLORS.avisoBorde,
   },
 });
 
@@ -66,14 +59,14 @@ export const CARD_BASE = StyleSheet.create({
     borderWidth: JORNADA_BORDER.tarjeta,
     borderRadius: JORNADA_RADIUS.tarjeta,
     paddingHorizontal: JORNADA_SPACE.lg,
-    paddingVertical: JORNADA_SPACE.md,
+    paddingVertical: JORNADA_SPACE.lg,
     ...JORNADA_SHADOW.tarjeta,
   },
 }).card;
 
 /**
- * A card as the attendance draws them: opaque, rounded, a soft shadow and a
- * 1 dp border (in the sun the shadow does not show). An optional title, then
+ * A card as the attendance draws them: opaque, 23 dp round, a soft shadow and
+ * a faint 1 dp edge — no hard border: the title and the text carry the state. An optional title, then
  * whatever goes inside, written in `CARD_TEXT[variant].body`.
  */
 export function Card(props: {

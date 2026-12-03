@@ -42,7 +42,7 @@ function IntroCard(props: { title: string; body: string }): React.JSX.Element {
 /**
  * «Antes de empezar»: what the farm-entry record is, said once per person
  * before the system asks for the position (Google Play's prominent
- * disclosure), in the Casa's skin: the navy header, sky cards, the filled
+ * disclosure), in the Casa's skin: the light header, sky cards, the filled
  * button and the outline one. «ENTENDIDO, CONTINUAR» goes on to the system's
  * dialog; «Ahora no» leaves the app as it is. On Android 11+ a second step
  * says what the settings page that follows is for, before it opens. Either

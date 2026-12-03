@@ -88,6 +88,7 @@ import {
   SAMPLE_REQUESTS,
   SAMPLE_RESOLVED,
   SAMPLE_PROJECT,
+  SAMPLE_USER_OF,
   SAMPLE_REPORTS,
   SAMPLE_STORE_ATTENDANCE,
   SAMPLE_USER,
@@ -215,7 +216,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SCREEN_GUTTER,
     paddingBottom: JORNADA_SPACE.xs,
     borderBottomWidth: JORNADA_BORDER.control,
-    borderBottomColor: JORNADA_COLORS.avisoTinta,
+    borderBottomColor: JORNADA_COLORS.avisoBorde,
   },
   fill: { flex: 1 },
 });
@@ -232,6 +233,7 @@ function home(
   return (
     <ReporterHomeView
       type={type}
+      user={SAMPLE_USER_OF[type]}
       project={SAMPLE_PROJECT}
       attendance={SAMPLE_ATTENDANCE}
       jornada={jornada}
@@ -270,6 +272,7 @@ function StoreHomeSample(props: {
   }
   return (
     <StoreHomeView
+      user={SAMPLE_USER_OF[ReportType.STORE]}
       project={SAMPLE_PROJECT}
       attendance={SAMPLE_STORE_ATTENDANCE}
       jornada={props.jornada}
@@ -488,6 +491,7 @@ const STATES: ReadonlyArray<{
     render: () => (
       <ReporterHomeView
         type={ReportType.SITE}
+        user={SAMPLE_USER_OF[ReportType.SITE]}
         project={SAMPLE_PROJECT}
         attendance={{ ...SAMPLE_ATTENDANCE, profiles: 2 }}
         jornada={SAMPLE_JORNADAS.running}

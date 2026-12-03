@@ -13,6 +13,7 @@
     "postinstall": "node scripts/postinstall.js && node scripts/patch-geolocation.js"
   },
   "dependencies": {
+    "@klima-ds/tokens": "0.1.0",
     "@op-engineering/op-sqlite": "^15.2.12",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "@react-native-community/datetimepicker": "^9.1.0",

@@ -5,7 +5,9 @@ import path from 'path';
 const root = path.resolve(__dirname, '..', '..');
 
 function isIgnored(file: string): boolean {
-  return spawnSync('git', ['check-ignore', '-q', file], { cwd: root }).status === 0;
+  return (
+    spawnSync('git', ['check-ignore', '-q', file], { cwd: root }).status === 0
+  );
 }
 
 describe('facial move', () => {
