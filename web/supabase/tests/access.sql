@@ -13121,11 +13121,11 @@ declare
   -- (is she someone?), compute from their arguments, or act on rows that are only ever the caller's own.
   v_harmless constant text[] := array[
     'approved_name', 'approved_role', 'assigned_residents', 'author_display_name', 'can_read_visitor_report',
-    'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_write_visit', 'can_write_visitor_report',
+    'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_set_photo_point', 'can_take_photo_frame', 'can_write_visit', 'can_write_visitor_report',
     'choosable_projects', 'delete_push_subscription', 'has_accepted_terms', 'has_app_role',
-    'is_admin', 'is_auditor', 'is_demo_account', 'is_om_technician', 'is_open_report_of_author', 'is_project_member',
+    'is_admin', 'is_assigned_to_project', 'is_auditor', 'is_demo_account', 'is_om_technician', 'is_open_report_of_author', 'is_project_member',
     'is_recent_report_of_author', 'is_reminder_bot', 'is_report_author', 'is_supervisor', 'jwt_role', 'leads_project', 'leads_region',
-    'mark_media_published', 'mark_report_published', 'moment_of', 'my_account_status', 'my_role', 'my_terms_status',
+    'mark_media_published', 'mark_report_published', 'moment_of', 'my_account_status', 'my_photo_points', 'my_role', 'my_terms_status',
     'om_media_consistent', 'om_try_uuid', 'project_board', 'project_day_board', 'record_location_pings', 'record_usage_events',
     'replace_push_subscription', 'report_clock', 'save_media_transcript', 'site_codes', 'site_projects',
     'site_status_of', 'site_thread_codes', 'texts_fit', 'visitable_farms'];
@@ -14352,6 +14352,205 @@ begin
   reset role;
   assert exists (select 1 from public.project_assignments where user_id = '00000000-0000-0000-0000-0000ce0000a3' and ended_at is null and project_id = v_p2),
     'the office placing her later puts her account on the project at once';
+end $$;
+rollback;
+
+\echo '172. foto del día: the resident of the obra creates points (3 at most), the office renames and retires, the three reporting roles add frames, and nobody of another obra reads or adds'
+begin;
+-- sara (SST) and luis (storekeeper) are given the project rosa is resident of (they may be already); beni is resident of another obra.
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by)
+select u.id, u.name, '10000000-0000-0000-0000-000000001401', '00000000-0000-0000-0000-00000000000d'
+from (values ('00000000-0000-0000-0000-000000001401'::uuid, 'Sara Seguridad'), ('00000000-0000-0000-0000-000000001402'::uuid, 'Luis Almacén')) u (id, name)
+where not exists (select 1 from public.project_assignments a where a.user_id = u.id and a.ended_at is null);
+
+create function test.point_path(p_project uuid, p_point uuid, p_name text) returns text language sql as $$
+  select p_project::text || '/photo-points/' || p_point::text || '/' || p_name
+$$;
+create function test.new_point(p_who text, p_project uuid, p_point uuid, p_name text) returns void language plpgsql as $$
+begin
+  perform test.sign_in_as(p_who);
+  insert into public.photo_points (id, project_id, name, hint, reference_path)
+  values (p_point, p_project, p_name, 'Desde el portón, mirando a la mesa 1', test.point_path(p_project, p_point, 'referencia.jpg'));
+  reset role;
+end;
+$$;
+create function test.new_frame(p_who text, p_frame uuid, p_project uuid, p_point uuid, p_at timestamptz, p_framing text default 'same') returns void language plpgsql as $$
+begin
+  perform test.sign_in_as(p_who);
+  insert into public.photo_frames (id, point_id, project_id, taken_at, framing, storage_path)
+  values (p_frame, p_point, p_project, p_at, p_framing::public.photo_framing, test.point_path(p_project, p_point, p_frame::text || '.jpg'))
+  on conflict (id) do nothing;
+  reset role;
+end;
+$$;
+
+do $$
+declare
+  v_proj constant uuid := '10000000-0000-0000-0000-000000001401';
+  v_other constant uuid := '10000000-0000-0000-0000-000000001402';
+  v_p1 constant uuid := '30000000-0000-0000-0000-000000017201';
+  v_p2 constant uuid := '30000000-0000-0000-0000-000000017202';
+  v_p3 constant uuid := '30000000-0000-0000-0000-000000017203';
+  v_p4 constant uuid := '30000000-0000-0000-0000-000000017204';
+  v_f1 constant uuid := '40000000-0000-0000-0000-000000017201';
+  v_f2 constant uuid := '40000000-0000-0000-0000-000000017202';
+  v_f3 constant uuid := '40000000-0000-0000-0000-000000017203';
+  v_f4 constant uuid := '40000000-0000-0000-0000-000000017204';
+  v_f5 constant uuid := '40000000-0000-0000-0000-000000017205';
+  v_f6 constant uuid := '40000000-0000-0000-0000-000000017206';
+  v_n integer;
+begin
+  assert (select relrowsecurity from pg_class where oid = 'public.photo_points'::regclass), 'RLS on the points';
+  assert (select relrowsecurity from pg_class where oid = 'public.photo_frames'::regclass), 'RLS on the frames';
+  assert exists (select 1 from pg_indexes where indexname = 'photo_frames_first_of_day_idx'), 'one covering frame per point and day, in the database';
+
+  -- Creating a point: the project's resident, and an admin; nobody else.
+  perform test.new_point('rosa', v_proj, v_p1, 'Entrada');
+  perform test.new_point('rosa', v_proj, v_p2, 'Esquina norte');
+  perform test.refuses('luis', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, 'Bodega', %L)$q$, v_p4, v_proj, test.point_path(v_proj, v_p4, 'r.jpg')));
+  perform test.refuses('sara', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, 'Bodega', %L)$q$, v_p4, v_proj, test.point_path(v_proj, v_p4, 'r.jpg')));
+  perform test.refuses('beni', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, 'Ajena', %L)$q$, v_p4, v_proj, test.point_path(v_proj, v_p4, 'r.jpg')));
+  perform test.refuses('ana', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, 'Ajena', %L)$q$, v_p4, v_proj, test.point_path(v_proj, v_p4, 'r.jpg')));
+  perform test.refuses('carla', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, 'Oficina', %L)$q$, v_p4, v_proj, test.point_path(v_proj, v_p4, 'r.jpg')));
+  perform test.refuses('anon', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, 'Anon', %L)$q$, v_p4, v_proj, test.point_path(v_proj, v_p4, 'r.jpg')));
+  -- Checks of the table (with room left): a name of 1 to 40 characters, a hint of at most 80, no repeated active name, the reference inside the point's folder.
+  perform test.refuses('rosa', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, %L, %L)$q$, v_p4, v_proj, repeat('x', 41), test.point_path(v_proj, v_p4, 'r.jpg')), '23514');
+  perform test.refuses('rosa', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, '  ', %L)$q$, v_p4, v_proj, test.point_path(v_proj, v_p4, 'r.jpg')), '23514');
+  perform test.refuses('rosa', format($q$insert into public.photo_points (id, project_id, name, hint, reference_path) values (%L, %L, 'Otra', %L, %L)$q$, v_p4, v_proj, repeat('h', 81), test.point_path(v_proj, v_p4, 'r.jpg')), '23514');
+  perform test.refuses('rosa', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, 'otra', %L)$q$, v_p4, v_proj, 'otra-carpeta/r.jpg'), '23514');
+  perform test.refuses('rosa', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, ' ENTRADA ', %L)$q$, v_p4, v_proj, test.point_path(v_proj, v_p4, 'r.jpg')), '23505');
+
+  perform test.new_point('dario', v_proj, v_p3, 'Fondo');
+  assert (select created_by from public.photo_points where id = v_p1) = '00000000-0000-0000-0000-000000001404', 'the creator is the session, never the request';
+
+  -- At most 3 active points per project, enforced in the database: the 4th is refused whoever asks.
+  perform test.refuses('rosa', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, 'Cuarto', %L)$q$, v_p4, v_proj, test.point_path(v_proj, v_p4, 'r.jpg')), '23514');
+  perform test.refuses('dario', format($q$insert into public.photo_points (id, project_id, name, reference_path) values (%L, %L, 'Cuarto', %L)$q$, v_p4, v_proj, test.point_path(v_proj, v_p4, 'r.jpg')), '23514');
+
+  -- Reading: the office and the people assigned to the project; a person of another obra reads nothing.
+  assert test.count_as('rosa', 'select count(*) from public.photo_points') = 3, 'the resident reads her points';
+  assert test.count_as('sara', 'select count(*) from public.photo_points') = 3, 'the SST reads them';
+  assert test.count_as('luis', 'select count(*) from public.photo_points') = 3, 'the storekeeper reads them';
+  assert test.count_as('dario', 'select count(*) from public.photo_points') = 3, 'the admin reads them';
+  assert test.count_as('carla', 'select count(*) from public.photo_points') = 3, 'the coordinator reads them';
+  assert test.count_as('gina', 'select count(*) from public.photo_points') = 3, 'quality reads them';
+  assert test.count_as('beni', 'select count(*) from public.photo_points') = 0, 'a resident of another obra reads none';
+  assert test.count_as('ana', 'select count(*) from public.photo_points') = 0, 'nor another resident';
+  assert test.count_as('eva', 'select count(*) from public.photo_points') = 0, 'nor a role the app never defined';
+  perform test.refuses('anon', 'select count(*) from public.photo_points');
+
+  -- Renaming and retiring: the admin only, and only those columns.
+  perform test.sign_in_as('rosa');
+  update public.photo_points set name = 'Cambiada' where id = v_p1;
+  get diagnostics v_n = row_count;
+  reset role;
+  assert v_n = 0 and (select name from public.photo_points where id = v_p1) = 'Entrada', 'the resident does not rename';
+  perform test.sign_in_as('luis');
+  update public.photo_points set retired_at = now() where id = v_p1;
+  get diagnostics v_n = row_count;
+  reset role;
+  assert v_n = 0 and (select retired_at from public.photo_points where id = v_p1) is null, 'nor does the storekeeper retire';
+  perform test.refuses('dario', format($q$update public.photo_points set reference_path = 'x' where id = %L$q$, v_p1));
+  perform test.refuses('dario', format($q$update public.photo_points set project_id = %L where id = %L$q$, v_other, v_p1));
+  perform test.sign_in_as('dario');
+  update public.photo_points set name = 'Entrada principal', hint = null where id = v_p1;
+  get diagnostics v_n = row_count;
+  reset role;
+  assert v_n = 1 and (select name from public.photo_points where id = v_p1) = 'Entrada principal', 'the admin renames';
+
+  -- Frames: the three reporting roles of the obra. The office, an admin, another obra and the anonymous do not.
+  perform test.new_frame('sara', v_f1, v_proj, v_p1, '2026-11-28 11:30:00+00');
+  assert (select first_of_day and taken_on = '2026-11-28' and taker_name = 'Sara Seguridad' and taken_by = '00000000-0000-0000-0000-000000001401'
+          from public.photo_frames where id = v_f1), 'the first of the day, dated in Bogotá, by who sent it';
+  perform test.new_frame('luis', v_f2, v_proj, v_p1, '2026-11-28 11:45:00+00', 'different');
+  assert (select not first_of_day and framing = 'different' from public.photo_frames where id = v_f2), 'a later one of the day is kept, and does not cover it';
+  perform test.new_frame('rosa', v_f3, v_proj, v_p1, '2026-11-27 17:00:00+00');
+  assert (select first_of_day and taken_on = '2026-11-27' from public.photo_frames where id = v_f3), 'an older day gets its own first';
+  -- 23:30 in Bogotá is still the 27th, though it is the 28th in UTC.
+  perform test.new_frame('rosa', v_f4, v_proj, v_p2, '2026-11-28 04:30:00+00');
+  assert (select taken_on = '2026-11-27' from public.photo_frames where id = v_f4), 'the day is the Bogotá one';
+  -- A retry of a frame already kept does nothing.
+  perform test.new_frame('sara', v_f1, v_proj, v_p1, '2026-11-28 11:30:00+00');
+  assert (select count(*) from public.photo_frames where point_id = v_p1) = 3, 'the same frame twice is one frame';
+
+  perform test.refuses('beni', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, framing, storage_path) values (%L, %L, %L, '2026-11-28 11:00:00+00', 'same', %L)$q$, v_f5, v_p1, v_proj, test.point_path(v_proj, v_p1, 'x.jpg')));
+  perform test.refuses('ana', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, framing, storage_path) values (%L, %L, %L, '2026-11-28 11:00:00+00', 'same', %L)$q$, v_f5, v_p1, v_proj, test.point_path(v_proj, v_p1, 'x.jpg')));
+  perform test.refuses('dario', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, framing, storage_path) values (%L, %L, %L, '2026-11-28 11:00:00+00', 'same', %L)$q$, v_f5, v_p1, v_proj, test.point_path(v_proj, v_p1, 'x.jpg')));
+  perform test.refuses('carla', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, framing, storage_path) values (%L, %L, %L, '2026-11-28 11:00:00+00', 'same', %L)$q$, v_f5, v_p1, v_proj, test.point_path(v_proj, v_p1, 'x.jpg')));
+  perform test.refuses('anon', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, framing, storage_path) values (%L, %L, %L, '2026-11-28 11:00:00+00', 'same', %L)$q$, v_f5, v_p1, v_proj, test.point_path(v_proj, v_p1, 'x.jpg')));
+  -- Nothing is sent for the day, the author, the cover or the publication.
+  perform test.refuses('sara', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, taken_on, framing, storage_path) values (%L, %L, %L, '2026-11-28 11:00:00+00', '2026-01-01', 'same', %L)$q$, v_f5, v_p1, v_proj, test.point_path(v_proj, v_p1, 'x.jpg')));
+  perform test.refuses('sara', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, taken_by, framing, storage_path) values (%L, %L, %L, '2026-11-28 11:00:00+00', %L, 'same', %L)$q$, v_f5, v_p1, v_proj, '00000000-0000-0000-0000-000000001402', test.point_path(v_proj, v_p1, 'x.jpg')));
+  perform test.refuses('sara', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, first_of_day, framing, storage_path) values (%L, %L, %L, '2026-11-28 11:00:00+00', true, 'same', %L)$q$, v_f5, v_p1, v_proj, test.point_path(v_proj, v_p1, 'x.jpg')));
+  -- The capture time must be plausible (the window of the reports), and the file inside the point's folder.
+  perform test.refuses('sara', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, framing, storage_path) values (%L, %L, %L, '2026-11-28 13:00:00+00', 'same', %L)$q$, v_f5, v_p1, v_proj, test.point_path(v_proj, v_p1, 'x.jpg')), '22023');
+  perform test.refuses('sara', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, framing, storage_path) values (%L, %L, %L, '2026-11-01 11:00:00+00', 'same', %L)$q$, v_f5, v_p1, v_proj, test.point_path(v_proj, v_p1, 'x.jpg')), '22023');
+  perform test.refuses('sara', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, framing, storage_path) values (%L, %L, %L, '2026-11-28 11:00:00+00', 'same', 'otra/x.jpg')$q$, v_f5, v_p1, v_proj), '23514');
+
+  -- Reading the frames.
+  assert test.count_as('rosa', 'select count(*) from public.photo_frames') = 4, 'the resident reads the frames of her obra';
+  assert test.count_as('carla', 'select count(*) from public.photo_frames') = 4, 'the office too';
+  assert test.count_as('beni', 'select count(*) from public.photo_frames') = 0, 'a person of another obra reads none';
+  perform test.refuses('anon', 'select count(*) from public.photo_frames');
+
+  -- Nobody changes or deletes a frame, or deletes a point.
+  perform test.refuses('sara', format($q$delete from public.photo_frames where id = %L$q$, v_f1));
+  perform test.refuses('dario', format($q$delete from public.photo_frames where id = %L$q$, v_f1));
+  perform test.refuses('dario', format($q$update public.photo_frames set framing = 'different' where id = %L$q$, v_f1));
+  perform test.refuses('dario', format($q$delete from public.photo_points where id = %L$q$, v_p1));
+  perform test.refuses('rosa', format($q$delete from public.photo_points where id = %L$q$, v_p1));
+
+  -- What a person is asked today: her project's active points, and whether each is covered (today is the 28th).
+  assert (select jsonb_agg(jsonb_build_array(p.name, exists (select 1 from public.photo_frames f where f.point_id = p.id and f.taken_on = '2026-11-28')) order by p.name)
+          from public.photo_points p where p.project_id = v_proj) = '[["Entrada principal", true], ["Esquina norte", false], ["Fondo", false]]'::jsonb, 'the day as the table has it';
+  perform test.sign_in_as('luis');
+  assert (select jsonb_agg(jsonb_build_array(name, covered) order by name) from public.my_photo_points())
+       = '[["Entrada principal", true], ["Esquina norte", false], ["Fondo", false]]'::jsonb, 'what the storekeeper is asked: her obra''s points and which are covered';
+  assert (select min(today) from public.my_photo_points()) = '2026-11-28', 'the Bogotá day';
+  reset role;
+  assert test.count_as('beni', 'select count(*) from public.my_photo_points()') = 0, 'a person of another obra is asked about none';
+  assert test.count_as('dario', 'select count(*) from public.my_photo_points()') = 0, 'and the office, who has no obra, none';
+  perform test.refuses('anon', 'select count(*) from public.my_photo_points()');
+
+  -- The reference photo: the resident or an admin makes a frame of the point the reference; the frames stay.
+  perform test.refuses('luis', format($q$select public.set_photo_point_reference(%L, %L)$q$, v_p1, v_f1));
+  perform test.refuses('sara', format($q$select public.set_photo_point_reference(%L, %L)$q$, v_p1, v_f1));
+  perform test.refuses('beni', format($q$select public.set_photo_point_reference(%L, %L)$q$, v_p1, v_f1));
+  perform test.refuses('rosa', format($q$select public.set_photo_point_reference(%L, %L)$q$, v_p1, v_f4), '22023');
+  perform test.sign_in_as('rosa');
+  perform public.set_photo_point_reference(v_p1, v_f3);
+  reset role;
+  assert (select reference_path from public.photo_points where id = v_p1) = test.point_path(v_proj, v_p1, v_f3::text || '.jpg'), 'the frame is the reference now';
+  assert (select count(*) from public.photo_frames where point_id = v_p1) = 3, 'and no frame went away';
+  perform test.sign_in_as('dario');
+  perform public.set_photo_point_reference(v_p1, v_f1);
+  reset role;
+
+  -- Publishing the first frame of a day is noted once, by someone of the obra.
+  perform test.refuses('beni', format($q$select public.mark_photo_frame_published(%L, '123')$q$, v_f1));
+  perform test.refuses('carla', format($q$select public.mark_photo_frame_published(%L, '123')$q$, v_f1));
+  perform test.sign_in_as('luis');
+  perform public.mark_photo_frame_published(v_f1, '1600000000000000001');
+  perform public.mark_photo_frame_published(v_f1, '1600000000000000002');
+  perform public.mark_photo_frame_published(v_f2, '1600000000000000003');
+  reset role;
+  assert (select discord_message_id from public.photo_frames where id = v_f1) = '1600000000000000001' and (select published_at from public.photo_frames where id = v_f1) is not null,
+    'published once: the second mark changes nothing';
+  assert (select published_at from public.photo_frames where id = v_f2) is null, 'a frame that does not cover its day is never published';
+
+  -- A retired point keeps its frames, accepts no new ones, and makes room for another.
+  perform test.new_frame('sara', v_f6, v_proj, v_p3, '2026-11-28 11:00:00+00');
+  perform test.sign_in_as('dario');
+  update public.photo_points set retired_at = now() where id = v_p3;
+  reset role;
+  assert (select count(*) from public.photo_frames where point_id = v_p3) = 1, 'a retired point keeps its frames';
+  assert test.count_as('rosa', format('select count(*) from public.photo_frames where point_id = %L', v_p3)) = 1, 'and they are still read';
+  perform test.refuses('sara', format($q$insert into public.photo_frames (id, point_id, project_id, taken_at, framing, storage_path) values (%L, %L, %L, '2026-11-28 11:10:00+00', 'same', %L)$q$, v_f5, v_p3, v_proj, test.point_path(v_proj, v_p3, 'x.jpg')), '22023');
+  assert test.count_as('sara', 'select count(*) from public.my_photo_points()') = 2, 'a retired point is no longer asked';
+  perform test.new_point('rosa', v_proj, v_p4, 'Cuarto');
+  perform test.sign_in_as('dario');
+  perform test.expect_error(format($q$update public.photo_points set retired_at = null where id = %L$q$, v_p3), '23514');
+  reset role;
 end $$;
 rollback;
 
