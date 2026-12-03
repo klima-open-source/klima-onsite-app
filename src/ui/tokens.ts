@@ -55,6 +55,12 @@ export const JORNADA_COLORS = {
   cieloBorde: DS['brand.sole.blue.200'],
   /** The faint edge of a white card or pill: decorative, the shadow and the text carry the shape. */
   divisorSuave: DS['color.border.subtle'],
+  /** The thin edge of a white card, readable in the sun next to its soft shadow (neutral-400: 2.5:1 on white). */
+  bordeTarjeta: DS['color.neutral.400'],
+  /** A disabled control: a grey fill with a grey edge and dark-grey words (neutral-700 on neutral-200: 7:1), plainly not the active one. */
+  desactivadoFondo: DS['color.neutral.200'],
+  desactivadoBorde: DS['color.neutral.400'],
+  desactivadoTinta: DS['color.neutral.700'],
   /** The soft edge of a warn card: decorative. */
   avisoBorde: DS['color.yellow.300'],
   /** The soft edge of an exit card (`marcaSuave`): decorative. */
@@ -94,6 +100,8 @@ export enum TextTone {
   ON_BRAND = 'on_brand',
   /** On a filled primary action: lime on navy (`action-primary-foreground`). */
   ON_ACTION = 'on_action',
+  /** On a disabled control: dark grey on its grey fill. */
+  DISABLED = 'disabled',
   ON_CAMERA = 'on_camera',
 }
 
@@ -121,6 +129,7 @@ export const TONE_COLOR: Record<TextTone, string> = {
   [TextTone.WARNING]: JORNADA_COLORS.avisoTinta,
   [TextTone.ON_BRAND]: JORNADA_COLORS.sobreMarca,
   [TextTone.ON_ACTION]: JORNADA_COLORS.sobreAccion,
+  [TextTone.DISABLED]: JORNADA_COLORS.desactivadoTinta,
   [TextTone.ON_CAMERA]: JORNADA_COLORS.camaraTinta,
 };
 

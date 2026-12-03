@@ -35,7 +35,7 @@ export const CARD_TEXT: Record<
 export const CARD_STYLE = StyleSheet.create({
   [CardVariant.PLAIN]: {
     backgroundColor: JORNADA_COLORS.fondo,
-    borderColor: JORNADA_COLORS.divisorSuave,
+    borderColor: JORNADA_COLORS.bordeTarjeta,
   },
   [CardVariant.SKY]: {
     backgroundColor: JORNADA_COLORS.fondoSuave,
@@ -66,7 +66,7 @@ export const CARD_BASE = StyleSheet.create({
 
 /**
  * A card as the attendance draws them: opaque, 23 dp round, a soft shadow and
- * a faint 1 dp edge — no hard border: the title and the text carry the state. An optional title, then
+ * a thin 1 dp edge that shows in the sun (the title and the text carry the state). An optional title, then
  * whatever goes inside, written in `CARD_TEXT[variant].body`.
  */
 export function Card(props: {

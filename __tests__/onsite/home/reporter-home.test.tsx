@@ -320,6 +320,22 @@ describe('ReporterHome: what it shows before anything is said', () => {
     expect(label).not.toMatch(/\d/);
   });
 
+  it('«Mi registro» has its own accent, the lime edge of a done day, and the other cards keep the plain edge', async () => {
+    const { renderer } = home();
+    await settle();
+    const edge = (title: string) => {
+      const row = renderer.root.find(
+        node =>
+          node.props.accessibilityRole === 'button' &&
+          typeof node.props.onPress === 'function' &&
+          String(node.props.accessibilityLabel).startsWith(title),
+      );
+      return flat(row).borderColor;
+    };
+    expect(edge('Mi registro')).toBe(JORNADA_COLORS.acentoBorde);
+    expect(edge('Avisos')).toBe(JORNADA_COLORS.bordeTarjeta);
+  });
+
   it('the Jornada card says what the attendance snapshot holds, and opens attendance', async () => {
     const { renderer, onOpenJornada } = home({
       attendance: { profiles: 1, ownerPersonaId: 1, ownerName: 'Ana', waiting: 2 },
@@ -950,7 +966,10 @@ describe('ReporterHome: one filled action at a time', () => {
     const { renderer } = home();
     await settle();
     expect(background(renderer, 'AUDIO')).toBe(JORNADA_COLORS.marca);
-    expect(background(renderer, 'ENVIAR')).toBe(JORNADA_COLORS.fondo);
+    // Nothing to send yet: ENVIAR is the grey of a disabled control, not the filled one.
+    expect(background(renderer, 'ENVIAR')).toBe(
+      JORNADA_COLORS.desactivadoFondo,
+    );
 
     press(renderer, 'AUDIO');
     await settle();

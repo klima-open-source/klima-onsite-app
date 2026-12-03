@@ -42,7 +42,7 @@ const styles = StyleSheet.create({
     backgroundColor: JORNADA_COLORS.fondo,
     borderRadius: JORNADA_RADIUS.tarjeta,
     borderWidth: 1,
-    borderColor: JORNADA_COLORS.divisorSuave,
+    borderColor: JORNADA_COLORS.bordeTarjeta,
     paddingVertical: JORNADA_SPACE.lg,
     paddingHorizontal: JORNADA_SPACE.sm,
     ...JORNADA_SHADOW.tarjeta,

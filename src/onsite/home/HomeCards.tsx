@@ -102,7 +102,8 @@ export function HomeCards(props: {
       />
       <View style={styles.gap} />
       <StatusCard
-        variant={CardVariant.PLAIN}
+        // The one card with its own colour (the lime of a done day): «Mi registro» is what the person has earned, not another row.
+        variant={CardVariant.LIME}
         title={CASA_TEXTS.recordTitle}
         image={LOOK_ICONS.person}
         line={

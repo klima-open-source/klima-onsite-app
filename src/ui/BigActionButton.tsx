@@ -48,7 +48,6 @@ const VARIANT_TONE: Record<ButtonVariant, TextTone> = {
 };
 
 const ICON_SIZE = 24;
-const DISABLED_OPACITY = 0.4;
 const PRESSED_OPACITY = 0.85;
 
 const VARIANT_STYLE = StyleSheet.create({
@@ -103,7 +102,11 @@ const styles = StyleSheet.create({
     paddingVertical:
       JORNADA_SPACE.sm - (JORNADA_BORDER.focus - JORNADA_BORDER.control),
   },
-  disabled: { opacity: DISABLED_OPACITY },
+  // Grey and readable, not a faded copy of the active one: the words keep 7:1 on their own fill.
+  disabled: {
+    backgroundColor: JORNADA_COLORS.desactivadoFondo,
+    borderColor: JORNADA_COLORS.desactivadoBorde,
+  },
   pressed: { opacity: PRESSED_OPACITY },
   adornment: { marginRight: JORNADA_SPACE.md },
   texts: { flexShrink: 1, alignItems: 'center' },
@@ -140,7 +143,7 @@ export function BigActionButton(
   const [focused, setFocused] = useState(false);
   const lastPress = useRef<number | null>(null);
   const refuses = Boolean(busy || disabled);
-  const tone = VARIANT_TONE[variant];
+  const tone = disabled ? TextTone.DISABLED : VARIANT_TONE[variant];
 
   const handlePress = () => {
     if (refuses) return;

@@ -43,6 +43,29 @@ function below(pairs: readonly Pair[], minimum: number): string[] {
     .map(([name]) => name);
 }
 
+describe('what the last emulator run asked for, outdoors', () => {
+  it('the edge of a card is a design-system neutral and shows on white: at least 2.5:1 (it is an edge, not a state: the words carry the state)', () => {
+    expect(C.bordeTarjeta).toBe(DS['color.neutral.400']);
+    expect(contrast(C.bordeTarjeta, C.fondo)).toBeGreaterThanOrEqual(2.5);
+    // And it is more than the faint divider it replaces.
+    expect(contrast(C.bordeTarjeta, C.fondo)).toBeGreaterThan(
+      contrast(C.divisorSuave, C.fondo) * 2,
+    );
+  });
+
+  it('a disabled control reads: its words reach 7:1 on its grey fill, its edge shows on white, and it is not the active control’s colour', () => {
+    expect(
+      contrast(TONE_COLOR[TextTone.DISABLED], C.desactivadoFondo),
+    ).toBeGreaterThanOrEqual(7);
+    expect(
+      contrast(TONE_COLOR[TextTone.DISABLED], C.fondo),
+    ).toBeGreaterThanOrEqual(7);
+    expect(contrast(C.desactivadoBorde, C.fondo)).toBeGreaterThanOrEqual(2.5);
+    expect(C.desactivadoFondo).not.toBe(C.marca);
+    expect(C.desactivadoFondo).not.toBe(C.fondo);
+  });
+});
+
 describe('Jornada tokens, Solé skin (identidad §1.3)', () => {
   it('every text tone reaches 7:1 on fondo, fondoSuave and exitoFondo', () => {
     const pairs = [C.fondo, C.fondoSuave, C.exitoFondo].flatMap(background =>
