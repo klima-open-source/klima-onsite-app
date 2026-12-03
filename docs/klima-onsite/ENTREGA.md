@@ -1,9 +1,30 @@
 # Entrega al equipo de desarrollo de Solé — Klima Onsite
 
-**Fecha:** 2 de diciembre de 2026 · **Rama:** `entrega` · **Repositorio:** `klima-open-source/klima-onsite-app`
+**Fecha:** 3 de diciembre de 2026 · **Rama:** `entrega` · **Repositorio:** `klima-open-source/klima-onsite-app`
 
 Este documento es lo primero que hay que leer. Dice qué está construido, qué está probado y con qué, qué no, y por
 dónde empezar. Nada de esta rama está desplegado en producción.
+
+## Lo esencial, en un minuto
+
+- **Qué es:** una app nativa para la gente de obra (asistencia por rostro + reportes por audio + foto del día), su servidor y la
+  web de la oficina. Entra con cédula y PIN.
+- **Qué tan lista está:** todas las pruebas automáticas pasan y cada pieza nueva tuvo revisión independiente con sus arreglos.
+  **Nunca corrió en un teléfono real, contra un Supabase alojado, en un navegador ni en iOS.** Eso es lo que falta para producción.
+- **Las revisiones las hizo un modelo, no una persona.** La identidad (cédula y PIN) necesita una revisión humana de seguridad
+  antes de encenderse. Va apagada por defecto.
+- **Lo que bloquea hoy a un usuario nuevo:** el texto de consentimiento tiene dos valores del área legal sin llenar; mientras
+  falten, «Primera vez» está cerrada a propósito.
+
+**La primera mañana, en este orden:**
+
+1. `npm ci && npm run verify -- --db` y ver «verify-all: todo en verde».
+2. Leer «Por dónde empezar: identidad» y `src/onsite/auth/README.md`.
+3. Levantar un Supabase de pruebas, aplicar todas las migraciones y abrir «Personas» en un navegador (lista de comprobación en
+   «Lo que nunca se abrió en un navegador»).
+4. Instalar la app en un teléfono Android contra ese Supabase y recorrer: primera vez, entrar, PIN equivocado, teléfono nuevo,
+   sin señal, foto del día.
+5. Lo que salga de ahí, antes que cualquier pulido visual.
 
 ## En una frase
 
@@ -17,9 +38,9 @@ sin tocar) y envía los reportes diarios por audio. Entra con cédula y PIN. La 
 | Asistencia por rostro | `src/facial/**` | Sin cambios. Congelado: solo arreglos de errores |
 | Reportes, casas por rol, jornada, avisos, mi registro | `src/onsite/**`, `src/shell/**`, `src/ui/**` | Construido y revisado; unido en `main` desde el 2 de diciembre |
 | Aspecto visual (tokens de `@klima-ds/tokens`) | `src/ui/**` | Construido; revisión visual solo en emulador |
-| Entrar con cédula y PIN (app) | `src/onsite/auth/**` (leer su `README.md`) | Construido esta noche; **sin revisión independiente** |
-| Entrar con cédula y PIN (servidor) | `web/supabase/migrations/20261203000000_cedula_accounts.sql`, `web/server/utils/people-repository.ts`, `web/server/api/people/**`, `web/server/api/auth/native/**` | Construido esta noche; los cinco hallazgos de seguridad están arreglados en el código y su relectura está en curso — ver «Revisión» y «Límites conocidos» |
-| Página «Personas» e «Importar listado» | `web/app/features/people/**` | Construido esta noche; lógica probada, la página no se ha abierto en un navegador |
+| Entrar con cédula y PIN (app) | `src/onsite/auth/**` (leer su `README.md`) | Construido el 2 de diciembre; una revisión independiente (0 críticos, 7 importantes, todos atendidos) |
+| Entrar con cédula y PIN (servidor) | `web/supabase/migrations/20261203000000_cedula_accounts.sql`, `web/server/utils/people-repository.ts`, `web/server/api/people/**`, `web/server/api/auth/native/**` | Construido el 2 de diciembre; cinco rondas de revisión de seguridad con sus arreglos — ver «Revisión» y «Límites conocidos» |
+| Página «Personas» e «Importar listado» | `web/app/features/people/**` | Construido el 2 de diciembre; una revisión independiente con sus arreglos; lógica probada, **la página no se ha abierto en un navegador** |
 | Registro de llegada a la minigranja | `src/onsite/presence/**`, servidor `site_presence` | Construido y revisado. La parte con la app cerrada va apagada en release |
 | Servidor de O&M, SST y almacenista, cinco puntos del audio | `web/**` | Construido y revisado |
 | Foto del día (una foto al día por punto de la obra, fotograma en la web) | `src/onsite/photo-day/**`, `web/app/features/fotograma/**`, `web/server/api/photo-points/**`, `photo-frames/**`, migraciones `20261203020000`/`021000` | Construido; dos rondas de revisión, especificación aprobada. Ver «Foto del día» |
@@ -48,8 +69,16 @@ npm run android             # compilación debug
 - **No:** un teléfono real; el Supabase alojado; el servidor desplegado; iOS; la cámara y el rostro de verdad; el GPS; la
   compilación release.
 
-Sobre el commit `0a081a6` (rama `entrega`), `npm run verify -- --db` terminó en «verify-all: todo en verde»: 1926 pruebas de la
-app, 2096 de la web y el servidor (128 archivos, 2 omitidas) y las comprobaciones de acceso contra el Postgres local.
+El 3 de diciembre, sobre el commit `6e78a2b` (el último de código de esta rama), `npm run verify -- --db` terminó en
+«verify-all: todo en verde»: 2318 pruebas de la app (1 omitida), 138 archivos de pruebas de la web y el servidor (1 omitido) y
+todas las comprobaciones de acceso contra el Postgres local.
+
+**El emulador, tres pasadas** (informes fuera del repositorio; se entregan aparte): sin cierres ni errores de JavaScript, y nada de
+lo que se escribe (cédula, clave, PIN) aparece en el registro del teléfono; los botones miden al menos 48 dp y tienen etiqueta;
+letra a 1.3 y 360×640 dp sin recortes. Las dos últimas rondas de arreglos de la app (la cubierta que reemplaza al desmontaje en
+la comprobación de quién usa el teléfono, los tres textos de red, el texto de «Eliminar mi cuenta») **no se vieron en el emulador**.
+Menores que quedan a la vista: con «Mostrar» el teclado del PIN ofrece `-`, coma y punto (solo acepta números); en horizontal con
+el teclado, Android abre su editor de pantalla completa; en la cámara, con «Otro encuadre», un texto toca el botón de disparo.
 
 ## Por dónde empezar: identidad
 
@@ -63,12 +92,17 @@ PIN solo se pide en un teléfono nuevo. Todo está detrás del interruptor `cedu
 
 **Revisión.** Una revisión de seguridad (hecha por un modelo, no por una persona) encontró cinco problemas importantes y
 ninguno crítico. **Ya están arreglados en el código de esta rama** (el commit «ronda 1» de identidad y los que le siguen),
-y se leyó otras tres veces. **Las cuatro lecturas las hizo un modelo, ninguna una persona: antes de encender el interruptor hace falta una revisión humana de seguridad de la identidad** (migración `20261203000000`, repositorio de personas, rutas, `src/onsite/auth/**`). Qué cerró cada ronda:
+y se leyó otras cuatro veces. **Las cinco lecturas las hizo un modelo, ninguna una persona: antes de encender el interruptor hace falta una revisión humana de seguridad de la identidad** (migración `20261203000000`, repositorio de personas, rutas, `src/onsite/auth/**`). Qué cerró cada ronda:
 
 - **Ronda 1:** cinco problemas importantes (escalera de bloqueo, carreras de registro/retiro, contadores por credencial, funciones abiertas a `anon`, HMAC con pimienta).
 - **Ronda 2:** un fallo importante y menores (la escalera se olvidaba tras su último paso, tope por dispositivo, contador de la persona sin olvido, hash con la huella, solo cuentas anónimas, términos v2, cargador, historial por persona).
 - **Ronda 3:** tres importantes (una cuenta de teléfono reemplazada seguía leyendo, unión de cuentas sin límites ni forma de quitarla, el historial seguía a la persona también en ubicación y presencia) y menores (cargador sin la conexión en un argumento).
 - **Ronda 4:** tres importantes alrededor de la cuenta de correo unida: se vuelve a comprobar (confirmada, no anónima, el mismo cargo) cada vez que cuenta, al leer y al heredar obras; retirar a la persona termina también las obras de esa cuenta de correo; quitarla termina las obras que heredó.
+
+- **Ronda 5 (última):** tres importantes en el código de la última tanda: borrar a una persona ahora hace todo lo que hace
+  retirarla (incluida su cuenta de correo unida) y quita su nombre de su ficha, sus eventos y sus asignaciones; el canario de la
+  clave secreta solo lo escribe un administrador o el dueño de la base, y tiene una vía de reparación. **Esta ronda no tuvo
+  relectura.**
 
 Qué se hizo en las dos primeras:
 
@@ -132,7 +166,7 @@ sirvió a otra persona) es 403 `device_closed` —el teléfono descarta esa cuen
 - **Lo que no se pudo arreglar sin decisión:** quien conozca una cédula puede forzar un restablecimiento gastando sus 10
   intentos; los residentes que solo tienen cédula (sin correo) no pueden usar «Personas»; la empresa es texto libre.
 
-La app de identidad (`src/onsite/auth/**`) no tuvo revisión independiente. **Límites conocidos que quedan:** una credencial buena que termina en «consentimiento requerido» cuesta un `crypt` sin sumar al tope del dispositivo (CPU de alguien con una clave vigente); dos personas distintas que entran a la vez desde una cuenta libre ven un 503 en lugar de `device_closed` (la invariante se mantiene); la oficina puede enumerar qué correos existen al unir; `people_maintenance_loads` no cuenta las uniones de correo; la comprobación de «no anónima» lee `raw_app_meta_data` y no la columna `is_anonymous`.
+La app de identidad (`src/onsite/auth/**`) tuvo una revisión independiente al final (sin fugas de cédula, clave o PIN, y sin envíos a nombre de otra persona; sus siete hallazgos importantes se atendieron y esos arreglos no tuvieron relectura). **Límites conocidos que quedan en el servidor:** una credencial buena que termina en «consentimiento requerido» cuesta un `crypt` sin sumar al tope del dispositivo (CPU de alguien con una clave vigente); dos personas distintas que entran a la vez desde una cuenta libre ven un 503 en lugar de `device_closed` (la invariante se mantiene); la oficina puede enumerar qué correos existen al unir; `people_maintenance_loads` no cuenta las uniones de correo; la comprobación de «no anónima» lee `raw_app_meta_data` y no la columna `is_anonymous`.
 
 **Lo que no se pudo comprobar sin el Supabase alojado:** que `pgcrypto` esté en el esquema `extensions`; el inicio de
 sesión anónimo y sus códigos de error; el límite de creación de cuentas anónimas; renovar y cerrar una sesión anónima
@@ -237,4 +271,5 @@ reproductor en un navegador.
 - Diseño y decisiones: `docs/klima-onsite/` (el plan con su «Estado al 2 de diciembre», el acceso por cédula, la
   investigación de usabilidad).
 - Arquitectura del servidor: `web/docs/ARCHITECTURE.md`. Operación: `web/docs/operacion.md`.
-- Las capturas del emulador de las pantallas nuevas no estaban listas al escribir esto.
+- Antes de compilar una versión para tiendas: `npm run check:release` (falla nombrando los dos valores del texto de
+  consentimiento que debe dar el área legal).
