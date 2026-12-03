@@ -12,7 +12,7 @@ export const ACCESS_STATUS_LABELS: Record<AccessStatus, string> = {
   [AccessStatus.REGISTERED]: 'Registrada, sin activar',
   [AccessStatus.ACTIVE]: 'Activa',
   [AccessStatus.RETIRED]: 'Retirada',
-  [AccessStatus.BLOCKED]: 'Bloqueada',
+  [AccessStatus.BLOCKED]: 'Acceso bloqueado: restablécelo',
 }
 
 const ACCESS_EVENT_LABELS: Record<AccessEventKind, string> = {
@@ -90,6 +90,7 @@ export const PEOPLE_TEXTS = {
   cedulaEndsIn: 'Cédula terminada en',
   noEvent: 'Sin novedades.',
   attentionBadge: 'Mira esta persona',
+  blockedHint: 'Su PIN o su clave se cerró tras 10 intentos fallidos. Solo se abre restableciendo su acceso.',
   attentionHint: 'Hubo un cambio reciente en su acceso. Si no lo esperabas, restablece su acceso.',
 
   reset: 'Restablecer acceso',

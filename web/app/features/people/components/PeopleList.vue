@@ -84,7 +84,13 @@ onMounted(() => {
           <TriangleAlertIcon class="mt-0.5 size-5 shrink-0" aria-hidden="true" />
           <div class="flex flex-col gap-1">
             <p class="font-bold">{{ PEOPLE_TEXTS.attentionBadge }}</p>
-            <p class="text-sm">{{ PEOPLE_TEXTS.attentionHint }}</p>
+            <p class="text-sm">
+              {{
+                person.status === AccessStatus.BLOCKED
+                  ? PEOPLE_TEXTS.blockedHint
+                  : PEOPLE_TEXTS.attentionHint
+              }}
+            </p>
           </div>
         </div>
 
