@@ -47,12 +47,13 @@ onMounted(() => void choices.load())
           autocomplete="off"
           class="h-12 text-base"
           :aria-invalid="flow.problems.includes(RegistrationField.CEDULA)"
+          aria-describedby="register-cedula-problem"
         />
         <p class="text-xs text-muted-foreground">{{ PEOPLE_TEXTS.cedulaHint }}</p>
         <p v-if="cedulaDigits" class="text-sm font-medium">
           {{ PEOPLE_TEXTS.cedulaNormalized(cedulaDigits) }}
         </p>
-        <p v-if="flow.problems.includes(RegistrationField.CEDULA)" class="text-sm text-destructive">
+        <p v-if="flow.problems.includes(RegistrationField.CEDULA)" id="register-cedula-problem" role="alert" class="text-sm text-destructive">
           {{ PEOPLE_TEXTS.problemCedula }}
         </p>
       </div>
@@ -65,8 +66,9 @@ onMounted(() => void choices.load())
           autocomplete="off"
           class="h-12 text-base"
           :aria-invalid="flow.problems.includes(RegistrationField.NAME)"
+          aria-describedby="register-name-problem"
         />
-        <p v-if="flow.problems.includes(RegistrationField.NAME)" class="text-sm text-destructive">
+        <p v-if="flow.problems.includes(RegistrationField.NAME)" id="register-name-problem" role="alert" class="text-sm text-destructive">
           {{ PEOPLE_TEXTS.problemName }}
         </p>
       </div>
@@ -79,8 +81,9 @@ onMounted(() => void choices.load())
           autocomplete="off"
           class="h-12 text-base"
           :aria-invalid="flow.problems.includes(RegistrationField.COMPANY)"
+          aria-describedby="register-company-problem"
         />
-        <p v-if="flow.problems.includes(RegistrationField.COMPANY)" class="text-sm text-destructive">
+        <p v-if="flow.problems.includes(RegistrationField.COMPANY)" id="register-company-problem" role="alert" class="text-sm text-destructive">
           {{ PEOPLE_TEXTS.problemCompany }}
         </p>
       </div>
@@ -104,6 +107,7 @@ onMounted(() => void choices.load())
         <GLabel for="person-project">{{ PEOPLE_TEXTS.projectLabel }}</GLabel>
         <NativeSelect
           id="person-project"
+          aria-describedby="register-project-problem"
           :model-value="flow.form.projectId ?? ''"
           class="h-12"
           @update:model-value="flow.form.projectId = String($event) || null"
@@ -117,7 +121,7 @@ onMounted(() => void choices.load())
             {{ project.name }}
           </NativeSelectOption>
         </NativeSelect>
-        <p v-if="flow.problems.includes(RegistrationField.PROJECT)" class="text-sm text-destructive">
+        <p v-if="flow.problems.includes(RegistrationField.PROJECT)" id="register-project-problem" role="alert" class="text-sm text-destructive">
           {{ PEOPLE_TEXTS.problemProject }}
         </p>
       </div>

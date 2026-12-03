@@ -267,8 +267,9 @@ grant select on public.photo_frames to authenticated;
 
 -- Whether this frame id is already stored AND is the caller's — her person's, whichever account of hers sent it
 -- (`my_accounts()`; `taken_by` stays the account that acted): the server asks it before anything else, so a retry
--- after a lost answer is answered «already stored» even if the person was moved, the point retired or her phone
--- replaced meanwhile. It says nothing about anyone else's frames.
+-- after a lost answer is answered «already stored» even if the person was moved or the point retired meanwhile — as long as
+-- the retry comes from the account she holds now. From a phone that was replaced (an account that is no longer her binding,
+-- which reads nothing) the answer is a refusal, not «already stored». It says nothing about anyone else's frames.
 create function public.photo_frame_is_mine(p_id uuid) returns boolean
 language sql stable
 security definer

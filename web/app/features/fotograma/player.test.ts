@@ -11,6 +11,7 @@ import {
   preloadIndexes,
   scrubberOf,
   stepWhenReady,
+  withRepublished,
 } from '~/features/fotograma/player'
 import { PhotoFraming } from '~/features/fotograma/types'
 
@@ -194,5 +195,31 @@ describe('loading ahead and by pages', () => {
 
   it('has nowhere to step with no frames', () => {
     expect(stepWhenReady(0, 0, new Set(), false)).toBeNull()
+  })
+})
+
+describe('a frame whose photo failed', () => {
+  it('is skipped, never waited for: the player goes on to the next one that can be shown', () => {
+    const loaded = new Set([0, 3])
+    expect(stepWhenReady(0, 5, loaded, false, new Set([1, 2]))).toBe(3)
+  })
+
+  it('still waits for a photo that is neither loaded nor failed', () => {
+    expect(stepWhenReady(0, 5, new Set([0]), false, new Set([1]))).toBeNull()
+  })
+
+  it('goes back to the first after the last, skipping the failed ones there too', () => {
+    expect(stepWhenReady(3, 4, new Set([0, 1, 3]), false, new Set([0]))).toBe(1)
+  })
+
+  it('stays when every other frame failed, and waits at the end for more pages instead of wrapping', () => {
+    expect(stepWhenReady(1, 3, new Set([1]), false, new Set([0, 2]))).toBeNull()
+    expect(stepWhenReady(2, 3, new Set([0, 1, 2]), true, new Set([1]))).toBeNull()
+  })
+
+  it('republishing changes that frame and no other, in place', () => {
+    const frames = [frame('a', '2026-12-01T10:00', { gaveUp: true }), frame('b', '2026-12-02T10:00', { gaveUp: true })]
+    expect(withRepublished(frames, 'a').map((item) => item.gaveUp)).toEqual([false, true])
+    expect(frames[0]?.gaveUp).toBe(true)
   })
 })

@@ -831,7 +831,7 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
      (cabeceras `Authorization: Bearer <token>` **y `apikey: <llave pública>`**) dice `is_anonymous: true`, `GET /api/projects` da
      200 con su rol y, **sin activar**, una cuenta de dispositivo nueva da 403.
 6. **Registrar a las personas:** el residente de cada obra registra a sus almacenistas (nombre, cédula, empresa) con
-   `POST /api/people` o, hasta que exista la pantalla `/personas`, el operador con `register_person` en el editor SQL; la
+   la pantalla «Personas» (`/personas`), o `POST /api/people`; la
    **clave aparece una sola vez**: se **entrega en persona** (ni por mensaje ni por chat) y no se guarda. La oficina registra
    residentes y SST. La **empresa es texto libre** que escribe quien registra: no está verificada contra nada.
 7. **El dueño confirma el fin de la gracia de 15 días** de `can_report_in` para cuentas sin ningún rol.
@@ -858,6 +858,13 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
   jurídica y «Allow anonymous sign-ins» en Supabase, y confirmar con Supabase que la cuota de cuentas anónimas alcanza.
 - Un residente registra a sus almacenistas y entrega la clave en persona; si ve algo raro, restablece con un toque. **Un residente que solo tiene cédula (sin correo) no puede usar «Personas»**: esa pantalla pide una sesión de correo.
 
+### Quien pide eliminar su cuenta, corregir un cargo, y las claves del día
+
+- **Eliminar la cuenta.** Desde la app, la persona pide eliminar su cuenta (`POST /api/auth/native/delete-request`): no se borra nada; en «Personas» su fila dice «Pidió eliminar su cuenta el …» y, solo a la oficina, ofrece «Borrar a esta persona». Retirarla o reintegrarla **no** borra la solicitud; borrarla la termina. **Qué hace «borrar»** (`erase_person`): se borran su nombre, su empresa, su cédula (la huella y los cuatro últimos números), su PIN y su clave; queda retirada y su teléfono sin acceso. **Qué se conserva a propósito:** lo que escribió (reportes, fotos y registros de visita, con el nombre con que se firmaron, el tiempo que dicen los términos), el registro de lo que se hizo con su ficha y la cuenta anónima de su teléfono, que no tiene ningún rol. **En cuánto tiempo se responde una solicitud: lo define el área legal** (hoy no hay un plazo escrito).
+- **Corregir un cargo** se puede mientras la persona no haya activado («Cambiar cargo», solo la oficina, con registro); después ya no. Un nombre mal escrito en el listado se corrige volviendo a importarlo o a cargarlo con el nombre bien: si la persona aún no activó, el nombre se actualiza (el resultado dice «actualizada»); a quien ya activó nunca se le cambia nada por una carga.
+- **Claves al día.** Cada persona que registra o restablece puede entregar **100 claves temporales al día**; «Personas» avisa a partir de 80. Entregar 300 claves exige tres días o varias personas, y cada clave vence a los 7 días: conviene repartir las entregas.
+- **Canario de la pimienta.** La primera vez que el servidor registra a alguien, o que el cargador corre, la base guarda una huella (HMAC de un texto público con la pimienta). Desde entonces el servidor y el cargador la comprueban: si la pimienta no es la de esa base, el cargador se detiene («la clave secreta no es la del servidor») y el servidor responde con un error de configuración, sin escribir ni mostrar la pimienta. Si de verdad se cambió la pimienta a propósito, nadie podrá entrar: no se hace (ver «Lo que no se puede cambiar»).
+
 ### La cuenta de correo unida a una persona (qué pasa con ella)
 
 La oficina puede unir a una persona la cuenta de correo que ya tiene («Unir con cuenta de correo»). Reglas, todas **vueltas a comprobar cada vez que cuentan** (al leer lo «mío» y al heredar obras, no solo al unir): correo confirmado, no anónima y el mismo cargo que la persona. Si el rol de esa cuenta cambia después (p. ej. a administrador) o se desconfirma, se ignora y la lista de «Personas» lo marca. **Retirar** a la persona termina también las obras de su cuenta de correo unida (en el mismo paso, con una nota en el evento); **reintegrarla no las devuelve** (se asignan de nuevo); quitarle su rol en Supabase sigue siendo del dueño. **Restablecer el acceso** no toca la cuenta de correo (es un asunto del teléfono). **Quitar la cuenta** termina las obras que la persona heredó de ella y dice cuántas; las que la oficina le dio directamente se quedan.
@@ -870,6 +877,8 @@ su propia conexión a la base; no pasa por la API y ninguna función suya está 
 acceso»), con las mismas reglas que «Importar listado» de «Personas».
 
 El script **no pone la cadena de conexión en ningún argumento de proceso** (la separa y se la pasa a `psql` por el entorno, junto con nada más: ni la pimienta) y, si la base responde con un error, imprime **solo su clase** (`SQLSTATE …`) y el lote y la fila donde pasó, nunca las líneas de detalle (que pueden traer una fila). Si un lote falla, imprime antes lo que ya se confirmó; volver a correrlo no repite nada.
+
+Antes de escribir, el script imprime **a qué base va** (servidor, puerto y nombre de la base; nunca el usuario ni la clave) y **cuántas filas escribiría**, y pide **escribir el nombre de la base** (o `--yes` en un script); sin eso no escribe. Lee el archivo en UTF-8 o, si no lo es, en Windows-1252 (el «CSV» de una hoja en Windows), con coma, punto y coma o tabulador; **se niega** a cargar un archivo con caracteres dañados. Los números de fila son **las líneas del archivo** (el encabezado es la 1) y termina con código distinto de cero si la base rechazó alguna fila. Una cédula con decimales (`…,00`) o en notación científica **no es una cédula**: sale como «cédula inválida», nunca recortada.
 
 Antes: la migración `20261203000000_cedula_accounts` aplicada (si falta, el script lo dice y no hace nada) y las dos variables en
 **tu terminal**, nunca en el chat ni en un archivo (el script no las imprime ni las escribe):

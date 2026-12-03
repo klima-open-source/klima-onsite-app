@@ -39,7 +39,10 @@ export const FOTOGRAMA_TEXTS = {
   retiredNote: 'Este punto está retirado: ya no se pide, y sus fotos se ven aquí.',
   republish: 'Publicar de nuevo',
   republishNote: 'Esta foto no se publicó en Discord.',
-  republished: 'Listo: se publica de nuevo.',
+  republished: 'Listo: se reabrió y se intenta publicar en unos segundos.',
+  frameFailed: 'No se pudo cargar esta foto.',
+  frameRetry: 'Reintentar',
+  scrubberFailed: 'sin imagen',
   republishError: 'No pudimos publicarla de nuevo.',
   editError: 'No pudimos guardar el cambio.',
 } as const

@@ -214,6 +214,23 @@ reproductor en un navegador.
 - Las condiciones previas de los cinco puntos del audio (instructivo, paso 1.1).
 - Dónde acepta los términos del registro de llegada quien entra solo con cédula (jurídica), y la transición de los residentes a cédula (ver «Pendiente de diseño»).
 
+## Lo que nunca se abrió en un navegador
+
+**«Personas», «Importar listado» y el reproductor del fotograma nunca se han abierto en un navegador.** Todo lo de ellos está probado en lógica (composables, servicios, rutas y base), no en pantalla. La primera sesión en un navegador debe comprobar:
+
+- **Pegar desde Excel y desde Google Sheets** en «Importar listado»: que llegue con tabuladores, que las celdas con comillas o saltos de línea no corran las columnas y que una cédula con formato de número (`1.065.834.187` o con decimales) se lea como se espera (con decimales debe salir «cédula no válida»).
+- **Más de 300 filas:** que la importación parta en llamadas de 300, que el resumen cuente todas y que repetir no duplique.
+- **360 px de ancho:** la lista de personas, sus filtros y botones, los diálogos y la vista previa de la importación.
+- **El cuadro de la clave temporal:** que un clic fuera o Esc **no** lo cierre (solo «Ya la entregué»), que copiar funcione en el teléfono y que la clave no quede en ningún lado.
+- **El reproductor con una imagen que falta:** que salte el cuadro, lo marque en la barra, siga reproduciendo y, en pausa, diga «No se pudo cargar esta foto» con «Reintentar»; y que «Publicar de nuevo» no devuelva al primer día.
+- Tampoco se verificó con lector de pantalla (foco en los diálogos, avisos de error de los campos).
+
+**Claves al día:** quien registra o restablece puede entregar 100 claves temporales al día (la pantalla avisa desde 80); entregar un listado grande exige varios días o varias personas, y cada clave vence a los 7 días.
+
+**Eliminar la cuenta (Foto del día incluida):** la persona la pide desde la app (`POST /api/auth/native/delete-request`); la oficina la ve en «Personas» y borra su ficha. El plazo de respuesta lo define el área legal. Qué se borra y qué se conserva está en `web/docs/operacion.md`.
+
+**Cuadros de «Foto del día» en cola de un teléfono reemplazado:** si la persona entró en otro teléfono, el teléfono viejo ya no es suyo y el servidor rechaza sus cuadros pendientes (no los lee ni los escribe); el teléfono los marca como rechazados con un texto que habla de la obra, y solo se pueden descartar. Si la persona vuelve a entrar en ese mismo teléfono, sus cuadros pendientes pasan a su cuenta nueva y salen. Un cuadro que sí se guardó pero cuya respuesta se perdió se reconoce como «ya guardado» solo desde la cuenta que ella tiene hoy.
+
 ## Dónde está cada cosa
 
 - Diseño y decisiones: `docs/klima-onsite/` (el plan con su «Estado al 2 de diciembre», el acceso por cédula, la

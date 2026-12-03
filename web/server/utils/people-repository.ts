@@ -326,7 +326,7 @@ export async function listPeople(
   }
 }
 
-/** Ends a person's role. Her project assignment ends with it, in the same statement. */
+/** Ends a person's role. Her project assignment ends with it, in the same statement, and so do those of her linked email accounts. */
 export async function retirePerson(event: H3Event, personId: string): Promise<void> {
   await call(event, Rpc.RETIRE_PERSON, { p_person_id: personId })
 }

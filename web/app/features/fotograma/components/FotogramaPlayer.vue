@@ -18,9 +18,10 @@ import { PauseIcon, PlayIcon } from '@lucide/vue'
  * Steps through the frames in date order: play and pause, a speed, the date of the frame and a scrubber with the
  * days that have none as gaps. A frame is the photo of that day; the days without one are skipped.
  *
- * The photos come from the storage by signed address (the browser keeps them), the next few are loaded ahead, a
+ * The photos come from `/api/photo-frames/:id/image` (the server checks each one; the browser keeps it), the next few are loaded ahead, a
  * step waits for its photo — so the speed never outruns what has arrived — and the next page of frames is asked for
- * (`need-more`) as the player nears the end of what it has.
+ * (`need-more`) as the player nears the end of what it has. A photo that fails is skipped and marked on the scrubber; when
+ * the player is paused on it, it says so and offers to try again.
  */
 const props = defineProps<{
   days: DayFrame[]
@@ -39,6 +40,13 @@ const playing = ref(false)
 const speed = ref<number>(DEFAULT_PLAYER_SPEED)
 /** Which frames' photos have arrived. */
 const loaded = ref<ReadonlySet<number>>(new Set())
+/** The frames (by id) whose photo failed to load. */
+const failedIds = ref<ReadonlySet<string>>(new Set())
+const failed = computed(
+  () => new Set(props.days.flatMap((item, position) => (failedIds.value.has(item.frame.id) ? [position] : []))),
+)
+const failedDays = computed(() => new Set(props.days.filter((item) => failedIds.value.has(item.frame.id)).map((item) => item.day)))
+const currentFailed = computed(() => current.value !== undefined && failedIds.value.has(current.value.frame.id))
 
 const current = computed(() => props.days[index.value])
 const cell = computed(() => props.cells.findIndex((item) => item.day === current.value?.day))
@@ -52,6 +60,11 @@ function load(position: number) {
   const image = new Image()
   image.onload = () => {
     loaded.value = new Set([...loaded.value, position])
+  }
+  image.onerror = () => {
+    // Not held any more, so that «Reintentar» can ask again; and marked, so that playing goes past it.
+    holding.delete(day.frame.imageUrl)
+    failedIds.value = new Set([...failedIds.value, day.frame.id])
   }
   image.src = day.frame.imageUrl
   holding.set(day.frame.imageUrl, image)
@@ -71,6 +84,7 @@ watch(
     playing.value = false
     holding.clear()
     loaded.value = new Set()
+    failedIds.value = new Set()
     loadAround()
   },
 )
@@ -95,7 +109,7 @@ function schedule() {
   clearTimeout(timer)
   if (!playing.value || props.days.length < 2) return
   timer = setTimeout(() => {
-    const next = stepWhenReady(index.value, props.days.length, loaded.value, props.hasMore)
+    const next = stepWhenReady(index.value, props.days.length, loaded.value, props.hasMore, failed.value)
     if (next !== null) index.value = next
     else loadAround()
     schedule()
@@ -107,6 +121,20 @@ onBeforeUnmount(() => {
   holding.clear()
 })
 
+/** Tries the photo on screen again. */
+function retry() {
+  const day = current.value
+  if (!day) return
+  failedIds.value = new Set([...failedIds.value].filter((id) => id !== day.frame.id))
+  holding.delete(day.frame.imageUrl)
+  load(index.value)
+}
+
+function markFailed() {
+  const day = current.value
+  if (day) failedIds.value = new Set([...failedIds.value, day.frame.id])
+}
+
 function seek(cellIndex: number) {
   index.value = indexOfCell(props.cells, props.days, cellIndex)
 }
@@ -116,14 +144,26 @@ function seek(cellIndex: number) {
   <div v-if="current" class="flex flex-col gap-4">
     <figure class="flex flex-col gap-2">
       <img
+        v-if="!currentFailed"
         :src="current.frame.imageUrl"
         :alt="FOTOGRAMA_TEXTS.frameOf(dayLabel(current.day), current.frame.takerName)"
         class="aspect-[4/3] w-full rounded-xl border bg-muted object-contain"
+        @error="markFailed"
       />
+      <div
+        v-else
+        role="alert"
+        class="flex aspect-[4/3] w-full flex-col items-center justify-center gap-3 rounded-xl border bg-muted p-4 text-center"
+      >
+        <p class="font-medium">{{ FOTOGRAMA_TEXTS.frameFailed }}</p>
+        <Button v-if="!playing" type="button" variant="outline" class="h-11" @click="retry">
+          {{ FOTOGRAMA_TEXTS.frameRetry }}
+        </Button>
+      </div>
       <figcaption class="text-lg font-semibold">{{ dayLabel(current.day) }}</figcaption>
     </figure>
 
-    <FrameScrubber :cells="cells" :model-value="cell" @update:model-value="seek" />
+    <FrameScrubber :cells="cells" :model-value="cell" :failed-days="failedDays" @update:model-value="seek" />
 
     <p v-if="canRepublish && current.frame.gaveUp && current.frame.firstOfDay" class="text-sm text-muted-foreground">
       {{ FOTOGRAMA_TEXTS.republishNote }}

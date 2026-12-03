@@ -6,7 +6,7 @@ import FotogramaPlayer from '~/features/fotograma/components/FotogramaPlayer.vue
 import PointEditor from '~/features/fotograma/components/PointEditor.vue'
 import { FOTOGRAMA_TEXTS } from '~/features/fotograma/labels'
 import { readAllPages } from '~/features/fotograma/pages'
-import { daysCovered, framesPerDay, scrubberOf } from '~/features/fotograma/player'
+import { daysCovered, framesPerDay, scrubberOf, withRepublished } from '~/features/fotograma/player'
 import { FotogramaService } from '~/features/fotograma/services/fotograma'
 import { normalizeError } from '~/core/errors'
 
@@ -30,6 +30,8 @@ const loadingFirst = ref(false)
 const loadingMore = ref(false)
 const framesError = ref<string | null>(null)
 let framesFor: string | null = null
+/** Changes whenever the list starts over: a page asked for before that is dropped when it arrives, so pages never land out of order. */
+let loadToken = 0
 
 const editing = reactive({ busy: false, error: null as string | null })
 
@@ -41,8 +43,9 @@ function loadPoints() {
 onMounted(loadPoints)
 
 async function loadPage(id: string) {
+  const mine = loadToken
   const page = await service.listFrames(id, next.value)
-  if (framesFor !== id) return
+  if (framesFor !== id || mine !== loadToken) return
   frames.value = [...frames.value, ...page.items]
   hasMore.value = page.hasMore && page.next !== null
   next.value = page.next
@@ -52,6 +55,7 @@ watch(pointId, async (id) => {
   notice.value = null
   failure.value = null
   framesFor = id
+  loadToken += 1
   frames.value = []
   hasMore.value = false
   next.value = null
@@ -69,7 +73,7 @@ watch(pointId, async (id) => {
 
 async function loadMore() {
   const id = pointId.value
-  if (!id || !hasMore.value || loadingMore.value) return
+  if (!id || !hasMore.value || loadingMore.value || loadingFirst.value) return
   loadingMore.value = true
   try {
     await loadPage(id)
@@ -102,18 +106,13 @@ async function republish(frameId: string) {
   failure.value = null
   try {
     await service.republish(frameId)
-    notice.value = FOTOGRAMA_TEXTS.republished
-    // The frame is no longer set aside: the list is read again from its start, so the page shows it as it is.
-    const id = pointId.value
-    if (id) {
-      frames.value = []
-      next.value = null
-      hasMore.value = false
-      await loadPage(id)
-    }
   } catch {
     failure.value = FOTOGRAMA_TEXTS.republishError
+    return
   }
+  // The frame is no longer set aside. Only that frame changes: the list is not read again, so the player keeps its place.
+  frames.value = withRepublished(frames.value, frameId)
+  notice.value = FOTOGRAMA_TEXTS.republished
 }
 
 async function editPoint(edit: PhotoPointEdit) {

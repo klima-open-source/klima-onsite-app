@@ -99,20 +99,33 @@ export function needsMore(current: number, count: number, hasMore: boolean, marg
 }
 
 /**
- * The frame to step to, or null to stay where it is: the next one, back to the first after the last — but only
- * once its photo is loaded, so the speed is never faster than what is loaded; and at the last one while more
- * pages are still to come, it waits for them instead of going back.
+ * The frame to step to, or null to stay where it is: the next one that can be shown, back to the first after the last
+ * — but only once its photo is loaded, so the speed is never faster than what is loaded; and at the last one while more
+ * pages are still to come, it waits for them instead of going back. A frame whose photo failed (`failed`) is skipped,
+ * never waited for: one bad photo does not stop the player.
  */
 export function stepWhenReady(
   current: number,
   count: number,
   loaded: ReadonlySet<number>,
   hasMore: boolean,
+  failed: ReadonlySet<number> = new Set(),
 ): number | null {
   if (count === 0) return null
-  if (current === count - 1 && hasMore) return null
-  const next = nextIndex(current, count)
-  return loaded.has(next) ? next : null
+  let candidate = current
+  for (let step = 0; step < count; step += 1) {
+    if (candidate === count - 1 && hasMore) return null
+    candidate = nextIndex(candidate, count)
+    if (candidate === current) return null
+    if (failed.has(candidate)) continue
+    return loaded.has(candidate) ? candidate : null
+  }
+  return null
+}
+
+/** The same frames with one of them no longer set aside: what «Publicar de nuevo» changes, in place. */
+export function withRepublished(frames: readonly PhotoFrame[], frameId: string): PhotoFrame[] {
+  return frames.map((frame) => (frame.id === frameId ? { ...frame, gaveUp: false } : frame))
 }
 
 /** How long a frame stays on screen at `speed` frames per second. */

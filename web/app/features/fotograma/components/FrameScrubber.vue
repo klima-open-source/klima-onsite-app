@@ -7,7 +7,7 @@ import { FOTOGRAMA_TEXTS } from '~/features/fotograma/labels'
  * One cell per calendar day, between the first frame and the last: a day with a frame is filled, a day without
  * one is a gap, and the slider moves over all of them.
  */
-const props = defineProps<{ cells: ScrubberCell[]; modelValue: number }>()
+const props = defineProps<{ cells: ScrubberCell[]; modelValue: number; failedDays?: ReadonlySet<string> }>()
 const emit = defineEmits<{ 'update:modelValue': [cell: number] }>()
 
 const current = computed(() => props.cells[props.modelValue])
@@ -21,10 +21,10 @@ const current = computed(() => props.cells[props.modelValue])
         :key="cell.day"
         class="min-w-px flex-1 rounded-sm"
         :class="[
-          cell.frame ? 'bg-primary' : 'bg-muted',
+          failedDays?.has(cell.day) ? 'bg-destructive' : cell.frame ? 'bg-primary' : 'bg-muted',
           index === modelValue ? 'ring-2 ring-foreground' : '',
         ]"
-        :title="cell.frame ? dayLabel(cell.day) : `${dayLabel(cell.day)} · ${FOTOGRAMA_TEXTS.gap}`"
+        :title="failedDays?.has(cell.day) ? `${dayLabel(cell.day)} · ${FOTOGRAMA_TEXTS.scrubberFailed}` : cell.frame ? dayLabel(cell.day) : `${dayLabel(cell.day)} · ${FOTOGRAMA_TEXTS.gap}`"
       />
     </div>
     <input
