@@ -54,6 +54,7 @@ import { UserRole } from '~/types/user'
  * - `people:retire` — end a person's role. The database allows a resident only her own storekeepers.
  * - `people:reinstate` — give a retired person her role back: the office.
  * - `people:move` — move a person to another project: the office.
+ * - `people:link` — join a person to the email account she already has, so her history follows her: the office.
  * - `people:settings` — open and close the way in with cédula and PIN for everyone: the office.
  * - `photos:read` — read the photo points of one's obra and their reference photo: every role that sees an obra.
  * - `photos:capture` — be asked for the photo of the day and send a frame of a point: the three reporting roles
@@ -87,6 +88,7 @@ export type Permission =
   | 'people:retire'
   | 'people:reinstate'
   | 'people:move'
+  | 'people:link'
   | 'people:settings'
   | 'photos:read'
   | 'photos:capture'
@@ -182,6 +184,7 @@ export const ROLE_PERMISSIONS = {
     'people:retire',
     'people:reinstate',
     'people:move',
+    'people:link',
     'people:settings',
     'photos:read',
     'photos:create',
@@ -258,11 +261,16 @@ export const AUTH_PUBLIC_ROUTE_PREFIXES = [
 ] as const
 
 /**
- * Under a public prefix and still not open: the door a signed-in person uses to change her PIN. The session is
- * resolved for it (the handler has to know whose PIN it is). An exception to `AUTH_PUBLIC_ROUTE_PREFIXES` by route,
- * whole segments only: the way in (`/api/auth/native/login`, `/refresh`, `/activate`, `/cedula-login`) stays open.
+ * Under a public prefix and still not open: the doors a device account uses with its own session — to enter (`activate`,
+ * `cedula-login`: the database counts every failure against that device, so the session is resolved for them) and to change
+ * a PIN. An exception to `AUTH_PUBLIC_ROUTE_PREFIXES` by route, whole segments only: the way to GET a device account
+ * (`/api/auth/native/device`) and `login`, `refresh` and `logout` stay open.
  */
-export const AUTH_SESSION_ROUTES = ['/api/auth/native/pin'] as const
+export const AUTH_SESSION_ROUTES = [
+  '/api/auth/native/pin',
+  '/api/auth/native/activate',
+  '/api/auth/native/cedula-login',
+] as const
 
 /**
  * Which permission each **page** needs. Pages are a tree the user navigates, so

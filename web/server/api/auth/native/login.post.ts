@@ -27,12 +27,12 @@ export default defineEventHandler(async (event): Promise<NativeSessionResponse> 
   try {
     const { user: signedIn, session } = await signIn(event, credentials)
     // The token of an approved phone carries no role; the database does. Never fails: the tokens are issued.
-    const { user, account } = await accountOf(event, signedIn, session.accessToken)
+    const { user, account, endReason } = await accountOf(event, signedIn, session.accessToken)
     noStore(event)
     return {
       user,
       session,
-      client: nativeClientConfig(event, user, account),
+      client: nativeClientConfig(event, user, account, endReason),
     } satisfies NativeSessionResponse
   } catch (err) {
     logger.error('auth', err)

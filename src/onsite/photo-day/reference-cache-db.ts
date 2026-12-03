@@ -10,10 +10,12 @@ import type { ReferenceCache } from './reference-cache';
 
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 
+/** `userId` is the person's key (`ownerKeyOf`), also what the client checks the token against (`sentAs`). */
 export function openReferenceCache(api: OnsiteApi, userId: string): ReferenceCache {
   return createReferenceCache({
     fs: RNFS,
     documents: () => RNFS.DocumentDirectoryPath,
+    owner: userId,
     download: (pointId, toFile) =>
       api.download(photoPointReferencePath(pointId), toFile, {
         timeoutMs: DOWNLOAD_TIMEOUT_MS,

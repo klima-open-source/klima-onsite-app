@@ -2,8 +2,9 @@
  * The reference photos of the points, kept on the phone's disk so the ghost over the camera works without signal
  * and is never downloaded at the moment someone opens the camera.
  *
- * - One file per point and version of its reference: `<point>--<reference key>.jpg` in `Documents/onsite/refs/`.
- *   The key changes when the reference does (`TodayPhotoPoint.referenceKey`), so a new reference is a new file, and
+ * - One file per point and version of its reference: `<point>--<reference key>.jpg` in
+ *   `Documents/onsite/refs/<owner>/`, the folder of the person (her key, as the rest of her data on the phone): another
+ *   person on the phone never reads it, and her sync deletes the folders of everyone else's. The key changes when the reference does (`TodayPhotoPoint.referenceKey`), so a new reference is a new file, and
  *   the old one goes with the next sync.
  * - `sync` runs in the background when the card has the server's answer — that is, with signal — and downloads only
  *   what is missing. A file over the cap (a reference is a few hundred KB) is thrown away and the point simply has
@@ -11,8 +12,7 @@
  * - A download goes to a `.part` file and is moved into place whole, so a ghost is never half a photo.
  * - Reading never touches the network: `cachedUri` says where the file is, or null.
  *
- * The file is the obra's, not a person's (a reference is the same for everyone who works there), and carries no
- * position: the server serves it rewritten without metadata.
+ * The file carries no position: the server serves it rewritten without metadata.
  */
 import { logger } from '~/core/logger';
 import type { FileSystem } from '../outbox/files';
@@ -50,10 +50,14 @@ export function createReferenceCache(deps: {
   fs: ReferenceFiles;
   /** Read on every call: the folder of this launch, not of the one that saved the file. */
   documents: () => string;
+  /** The person's key (`ownerKeyOf`): her folder, and nobody else's. */
+  owner: string;
   /** Writes the point's reference to `toFile`, as the person the phone is signed in as. */
   download: (pointId: string, toFile: string) => Promise<void>;
 }): ReferenceCache {
-  const dir = () => `${deps.documents().replace(/\/$/, '')}/${REFS_DIR}`;
+  const root = () => `${deps.documents().replace(/\/$/, '')}/${REFS_DIR}`;
+  const ownerSafe = SAFE_NAME.test(deps.owner);
+  const dir = () => `${root()}/${deps.owner}`;
 
   function nameOf(point: ReferenceWanted): string | null {
     return SAFE_NAME.test(point.id) && SAFE_NAME.test(point.referenceKey)
@@ -95,14 +99,19 @@ export function createReferenceCache(deps: {
   return {
     async cachedUri(point) {
       const name = nameOf(point);
-      if (name === null) return null;
+      if (name === null || !ownerSafe) return null;
       const file = `${dir()}/${name}`;
       return (await isKept(file)) ? `${FILE_SCHEME}${file}` : null;
     },
 
     async sync(points) {
+      if (!ownerSafe) return;
       try {
         await deps.fs.mkdir(dir());
+        // Nobody else's folder stays on the phone: what another person kept is gone with the next sync of this one.
+        for (const entry of await deps.fs.readDir(root())) {
+          if (entry.name !== deps.owner) await deps.fs.unlink(`${root()}/${entry.name}`);
+        }
         const wanted = new Map<string, ReferenceWanted>();
         for (const point of points) {
           const name = nameOf(point);

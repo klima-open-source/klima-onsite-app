@@ -7,7 +7,7 @@ import { PeopleService } from '~/features/people/services/people'
 
 /**
  * «Personas»: who the caller sees and what she may do with each — restore her access (a new one-time key, shown
- * once and wiped by `dismissKey()`), retire, and, the office, reinstate and move her. Each action goes through a
+ * once and wiped by `dismissKey()`), retire, and, the office, reinstate, move her and join her to the email account she has. Each action goes through a
  * confirmation and the list is read again from the server once it has said yes; the actions offered are the ones
  * the server's flags allow.
  */
@@ -23,6 +23,9 @@ export function usePeopleOfProject(
   const reinstatement = useConfirmation<RegisteredPerson>()
   const reset = useConfirmation<RegisteredPerson>()
   const move = useConfirmation<RegisteredPerson>()
+  const link = useConfirmation<RegisteredPerson>()
+  /** The email typed for a join: wiped when the question closes. */
+  const linkEmail = ref('')
   /** The project picked for a move; null until the office picks one. */
   const moveProjectId = ref<string | null>(null)
   const notice = ref<string | null>(null)
@@ -53,6 +56,12 @@ export function usePeopleOfProject(
     notice.value = null
     moveProjectId.value = null
     move.ask(person)
+  }
+
+  function askLink(person: RegisteredPerson) {
+    notice.value = null
+    linkEmail.value = ''
+    link.ask(person)
   }
 
   async function retire() {
@@ -92,6 +101,17 @@ export function usePeopleOfProject(
     await people.reload()
   }
 
+  async function linkAccount() {
+    const person = link.target
+    const email = linkEmail.value.trim()
+    if (email === '') return
+    const accepted = await link.confirm((target) => service.linkAccount(target.id, email))
+    if (!accepted || person === null) return
+    linkEmail.value = ''
+    notice.value = PEOPLE_TEXTS.linkedNotice(person.name)
+    await people.reload()
+  }
+
   function dismissKey() {
     key.value = null
     keyOwner.value = null
@@ -104,6 +124,8 @@ export function usePeopleOfProject(
     reinstatement,
     reset,
     move,
+    link,
+    linkEmail,
     moveProjectId,
     notice,
     key,
@@ -112,10 +134,12 @@ export function usePeopleOfProject(
     askReinstate,
     askReset,
     askMove,
+    askLink,
     retire,
     reinstate,
     resetAccess,
     moveToProject,
+    linkAccount,
     dismissKey,
   })
 }

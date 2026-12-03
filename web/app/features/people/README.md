@@ -27,7 +27,7 @@ el acceso: registra a la persona, le da su clave de un solo uso, restablece su a
 | Registrar                                                                                                          | cualquier obra, tres cargos | solo almacenistas de su obra | no    |
 | Restablecer acceso (`people:reset`)                                                                                | sí                          | solo almacenistas de su obra | no    |
 | Retirar (`people:retire`)                                                                                          | sí                          | solo almacenistas de su obra | no    |
-| Reintegrar (`people:reinstate`), Mover de obra (`people:move`)                                                     | sí                          | no                           | no    |
+| Reintegrar (`people:reinstate`), Mover de obra (`people:move`), Unir con cuenta de correo (`people:link`)           | sí                          | no                           | no    |
 | Interruptor (`people:settings`)                                                                                    | sí                          | no                           | no    |
 | Esconder pestañas y botones es presentación: la página la decide `AUTH_ROUTE_PERMISSIONS['/personas']` y cada ruta |
 | vuelve a pedir su permiso. Lo que ve cada rol lo decide la base.                                                   |
@@ -49,8 +49,10 @@ lugar en la web es `services/people.ts` y `types.ts`):
 - `POST /api/people` `{ projectId, cedula, name, company, role }` -> `{ person, activationKey }`; cédula ya registrada: 409.
 - `POST /api/people/:id/reset-access` -> `{ activationKey }`; `retire`, `reinstate` -> 204; `move` `{ projectId }` -> 204
   (también da obra a quien se importó sin ella).
-- `POST /api/people/import` `{ rows: [{ cedula, name, company, role, projectId? }] }` (1 a 300, solo oficina) ->
-  `{ results: [{ index, outcome }] }`, sin ninguna clave.
+- `POST /api/people/:id/link-account` `{ email }` (solo oficina) -> 204; 404 si no hay cuenta con ese correo o la persona no existe, 409 si
+  la cuenta ya es de otra persona. Une la cuenta de correo a la persona: su historial se lee por las dos y la cuenta sigue igual.
+- `POST /api/people/import` `{ rows: [{ cedula, name, company, role, projectId?, email? }] }` (1 a 300, solo oficina) ->
+  `{ results: [{ index, outcome, emailOutcome? }] }`, sin ninguna clave (`emailOutcome` solo si la fila traía correo).
 - `GET|PUT /api/people/access-switch` -> `{ enabled }` / 204.
 
 ## Sin verificar

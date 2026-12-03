@@ -18,26 +18,19 @@ const styles = StyleSheet.create({
   gap: { height: JORNADA_SPACE.md },
 });
 
-function OpenSheet(props: {
+/** What the sheet shows: only its inputs, so the gallery can draw every state with no outbox behind it. */
+export function DeviceSignOutView(props: {
+  /** Reports still waiting to be sent; null when they could not be counted. */
+  waiting: number | null;
+  /** The phone's signal; false hides «Enviar primero». */
+  online: boolean | null;
+  sendingNow: boolean;
   busy: boolean;
   onClose: () => void;
   onConfirm: () => void;
+  onSendFirst: () => void;
 }): React.JSX.Element {
-  const { snapshot, sendNow } = useOutbox();
-  const [online, setOnline] = useState<boolean | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    isConnected()
-      .then(connected => {
-        if (!cancelled) setOnline(connected);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  // A 0 before the counts are read is unknown, not none.
-  const waiting = snapshot.countsKnown ? snapshot.pendingMine : null;
+  const { waiting } = props;
   return (
     <Sheet
       open
@@ -58,17 +51,15 @@ function OpenSheet(props: {
         </JText>
       </View>
       <View style={styles.gap} />
-      {waiting !== null && waiting > 0 && online !== false ? (
+      {waiting !== null && waiting > 0 && props.online !== false ? (
         <>
           <BigActionButton
             label={DEVICE_SIGN_OUT_TEXTS.sendFirst}
             variant={ButtonVariant.OUTLINE}
             size={ButtonSize.L}
-            busy={snapshot.sendingNow}
+            busy={props.sendingNow}
             disabled={props.busy}
-            onPress={() => {
-              sendNow().catch(err => logger.error('sign-out', err));
-            }}
+            onPress={props.onSendFirst}
           />
           <View style={styles.gap} />
         </>
@@ -85,6 +76,40 @@ function OpenSheet(props: {
         onPress={props.onConfirm}
       />
     </Sheet>
+  );
+}
+
+function OpenSheet(props: {
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: () => void;
+}): React.JSX.Element {
+  const { snapshot, sendNow } = useOutbox();
+  const [online, setOnline] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    isConnected()
+      .then(connected => {
+        if (!cancelled) setOnline(connected);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return (
+    <DeviceSignOutView
+      // A 0 before the counts are read is unknown, not none.
+      waiting={snapshot.countsKnown ? snapshot.pendingMine : null}
+      online={online}
+      sendingNow={snapshot.sendingNow}
+      busy={props.busy}
+      onClose={props.onClose}
+      onConfirm={props.onConfirm}
+      onSendFirst={() => {
+        sendNow().catch(err => logger.error('sign-out', err));
+      }}
+    />
   );
 }
 

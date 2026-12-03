@@ -6,7 +6,7 @@
 import type { ProjectOption } from '~/features/assignments/types'
 import type { ImportResult, ImportRow } from '~/features/people/types'
 import { normalizeCedula } from '~/features/auth/cedula'
-import { ClaimableRole, ImportOutcome } from '~/features/people/types'
+import { ClaimableRole, ImportOutcome, LinkOutcome } from '~/features/people/types'
 
 /** Rows one call carries: the server and the database refuse more. */
 export const IMPORT_CHUNK_SIZE = 300
@@ -15,7 +15,7 @@ const MIN_NAME_LENGTH = 3
 const MAX_NAME_LENGTH = 120
 const MAX_COMPANY_LENGTH = 80
 
-/** The columns of a pasted row, in order; the fifth is optional. */
+/** The columns of a pasted row, in order; the fifth (project code) and the sixth (email account) are optional. */
 const COLUMN_SEPARATOR = '\t'
 const LINE_BREAK = /\r\n|\r|\n/
 
@@ -42,6 +42,8 @@ export interface PastedRow {
   cedula: string
   jobTitle: string
   projectCode: string
+  /** The email account she already has, to join to her: empty when the row has none. */
+  email: string
 }
 
 /** Rows of pasted text: blank lines are skipped, every cell trimmed, a missing cell is empty. */
@@ -49,10 +51,10 @@ export function parsePastedRows(text: string): PastedRow[] {
   const rows: PastedRow[] = []
   for (const line of text.split(LINE_BREAK)) {
     if (line.trim() === '') continue
-    const [name = '', company = '', cedula = '', jobTitle = '', projectCode = ''] = line
+    const [name = '', company = '', cedula = '', jobTitle = '', projectCode = '', email = ''] = line
       .split(COLUMN_SEPARATOR)
       .map((cell) => cell.trim())
-    rows.push({ number: rows.length + 1, name, company, cedula, jobTitle, projectCode })
+    rows.push({ number: rows.length + 1, name, company, cedula, jobTitle, projectCode, email })
   }
   return rows
 }
@@ -129,6 +131,7 @@ export function sendableRows(rows: PreviewRow[]): SendableRow[] {
           company: row.company,
           role: row.role,
           ...(row.project ? { projectId: row.project.id } : {}),
+          ...(row.email === '' ? {} : { email: row.email }),
         },
       },
     ]
@@ -146,13 +149,15 @@ export function chunkRows<T>(rows: T[], size: number = IMPORT_CHUNK_SIZE): T[][]
 export interface RowOutcome {
   number: number
   outcome: ImportOutcome
+  /** What became of the row's email: only when it had one. */
+  emailOutcome?: LinkOutcome
 }
 
 /** Pairs a call's results (by their place in the call) with the numbers of the rows that call carried. */
 export function outcomesOfChunk(chunk: SendableRow[], results: ImportResult[]): RowOutcome[] {
-  return results.flatMap(({ index, outcome }) => {
+  return results.flatMap(({ index, outcome, emailOutcome }) => {
     const sent = chunk[index]
-    return sent ? [{ number: sent.number, outcome }] : []
+    return sent ? [{ number: sent.number, outcome, ...(emailOutcome ? { emailOutcome } : {}) }] : []
   })
 }
 
@@ -168,4 +173,9 @@ export function failedOutcomes(outcomes: RowOutcome[]): RowOutcome[] {
   return outcomes.filter(
     ({ outcome }) => outcome !== ImportOutcome.CREATED && outcome !== ImportOutcome.ALREADY_REGISTERED,
   )
+}
+
+/** The rows whose email was not joined: the person is registered all the same, and the office can join it by hand. */
+export function emailFailures(outcomes: RowOutcome[]): RowOutcome[] {
+  return outcomes.filter(({ emailOutcome }) => emailOutcome !== undefined && emailOutcome !== LinkOutcome.LINKED)
 }

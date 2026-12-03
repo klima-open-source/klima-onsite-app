@@ -5,7 +5,7 @@
  */
 import type { H3Event } from 'h3'
 import type { NativeClientConfig } from '~/features/auth/types'
-import type { AccountStatus } from '~/features/people/types'
+import type { AccountEndReason, AccountStatus } from '~/features/people/types'
 import type { User } from '~/types/user'
 
 /** The refresh and the middleware say this when Supabase cannot be asked; the session stays. */
@@ -27,6 +27,7 @@ export function nativeClientConfig(
   event: H3Event,
   user: User,
   account: AccountStatus | null,
+  endReason: AccountEndReason | null = null,
 ): NativeClientConfig {
   const config = useRuntimeConfig(event)
   const enabled: unknown = config.nativeReportEnabled
@@ -40,6 +41,7 @@ export function nativeClientConfig(
           ? minVersion
           : null,
     account,
+    endReason,
   }
 }
 

@@ -8,12 +8,7 @@
  */
 import type { H3Event } from 'h3'
 import type { Page } from '~/features/assignments/types'
-import type {
-  AccessSwitch,
-  ImportResult,
-  RegisteredAccess,
-  RegisteredPerson,
-} from '~/features/people/types'
+import type { AccessSwitch, ImportResult, RegisteredPerson } from '~/features/people/types'
 import type { ApiError } from '~~/server/utils/api-error'
 import { z } from 'zod'
 import {
@@ -21,6 +16,7 @@ import {
   AccessStatus,
   ClaimableRole,
   ImportOutcome,
+  LinkOutcome,
   PersonStatus,
   RegisterOutcome,
 } from '~/features/people/types'
@@ -35,6 +31,7 @@ enum Rpc {
   RETIRE_PERSON = '/rpc/retire_person',
   REINSTATE_PERSON = '/rpc/reinstate_person',
   MOVE_PERSON = '/rpc/move_person',
+  LINK_PERSON_ACCOUNT = '/rpc/link_person_account',
   SET_CEDULA_ACCESS = '/rpc/set_cedula_access',
 }
 
@@ -93,7 +90,6 @@ async function call(event: H3Event, rpc: Rpc, body: Record<string, unknown>): Pr
 const RegisteredRowSchema = z.object({
   outcome: z.enum(RegisterOutcome),
   person_id: z.string().nullable(),
-  activation_key: z.string().nullable(),
   existing_project_code: z.string().nullable(),
   existing_project_name: z.string().nullable(),
   existing_status: z.enum(PersonStatus).nullable(),
@@ -109,20 +105,22 @@ interface RegisterInput {
   name: string
   company: string
   role: ClaimableRole
+  /** The digest of the one-time key the server made (`credentialMac`): the database never sees the key. */
+  keyMac: string
   /** Whether the caller is the office: the only one who moves people. */
   callerIsOffice: boolean
 }
 
 /** What registering a person answered: the new person with her key, or where a cédula already is (for who may know). */
 export type Registration =
-  | { registered: RegisteredAccess }
+  | { registered: { person: RegisteredPerson } }
   | {
       already: { personId: string | null; projectName: string | null; status: PersonStatus | null }
     }
 
 /**
- * Registers a worker and gives back her one-time key, once, with her row as the list will show it. A cédula that
- * already is a person is not registered again: the answer says so, with where she is for the office (and for a
+ * Registers a worker, with the digest of her one-time key, and gives back her row as the list will show it (the key
+ * itself is the route's: it made it and shows it once). A cédula that already is a person is not registered again: the answer says so, with where she is for the office (and for a
  * resident only when it is her own project).
  */
 export async function registerPerson(event: H3Event, input: RegisterInput): Promise<Registration> {
@@ -134,9 +132,10 @@ export async function registerPerson(event: H3Event, input: RegisterInput): Prom
       p_name: input.name,
       p_company: input.company,
       p_role: input.role,
+      p_key_mac: input.keyMac,
     }),
   )
-  if (row.outcome === RegisterOutcome.ALREADY_REGISTERED || row.activation_key === null) {
+  if (row.outcome === RegisterOutcome.ALREADY_REGISTERED) {
     return {
       already: {
         personId: row.person_id,
@@ -150,7 +149,6 @@ export async function registerPerson(event: H3Event, input: RegisterInput): Prom
   }
   return {
     registered: {
-      activationKey: row.activation_key,
       person: {
         id: row.person_id,
         name: input.name,
@@ -170,7 +168,11 @@ export async function registerPerson(event: H3Event, input: RegisterInput): Prom
   }
 }
 
-const ImportRowSchema = z.object({ idx: z.number().int(), outcome: z.enum(ImportOutcome) })
+const ImportRowSchema = z.object({
+  idx: z.number().int(),
+  outcome: z.enum(ImportOutcome),
+  email_outcome: z.enum(LinkOutcome).nullish(),
+})
 
 /** A row of the office's list as the route read it: the digest of the cédula, or null when it is no cédula. */
 interface ImportRow {
@@ -180,6 +182,8 @@ interface ImportRow {
   company: string
   role: string
   projectId: string | undefined
+  /** The email account the row says she already has, when it says one. */
+  email?: string | undefined
 }
 
 /**
@@ -200,20 +204,26 @@ export async function registerPeopleBulk(
         company: row.company,
         role: row.role,
         project_id: row.projectId ?? null,
+        email: row.email ?? null,
       })),
     }),
   )
   return answer
     .toSorted((a, b) => a.idx - b.idx)
-    .map((row) => ({ index: row.idx, outcome: row.outcome }))
+    .map((row) => ({
+      index: row.idx,
+      outcome: row.outcome,
+      ...(row.email_outcome ? { emailOutcome: row.email_outcome } : {}),
+    }))
 }
 
 /**
  * Gives a person back her way in: her PIN and any key outstanding stop working, the phone she was bound to loses its
- * role at once, and a new one-time key comes back, once.
+ * role at once, every count of failures against her is cleared, and the digest of a new one-time key (the route made
+ * it and shows it once) is the only way in. It also gives the first key to a registered person who never activated.
  */
-export async function resetAccess(event: H3Event, personId: string): Promise<string> {
-  return z.string().parse(await call(event, Rpc.RESET_ACCESS, { p_person_id: personId }))
+export async function resetAccess(event: H3Event, personId: string, keyMac: string): Promise<void> {
+  await call(event, Rpc.RESET_ACCESS, { p_person_id: personId, p_key_mac: keyMac })
 }
 
 // ─── The people of a project ─────────────────────────────────────────────────
@@ -311,6 +321,20 @@ export async function movePerson(
   projectId: string,
 ): Promise<void> {
   await call(event, Rpc.MOVE_PERSON, { p_person_id: personId, p_project_id: projectId })
+}
+
+const LinkOutcomeSchema = z.enum(LinkOutcome)
+
+/**
+ * Joins a person to the email account she already has (the office): from then on what that account did is hers too
+ * and her phone's history is read next to it. Says what happened: the route turns a failure into its own words.
+ */
+export async function linkPersonAccount(
+  event: H3Event,
+  personId: string,
+  email: string,
+): Promise<LinkOutcome> {
+  return LinkOutcomeSchema.parse(await call(event, Rpc.LINK_PERSON_ACCOUNT, { p_person_id: personId, p_email: email }))
 }
 
 // ─── The kill switch ─────────────────────────────────────────────────────────

@@ -12,11 +12,7 @@ import { logger } from '~/core/logger'
 import { normalizeCedula } from '~/features/auth/cedula'
 import { isEasyPin } from '~/features/auth/pin'
 import { apiError } from '~~/server/utils/api-error'
-
-/** Shorter than this a pepper is a password, not a secret: the route refuses to work with it. */
-const MIN_CEDULA_PEPPER_LENGTH = 32
-
-const LAST_DIGITS_SHOWN = 4
+import { digestOfCedula, MIN_CEDULA_PEPPER_LENGTH } from '~~/server/utils/cedula-digest'
 
 const MESSAGE_INVALID = 'La cédula no es válida.'
 const MESSAGE_NOT_READY = 'El servidor no está listo para recibir solicitudes. Intenta más tarde.'
@@ -44,13 +40,9 @@ function pepperOf(event: H3Event): string {
  */
 export function cedulaDigest(event: H3Event, typed: string): { digest: string; last4: string } {
   const pepper = pepperOf(event)
-  const digits = normalizeCedula(typed)
-  if (digits === null) throw apiError('BAD_REQUEST', MESSAGE_INVALID)
-
-  return {
-    digest: createHmac('sha256', pepper).update(digits).digest('hex'),
-    last4: digits.slice(-LAST_DIGITS_SHOWN),
-  }
+  const result = digestOfCedula(pepper, typed)
+  if (result === null) throw apiError('BAD_REQUEST', MESSAGE_INVALID)
+  return result
 }
 
 const MESSAGE_EASY_PIN = 'Elige un PIN menos fácil de adivinar.'
@@ -75,11 +67,21 @@ export function tryCedulaDigest(
   event: H3Event,
   typed: string,
 ): { digest: string; last4: string } | null {
-  const pepper = pepperOf(event)
-  const digits = normalizeCedula(typed)
-  if (digits === null) return null
-  return {
-    digest: createHmac('sha256', pepper).update(digits).digest('hex'),
-    last4: digits.slice(-LAST_DIGITS_SHOWN),
-  }
+  return digestOfCedula(pepperOf(event), typed)
+}
+
+/** What a secret is the digest OF: the one-time key a person is handed, or the PIN she chooses. */
+export enum SecretKind {
+  KEY = 'key',
+  PIN = 'pin',
+}
+
+/**
+ * What reaches the database in place of a key or a PIN: `HMAC-SHA256(pepper, kind:secret)` in hex. The database bcrypts
+ * that, so a copy of it cannot be brute-forced without the pepper, and a caller who goes around this server cannot
+ * even try a PIN — he cannot compute a valid input. The same key or PIN always gives the same digest (the person's own
+ * salt in the stored hash does the rest), which is what lets the server make it for the database to compare.
+ */
+export function credentialMac(event: H3Event, kind: SecretKind, secret: string): string {
+  return createHmac('sha256', pepperOf(event)).update(`${kind}:${secret}`).digest('hex')
 }

@@ -91,3 +91,4 @@ export function photoCardOf(input: PhotoCardInput): PhotoCard {
   if (unqueued) return card(PhotoCardState.ASK, unqueued);
   return card(PhotoCardState.QUEUED, open[0] ?? null);
 }
+

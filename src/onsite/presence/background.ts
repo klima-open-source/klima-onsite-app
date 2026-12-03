@@ -142,7 +142,7 @@ async function handle(deps: TransitionDeps, payload: unknown): Promise<void> {
   keep(state => settleTracker(state, deps.now()));
   if (
     store.consent() !== PresenceConsent.ACCEPTED ||
-    termsPauseHolds(store.pausedAt(), deps.now()) ||
+    termsPauseHolds(store.pausedAt()) ||
     farms.length === 0
   ) {
     await deps.geofences.clear();

@@ -20,7 +20,7 @@ function refusal(
   payload?: Record<string, unknown>,
   message?: string,
 ) {
-  return new AppError('UNAUTHORIZED', message, {
+  return new AppError('FORBIDDEN', message, {
     context: {
       method: 'POST',
       url: '/api/auth/native/pin',
@@ -109,10 +109,27 @@ describe('«Cambiar mi PIN»', () => {
   });
 
   it.each([
-    [refusal(401), 'El PIN de ahora no es correcto.'],
+    [
+      refusal(403, { reason: 'invalid_credentials' }),
+      'El PIN de ahora no es correcto.',
+    ],
+    [
+      refusal(403, { reason: 'reset_required' }),
+      'Tu PIN está bloqueado. Pídele a tu residente o a la oficina que restablezca tu acceso.',
+    ],
+    [
+      new AppError('NETWORK', undefined, {
+        context: {
+          method: 'POST',
+          url: '/api/auth/native/pin',
+          httpStatus: 503,
+        },
+      }),
+      'El servicio no está respondiendo. Intenta de nuevo en un momento.',
+    ],
     [
       refusal(429, { retryAfterSeconds: 900 }),
-      'Demasiados intentos. Intenta de nuevo en 15 min.',
+      'Este teléfono se bloqueó un rato por demasiados intentos. Intenta de nuevo en 15 min.',
     ],
     [
       refusal(400, undefined, 'Elige un PIN menos fácil de adivinar.'),

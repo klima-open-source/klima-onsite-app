@@ -29,13 +29,14 @@ function setup(sizeOf: (pointId: string) => number = () => 1000) {
   const cache = createReferenceCache({
     fs: nodeFiles,
     documents: () => docs,
+    owner: 'persona-p',
     download: async (pointId, toFile) => {
       downloads.push(pointId);
       fs.writeFileSync(toFile, Buffer.alloc(sizeOf(pointId), 1));
     },
   });
   const refs = () => {
-    const dir = path.join(docs, 'onsite/refs');
+    const dir = path.join(docs, 'onsite/refs/persona-p');
     return fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [];
   };
   return { cache, downloads, refs, docs };
@@ -49,7 +50,7 @@ describe('the reference photos on the phone', () => {
     await s.cache.sync([P1, P2]);
 
     expect(s.downloads).toEqual(['p1', 'p2']);
-    expect(await s.cache.cachedUri(P1)).toBe(`file://${s.docs}/onsite/refs/p1--ref-p1.jpg`);
+    expect(await s.cache.cachedUri(P1)).toBe(`file://${s.docs}/onsite/refs/persona-p/p1--ref-p1.jpg`);
     expect(s.refs()).toEqual(['p1--ref-p1.jpg', 'p2--ref-p2.jpg']);
   });
 
@@ -94,6 +95,7 @@ describe('the reference photos on the phone', () => {
     const cache = createReferenceCache({
       fs: nodeFiles,
       documents: () => docs,
+      owner: 'persona-p',
       download: async (_id, toFile) => {
         fs.writeFileSync(toFile, 'half');
         if (fail) throw new Error('sin señal');
@@ -103,7 +105,7 @@ describe('the reference photos on the phone', () => {
 
     await cache.sync([P1]);
     expect(await cache.cachedUri(P1)).toBeNull();
-    expect(fs.readdirSync(path.join(docs, 'onsite/refs'))).toEqual([]);
+    expect(fs.readdirSync(path.join(docs, 'onsite/refs/persona-p'))).toEqual([]);
 
     fail = false;
     await cache.sync([P1]);
@@ -123,9 +125,50 @@ describe('the reference photos on the phone', () => {
     const cache = createReferenceCache({
       fs: { ...nodeFiles, mkdir: async () => { throw new Error('disk'); } },
       documents: () => '/nowhere',
+      owner: 'persona-p',
       download: async () => undefined,
     });
 
     await expect(cache.sync([P1])).resolves.toBeUndefined();
+  });
+
+  it('are each person\'s own: another person on the phone never reads them, and her sync clears them away', async () => {
+    const docs = tempDir();
+    const make = (owner: string) =>
+      createReferenceCache({
+        fs: nodeFiles,
+        documents: () => docs,
+        owner,
+        download: async (_id, toFile) => {
+          fs.writeFileSync(toFile, Buffer.alloc(100, 1));
+        },
+      });
+    const ana = make('persona-ana');
+    const beto = make('persona-beto');
+    await ana.sync([P1]);
+
+    expect(await beto.cachedUri(P1)).toBeNull();
+    await beto.sync([P2]);
+
+    expect(fs.readdirSync(path.join(docs, 'onsite/refs'))).toEqual(['persona-beto']);
+    expect(await ana.cachedUri(P1)).toBeNull();
+  });
+
+  it('never trusts an owner that is not a plain key: nothing is read or written', async () => {
+    const docs = tempDir();
+    const downloads: string[] = [];
+    const cache = createReferenceCache({
+      fs: nodeFiles,
+      documents: () => docs,
+      owner: '../otra',
+      download: async pointId => {
+        downloads.push(pointId);
+      },
+    });
+
+    await cache.sync([P1]);
+
+    expect(downloads).toEqual([]);
+    expect(await cache.cachedUri(P1)).toBeNull();
   });
 });

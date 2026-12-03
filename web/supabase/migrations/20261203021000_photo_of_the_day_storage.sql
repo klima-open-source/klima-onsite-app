@@ -13,9 +13,10 @@
 --   * read: the office and the people assigned to the project today (`is_supervisor`, `is_assigned_to_project`);
 --   * write a frame: whoever may take frames in that project (`can_take_photo_frame`), into an active point;
 --   * write a reference: whoever may create points there (`can_set_photo_point`: the resident, an admin);
---   * delete: only the uploader's own file that no row names (the cleanup after the database refused a frame).
--- Never overwritten: there is no update policy. It needs `20261203020000_photo_of_the_day` (the functions) and
--- `om_try_uuid` (`20261202029000`).
+--   * delete: only the uploader's own file — her person's, from any account she has held (`my_accounts()`) — that
+--     no row names (the cleanup after the database refused a frame).
+-- Never overwritten: there is no update policy. It needs `20261203020000_photo_of_the_day` (the functions),
+-- `my_accounts` (`20261203000000_cedula_accounts`) and `om_try_uuid` (`20261202029000`).
 
 set local lock_timeout = '3s';
 
@@ -57,7 +58,7 @@ create policy photo_day_objects_insert on storage.objects for insert to authenti
 create policy photo_day_objects_delete on storage.objects for delete to authenticated
   using (
     case when bucket_id = 'photo-day'
-      then owner_id = auth.uid()::text
+      then owner_id in (select a::text from public.my_accounts() a)
         and not exists (select 1 from public.photo_frames f where f.storage_path = objects.name)
         and not exists (select 1 from public.photo_points p where p.reference_path = objects.name)
       else false

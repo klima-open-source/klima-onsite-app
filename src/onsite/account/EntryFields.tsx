@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { createContext, useContext, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -87,6 +87,14 @@ export const fieldStyles = StyleSheet.create({
   consentScroll: { maxHeight: 320 },
 });
 
+/**
+ * Where the screen scrolls to when a notice appears: on a short phone with the keyboard open the notice sits under the
+ * fold, so the frame gives each notice a way to bring itself into view. Without a frame it does nothing.
+ */
+export const RevealContext = createContext<(y: number) => void>(
+  () => undefined,
+);
+
 export function Problem(props: { text: string }): React.JSX.Element {
   return (
     <View style={fieldStyles.problem}>
@@ -111,6 +119,8 @@ export function DigitsField(props: {
   onChange: (value: string) => void;
   maxLength: number;
   secret?: boolean;
+  /** How the digits are shown (the key in two groups of four); the field still hands back whatever was typed. */
+  display?: (digits: string) => string;
   problem?: string;
   editable: boolean;
   onSubmit?: () => void;
@@ -124,7 +134,7 @@ export function DigitsField(props: {
       <View style={fieldStyles.row}>
         <TextInput
           style={[fieldStyles.field, fieldStyles.grow]}
-          value={props.value}
+          value={props.display ? props.display(props.value) : props.value}
           onChangeText={props.onChange}
           accessibilityLabel={props.label}
           keyboardType="number-pad"
@@ -216,14 +226,24 @@ export function ConsentBlock(props: {
 export function NoticeCard(props: {
   mode: EntryMode;
   notice: EntryNotice;
+  /** Only for «Actualiza la app»: where the update is. */
+  onUpdate?: () => void;
 }): React.JSX.Element {
+  const reveal = useContext(RevealContext);
+  // A wait is redrawn as its minutes pass: that is read politely, a new refusal at once.
+  const waits =
+    props.notice.failure === EntryFailure.LOCKED ||
+    props.notice.failure === EntryFailure.DEVICE_BUSY;
   return (
-    <View style={fieldStyles.notice}>
+    <View
+      style={fieldStyles.notice}
+      onLayout={event => reveal(event.nativeEvent.layout.y)}
+    >
       <Card variant={CardVariant.WARN}>
         <JText
           role={TextRole.BODY}
           tone={TextTone.WARNING}
-          accessibilityLiveRegion="assertive"
+          accessibilityLiveRegion={waits ? 'polite' : 'assertive'}
         >
           {noticeLine(props.mode, props.notice)}
         </JText>
@@ -235,6 +255,15 @@ export function NoticeCard(props: {
           </View>
         ) : null}
       </Card>
+      {props.notice.failure === EntryFailure.UPDATE_REQUIRED &&
+      props.onUpdate ? (
+        <BigActionButton
+          label={ENTRY_FAILURE_TEXTS.update}
+          variant={ButtonVariant.OUTLINE}
+          size={ButtonSize.L}
+          onPress={props.onUpdate}
+        />
+      ) : null}
     </View>
   );
 }

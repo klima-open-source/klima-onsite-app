@@ -151,8 +151,10 @@ revoke execute on function public.assert_photo_point_room() from public, anon, a
 create trigger photo_points_room before insert or update of retired_at on public.photo_points
   for each row execute function public.assert_photo_point_room();
 
--- Whether the caller put this object in the photo bucket: Storage records who uploaded it. A plpgsql body is read
--- when it runs, so this migration needs the bucket (the next one) only once someone calls it.
+-- Whether the caller put this object in the photo bucket: Storage records who uploaded it. «The caller» is her
+-- PERSON: any account she has ever held (`my_accounts()`), so a person who entered on a new phone still owns what her
+-- old phone uploaded — and nobody else does (an account serves one person for life). A plpgsql body is read when it
+-- runs, so this migration needs the bucket (the next one) only once someone calls it.
 create function public.owns_photo_object(p_path text) returns boolean
 language plpgsql stable
 security definer
@@ -161,7 +163,8 @@ as $$
 begin
   return exists (
     select 1 from storage.objects o
-    where o.bucket_id = 'photo-day' and o.name = p_path and o.owner_id = auth.uid()::text
+    where o.bucket_id = 'photo-day' and o.name = p_path
+      and o.owner_id in (select a::text from public.my_accounts() a)
   );
 end;
 $$;
@@ -187,7 +190,8 @@ begin
   end if;
   select p.created_by into v_creator from public.photo_points p where p.id = p_id;
   if found then
-    if v_creator = auth.uid() then
+    -- Hers if any account of her person created it (a retry from a new phone is the same point).
+    if v_creator in (select public.my_accounts()) then
       return;
     end if;
     raise exception 'No puedes crear puntos de foto en esta obra.' using errcode = '42501';
@@ -261,15 +265,16 @@ create policy photo_frames_select on public.photo_frames for select to authentic
 revoke all on public.photo_frames from public, anon, authenticated;
 grant select on public.photo_frames to authenticated;
 
--- Whether this frame id is already stored AND is the caller's: the server asks it before anything else, so a retry
--- after a lost answer is answered «already stored» even if the person was moved or the point retired meanwhile. It
--- says nothing about anyone else's frames.
+-- Whether this frame id is already stored AND is the caller's — her person's, whichever account of hers sent it
+-- (`my_accounts()`; `taken_by` stays the account that acted): the server asks it before anything else, so a retry
+-- after a lost answer is answered «already stored» even if the person was moved, the point retired or her phone
+-- replaced meanwhile. It says nothing about anyone else's frames.
 create function public.photo_frame_is_mine(p_id uuid) returns boolean
 language sql stable
 security definer
 set search_path = ''
 as $$
-  select exists (select 1 from public.photo_frames f where f.id = p_id and f.taken_by = auth.uid())
+  select exists (select 1 from public.photo_frames f where f.id = p_id and f.taken_by in (select public.my_accounts()))
 $$;
 
 revoke execute on function public.photo_frame_is_mine(uuid) from public, anon;
@@ -301,7 +306,8 @@ begin
     raise exception 'No puedes mandar fotos a este punto.' using errcode = '42501';
   end if;
   if exists (select 1 from public.photo_frames f where f.id = p_id) then
-    if exists (select 1 from public.photo_frames f where f.id = p_id and f.taken_by = v_uid and f.point_id = p_point_id) then
+    if exists (select 1 from public.photo_frames f
+               where f.id = p_id and f.taken_by in (select public.my_accounts()) and f.point_id = p_point_id) then
       return;
     end if;
     -- The same answer as a photo that is not hers: nothing says whether the id is taken.

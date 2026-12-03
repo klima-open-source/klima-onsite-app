@@ -1,9 +1,11 @@
+import { normalizeActivationKey } from '~/features/auth/activation-key';
 import { normalizeCedula } from '~/features/auth/cedula';
+import type { AccountEndReason } from '~/features/people/types';
 import { isPinFormat } from '~/features/auth/pin';
 import { EntryFailure, minutesOf } from '../auth/entry-failure';
 import type { EntryProblem } from '../auth/entry-failure';
 import type { LinkIdentity } from './link-identity';
-import { ENTRY_FAILURE_TEXTS, ENTRY_PROBLEM_TEXTS } from './texts';
+import { ENTRY_FAILURE_TEXTS, ENTRY_PROBLEM_TEXTS, ENTRY_TEXTS } from './texts';
 
 /** Which of the two entry screens a form belongs to. */
 export enum EntryMode {
@@ -76,6 +78,11 @@ export function entryProblems(
   }
   if (mode === EntryMode.FIRST_TIME && form.key.trim() === '') {
     problems.key = ENTRY_PROBLEM_TEXTS.key;
+  } else if (
+    mode === EntryMode.FIRST_TIME &&
+    normalizeActivationKey(form.key) === null
+  ) {
+    problems.key = ENTRY_PROBLEM_TEXTS.keyShape;
   }
   if (form.pin === '') problems.pin = ENTRY_PROBLEM_TEXTS.pin;
   else if (mode === EntryMode.FIRST_TIME && !isPinFormat(form.pin)) {
@@ -140,6 +147,16 @@ export function noticeLine(mode: EntryMode, notice: EntryNotice): string {
         : ENTRY_FAILURE_TEXTS.credentials;
     case EntryFailure.LOCKED:
       return ENTRY_FAILURE_TEXTS.locked(notice.minutes ?? 1);
+    case EntryFailure.RESET_REQUIRED:
+      return ENTRY_FAILURE_TEXTS.resetRequired;
+    case EntryFailure.DEVICE_BUSY:
+      return ENTRY_FAILURE_TEXTS.deviceBusy(notice.minutes ?? 1);
+    case EntryFailure.DEVICE_UNAVAILABLE:
+      return ENTRY_FAILURE_TEXTS.deviceUnavailable;
+    case EntryFailure.SERVER_DOWN:
+      return ENTRY_FAILURE_TEXTS.serverDown;
+    case EntryFailure.UPDATE_REQUIRED:
+      return ENTRY_FAILURE_TEXTS.updateRequired;
     case EntryFailure.UNAVAILABLE:
       return ENTRY_FAILURE_TEXTS.unavailable;
     case EntryFailure.OFFLINE:
@@ -151,4 +168,11 @@ export function noticeLine(mode: EntryMode, notice: EntryNotice): string {
     case EntryFailure.OTHER:
       return ENTRY_FAILURE_TEXTS.other;
   }
+}
+
+/** What the screen says above the form when this phone's account ended: the reason the server gave, or the honest «no sabemos cuál». */
+export function endedLine(reason: AccountEndReason | null): string {
+  return reason === null
+    ? ENTRY_TEXTS.ended.unknown
+    : ENTRY_TEXTS.ended[reason];
 }

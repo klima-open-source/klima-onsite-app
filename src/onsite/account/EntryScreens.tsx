@@ -1,6 +1,9 @@
 import { useFocusEffect } from '@react-navigation/native';
 import React, { useCallback, useRef } from 'react';
+import { Linking } from 'react-native';
+import { logger } from '~/core/logger';
 import { onConnectivityRegained } from '../../platform/net-state';
+import { STORE_URL } from '../config/store';
 import { useSession } from '../auth/SessionProvider';
 import { bogotaDay } from '../version';
 import { ACCOUNT_CONSENT } from './consent';
@@ -39,6 +42,10 @@ function useWiredEntry(props: EntryScreenProps, mode: EntryMode) {
     props.onEntered,
   );
   const { reload } = controller;
+  const openStore = useCallback(() => {
+    if (STORE_URL === null) return;
+    Linking.openURL(STORE_URL).catch(err => logger.error('update', err));
+  }, []);
   const firstFocus = useRef(true);
   useFocusEffect(
     useCallback(() => {
@@ -50,35 +57,37 @@ function useWiredEntry(props: EntryScreenProps, mode: EntryMode) {
       reload();
     }, [reload]),
   );
-  return controller;
+  return { controller, openStore };
 }
 
-/** «Entrar a reportar». `replaced`: this phone's account ended elsewhere (another phone, or retired). */
+/** «Entrar a reportar». `ended`: why this phone's account no longer holds her, when it did (another phone, restored, retired). */
 export function LoginScreen(
-  props: EntryScreenProps & { replaced: boolean; onFirstTime: () => void },
+  props: EntryScreenProps & { ended: string | null; onFirstTime: () => void },
 ): React.JSX.Element {
-  const controller = useWiredEntry(props, EntryMode.LOGIN);
+  const { controller, openStore } = useWiredEntry(props, EntryMode.LOGIN);
   return (
     <LoginView
       controller={controller}
-      replaced={props.replaced}
+      ended={props.ended}
       onFirstTime={props.onFirstTime}
       onBack={props.onBack}
       onOpenAttendance={props.onOpenAttendance}
       onOffice={props.onOffice}
+      onUpdate={STORE_URL === null ? undefined : openStore}
     />
   );
 }
 
 /** «Primera vez». */
 export function FirstTimeScreen(props: EntryScreenProps): React.JSX.Element {
-  const controller = useWiredEntry(props, EntryMode.FIRST_TIME);
+  const { controller, openStore } = useWiredEntry(props, EntryMode.FIRST_TIME);
   return (
     <FirstTimeView
       controller={controller}
       onBack={props.onBack}
       onOpenAttendance={props.onOpenAttendance}
       onOffice={props.onOffice}
+      onUpdate={STORE_URL === null ? undefined : openStore}
     />
   );
 }

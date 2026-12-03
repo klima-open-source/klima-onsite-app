@@ -4,6 +4,7 @@
 import fs from 'fs';
 import { PhotoFraming } from '~/features/fotograma/types';
 import { createOnsiteApi } from '../../../src/onsite/net/api';
+import type { TokenSource } from '../../../src/onsite/net/api';
 import { createSqliteLease } from '../../../src/onsite/outbox/lease';
 import { createOnsiteRunner } from '../../../src/onsite/outbox/runner';
 import type { OutboxDb } from '../../../src/onsite/outbox/runner';
@@ -82,7 +83,32 @@ async function queueFrame(phone: Phone, owner: string, id: string): Promise<void
   });
 }
 
-function runtime(phone: Phone, session = fakeSession(OWNER), server = fakeFrameServer()) {
+/**
+ * A session as the app has it now: the phone's own account is an account of a PERSON. `accountOf` is whose token the
+ * Keychain holds (the `sub`), `person` who the app says is signed in; `ownerOf(sub)` is the person an account holds.
+ */
+function personSession(person: string, account: string, holders: Record<string, string>) {
+  let held = account;
+  let epoch = 0;
+  const tokens: TokenSource = {
+    accessToken: async () => tokenOf(held, 1),
+    refresh: async () => tokenOf(held, 2),
+    epoch: () => epoch,
+    ownerOf: sub => holders[sub] ?? sub,
+  };
+  return {
+    tokens,
+    owner: () => person,
+    hold(account: string) {
+      held = account;
+    },
+    signIn() {
+      epoch += 1;
+    },
+  };
+}
+
+function runtime(phone: Phone, session: Pick<ReturnType<typeof fakeSession>, 'tokens' | 'owner'> = fakeSession(OWNER), server = fakeFrameServer()) {
   const lease = createSqliteLease(phone.db);
   const runner = createOnsiteRunner({
     open: (): OutboxDb => ({
@@ -162,5 +188,61 @@ describe('the photos of the day in a run of the outbox', () => {
     session.signIn(OWNER);
     await app.runner.run();
     expect(app.server.calls.map(call => call.sub)).toEqual([OWNER]);
+  });
+
+  describe('keyed by the person, not the account', () => {
+    const PERSON_P = 'persona-p';
+    const PERSON_Q = 'persona-q';
+    const HOLDERS = { 'cuenta-p-1': PERSON_P, 'cuenta-p-2': PERSON_P, 'cuenta-q-1': PERSON_Q };
+
+    it('a frame of person P goes out with the token of ANY account P holds, a new phone\'s included', async () => {
+      const phone = newPhone();
+      await queueFrame(phone, PERSON_P, 'f1');
+      const app = runtime(phone, personSession(PERSON_P, 'cuenta-p-2', HOLDERS));
+
+      await app.runner.run();
+
+      expect(app.server.calls.map(call => [call.frameId, call.sub])).toEqual([['f1', 'cuenta-p-2']]);
+      expect(waiting(phone, PERSON_P)).toEqual([]);
+    });
+
+    it('never goes out under another person\'s account, even while P is the one signed in', async () => {
+      const phone = newPhone();
+      await queueFrame(phone, PERSON_P, 'f1');
+      const session = personSession(PERSON_P, 'cuenta-p-1', HOLDERS);
+      session.hold('cuenta-q-1');
+      const app = runtime(phone, session);
+
+      await app.runner.run();
+
+      expect(app.server.calls).toEqual([]);
+      expect(waiting(phone, PERSON_P)).toEqual(['f1']);
+    });
+
+    it('with Q in session on the same phone, P\'s frame waits and Q\'s goes out under Q', async () => {
+      const phone = newPhone();
+      await queueFrame(phone, PERSON_P, 'frame-p');
+      await queueFrame(phone, PERSON_Q, 'frame-q');
+      const app = runtime(phone, personSession(PERSON_Q, 'cuenta-q-1', HOLDERS));
+
+      await app.runner.run();
+
+      expect(app.server.calls.map(call => [call.frameId, call.sub])).toEqual([['frame-q', 'cuenta-q-1']]);
+      expect(waiting(phone, PERSON_P)).toEqual(['frame-p']);
+    });
+
+    it('what the phone\'s account kept before the server said its person is adopted once, and goes out as hers', async () => {
+      const phone = newPhone();
+      await queueFrame(phone, 'cuenta-p-1', 'f1');
+      const queue = createFramesQueue(phone.db);
+
+      expect(queue.adoptOwner('cuenta-p-1', PERSON_P)).toBe(1);
+      expect(queue.adoptOwner('cuenta-p-1', PERSON_P)).toBe(0);
+      const app = runtime(phone, personSession(PERSON_P, 'cuenta-p-2', HOLDERS));
+      await app.runner.run();
+
+      expect(app.server.calls.map(call => call.frameId)).toEqual(['f1']);
+      expect(waiting(phone, 'cuenta-p-1')).toEqual([]);
+    });
   });
 });

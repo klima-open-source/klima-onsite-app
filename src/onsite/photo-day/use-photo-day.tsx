@@ -32,6 +32,7 @@ import type { TodayPhotoPoints } from '~/features/fotograma/types';
 import type { User } from '~/types/user';
 import { onConnectivityRegained } from '../../platform/net-state';
 import { useSession } from '../auth/SessionProvider';
+import { ownerKeyOf } from '../auth/session-kind';
 import { useBeforeSignOut } from '../home/sign-out';
 import { openOnsiteDb } from '../outbox/db';
 import { bogotaDay } from '../version';
@@ -49,6 +50,15 @@ const LOG_SCOPE = 'photo-day';
 /** The people asked for the photo of the day: whoever reports on an obra. */
 export function isAskedForPhoto(user: Pick<User, 'role'> | null): boolean {
   return user !== null && hasPermission(ROLE_PERMISSIONS, user.role, 'photos:capture');
+}
+
+/**
+ * Whose everything of «Foto del día» is on this phone — the queue, the copy of the day, the reference photos — as the
+ * rest of the person's data is: the PERSON the server says the account holds, not the account (`ownerKeyOf`). A frame
+ * of person P goes out only with a session of P, and under nobody else. Null for an account with no owner yet.
+ */
+export function photoOwnerOf(user: User): string | null {
+  return ownerKeyOf({ user });
 }
 
 /** The resident of the obra creates its points. */
@@ -83,7 +93,8 @@ export function PhotoDayProvider(props: {
 }): React.JSX.Element {
   const { api } = useSession();
   const asked = isAskedForPhoto(props.user);
-  const userId = asked && props.user ? props.user.id : null;
+  // The key of the person, not of the account; an account that holds no person yet is asked about nothing.
+  const userId = asked && props.user ? photoOwnerOf(props.user) : null;
   const canCreate = props.user ? mayCreatePoint(props.user) : false;
   const client = useRef(api);
   client.current = api;

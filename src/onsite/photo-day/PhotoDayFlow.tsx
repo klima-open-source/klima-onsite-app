@@ -28,7 +28,12 @@ import { createPhotoDayApi } from './photo-gateway';
 import { openReferenceCache } from './reference-cache-db';
 import { PointCameraScreen } from './PointCameraScreen';
 import { PHOTO_TEXTS } from './texts';
-import { mayCreatePoint, usePhotoDay, usePhotoDayRefresh } from './use-photo-day';
+import {
+  mayCreatePoint,
+  photoOwnerOf,
+  usePhotoDay,
+  usePhotoDayRefresh,
+} from './use-photo-day';
 
 const LOG_SCOPE = 'photo-day';
 const FILE_SCHEME = 'file://';
@@ -74,9 +79,11 @@ function CaptureFlow(props: {
   onDone: () => void;
 }): React.JSX.Element {
   const { user, project, point, onDone } = props;
+  // The person's key, as the rest of her data on the phone.
+  const owner = photoOwnerOf(user) ?? user.id;
   const refresh = usePhotoDayRefresh();
   const { afterCapture } = useOutbox();
-  const cached = useCachedReference(user.id, point);
+  const cached = useCachedReference(owner, point);
   const reference = cached.uri;
   const [referenceStep, setReferenceStep] = useState(ReferenceStep.OFFERED);
   const [files] = useState(() => createOnsiteFiles());
@@ -98,10 +105,10 @@ function CaptureFlow(props: {
         PHOTO_EXTENSION,
       );
       createFramesQueue(openOnsiteDb())
-        .forOwner(user.id)
+        .forOwner(owner)
         .enqueue({
           id: shot.photo.mediaId,
-          ownerId: user.id,
+          ownerId: owner,
           projectId: project.id,
           pointId: point.id,
           framing,
@@ -178,6 +185,7 @@ function CreateFlow(props: {
   onDone: () => void;
 }): React.JSX.Element {
   const { user, project, onDone } = props;
+  const owner = photoOwnerOf(user) ?? user.id;
   const { api } = useSession();
   const refresh = usePhotoDayRefresh();
   const [files] = useState(() => createOnsiteFiles());
@@ -200,7 +208,7 @@ function CreateFlow(props: {
       const uri = uriOfShot(photo);
       const size = await files.sizeOfUri(uri);
       if (size === null) throw new Error(PHOTO_TEXTS.needReference);
-      await createPhotoDayApi(api).createPoint(user.id, {
+      await createPhotoDayApi(api).createPoint(owner, {
         id: pointId.current,
         projectId: project.id,
         name: name.trim(),

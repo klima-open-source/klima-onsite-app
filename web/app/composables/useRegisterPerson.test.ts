@@ -14,7 +14,7 @@ function choices(...projects: (typeof SOLE)[]) {
 
 function serviceWith(overrides: Record<string, unknown> = {}) {
   const service = {
-    register: vi.fn().mockResolvedValue({ person: person(), activationKey: 'K7P2-QX9M' }),
+    register: vi.fn().mockResolvedValue({ person: person(), activationKey: '48291637' }),
     ...overrides,
   }
   return { service, typed: service as unknown as PeopleService }
@@ -86,13 +86,13 @@ describe('useRegisterPerson', () => {
     flow.ask()
 
     await flow.register()
-    expect(flow.key).toBe('K7P2-QX9M')
+    expect(flow.key).toBe('48291637')
     expect(flow.confirmation.target).toBeNull()
 
     flow.dismiss()
     expect(flow.key).toBeNull()
     expect(flow.form.cedula).toBe('')
-    expect(JSON.stringify(flow)).not.toContain('K7P2-QX9M')
+    expect(JSON.stringify(flow)).not.toContain('48291637')
   })
 
   it('shows the server’s refusal (a cédula already registered), keeps the question and no key', async () => {
@@ -121,7 +121,7 @@ describe('useRegisterPerson', () => {
 
     const first = flow.register()
     await flow.register()
-    answer({ person: person(), activationKey: 'K' })
+    answer({ person: person(), activationKey: '48291637' })
     await first
 
     expect(service.register).toHaveBeenCalledTimes(1)

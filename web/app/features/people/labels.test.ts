@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ACCESS_STATUS_LABELS,
   eventLine,
   moveSummary,
   needsAttention,
@@ -55,6 +56,11 @@ describe('the texts of «Personas»', () => {
     expect(needsAttention(person({ lastEvent: { kind: AccessEventKind.ACTIVATED, at: recent } }), NOW)).toBe(false)
     expect(needsAttention(person({ status: AccessStatus.BLOCKED }), NOW)).toBe(true)
     expect(needsAttention(person(), NOW)).toBe(false)
+  })
+
+  it('a blocked person reads «Acceso bloqueado: restablécelo», and the hint says how it closes', () => {
+    expect(ACCESS_STATUS_LABELS[AccessStatus.BLOCKED]).toBe('Acceso bloqueado: restablécelo')
+    expect(PEOPLE_TEXTS.blockedHint).toContain('10 intentos')
   })
 
   it('never says «contraseña»', () => {

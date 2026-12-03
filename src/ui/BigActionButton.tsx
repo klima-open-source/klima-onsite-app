@@ -193,6 +193,7 @@ export function BigActionButton(
           role={LABEL_ROLE[size]}
           tone={tone}
           underline={variant === ButtonVariant.QUIET}
+          centered
           fitLines={props.singleLine ? 1 : undefined}
         >
           {label}
@@ -200,6 +201,7 @@ export function BigActionButton(
         {sublabel ? (
           <JText
             role={TextRole.BODY}
+            centered
             tone={variant === ButtonVariant.FILLED ? tone : TextTone.SOFT}
           >
             {sublabel}

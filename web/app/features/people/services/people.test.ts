@@ -47,6 +47,14 @@ describe('PeopleService', () => {
     ])
   })
 
+  it('joins a person to an email account by the id the list gave', async () => {
+    await new PeopleService().linkAccount(ID, 'persona@prueba.test')
+    expect(request).toHaveBeenCalledExactlyOnceWith(`/api/people/${ID}/link-account`, {
+      method: 'POST',
+      body: { email: 'persona@prueba.test' },
+    })
+  })
+
   it('imports the office’s rows in one call, as they are', async () => {
     const rows = [
       { cedula: '1000000001', name: 'Persona Prueba', company: 'Empresa Falsa', role: ClaimableRole.RESIDENT },

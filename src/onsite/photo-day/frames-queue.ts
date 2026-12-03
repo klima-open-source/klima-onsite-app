@@ -54,6 +54,11 @@ export interface FramesOwnerQueue {
 
 export interface FramesQueue {
   forOwner(ownerId: string): FramesOwnerQueue;
+  /**
+   * What a phone's account kept under its own id, before the server said which person it holds, is the person's:
+   * moved once, as the outbox's reports are (`SqliteOutboxStore.adoptOwner`). Returns how many frames moved.
+   */
+  adoptOwner(fromOwner: string, toOwner: string): number;
 }
 
 const COLUMNS =
@@ -84,6 +89,23 @@ function frameOf(row: SqlRow): QueuedFrame | null {
 
 export function createFramesQueue(db: SqlDb): FramesQueue {
   return {
+    adoptOwner(fromOwner, toOwner) {
+      if (fromOwner === toOwner) return 0;
+      const moved = Number(
+        db.execute(
+          'SELECT COUNT(*) AS n FROM photo_frame_queue WHERE owner_id = ?',
+          [fromOwner],
+        ).rows[0]?.n ?? 0,
+      );
+      if (moved > 0) {
+        db.execute(
+          'UPDATE photo_frame_queue SET owner_id = ? WHERE owner_id = ?',
+          [toOwner, fromOwner],
+        );
+      }
+      return moved;
+    },
+
     forOwner(ownerId) {
       return {
         enqueue(frame) {

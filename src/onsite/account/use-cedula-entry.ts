@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
+import { activationKeyDigitsOf } from '~/features/auth/activation-key';
 import { normalizeCedula } from '~/features/auth/cedula';
 import { isEasyPin } from '~/features/auth/pin';
 import { CedulaEntryKind } from '../auth/auth-service';
@@ -27,6 +28,9 @@ import type { ReadLinkIdentity } from './link-identity';
 import { ENTRY_FAILURE_TEXTS } from './texts';
 import { digitsOf, MAX_PIN_DIGITS } from './pin-rules';
 
+/** How often the minutes left of a wait are redrawn: a person reads minutes, so not every second. */
+const WAIT_TICK_MS = 15_000;
+
 /** What entering needs from the rest of the app, so that it can be tried without a phone. */
 export interface EntryDeps {
   readIdentity: ReadLinkIdentity;
@@ -51,6 +55,10 @@ export interface EntryController {
   problems: EntryProblems;
   notice: EntryNotice | null;
   busy: boolean;
+  /** This phone is locked for a while (or too many phones are entering): the button waits, and the notice counts the minutes. */
+  waiting: boolean;
+  /** The access was closed after ten failures: there is nothing to press until it is restored, so the button is not offered. */
+  resetRequired: boolean;
   setCedula(value: string): void;
   setKey(value: string): void;
   setPin(value: string): void;
@@ -61,7 +69,6 @@ export interface EntryController {
   reload(): void;
 }
 
-const MAX_KEY_DIGITS = 16;
 const MAX_CEDULA_CHARS = 16;
 
 /**
@@ -86,14 +93,39 @@ export function useCedulaEntry(
   const [notice, setNotice] = useState<EntryNotice | null>(null);
   const [consentRequired, setConsentRequired] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** A wait that is running: why, and when it ends. It outlives typing, which clears any other notice. */
+  const [wait, setWait] = useState<{
+    failure: EntryFailure;
+    until: number;
+  } | null>(null);
+  const [resetRequired, setResetRequired] = useState(false);
+  const [clock, setClock] = useState(() => deps.now());
   const lockedUntil = useRef(0);
+  /** The server asks for an authorization this app does not hold: nothing more is sent until it is updated. */
+  const needsUpdate = useRef(false);
   const sending = useRef(false);
   const mounted = useRef(true);
-  const latest = useRef({ deps, profile, form, consentRequired, onEntered });
-  latest.current = { deps, profile, form, consentRequired, onEntered };
+  const latest = useRef({
+    deps,
+    profile,
+    form,
+    consentRequired,
+    onEntered,
+    resetRequired,
+  });
+  latest.current = {
+    deps,
+    profile,
+    form,
+    consentRequired,
+    onEntered,
+    resetRequired,
+  };
 
   const reload = useCallback(() => {
     const { deps: current } = latest.current;
+    // Coming back to the screen (from attendance, the foreground, the signal) is how the person tries again after a restore.
+    setResetRequired(false);
     current
       .readIdentity(current.today())
       .then(identity => {
@@ -120,6 +152,17 @@ export function useCedulaEntry(
     };
   }, [reload]);
 
+  const waitUntil = wait?.until ?? null;
+  useEffect(() => {
+    if (waitUntil === null) return undefined;
+    const timer = setInterval(() => {
+      const now = latest.current.deps.now();
+      setClock(now);
+      if (now >= waitUntil) setWait(null);
+    }, WAIT_TICK_MS);
+    return () => clearInterval(timer);
+  }, [waitUntil]);
+
   const consentNeeded = mode === EntryMode.FIRST_TIME || consentRequired;
   const cedulaEditable = profile != null && profile.cedulaLast4 === null;
 
@@ -134,6 +177,7 @@ export function useCedulaEntry(
 
   const submit = useCallback(async () => {
     if (sending.current) return;
+    if (latest.current.resetRequired) return;
     const {
       deps: current,
       profile: shown,
@@ -151,14 +195,12 @@ export function useCedulaEntry(
     });
     setProblems(found);
     if (hasProblems(found)) return;
-    const wait = lockedUntil.current - current.now();
-    if (wait > 0) {
-      setNotice({
-        failure: EntryFailure.LOCKED,
-        minutes: Math.max(1, Math.ceil(wait / 60_000)),
-      });
+    if (needsUpdate.current) {
+      setNotice({ failure: EntryFailure.UPDATE_REQUIRED, minutes: null });
       return;
     }
+    // A wait that is running is already on screen (`waiting`), and the button is not pressable: nothing is sent.
+    if (lockedUntil.current - current.now() > 0) return;
     sending.current = true;
     setBusy(true);
     setNotice(null);
@@ -185,7 +227,7 @@ export function useCedulaEntry(
           ? {
               kind: CedulaEntryKind.ACTIVATE,
               cedula,
-              key: typed.key.trim(),
+              key: typed.key,
               pin: typed.pin,
               consentVersion: current.consent.version,
               claimantPersonaId: identity.personaId,
@@ -202,13 +244,29 @@ export function useCedulaEntry(
       try {
         await current.enter(entry);
       } catch (err) {
-        const problem = entryProblemOf(err);
+        let problem = entryProblemOf(err);
         if (problem.retryAfterSeconds !== null) {
           lockedUntil.current =
             current.now() + problem.retryAfterSeconds * 1_000;
+          if (
+            problem.failure === EntryFailure.LOCKED ||
+            problem.failure === EntryFailure.DEVICE_BUSY
+          ) {
+            setClock(current.now());
+            setWait({ failure: problem.failure, until: lockedUntil.current });
+          }
+        }
+        if (problem.failure === EntryFailure.RESET_REQUIRED) {
+          setResetRequired(true);
         }
         if (problem.failure === EntryFailure.CONSENT_REQUIRED) {
-          setConsentRequired(true);
+          if (problem.requiredConsent === current.consent.version) {
+            setConsentRequired(true);
+          } else {
+            // The text this app holds is not the one the server asks for: only an update can show it. No loop, no new try.
+            problem = { ...problem, failure: EntryFailure.UPDATE_REQUIRED };
+            needsUpdate.current = true;
+          }
         }
         if (mounted.current) {
           // What was secret is not kept for another try: the person types it again.
@@ -227,6 +285,18 @@ export function useCedulaEntry(
     }
   }, [mode, reload]);
 
+  const waitLeft =
+    wait !== null && clock < wait.until ? wait.until - clock : null;
+  // What blocks stays on screen while the person types; any other notice goes at the first key.
+  const shownNotice: EntryNotice | null = resetRequired
+    ? { failure: EntryFailure.RESET_REQUIRED, minutes: null }
+    : wait !== null && waitLeft !== null
+    ? {
+        failure: wait.failure,
+        minutes: Math.max(1, Math.ceil(waitLeft / 60_000)),
+      }
+    : notice;
+
   return {
     stage: entryStageOf({
       consentNeeded,
@@ -239,11 +309,13 @@ export function useCedulaEntry(
     consent: deps.consent,
     form,
     problems,
-    notice,
+    notice: shownNotice,
     busy,
+    waiting: waitLeft !== null,
+    resetRequired,
     setCedula: value =>
       edit({ cedula: digitsOf(value, MAX_CEDULA_CHARS) }, 'cedula'),
-    setKey: value => edit({ key: digitsOf(value, MAX_KEY_DIGITS) }, 'key'),
+    setKey: value => edit({ key: activationKeyDigitsOf(value) }, 'key'),
     setPin: value => edit({ pin: digitsOf(value, MAX_PIN_DIGITS) }, 'pin'),
     setPinRepeat: value =>
       edit({ pinRepeat: digitsOf(value, MAX_PIN_DIGITS) }, 'pinRepeat'),

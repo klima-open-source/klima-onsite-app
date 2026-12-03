@@ -41,6 +41,13 @@ function failureLine(err: unknown): string {
       return ENTRY_FAILURE_TEXTS.weakPin;
     case EntryFailure.OFFLINE:
       return CHANGE_PIN_TEXTS.offline;
+    case EntryFailure.RESET_REQUIRED:
+      return CHANGE_PIN_TEXTS.resetRequired;
+    case EntryFailure.SERVER_DOWN:
+      return CHANGE_PIN_TEXTS.serverDown;
+    case EntryFailure.DEVICE_BUSY:
+    case EntryFailure.DEVICE_UNAVAILABLE:
+    case EntryFailure.UPDATE_REQUIRED:
     case EntryFailure.UNAVAILABLE:
       return CHANGE_PIN_TEXTS.unavailable;
     case EntryFailure.CONSENT_REQUIRED:
@@ -76,7 +83,7 @@ export function useChangePin(gateway: PinGateway): ChangePinController {
     const found: ChangePinController['problems'] = {};
     if (typed.current === '') found.current = ENTRY_PROBLEM_TEXTS.pin;
     if (!isPinFormat(typed.next)) found.next = ENTRY_PROBLEM_TEXTS.pinFormat;
-    // The server also refuses the first and last four digits of the person's own cédula, which only it knows here.
+    // Only the PINs everyone reaches for: «Cambiar mi PIN» does not know her cédula here, and the server does not check its ends either (the first time does).
     else if (isEasyPin(typed.next)) found.next = ENTRY_FAILURE_TEXTS.weakPin;
     else if (typed.next !== typed.repeat)
       found.repeat = ENTRY_PROBLEM_TEXTS.pinMatch;

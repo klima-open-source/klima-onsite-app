@@ -29,6 +29,7 @@ export default defineEventHandler(async (event): Promise<ImportReport> => {
         company: row.company,
         role: row.role,
         projectId: row.projectId,
+        email: row.email,
       }
     }),
   )

@@ -5,6 +5,8 @@ Fecha: 2026-12-02 · Estado: **decidido en nombre del dueño** (cinco decisiones
 [`2026-12-01-plan.md`](./2026-12-01-plan.md) y, en lo de visitantes, a
 [`2026-12-02-oym-enmiendas.md`](./2026-12-02-oym-enmiendas.md) §B. Donde se contradigan, **manda este documento**.
 
+> **Reemplazado en lo de cuentas y aprobación (3 de diciembre):** el modelo de solicitudes, aprobador y códigos de obra de este documento ya no existe; manda [`2026-12-03-acceso-por-cedula.md`](./2026-12-03-acceso-por-cedula.md). Lo que dice aquí de visitantes y del audio sigue vigente.
+
 **Convenciones de cita.** Rutas sin prefijo: este repositorio (`/Users/edospinas/Claude/fingerprint`, rama `unified`).
 `web/…`: el servidor y la web de Klima tal como están en `web/` (instantánea). `oym:` es el worktree
 `/Users/edospinas/Claude/fingerprint-oym` (rama `oym`, `9c754c5`). «UX §x» es `2026-12-01-ux.md`; «enm. Tx» es

@@ -9,7 +9,7 @@ export const ENTRY_TEXTS = {
   cedulaLabel: 'Cédula',
   cedulaEnding: 'Cédula terminada en',
   notYou: '¿No eres tú? Cambiar de cuenta',
-  keyLabel: 'Clave temporal',
+  keyLabel: 'Clave temporal (8 números)',
   pinLabel: 'PIN',
   repeatPinLabel: 'Repite tu PIN',
   choosePin: 'Elige tu PIN',
@@ -19,11 +19,11 @@ export const ENTRY_TEXTS = {
   hide: 'Ocultar',
   enter: 'ENTRAR',
   activate: 'ACTIVAR',
-  firstTime: 'Es mi primera vez: tengo una clave temporal',
+  firstTime: 'Primera vez: tengo una clave temporal',
   forgot: 'Olvidé mi PIN',
   forgotTitle: 'Olvidé mi PIN',
   forgotBody:
-    'Pídele a tu residente o a la oficina que restablezca tu acceso. Te darán una clave temporal.',
+    'Pídele a tu residente o a la oficina que restablezca tu acceso. Te darán una clave temporal de 8 números.',
   office: 'Soy de la oficina',
   markAttendance: 'MARCAR ASISTENCIA',
   consentCheck: 'Autorizo el uso de mis datos para darme la cuenta.',
@@ -31,8 +31,16 @@ export const ENTRY_TEXTS = {
   consentTitle: 'Autorización de datos',
   consentVersion: 'Versión',
   readingIdentity: 'Buscando tu perfil de asistencia…',
-  replaced:
-    'Entraste en otro teléfono, o tu acceso se desactivó. Este ya no tiene acceso. Si es un error, habla con la oficina.',
+  /** Why this phone no longer has her access, when the server said; the first is for when it did not. */
+  ended: {
+    unknown:
+      'Este teléfono ya no tiene acceso: entraste en otro teléfono, o tu acceso cambió. Si es un error, habla con la oficina.',
+    other_phone: 'Entraste en otro teléfono. Este ya no tiene acceso.',
+    access_restored:
+      'La oficina o tu residente restableció tu acceso. Entra otra vez con tu cédula y tu PIN, o con la clave temporal si te dieron una.',
+    no_longer_active:
+      'Tu acceso ya no está activo. Si es un error, habla con la oficina.',
+  },
 } as const;
 
 /** Under a field, or above the button when something is missing. */
@@ -43,6 +51,7 @@ export const ENTRY_PROBLEM_TEXTS = {
   pinFormat: 'El PIN son de 4 a 8 números.',
   pinMatch: 'Los dos PIN no son iguales.',
   key: 'Escribe la clave temporal.',
+  keyShape: 'La clave temporal son 8 números.',
   consent: 'Para activar tu cuenta tienes que autorizar el uso de tus datos.',
 } as const;
 
@@ -63,22 +72,33 @@ export const ENTRY_STAGE_TEXTS = {
 /** What a failed attempt says. None says which part was wrong, or whether a cédula is known. */
 export const ENTRY_FAILURE_TEXTS = {
   credentials:
-    'La cédula o el PIN no son correctos. Si te equivocas varias veces, se bloquea un rato.',
+    'La cédula o el PIN no son correctos. Verifica que la cédula de tu perfil de asistencia sea la de tu registro. Si te equivocas varias veces, este teléfono se bloquea un rato.',
   credentialsFirst:
-    'La cédula o la clave no son correctas. Si te equivocas varias veces, se bloquea un rato.',
+    'La cédula o la clave temporal no son correctas, o la clave ya venció. Si ya elegiste tu PIN, entra con él. Si te equivocas varias veces, este teléfono se bloquea un rato.',
   locked: (minutes: number) =>
     minutes >= 120
-      ? `Demasiados intentos. Intenta de nuevo en ${Math.ceil(minutes / 60)} h.`
-      : `Demasiados intentos. Intenta de nuevo en ${minutes} min.`,
-  lockedHint:
-    'Si no lo recuerdas, pídele a tu residente o a la oficina que restablezca tu acceso.',
+      ? `Este teléfono se bloqueó un rato por demasiados intentos. Intenta de nuevo en ${Math.ceil(
+          minutes / 60,
+        )} h.`
+      : `Este teléfono se bloqueó un rato por demasiados intentos. Intenta de nuevo en ${minutes} min.`,
+  lockedHint: 'Es solo este teléfono: tu acceso sigue igual.',
+  resetRequired:
+    'Acceso bloqueado. Pídele a tu residente o a la oficina que restablezca tu acceso.',
   unavailable:
     'Entrar con cédula todavía no está disponible. Intenta más tarde.',
+  deviceBusy: (minutes: number) =>
+    `Hay muchos teléfonos entrando ahora. Intenta de nuevo en ${minutes} min.`,
+  deviceUnavailable:
+    'La activación de cuentas no está disponible por ahora. Intenta más tarde.',
   offline:
     'Para entrar la primera vez necesitas señal. Después todo funciona sin señal.',
+  serverDown:
+    'El servicio no está respondiendo. Intenta de nuevo en un momento; no es tu señal.',
   weakPin: 'Elige un PIN menos fácil de adivinar',
   consentRequired:
     'La autorización de datos cambió. Léela y acéptala para entrar.',
+  updateRequired: 'Actualiza la app para continuar.',
+  update: 'ACTUALIZAR',
   other: 'No pudimos entrar ahora. Intenta de nuevo en un momento.',
 } as const;
 
@@ -93,6 +113,10 @@ export const CHANGE_PIN_TEXTS = {
   done: 'Listo: tu PIN nuevo ya sirve.',
   wrongCurrent: 'El PIN de ahora no es correcto.',
   offline: 'Para cambiar tu PIN necesitas señal.',
+  resetRequired:
+    'Tu PIN está bloqueado. Pídele a tu residente o a la oficina que restablezca tu acceso.',
+  serverDown:
+    'El servicio no está respondiendo. Intenta de nuevo en un momento.',
   unavailable: 'Cambiar el PIN todavía no está disponible. Intenta más tarde.',
   other: 'No pudimos cambiar tu PIN ahora. Intenta de nuevo en un momento.',
 } as const;

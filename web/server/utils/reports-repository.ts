@@ -90,6 +90,7 @@ enum Rpc {
   PROJECT_DAY_REPORTS = '/rpc/project_day_reports',
   PROJECT_DAY_BOARD = '/rpc/project_day_board',
   WEEKLY_COMPLIANCE = '/rpc/weekly_compliance',
+  MY_ACCOUNTS = '/rpc/my_accounts',
   RECORD_LOCATION_PINGS = '/rpc/record_location_pings',
   DELETE_PUSH_SUBSCRIPTION = '/rpc/delete_push_subscription',
   REPLACE_PUSH_SUBSCRIPTION = '/rpc/replace_push_subscription',
@@ -776,22 +777,33 @@ const MyBlockerRowSchema = z.object({
 })
 
 /**
- * The blockers `userId` opened (each opened by her own report, as `opened_by`
- * records), newest first, a page of them and whether more follow — with who
+ * Which accounts are hers: every account ever bound to her person (the phones she entered on, the email accounts the
+ * office joined to her) — or just the session's own for someone with no person, and none for a retired person. The
+ * database knows from the session alone, so nothing here can name anyone else.
+ */
+export async function listMyAccountIds(event: H3Event): Promise<string[]> {
+  const rows = await supabaseRequest(event, SupabaseApi.REST, Rpc.MY_ACCOUNTS, { method: 'POST', body: {} })
+  return z.array(z.string()).parse(rows)
+}
+
+/**
+ * The blockers opened from any of `accountIds` — hers, wherever she opened them (each by her own
+ * report, as `opened_by` records) — newest first, a page of them and whether more follow — with who
  * closed each one: the name its closing report was signed with. The policies
  * still decide what is read; asking only for hers is what makes it «mine».
  */
 export async function listMyBlockers(
   event: H3Event,
-  userId: string,
+  accountIds: string[],
   page: number,
 ): Promise<Page<MyBlocker>> {
+  if (accountIds.length === 0) return { items: [], hasMore: false }
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.BLOCKERS, {
     query: {
       // The hint names the one relation meant: a blocker joins reports twice (opened and closed).
       select:
         'id,description,category,status,created_at,closed_at,closer:reports!blockers_closed_report_id_fkey(author_name)',
-      opened_by: `eq.${userId}`,
+      opened_by: `in.(${accountIds.join(',')})`,
       order: 'created_at.desc,id.desc',
       // One row more than a page: it says whether another follows.
       limit: MY_BLOCKERS_PAGE_SIZE + 1,
@@ -1100,17 +1112,18 @@ function startOfDay(day: string): string {
   return `${day}T00:00:00${APP_UTC_OFFSET}`
 }
 
-/** `userId`'s assignments that touch `month` (`YYYY-MM`): from when to when, and whether on a real project. */
+/** The assignments of her accounts that touch `month` (`YYYY-MM`): from when to when, and whether on a real project. */
 export async function listMyMonthAssignments(
   event: H3Event,
-  userId: string,
+  accountIds: string[],
   month: string,
 ): Promise<AssignedSpan[]> {
+  if (accountIds.length === 0) return []
   const { first, next } = monthRange(month)
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.PROJECT_ASSIGNMENTS, {
     query: {
       select: 'assigned_at,ended_at,project:projects(is_test)',
-      user_id: `eq.${userId}`,
+      user_id: `in.(${accountIds.join(',')})`,
       assigned_at: `lt.${startOfDay(next)}`,
       // Quoted: the instant's colons are reserved inside a logic tree.
       or: `(ended_at.is.null,ended_at.gte."${startOfDay(first)}")`,
@@ -1128,7 +1141,7 @@ export async function listMyMonthAssignments(
 }
 
 /**
- * `userId`'s reports of `month` (`YYYY-MM`), by the day and the moment the
+ * The reports of `month` (`YYYY-MM`) written from any of `accountIds` — hers —, by the day and the moment the
  * server filed each one under — the capture's, not the arrival's — and
  * whether it was heard (`wasHeard`). Asking only for hers is what makes them
  * hers: the policies would also let her read her colleagues'. The voice notes
@@ -1137,15 +1150,16 @@ export async function listMyMonthAssignments(
  */
 export async function listMyMonthReports(
   event: H3Event,
-  userId: string,
+  accountIds: string[],
   month: string,
 ): Promise<MonthReport[]> {
+  if (accountIds.length === 0) return []
   const { first, last } = monthRange(month)
   const rows = await supabaseRequest(event, SupabaseApi.REST, Table.REPORTS, {
     query: {
       select:
         'id,report_date,moment,report_type,extracted_at,resident_text,extraction_failed,project:projects(is_test)',
-      author_id: `eq.${userId}`,
+      author_id: `in.(${accountIds.join(',')})`,
       and: `(report_date.gte.${first},report_date.lte.${last})`,
       order: 'captured_at',
       limit: MAX_MONTH_REPORTS,

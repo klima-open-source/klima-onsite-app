@@ -1,20 +1,23 @@
 import type { ProjectOption } from '~/features/assignments/types'
 
 /**
- * Where an account stands, exactly as the database says it (`my_account_status()`): the phone reads it to know
- * whether to ask for the identity, wait for the approval or open the house.
+ * Where an account stands, exactly as the database says it (`my_account_status()`): the phone reads it to know whether
+ * the account holds a person (and so a role) or not.
  */
 export enum AccountStatus {
-  /** An account of a phone that has not claimed anyone yet. */
+  /** An account of a phone that no person has entered with. */
   UNCLAIMED = 'sin_reclamar',
-  /** A claim waits for its approver. */
-  PENDING = 'pendiente',
-  /** It holds a role of the app. */
+  /** It holds a person, and so a role of the app. */
   ACTIVE = 'activa',
-  /** The last claim was rejected or expired. */
-  REJECTED = 'rechazada',
-  /** Its person was retired, or moved to another phone. */
+  /** It held a person and no longer does: she entered on another phone, her access was restored, or she was retired. */
   DEACTIVATED = 'desactivada',
+}
+
+/** Why a `DEACTIVATED` account no longer holds her (`my_account_end()`): the only thing the phone can say about it. */
+export enum AccountEndReason {
+  OTHER_PHONE = 'other_phone',
+  ACCESS_RESTORED = 'access_restored',
+  NO_LONGER_ACTIVE = 'no_longer_active',
 }
 
 /** The roles a person is registered with. The office's are put by the operator, never by a registration. */
@@ -38,7 +41,10 @@ export enum AccessOutcome {
   LOCKED = 'bloqueada',
   UNAVAILABLE = 'no_disponible',
   CONSENT_REQUIRED = 'consentimiento_requerido',
-  PIN_REFUSED = 'pin_no_valido',
+  /** The PIN (or the key) was closed by ten failed attempts: only a reset by the resident or the office opens it. */
+  RESET_REQUIRED = 'reinicio_necesario',
+  /** The device account failed twenty times in all: it is closed for good and has to be replaced by a new one. */
+  DEVICE_CLOSED = 'dispositivo_cerrado',
 }
 
 export enum RegisterOutcome {
@@ -111,6 +117,14 @@ export enum ImportOutcome {
   INVALID_DATA = 'datos_invalidos',
 }
 
+/** What joining a person to an email account answers (`link_outcome`). */
+export enum LinkOutcome {
+  LINKED = 'unida',
+  PERSON_NOT_FOUND = 'persona_no_encontrada',
+  UNKNOWN_ACCOUNT = 'cuenta_desconocida',
+  ACCOUNT_TAKEN = 'cuenta_ya_unida',
+}
+
 /** A row of the office's list as it travels: the cédula as digits, the role already mapped from the job title. */
 export interface ImportRow {
   cedula: string
@@ -119,12 +133,16 @@ export interface ImportRow {
   role: ClaimableRole
   /** Absent when the project is unknown or none was given: the person is imported without one. */
   projectId?: string
+  /** The email account she already has, to join to her: absent when the row has none. */
+  email?: string
 }
 
 export interface ImportResult {
   /** The row's place in the list that was sent, from 0. */
   index: number
   outcome: ImportOutcome
+  /** What became of the row's email, only when it had one. */
+  emailOutcome?: LinkOutcome
 }
 
 /** What `POST /api/people/import` answers: one result per row, in order. */

@@ -8,10 +8,12 @@ import {
   AccessStatus,
   ClaimableRole,
   ImportOutcome,
+  LinkOutcome,
 } from '~/features/people/types'
 import { UserRole } from '~/types/user'
 import { createPermissionGuard } from '~~/server/utils/guard'
 import reinstate from './[id]/reinstate.post'
+import linkAccount from './[id]/link-account.post'
 import move from './[id]/move.post'
 import resetAccess from './[id]/reset-access.post'
 import retire from './[id]/retire.post'
@@ -33,6 +35,7 @@ const repository = vi.hoisted(() => ({
   retirePerson: vi.fn<typeof PeopleRepository.retirePerson>(),
   reinstatePerson: vi.fn<typeof PeopleRepository.reinstatePerson>(),
   movePerson: vi.fn<typeof PeopleRepository.movePerson>(),
+  linkPersonAccount: vi.fn<typeof PeopleRepository.linkPersonAccount>(),
   loadAccessSwitch: vi.fn<typeof PeopleRepository.loadAccessSwitch>(),
   setAccessEnabled: vi.fn<typeof PeopleRepository.setAccessEnabled>(),
 }))
@@ -91,8 +94,7 @@ async function statusOf(run: () => unknown): Promise<number> {
   }
 }
 
-const REGISTERED_ACCESS = {
-  activationKey: 'K7M2QX9A',
+const REGISTERED_PERSON = {
   person: {
     id: PERSON,
     name: 'Ana Pérez',
@@ -148,7 +150,7 @@ describe('who is let through each door', () => {
       RESIDENT_AND_OFFICE,
       () => {
         body = REGISTER_BODY
-        repository.registerPerson.mockResolvedValue({ registered: REGISTERED_ACCESS })
+        repository.registerPerson.mockResolvedValue({ registered: REGISTERED_PERSON })
       },
     ],
     [
@@ -170,11 +172,21 @@ describe('who is let through each door', () => {
       resetAccess,
       PERSON,
       RESIDENT_AND_OFFICE,
-      () => repository.resetAccess.mockResolvedValue('K7M2QX9A'),
+      () => repository.resetAccess.mockResolvedValue(undefined),
     ],
     ['POST retire', retire, PERSON, RESIDENT_AND_OFFICE, () => undefined],
     ['POST reinstate', reinstate, PERSON, OFFICE, () => undefined],
     ['POST move', move, PERSON, OFFICE, () => (body = { projectId: PROJECT })],
+    [
+      'POST link-account',
+      linkAccount,
+      PERSON,
+      OFFICE,
+      () => {
+        body = { email: 'persona@prueba.test' }
+        repository.linkPersonAccount.mockResolvedValue(LinkOutcome.LINKED)
+      },
+    ],
     ['GET access', getAccess, undefined, OFFICE, () => undefined],
     ['PUT access', putAccess, undefined, OFFICE, () => (body = { enabled: true })],
   ]
@@ -212,13 +224,18 @@ describe('who is let through each door', () => {
 
 describe('POST /api/people', () => {
   it('registers with the digest of the cédula, never the cédula, and answers her row and the key once, to be kept by no cache', async () => {
-    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_ACCESS })
+    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_PERSON })
     body = REGISTER_BODY
     const event = eventFor(UserRole.RESIDENT)
 
     const answer = await register(event)
 
-    expect(answer).toEqual(REGISTERED_ACCESS)
+    expect(answer).toEqual({ activationKey: expect.stringMatching(/^[0-9]{8}$/), person: REGISTERED_PERSON.person })
+    // The key is the route's: the database was given only its digest, and the key is nowhere else.
+    expect(repository.registerPerson.mock.calls[0]?.[1].keyMac).toBe(
+      createHmac('sha256', PEPPER).update(`key:${answer.activationKey}`).digest('hex'),
+    )
+    expect(JSON.stringify(repository.registerPerson.mock.calls)).not.toContain(answer.activationKey)
     expect(repository.registerPerson).toHaveBeenCalledExactlyOnceWith(event, {
       projectId: PROJECT,
       cedulaDigest: createHmac('sha256', PEPPER).update('52123456').digest('hex'),
@@ -226,6 +243,7 @@ describe('POST /api/people', () => {
       name: 'Ana Pérez',
       company: 'Solé',
       role: ClaimableRole.STOREKEEPER,
+      keyMac: expect.stringMatching(/^[0-9a-f]{64}$/),
       callerIsOffice: false,
     })
     expect(JSON.stringify(repository.registerPerson.mock.calls)).not.toContain('52.123.456')
@@ -235,7 +253,7 @@ describe('POST /api/people', () => {
   })
 
   it('tells the repository whether the caller is the office, which is the one who moves people', async () => {
-    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_ACCESS })
+    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_PERSON })
     body = REGISTER_BODY
 
     await register(eventFor(UserRole.ADMIN))
@@ -280,7 +298,7 @@ describe('POST /api/people', () => {
   })
 
   it('reads a cédula typed with a leading zero as the same person', async () => {
-    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_ACCESS })
+    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_PERSON })
     body = REGISTER_BODY
     await register(eventFor(UserRole.ADMIN))
     body = { ...REGISTER_BODY, cedula: '052123456' }
@@ -458,11 +476,19 @@ describe('GET /api/people', () => {
 
 describe('POST /api/people/[id]/reset-access', () => {
   it('answers the new key once, to be kept by no cache, and logs nothing', async () => {
-    repository.resetAccess.mockResolvedValue('Z3N8MP4Q')
+    repository.resetAccess.mockResolvedValue(undefined)
     const event = eventFor(UserRole.RESIDENT, PERSON)
 
-    await expect(resetAccess(event)).resolves.toEqual({ activationKey: 'Z3N8MP4Q' })
-    expect(repository.resetAccess).toHaveBeenCalledExactlyOnceWith(event, PERSON)
+    const answer = await resetAccess(event)
+
+    // The server makes the key, shows it once, and the database is given only its digest.
+    expect(answer.activationKey).toMatch(/^[0-9]{8}$/)
+    expect(repository.resetAccess).toHaveBeenCalledExactlyOnceWith(
+      event,
+      PERSON,
+      createHmac('sha256', PEPPER).update(`key:${answer.activationKey}`).digest('hex'),
+    )
+    expect(JSON.stringify(repository.resetAccess.mock.calls)).not.toContain(answer.activationKey)
     expect(responseHeaders['cache-control']).toBe('no-store')
     expect(logged.error).not.toHaveBeenCalled()
   })
@@ -513,6 +539,71 @@ describe('retiring, reinstating and moving', () => {
 
     expect(await statusOf(() => reinstate(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
     expect(await statusOf(() => move(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
+  })
+})
+
+describe('POST /api/people/[id]/link-account', () => {
+  it('joins the person to the email account and answers with nothing', async () => {
+    repository.linkPersonAccount.mockResolvedValue(LinkOutcome.LINKED)
+    body = { email: '  Persona@Prueba.test ' }
+    const event = eventFor(UserRole.ADMIN, PERSON)
+
+    await expect(linkAccount(event)).resolves.toBeNull()
+    expect(repository.linkPersonAccount).toHaveBeenCalledExactlyOnceWith(event, PERSON, 'Persona@Prueba.test')
+    expect(setResponseStatus).toHaveBeenCalledWith(event, 204)
+  })
+
+  it.each([
+    [LinkOutcome.UNKNOWN_ACCOUNT, 404, 'No hay una cuenta con ese correo.'],
+    [LinkOutcome.PERSON_NOT_FOUND, 404, 'Esa persona no existe.'],
+    [LinkOutcome.ACCOUNT_TAKEN, 409, 'Esa cuenta ya está unida a otra persona.'],
+  ])('says %s in its own words and with its own status', async (outcome, status, message) => {
+    repository.linkPersonAccount.mockResolvedValue(outcome)
+    body = { email: 'persona@prueba.test' }
+
+    expect(await refusal(() => linkAccount(eventFor(UserRole.ADMIN, PERSON)))).toMatchObject({
+      status,
+      data: { message },
+    })
+  })
+
+  it('refuses what is not an email or not a person, before the database sees it', async () => {
+    for (const bad of [{ email: 'sin arroba' }, { email: '' }, {}, null]) {
+      body = bad
+      expect(await statusOf(() => linkAccount(eventFor(UserRole.ADMIN, PERSON)))).toBe(400)
+    }
+    body = { email: 'persona@prueba.test' }
+    expect(await statusOf(() => linkAccount(eventFor(UserRole.ADMIN, 'no es un id')))).toBe(400)
+    expect(repository.linkPersonAccount).not.toHaveBeenCalled()
+  })
+
+  it('a resident never joins accounts', async () => {
+    body = { email: 'persona@prueba.test' }
+    expect(await statusOf(() => linkAccount(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
+  })
+})
+
+describe('the import and the email of a row', () => {
+  it('passes the email of a row to the repository and gives back what became of it, only for the rows that had one', async () => {
+    repository.registerPeopleBulk.mockResolvedValue([
+      { index: 0, outcome: ImportOutcome.CREATED, emailOutcome: LinkOutcome.UNKNOWN_ACCOUNT },
+      { index: 1, outcome: ImportOutcome.CREATED },
+    ])
+    body = {
+      rows: [
+        { cedula: '52123456', name: 'Persona Uno', company: 'Solé', role: 'residente', email: 'uno@prueba.test' },
+        { cedula: '73519264', name: 'Persona Dos', company: 'Solé', role: 'residente' },
+      ],
+    }
+
+    const answer = await importPeople(eventFor(UserRole.ADMIN))
+
+    expect(answer.results).toEqual([
+      { index: 0, outcome: 'creada', emailOutcome: 'cuenta_desconocida' },
+      { index: 1, outcome: 'creada' },
+    ])
+    expect(repository.registerPeopleBulk.mock.calls[0]?.[1][0]).toMatchObject({ email: 'uno@prueba.test' })
+    expect(repository.registerPeopleBulk.mock.calls[0]?.[1][1]).toMatchObject({ email: undefined })
   })
 })
 

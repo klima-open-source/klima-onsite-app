@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -7,6 +7,10 @@ import {
   StyleSheet,
   View,
 } from 'react-native';
+import {
+  ACTIVATION_KEY_DIGITS,
+  formatActivationKey,
+} from '~/features/auth/activation-key';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   BigActionButton,
@@ -24,14 +28,18 @@ import {
   TextRole,
   TextTone,
 } from '../../ui/tokens';
-import { ConsentBlock, DigitsField, NoticeCard } from './EntryFields';
+import {
+  ConsentBlock,
+  DigitsField,
+  NoticeCard,
+  RevealContext,
+} from './EntryFields';
 import { EntryMode, EntryStage } from './entry-form';
 import { MAX_PIN_DIGITS } from './pin-rules';
 import { ENTRY_STAGE_TEXTS, ENTRY_TEXTS } from './texts';
 import type { EntryController } from './use-cedula-entry';
 
 const MAX_CEDULA_CHARS = 16;
-const MAX_KEY_DIGITS = 16;
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
@@ -61,6 +69,8 @@ export interface EntryViewProps {
     | 'problems'
     | 'notice'
     | 'busy'
+    | 'waiting'
+    | 'resetRequired'
     | 'setCedula'
     | 'setKey'
     | 'setPin'
@@ -71,6 +81,8 @@ export interface EntryViewProps {
   onBack: () => void;
   onOpenAttendance: () => void;
   onOffice: () => void;
+  /** «ACTUALIZAR», when the server asks for an authorization this app does not hold. */
+  onUpdate?: () => void;
 }
 
 /** Why the form is not there yet, and the one thing to do about it (attendance works whatever the answer). */
@@ -143,6 +155,14 @@ function EntryFrame(props: {
   const insets = useSafeAreaInsets();
   const { controller: c } = props.view;
   const notice = stageNotice(c.stage);
+  const scroll = useRef<ScrollView>(null);
+  // A notice that appears is brought to the top of the view: under the keyboard of a short phone it would be out of sight.
+  const reveal = useCallback((y: number) => {
+    scroll.current?.scrollTo({
+      y: Math.max(0, y - JORNADA_SPACE.lg),
+      animated: true,
+    });
+  }, []);
   return (
     <KeyboardAvoidingView
       style={styles.screen}
@@ -163,6 +183,7 @@ function EntryFrame(props: {
         </View>
       ) : (
         <ScrollView
+          ref={scroll}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[
             styles.content,
@@ -178,16 +199,18 @@ function EntryFrame(props: {
               </Card>
             </View>
           ) : null}
-          {notice ? (
-            <StageNotice
-              title={notice.title}
-              body={notice.body}
-              action={notice.action}
-              onAction={props.view.onOpenAttendance}
-            />
-          ) : (
-            props.children
-          )}
+          <RevealContext.Provider value={reveal}>
+            {notice ? (
+              <StageNotice
+                title={notice.title}
+                body={notice.body}
+                action={notice.action}
+                onAction={props.view.onOpenAttendance}
+              />
+            ) : (
+              props.children
+            )}
+          </RevealContext.Provider>
           <View style={styles.quiet}>
             <BigActionButton
               label={ENTRY_TEXTS.office}
@@ -244,7 +267,8 @@ function CedulaBlock(props: EntryViewProps): React.JSX.Element | null {
  */
 export function LoginView(
   props: EntryViewProps & {
-    replaced: boolean;
+    /** This phone's account ended: what to say above the form (`endedLine`); null when it did not. */
+    ended: string | null;
     onFirstTime: () => void;
   },
 ): React.JSX.Element {
@@ -255,7 +279,7 @@ export function LoginView(
       title={ENTRY_TEXTS.loginTitle}
       mode={EntryMode.LOGIN}
       view={props}
-      banner={props.replaced ? ENTRY_TEXTS.replaced : undefined}
+      banner={props.ended ?? undefined}
     >
       <JText role={TextRole.BODY} tone={TextTone.SOFT}>
         {ENTRY_TEXTS.loginSubtitle}
@@ -285,17 +309,20 @@ export function LoginView(
       {c.notice ? (
         <NoticeCard mode={EntryMode.LOGIN} notice={c.notice} />
       ) : null}
-      <View style={styles.submit}>
-        <BigActionButton
-          label={ENTRY_TEXTS.enter}
-          variant={ButtonVariant.FILLED}
-          size={ButtonSize.XL}
-          busy={c.busy}
-          onPress={() => {
-            c.submit().catch(() => undefined);
-          }}
-        />
-      </View>
+      {c.resetRequired ? null : (
+        <View style={styles.submit}>
+          <BigActionButton
+            label={ENTRY_TEXTS.enter}
+            variant={ButtonVariant.FILLED}
+            size={ButtonSize.XL}
+            busy={c.busy}
+            disabled={c.waiting}
+            onPress={() => {
+              c.submit().catch(() => undefined);
+            }}
+          />
+        </View>
+      )}
       <View style={styles.quiet}>
         <BigActionButton
           label={ENTRY_TEXTS.firstTime}
@@ -345,7 +372,8 @@ export function FirstTimeView(props: EntryViewProps): React.JSX.Element {
         label={ENTRY_TEXTS.keyLabel}
         value={c.form.key}
         onChange={c.setKey}
-        maxLength={MAX_KEY_DIGITS}
+        maxLength={ACTIVATION_KEY_DIGITS + 1}
+        display={formatActivationKey}
         problem={c.problems.key}
         editable={!c.busy}
       />
@@ -383,19 +411,26 @@ export function FirstTimeView(props: EntryViewProps): React.JSX.Element {
         onChange={c.setConsent}
       />
       {c.notice ? (
-        <NoticeCard mode={EntryMode.FIRST_TIME} notice={c.notice} />
-      ) : null}
-      <View style={styles.submit}>
-        <BigActionButton
-          label={ENTRY_TEXTS.activate}
-          variant={ButtonVariant.FILLED}
-          size={ButtonSize.XL}
-          busy={c.busy}
-          onPress={() => {
-            c.submit().catch(() => undefined);
-          }}
+        <NoticeCard
+          mode={EntryMode.FIRST_TIME}
+          notice={c.notice}
+          onUpdate={props.onUpdate}
         />
-      </View>
+      ) : null}
+      {c.resetRequired ? null : (
+        <View style={styles.submit}>
+          <BigActionButton
+            label={ENTRY_TEXTS.activate}
+            variant={ButtonVariant.FILLED}
+            size={ButtonSize.XL}
+            busy={c.busy}
+            disabled={c.waiting}
+            onPress={() => {
+              c.submit().catch(() => undefined);
+            }}
+          />
+        </View>
+      )}
     </EntryFrame>
   );
 }

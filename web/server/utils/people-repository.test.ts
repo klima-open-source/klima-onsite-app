@@ -10,6 +10,7 @@ import {
 } from '~/features/people/types'
 import {
   listPeople,
+  linkPersonAccount,
   loadAccessSwitch,
   movePerson,
   registerPeopleBulk,
@@ -61,12 +62,12 @@ describe('registerPerson', () => {
     name: 'Ana Pérez',
     company: 'Solé',
     role: ClaimableRole.STOREKEEPER,
+    keyMac: 'b'.repeat(64),
     callerIsOffice: false,
   }
   const REGISTERED_ROW = {
     outcome: 'registrada',
     person_id: PERSON_ID,
-    activation_key: 'K7M2QX9A',
     existing_project_code: null,
     existing_project_name: null,
     existing_status: null,
@@ -91,12 +92,13 @@ describe('registerPerson', () => {
           p_name: 'Ana Pérez',
           p_company: 'Solé',
           p_role: 'almacenista',
+          p_key_mac: 'b'.repeat(64),
         },
       }),
     )
   })
 
-  it('gives back the key once and the row the list will show her, with what the caller may do', async () => {
+  it('gives back the row the list will show her, with what the caller may do, and no key (it is the route\'s)', async () => {
     fetcher.mockResolvedValue([REGISTERED_ROW])
 
     const answer = await registerPerson(event, INPUT)
@@ -104,7 +106,6 @@ describe('registerPerson', () => {
 
     expect(answer).toEqual({
       registered: {
-        activationKey: 'K7M2QX9A',
         person: {
           id: PERSON_ID,
           name: 'Ana Pérez',
@@ -129,7 +130,6 @@ describe('registerPerson', () => {
       {
         outcome: 'ya_registrada',
         person_id: PERSON_ID,
-        activation_key: null,
         existing_project_code: '0054',
         existing_project_name: 'Magangué',
         existing_status: 'registrada',
@@ -148,7 +148,6 @@ describe('registerPerson', () => {
       {
         outcome: 'ya_registrada',
         person_id: null,
-        activation_key: null,
         existing_project_code: null,
         existing_project_name: null,
         existing_status: null,
@@ -270,18 +269,25 @@ describe('registerPeopleBulk', () => {
 })
 
 describe('resetAccess', () => {
-  it('asks for a new key for the person and gives it back', async () => {
-    fetcher.mockResolvedValue('Z3N8MP4Q')
+  it('sends the digest of the new key for the person, never the key, with the caller\'s own token', async () => {
+    fetcher.mockResolvedValue(null)
 
-    expect(await resetAccess(event, PERSON_ID)).toBe('Z3N8MP4Q')
+    await resetAccess(event, PERSON_ID, 'c'.repeat(64))
+
     expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/reset_access')
-    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ body: { p_person_id: PERSON_ID } })
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      headers: expect.objectContaining({ Authorization: 'Bearer user-token' }),
+      body: { p_person_id: PERSON_ID, p_key_mac: 'c'.repeat(64) },
+    })
   })
 
-  it('refuses an answer that is not a key', async () => {
-    fetcher.mockResolvedValue({ key: 'x' })
+  it('puts a refusal in the words the database wrote', async () => {
+    fetcher.mockRejectedValue(failure(403, { code: '42501', message: 'No puedes restablecer a esa persona.' }))
 
-    await expect(resetAccess(event, PERSON_ID)).rejects.toThrow()
+    expect(await refusalOf(() => resetAccess(event, PERSON_ID, 'c'.repeat(64)))).toEqual({
+      status: 403,
+      data: { status: 'FORBIDDEN', message: 'No puedes restablecer a esa persona.' },
+    })
   })
 })
 
@@ -441,5 +447,50 @@ describe('the kill switch', () => {
       '/rest/v1/rpc/set_cedula_access',
       expect.objectContaining({ body: { p_enabled: true } }),
     ])
+  })
+})
+
+describe('joining an email account', () => {
+  it('sends the person and the email, and reads what became of it', async () => {
+    fetcher.mockResolvedValue('unida')
+
+    expect(await linkPersonAccount(event, PROJECT_ID, 'persona@prueba.test')).toBe('unida')
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/link_person_account')
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      headers: expect.objectContaining({ Authorization: 'Bearer user-token' }),
+      body: { p_person_id: PROJECT_ID, p_email: 'persona@prueba.test' },
+    })
+  })
+
+  it('refuses an outcome it does not know', async () => {
+    fetcher.mockResolvedValue('quien sabe')
+    await expect(linkPersonAccount(event, PROJECT_ID, 'persona@prueba.test')).rejects.toThrow()
+  })
+
+  it('tells «only the office» in the database’s words', async () => {
+    fetcher.mockRejectedValue(failure(403, { code: '42501', message: 'Solo la oficina une cuentas.' }))
+    expect(await refusalOf(() => linkPersonAccount(event, PROJECT_ID, 'persona@prueba.test'))).toMatchObject({
+      status: 403,
+      data: { message: 'Solo la oficina une cuentas.' },
+    })
+  })
+
+  it('reads what became of a row’s email in an import, when it had one', async () => {
+    fetcher.mockResolvedValue([
+      { idx: 0, outcome: 'creada', email_outcome: 'cuenta_ya_unida' },
+      { idx: 1, outcome: 'creada', email_outcome: null },
+    ])
+    const answer = await registerPeopleBulk(event, [
+      { cedulaDigest: 'a'.repeat(64), cedulaLast4: '7890', name: 'Persona Uno', company: 'Solé', role: 'residente', projectId: undefined, email: 'uno@prueba.test' },
+      { cedulaDigest: 'b'.repeat(64), cedulaLast4: '7891', name: 'Persona Dos', company: 'Solé', role: 'residente', projectId: undefined },
+    ])
+
+    expect(answer).toEqual([
+      { index: 0, outcome: 'creada', emailOutcome: 'cuenta_ya_unida' },
+      { index: 1, outcome: 'creada' },
+    ])
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      body: { p_rows: [{ email: 'uno@prueba.test' }, { email: null }] },
+    })
   })
 })

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { UserRole } from '~/types/user'
 import { TermsDecisionSchema } from './schemas'
@@ -37,6 +39,27 @@ describe('the text', () => {
     expect(TERMS_TEXT).toContain('8. Cambios.')
   })
 
+  it('is version 2: neutral about what the app watches, and says only what the app does', () => {
+    expect(TERMS_VERSION).toBe('2026-12-03')
+    for (const word of ['alerta', 'de noche', 'vigila', 'sanción', 'investigar']) {
+      expect(TERMS_TEXT.toLowerCase()).not.toContain(word)
+    }
+    expect(TERMS_TEXT).toContain('quién va, a qué proyecto, cuándo, con qué fotos y notas')
+    expect(TERMS_TEXT).toContain('antes de cualquier decisión se te escucha')
+    expect(TERMS_TEXT).toContain('La ubicación, 24 meses. Los reportes y las visitas, 5 años.')
+    expect(TERMS_TEXT.split(/\s+/).length).toBeLessThan(750)
+  })
+
+  it('is the text its migration publishes: the hash of the migration is the hash of these words', () => {
+    const migration = readFileSync(
+      new URL('../../../supabase/migrations/20261203010000_terms_v2.sql', import.meta.url),
+      'utf8',
+    )
+    const hash = createHash('sha256').update(TERMS_TEXT, 'utf8').digest('hex')
+
+    expect(migration).toContain(`('${TERMS_VERSION}', '${hash}')`)
+  })
+
   it('placeholders are found by name', () => {
     expect(unfilledPlaceholders('NIT {NIT}, escribe a {CORREO_DATOS} o ve {URL_POLITICA}.')).toEqual([
       '{NIT}',
@@ -49,8 +72,9 @@ describe('the text', () => {
     expect(unfilledPlaceholders('un {conjunto} y {} vacío')).toEqual([])
   })
 
-  it('still carries the three values legal has to fill, and nothing invented in their place', () => {
-    expect(unfilledPlaceholders(TERMS_TEXT)).toEqual(['{NIT}', '{CORREO_DATOS}', '{URL_POLITICA}'])
+  it('has no value left for legal to fill: it can be published as it is, and invents no NIT, e-mail or address', () => {
+    expect(unfilledPlaceholders(TERMS_TEXT)).toEqual([])
+    expect(TERMS_TEXT).not.toMatch(/https?:\/\/|@|NIT/)
   })
 })
 

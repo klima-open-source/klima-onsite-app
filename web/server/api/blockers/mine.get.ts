@@ -1,7 +1,7 @@
 import type { Page } from '~/features/assignments/types'
 import type { MyBlocker } from '~/features/reports/types'
 import { PageQuerySchema } from '~/features/assignments/schemas'
-import { listMyBlockers } from '~~/server/utils/reports-repository'
+import { listMyAccountIds, listMyBlockers } from '~~/server/utils/reports-repository'
 import { parseOrRefuse, requireUser } from '~~/server/utils/request'
 
 /**
@@ -13,8 +13,8 @@ import { parseOrRefuse, requireUser } from '~~/server/utils/request'
 export default defineEventHandler(async (event): Promise<Page<MyBlocker>> => {
   event.context.requirePermission('reports:create')
 
-  const user = requireUser(event)
+  requireUser(event)
   const { page } = parseOrRefuse(PageQuerySchema, getQuery(event))
 
-  return listMyBlockers(event, user.id, page)
+  return listMyBlockers(event, await listMyAccountIds(event), page)
 })

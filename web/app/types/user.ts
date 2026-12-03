@@ -26,6 +26,12 @@ export interface BaseEntity {
 export interface User extends BaseEntity {
   email: string
   name?: string | null
+  /**
+   * The person this account holds (`people.id`), for an account of a phone that a person entered with. A person who enters
+   * on a new phone is a new account: what is hers on the phone is keyed by this, not by `id`. Absent for the office's
+   * email accounts, whose own id is theirs.
+   */
+  personId?: string
   role: UserRole
   avatar?: string | null
   /** An admin turned the native report on for this person (`app_metadata.native_report`). */

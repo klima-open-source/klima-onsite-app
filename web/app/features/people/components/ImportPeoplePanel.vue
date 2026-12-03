@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { BadgeCheckIcon } from '@lucide/vue'
-import { IMPORT_OUTCOME_LABELS, IMPORT_PROBLEM_LABELS, PEOPLE_TEXTS, ROLE_OPTION_LABELS } from '~/features/people/labels'
+import {
+  IMPORT_OUTCOME_LABELS,
+  IMPORT_PROBLEM_LABELS,
+  LINK_OUTCOME_LABELS,
+  PEOPLE_TEXTS,
+  ROLE_OPTION_LABELS,
+} from '~/features/people/labels'
 import { ClaimableRole } from '~/features/people/types'
 
 // The office's only (the page shows the tab to it and the server asks for the office again).
@@ -106,6 +112,14 @@ onMounted(() => void choices.load())
       <p v-if="flow.summary.skipped > 0" class="text-sm text-muted-foreground">
         {{ PEOPLE_TEXTS.importSkipped(flow.summary.skipped) }}
       </p>
+      <template v-if="flow.summary.emailFailed.length > 0">
+        <h4 class="text-sm font-bold">{{ PEOPLE_TEXTS.importEmailFailedTitle }}</h4>
+        <ul class="text-sm">
+          <li v-for="entry in flow.summary.emailFailed" :key="entry.number">
+            {{ PEOPLE_TEXTS.importFailedRow(entry.number) }}: {{ entry.emailOutcome ? LINK_OUTCOME_LABELS[entry.emailOutcome] : '' }}
+          </li>
+        </ul>
+      </template>
       <template v-if="flow.summary.failed.length > 0">
         <h4 class="text-sm font-bold">{{ PEOPLE_TEXTS.importFailedTitle }}</h4>
         <ul class="text-sm">

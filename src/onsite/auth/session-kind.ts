@@ -1,4 +1,4 @@
-import { AccountStatus } from '~/features/people/types';
+import { AccountEndReason, AccountStatus } from '~/features/people/types';
 import type { CachedProfile } from './profile-cache';
 
 /**
@@ -38,4 +38,62 @@ export function accountOf(
 export function hasNoRole(profile: Pick<CachedProfile, 'user'>): boolean {
   const role: string = profile.user.role;
   return role === '';
+}
+
+const KNOWN_REASONS: ReadonlySet<string> = new Set(
+  Object.values(AccountEndReason),
+);
+
+/** Why the account no longer holds her person, as the server said; null when it said nothing or something this version does not know. */
+export function readEndReason(raw: unknown): AccountEndReason | null {
+  return typeof raw === 'string' && KNOWN_REASONS.has(raw)
+    ? (raw as AccountEndReason)
+    : null;
+}
+
+export function endReasonOf(
+  profile: Pick<CachedProfile, 'client'>,
+): AccountEndReason | null {
+  return readEndReason((profile.client as { endReason?: unknown }).endReason);
+}
+
+/** The phone's own account no longer holds a person: she entered on another phone, her access was restored, or she was retired. */
+export function isEndedDevice(
+  profile: Pick<CachedProfile, 'user' | 'client'>,
+): boolean {
+  return (
+    sessionKind(profile) === SessionKind.DEVICE &&
+    accountOf(profile) === AccountStatus.DEACTIVATED
+  );
+}
+
+/**
+ * A phone's own account that no person has entered with: made only so that every attempt is counted against this
+ * phone. For everything the shell decides it is as if there were no session.
+ */
+export function isIdleDevice(
+  profile: Pick<CachedProfile, 'user' | 'client' | 'claimantPersonaId'>,
+): boolean {
+  return (
+    sessionKind(profile) === SessionKind.DEVICE &&
+    hasNoRole(profile) &&
+    profile.claimantPersonaId === undefined &&
+    !isEndedDevice(profile)
+  );
+}
+
+/**
+ * Whose everything personal on this phone is — the outbox, her month, her project — as a key. For the phone's own
+ * account it is the PERSON the server says it holds, not the account: a person who enters on a new phone is a new
+ * account, and what is hers follows her. The office's email accounts are their own id. An account that holds no
+ * person yet (idle, or an older session whose person has not come with the next renewal) has no owner, except one that
+ * already has a role, whose own id is what its reports were kept under before.
+ */
+export function ownerKeyOf(
+  profile: Pick<CachedProfile, 'user'>,
+): string | null {
+  const { user } = profile;
+  if (user.personId) return user.personId;
+  if (sessionKind(profile) === SessionKind.EMAIL) return user.id;
+  return hasNoRole(profile) ? null : user.id;
 }

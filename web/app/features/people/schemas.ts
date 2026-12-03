@@ -34,6 +34,11 @@ export const RegisterSchema = z.object({
 /** Moving a person: the project she goes to. */
 export const MoveSchema = z.object({ projectId: z.guid('Obra inválida.') })
 
+/** Joining a person to the email account she already has. */
+export const LinkAccountSchema = z.object({
+  email: z.string('Escribe el correo.').trim().max(254, 'El correo no es válido.').pipe(z.email('El correo no es válido.')),
+})
+
 /** The kill switch of the way in. */
 export const AccessSwitchSchema = z.object({ enabled: z.boolean('Falta si se abre el acceso.') })
 
@@ -56,6 +61,7 @@ export const ImportSchema = z.object({
         company: z.string('Falta la empresa.').max(MAX_IMPORT_FIELD),
         role: z.string('Falta el cargo.').max(MAX_IMPORT_FIELD),
         projectId: z.string().max(MAX_IMPORT_FIELD).optional(),
+        email: z.string().max(MAX_IMPORT_FIELD).optional(),
       }),
     )
     .min(1, 'El listado está vacío.')

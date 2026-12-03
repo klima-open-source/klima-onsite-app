@@ -15,7 +15,8 @@
     "format": "prettier . --cache --write",
     "format:check": "prettier . --cache --check",
     "test": "vitest --run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "load-people": "bun --tsconfig-override scripts/tsconfig.json scripts/load-people.ts"
   },
   "lint-staged": {
     "*.{ts,vue,js,mjs,cjs,json,css,md}": [

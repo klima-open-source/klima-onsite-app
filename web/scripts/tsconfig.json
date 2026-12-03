@@ -1,0 +1,11 @@
+{
+  // Only for `bun scripts/load-people.ts`: the aliases the app and the server use, so that the loader reads the very same
+  // modules as the routes. (Nuxt writes its own, which bun does not follow.)
+  "compilerOptions": {
+    "baseUrl": "..",
+    "paths": {
+      "~/*": ["app/*"],
+      "~~/*": ["./*"]
+    }
+  }
+}
