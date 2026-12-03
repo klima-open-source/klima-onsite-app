@@ -1174,6 +1174,11 @@ const STATES: ReadonlyArray<{
       }),
   },
   {
+    title: 'Entrar a reportar · no pudimos conectar (señal o servicio)',
+    render: () =>
+      login({ notice: { failure: EntryFailure.UNREACHABLE, minutes: null } }),
+  },
+  {
     title: 'Entrar a reportar · el servicio no responde',
     render: () =>
       login({ notice: { failure: EntryFailure.SERVER_DOWN, minutes: null } }),

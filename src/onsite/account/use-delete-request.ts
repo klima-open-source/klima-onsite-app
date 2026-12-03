@@ -25,6 +25,8 @@ function failureLine(err: unknown, connected: boolean | null): string {
   if (failure === EntryFailure.OFFLINE) return DELETE_ACCOUNT_TEXTS.offline;
   if (failure === EntryFailure.SERVER_DOWN)
     return DELETE_ACCOUNT_TEXTS.serverDown;
+  if (failure === EntryFailure.UNREACHABLE)
+    return DELETE_ACCOUNT_TEXTS.unreachable;
   const context = (
     err as {
       context?: { httpStatus?: number; payload?: { reason?: unknown } };

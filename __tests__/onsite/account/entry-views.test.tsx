@@ -295,7 +295,7 @@ describe('«Primera vez»', () => {
       controller({ notice: { failure: EntryFailure.OFFLINE, minutes: null } }),
     );
     expect(textsOf(r)).toContain(
-      'Para entrar la primera vez necesitas señal. Después todo funciona sin señal.',
+      'Sin señal. Para entrar la primera vez la necesitas; después todo funciona sin ella.',
     );
   });
 });

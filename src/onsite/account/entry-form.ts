@@ -155,6 +155,8 @@ export function noticeLine(mode: EntryMode, notice: EntryNotice): string {
       return ENTRY_FAILURE_TEXTS.deviceUnavailable;
     case EntryFailure.SERVER_DOWN:
       return ENTRY_FAILURE_TEXTS.serverDown;
+    case EntryFailure.UNREACHABLE:
+      return ENTRY_FAILURE_TEXTS.unreachable;
     case EntryFailure.UPDATE_REQUIRED:
       return ENTRY_FAILURE_TEXTS.updateRequired;
     case EntryFailure.UNAVAILABLE:

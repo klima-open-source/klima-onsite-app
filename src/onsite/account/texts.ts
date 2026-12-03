@@ -91,9 +91,10 @@ export const ENTRY_FAILURE_TEXTS = {
   deviceUnavailable:
     'La activación de cuentas no está disponible por ahora. Intenta más tarde.',
   offline:
-    'Para entrar la primera vez necesitas señal. Después todo funciona sin señal.',
-  serverDown:
-    'El servicio no está respondiendo. Intenta de nuevo en un momento; no es tu señal.',
+    'Sin señal. Para entrar la primera vez la necesitas; después todo funciona sin ella.',
+  unreachable:
+    'No pudimos conectar. Puede ser la señal o el servicio. Intenta de nuevo.',
+  serverDown: 'El servicio no responde. Intenta en unos minutos.',
   weakPin: 'Elige un PIN menos fácil de adivinar',
   consentRequired:
     'La autorización de datos cambió. Léela y acéptala para entrar.',
@@ -112,11 +113,12 @@ export const CHANGE_PIN_TEXTS = {
   cancel: 'Cancelar',
   done: 'Listo: tu PIN nuevo ya sirve.',
   wrongCurrent: 'El PIN de ahora no es correcto.',
-  offline: 'Para cambiar tu PIN necesitas señal.',
+  offline: 'Sin señal. Para cambiar tu PIN necesitas señal.',
   resetRequired:
     'Tu PIN está bloqueado. Pídele a tu residente o a la oficina que restablezca tu acceso.',
-  serverDown:
-    'El servicio no está respondiendo. Intenta de nuevo en un momento.',
+  unreachable:
+    'No pudimos conectar. Puede ser la señal o el servicio. Intenta de nuevo.',
+  serverDown: 'El servicio no responde. Intenta en unos minutos.',
   unavailable: 'Cambiar el PIN todavía no está disponible. Intenta más tarde.',
   other: 'No pudimos cambiar tu PIN ahora. Intenta de nuevo en un momento.',
 } as const;
@@ -196,9 +198,10 @@ export const DELETE_ACCOUNT_TEXTS = {
   sending: 'Enviando…',
   sent: (day: string) => `Solicitud enviada el ${longDay(day)}.`,
   sentHint: 'La oficina se encarga. No hay nada más que hacer aquí.',
-  offline: 'Para enviar la solicitud necesitas señal.',
-  serverDown:
-    'El servicio no está respondiendo. Intenta de nuevo en un momento.',
+  offline: 'Sin señal. Para enviar la solicitud necesitas señal.',
+  unreachable:
+    'No pudimos conectar. Puede ser la señal o el servicio. Intenta de nuevo.',
+  serverDown: 'El servicio no responde. Intenta en unos minutos.',
   notBound:
     'Esta cuenta todavía no está ligada a una persona. Entra con tu cédula y tu PIN, y vuelve a intentarlo.',
   other:

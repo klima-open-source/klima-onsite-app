@@ -162,16 +162,24 @@ describe('why entering with a cédula did not work', () => {
     );
   });
 
+  it('a server that answered with a 5xx is «the service does not respond»', () => {
+    for (const status of [500, 502, 504]) {
+      expect(entryProblemOf(refusal('SERVER_ERROR', status)).failure).toBe(
+        EntryFailure.SERVER_DOWN,
+      );
+    }
+  });
+
   it('anything else is «other», including what is not an AppError', () => {
-    expect(entryProblemOf(refusal('SERVER_ERROR', 500)).failure).toBe(
+    expect(entryProblemOf(refusal('BAD_REQUEST', 418)).failure).toBe(
       EntryFailure.OTHER,
     );
     expect(entryProblemOf(new Error('boom')).failure).toBe(EntryFailure.OTHER);
   });
 
-  it('with a network that answers, a call that never came back is the service not answering; without, no signal', () => {
+  it('with an interface, a call that never answered is «unreachable» (signal or service: it does not say); without, no signal', () => {
     expect(entryProblemOf(new AppError('NETWORK'), true).failure).toBe(
-      EntryFailure.SERVER_DOWN,
+      EntryFailure.UNREACHABLE,
     );
     expect(entryProblemOf(new AppError('NETWORK'), false).failure).toBe(
       EntryFailure.OFFLINE,
@@ -181,7 +189,7 @@ describe('why entering with a cédula did not work', () => {
     );
     // The same of the phone's own account call.
     expect(entryProblemOf(device('NETWORK', 0), true).failure).toBe(
-      EntryFailure.SERVER_DOWN,
+      EntryFailure.UNREACHABLE,
     );
   });
 });

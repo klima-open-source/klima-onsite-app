@@ -226,13 +226,17 @@ describe('what a failed attempt says', () => {
     expect(text).not.toMatch(/\d|min/);
   });
 
-  it('the service not answering is not the signal, and a lost activation answer guides: «si ya elegiste tu PIN, entra con él»', () => {
-    expect(line(EntryMode.LOGIN, EntryFailure.SERVER_DOWN)).toContain(
-      'no es tu señal',
+  it('three wordings: no interface, never answered with an interface, and a server that answered 5xx', () => {
+    expect(line(EntryMode.LOGIN, EntryFailure.OFFLINE)).toMatch(/^Sin señal\./);
+    expect(line(EntryMode.LOGIN, EntryFailure.UNREACHABLE)).toBe(
+      'No pudimos conectar. Puede ser la señal o el servicio. Intenta de nuevo.',
     );
-    expect(line(EntryMode.LOGIN, EntryFailure.SERVER_DOWN)).not.toContain(
-      'necesitas señal',
+    expect(line(EntryMode.LOGIN, EntryFailure.SERVER_DOWN)).toBe(
+      'El servicio no responde. Intenta en unos minutos.',
     );
+  });
+
+  it('a lost activation answer guides: «si ya elegiste tu PIN, entra con él»', () => {
     expect(line(EntryMode.FIRST_TIME, EntryFailure.CREDENTIALS)).toContain(
       'Si ya elegiste tu PIN, entra con él',
     );

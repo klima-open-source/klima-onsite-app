@@ -581,7 +581,7 @@ describe('entering with a cédula and a PIN', () => {
     it.each([
       [false, EntryFailure.OFFLINE],
       [null, EntryFailure.OFFLINE],
-      [true, EntryFailure.SERVER_DOWN],
+      [true, EntryFailure.UNREACHABLE],
     ])(
       'a call that never came back with connectivity %s is %s',
       async (connected, failure) => {

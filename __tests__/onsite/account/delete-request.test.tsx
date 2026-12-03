@@ -134,7 +134,10 @@ describe('asking the office to erase the account', () => {
   });
 
   it.each([
-    [new AppError('NETWORK'), 'Para enviar la solicitud necesitas señal.'],
+    [
+      new AppError('NETWORK'),
+      'Sin señal. Para enviar la solicitud necesitas señal.',
+    ],
     [
       refusal(403, 'FORBIDDEN', { reason: 'not_bound' }),
       'Esta cuenta todavía no está ligada a una persona. Entra con tu cédula y tu PIN, y vuelve a intentarlo.',
@@ -143,11 +146,11 @@ describe('asking the office to erase the account', () => {
       new AppError('NETWORK', undefined, {
         context: { method: 'POST', url: '/x', httpStatus: 503 },
       }),
-      'El servicio no está respondiendo. Intenta de nuevo en un momento.',
+      'El servicio no responde. Intenta en unos minutos.',
     ],
     [
       refusal(500, 'SERVER_ERROR'),
-      'No pudimos enviar la solicitud ahora. Intenta de nuevo en un momento.',
+      'El servicio no responde. Intenta en unos minutos.',
     ],
   ])(
     'a refusal is said honestly and nothing is kept (%#)',
@@ -184,13 +187,13 @@ describe('asking the office to erase the account', () => {
     }
   });
 
-  it('with a network that answers, a call that never came back is the service not answering; without, no signal', async () => {
+  it('a call that never came back with an interface is «unreachable» (signal or service, not told apart); with none, no signal', async () => {
     for (const [connected, line] of [
       [
         true,
-        'El servicio no está respondiendo. Intenta de nuevo en un momento.',
+        'No pudimos conectar. Puede ser la señal o el servicio. Intenta de nuevo.',
       ],
-      [false, 'Para enviar la solicitud necesitas señal.'],
+      [false, 'Sin señal. Para enviar la solicitud necesitas señal.'],
     ] as const) {
       const ctl = harness(
         {
@@ -268,11 +271,13 @@ describe('the sheet', () => {
         open
         onClose={jest.fn()}
         controller={controller({
-          message: 'Para enviar la solicitud necesitas señal.',
+          message: 'Sin señal. Para enviar la solicitud necesitas señal.',
         })}
       />,
     );
-    expect(textsOf(r)).toContain('Para enviar la solicitud necesitas señal.');
+    expect(textsOf(r)).toContain(
+      'Sin señal. Para enviar la solicitud necesitas señal.',
+    );
     expect(hasButton(r, 'PEDIR QUE ELIMINEN MI CUENTA')).toBe(true);
   });
 });

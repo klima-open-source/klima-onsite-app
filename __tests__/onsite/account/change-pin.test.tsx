@@ -128,7 +128,7 @@ describe('«Cambiar mi PIN»', () => {
           httpStatus: 503,
         },
       }),
-      'El servicio no está respondiendo. Intenta de nuevo en un momento.',
+      'El servicio no responde. Intenta en unos minutos.',
     ],
     [
       refusal(429, { retryAfterSeconds: 900 }),
@@ -138,7 +138,10 @@ describe('«Cambiar mi PIN»', () => {
       refusal(400, undefined, 'Elige un PIN menos fácil de adivinar.'),
       'Elige un PIN menos fácil de adivinar',
     ],
-    [new AppError('NETWORK'), 'Para cambiar tu PIN necesitas señal.'],
+    [
+      new AppError('NETWORK'),
+      'Sin señal. Para cambiar tu PIN necesitas señal.',
+    ],
     [
       refusal(503),
       'Cambiar el PIN todavía no está disponible. Intenta más tarde.',
@@ -182,13 +185,13 @@ describe('«Cambiar mi PIN»', () => {
     }
   });
 
-  it('with a network that answers, a call that never came back is the service not answering; without, no signal', async () => {
+  it('a call that never came back with an interface is «unreachable» (signal or service, not told apart); with none, no signal', async () => {
     for (const [connected, line] of [
       [
         true,
-        'El servicio no está respondiendo. Intenta de nuevo en un momento.',
+        'No pudimos conectar. Puede ser la señal o el servicio. Intenta de nuevo.',
       ],
-      [false, 'Para cambiar tu PIN necesitas señal.'],
+      [false, 'Sin señal. Para cambiar tu PIN necesitas señal.'],
     ] as const) {
       const ctl = harness(
         jest.fn(async () => {

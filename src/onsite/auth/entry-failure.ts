@@ -16,8 +16,13 @@ export enum EntryFailure {
   DEVICE_UNAVAILABLE = 'device_unavailable',
   /** No signal. The first entry on a phone needs it; afterwards nothing does. */
   OFFLINE = 'offline',
-  /** The phone has signal and the service does not answer: not the phone's fault. */
+  /** The server answered, and what it answered is a 5xx: the service is not working. */
   SERVER_DOWN = 'server_down',
+  /**
+   * The phone has an interface and the call timed out or never answered: it may be the signal (a weak one passes for
+   * «connected») or the service. Says neither.
+   */
+  UNREACHABLE = 'unreachable',
   /** The server finds the new PIN too easy to guess. */
   WEAK_PIN = 'weak_pin',
   /** The published authorization changed and this app holds its text: it must be accepted again. */
@@ -38,6 +43,7 @@ export interface EntryProblem {
 const HTTP_BAD_REQUEST = 400;
 const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
+const HTTP_SERVER_ERROR = 500;
 const HTTP_CONFLICT = 409;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_SERVICE_UNAVAILABLE = 503;
@@ -78,9 +84,10 @@ function fromDeviceCall(err: AppError): boolean {
 export function entryProblemOf(
   err: unknown,
   /**
-   * What the phone says of its network when the call failed (`isConnected`): false is «no signal»; a phone that has a
-   * network and whose call still never answered (a timeout, an unreachable host) is the service not answering. When
-   * it cannot tell (null), it is «no signal»: the old, cautious reading.
+   * What the phone says of its network when the call failed (`isConnected`). With NetInfo's reachability check off, true
+   * only means an interface exists (a weak signal, no data, a captive portal all say true): a call that never answered
+   * then is «unreachable» — the signal or the service, not told apart. false (or unknown) is «no signal». Only a server
+   * that ANSWERED with a 5xx is «the service does not respond».
    */
   connected: boolean | null = null,
 ): EntryProblem {
@@ -109,7 +116,7 @@ export function entryProblemOf(
   }
   if (error.code === 'NETWORK' && status !== HTTP_SERVICE_UNAVAILABLE) {
     return problem(
-      connected === true ? EntryFailure.SERVER_DOWN : EntryFailure.OFFLINE,
+      connected === true ? EntryFailure.UNREACHABLE : EntryFailure.OFFLINE,
     );
   }
   if (status === HTTP_SERVICE_UNAVAILABLE || status === HTTP_NOT_FOUND) {
@@ -117,6 +124,9 @@ export function entryProblemOf(
     return problem(
       device ? EntryFailure.DEVICE_UNAVAILABLE : EntryFailure.UNAVAILABLE,
     );
+  }
+  if (status !== undefined && status >= HTTP_SERVER_ERROR) {
+    return problem(EntryFailure.SERVER_DOWN);
   }
   if (device) return problem(EntryFailure.DEVICE_UNAVAILABLE);
   if (status === HTTP_BAD_REQUEST && error.message.includes(WEAK_PIN_PHRASE)) {

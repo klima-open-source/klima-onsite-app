@@ -50,6 +50,8 @@ function failureLine(problem: ReturnType<typeof entryProblemOf>): string {
       return CHANGE_PIN_TEXTS.resetRequired;
     case EntryFailure.SERVER_DOWN:
       return CHANGE_PIN_TEXTS.serverDown;
+    case EntryFailure.UNREACHABLE:
+      return CHANGE_PIN_TEXTS.unreachable;
     case EntryFailure.DEVICE_BUSY:
     case EntryFailure.DEVICE_UNAVAILABLE:
     case EntryFailure.UPDATE_REQUIRED:

@@ -207,8 +207,13 @@ describe('the development gallery', () => {
     ).toContain(
       'La activación de cuentas no está disponible por ahora. Intenta más tarde.',
     );
+    expect(
+      shown('Entrar a reportar · no pudimos conectar (señal o servicio)'),
+    ).toContain(
+      'No pudimos conectar. Puede ser la señal o el servicio. Intenta de nuevo.',
+    );
     expect(shown('Entrar a reportar · el servicio no responde')).toContain(
-      'El servicio no está respondiendo. Intenta de nuevo en un momento; no es tu señal.',
+      'El servicio no responde. Intenta en unos minutos.',
     );
     expect(shown('Entrar a reportar · actualiza la app')).toContain(
       'Actualiza la app para continuar.',
@@ -234,7 +239,7 @@ describe('the development gallery', () => {
       'Entrar con cédula todavía no está disponible. Intenta más tarde.',
     );
     expect(shown('Entrar a reportar · sin señal')).toContain(
-      'Para entrar la primera vez necesitas señal. Después todo funciona sin señal.',
+      'Sin señal. Para entrar la primera vez la necesitas; después todo funciona sin ella.',
     );
     expect(shown('Entrar a reportar · la autorización cambió')).toContain(
       'La autorización de datos cambió. Léela y acéptala para entrar.',
@@ -279,9 +284,7 @@ describe('the development gallery', () => {
     );
     expect(
       shown('Cuenta de otra persona · sin poder comprobar quién eres'),
-    ).toContain(
-      'No pudimos comprobar quién usa este teléfono.',
-    );
+    ).toContain('No pudimos comprobar quién usa este teléfono.');
     expect(
       shown('Cuenta de otra persona · su perfil ya no está en el teléfono'),
     ).toContain(
