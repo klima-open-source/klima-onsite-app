@@ -95,7 +95,7 @@ describe('why entering with a cédula did not work', () => {
   it('a typed 409 with the version of the authorization asks to accept it again', () => {
     expect(
       entryProblemOf(
-        refusal('CONFLICT', 409, undefined, { consentVersion: '2026-12-10' }),
+        refusal('CONFLICT', 409, undefined, { requiredConsent: '2026-12-10' }),
       ).failure,
     ).toBe(EntryFailure.CONSENT_REQUIRED);
     expect(entryProblemOf(refusal('CONFLICT', 409)).failure).toBe(

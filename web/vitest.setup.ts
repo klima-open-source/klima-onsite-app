@@ -39,8 +39,7 @@ const TEST_RUNTIME_CONFIG = {
   reminderBotPassword: 'robot-test-password',
   nativeReportEnabled: true,
   nativeMinVersion: '',
-  deviceAccountsEnabled: false,
-  deviceCaptchaRequired: true,
+  deviceCaptchaRequired: false,
   cedulaPepper: 'pimienta-de-prueba-de-al-menos-treinta-y-dos-caracteres',
   public: {
     apiBaseUrl: 'https://api.test',

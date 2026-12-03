@@ -373,21 +373,22 @@ describe('the sidebar never offers a link the guard would refuse', () => {
 
 describe('the people permissions', () => {
   const PEOPLE_PERMISSIONS = [
-    'people:approve',
+    'people:register',
+    'people:reset',
     'people:retire',
     'people:reinstate',
-    'people:code',
+    'people:move',
     'people:settings',
   ] as const satisfies readonly Permission[]
   const held = (role: string) =>
     PEOPLE_PERMISSIONS.filter((permission) => hasPermission(ROLE_PERMISSIONS, role, permission))
 
-  it('the office holds all of them: approving, retiring, reinstating, the codes and the settings', () => {
+  it('the office holds all of them: registering, resetting, retiring, reinstating, moving and the switch', () => {
     expect(held(UserRole.ADMIN)).toEqual([...PEOPLE_PERMISSIONS])
   })
 
-  it('a resident approves, retires and rotates the code, and never reinstates or changes the settings', () => {
-    expect(held(UserRole.RESIDENT)).toEqual(['people:approve', 'people:retire', 'people:code'])
+  it('a resident registers, resets and retires, and never reinstates, moves or opens the way in', () => {
+    expect(held(UserRole.RESIDENT)).toEqual(['people:register', 'people:reset', 'people:retire'])
   })
 
   it('nobody else holds any of them, a regional leader included', () => {
@@ -406,6 +407,17 @@ describe('the people permissions', () => {
   it('an account with no role, a null one and an unknown one hold none', () => {
     for (const role of ['', null, undefined, 'jefe_de_algo']) {
       expect(held(role as string)).toEqual([])
+    }
+  })
+
+  it('the two temporary ones of the claim queue are held by the same two roles and nobody else', () => {
+    for (const permission of ['people:approve', 'people:code'] as const) {
+      for (const role of Object.values(UserRole)) {
+        expect(hasPermission(ROLE_PERMISSIONS, role, permission)).toBe(
+          role === UserRole.ADMIN || role === UserRole.RESIDENT,
+        )
+      }
+      expect(hasPermission(ROLE_PERMISSIONS, '', permission)).toBe(false)
     }
   })
 })

@@ -1,9 +1,9 @@
 import { normalizeCedula } from '~/features/auth/cedula';
+import { isPinFormat } from '~/features/auth/pin';
 import { EntryFailure, minutesOf } from '../auth/entry-failure';
 import type { EntryProblem } from '../auth/entry-failure';
 import type { LinkIdentity } from './link-identity';
 import { ENTRY_FAILURE_TEXTS, ENTRY_PROBLEM_TEXTS } from './texts';
-import { isPinFormat } from './pin-rules';
 
 /** Which of the two entry screens a form belongs to. */
 export enum EntryMode {

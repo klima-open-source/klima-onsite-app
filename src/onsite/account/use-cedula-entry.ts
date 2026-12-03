@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { normalizeCedula } from '~/features/auth/cedula';
+import { isEasyPin } from '~/features/auth/pin';
 import { CedulaEntryKind } from '../auth/auth-service';
 import type { CedulaEntry } from '../auth/auth-service';
 import { entryProblemOf, EntryFailure } from '../auth/entry-failure';
@@ -23,6 +24,7 @@ import type {
   EntryStage,
 } from './entry-form';
 import type { ReadLinkIdentity } from './link-identity';
+import { ENTRY_FAILURE_TEXTS } from './texts';
 import { digitsOf, MAX_PIN_DIGITS } from './pin-rules';
 
 /** What entering needs from the rest of the app, so that it can be tried without a phone. */
@@ -173,6 +175,11 @@ export function useCedulaEntry(
       }
       const cedula = normalizeCedula(editable ? typed.cedula : identity.cedula);
       if (cedula === null) return;
+      // The PINs people reach for (and the ends of her own cédula) are refused before anything is asked of the server.
+      if (mode === EntryMode.FIRST_TIME && isEasyPin(typed.pin, cedula)) {
+        setProblems({ pin: ENTRY_FAILURE_TEXTS.weakPin });
+        return;
+      }
       const entry: CedulaEntry =
         mode === EntryMode.FIRST_TIME
           ? {

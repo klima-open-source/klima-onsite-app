@@ -66,7 +66,7 @@ export function entryProblemOf(err: unknown): EntryProblem {
   }
   if (
     status === HTTP_CONFLICT &&
-    typeof error.context?.payload?.consentVersion === 'string'
+    typeof error.context?.payload?.requiredConsent === 'string'
   ) {
     return problem(EntryFailure.CONSENT_REQUIRED);
   }
@@ -75,7 +75,9 @@ export function entryProblemOf(err: unknown): EntryProblem {
   }
   if (status === HTTP_SERVICE_UNAVAILABLE || status === HTTP_NOT_FOUND) {
     return problem(
-      error.code === 'NETWORK' ? EntryFailure.OFFLINE : EntryFailure.UNAVAILABLE,
+      error.code === 'NETWORK'
+        ? EntryFailure.OFFLINE
+        : EntryFailure.UNAVAILABLE,
     );
   }
   if (status === HTTP_BAD_REQUEST && error.message.includes(WEAK_PIN_PHRASE)) {

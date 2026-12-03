@@ -15,7 +15,8 @@ import {
 } from '../../../src/onsite/account/entry-form';
 import type { EntryForm } from '../../../src/onsite/account/entry-form';
 import type { LinkIdentity } from '../../../src/onsite/account/link-identity';
-import { digitsOf, isPinFormat } from '../../../src/onsite/account/pin-rules';
+import { isPinFormat } from '~/features/auth/pin';
+import { digitsOf } from '../../../src/onsite/account/pin-rules';
 
 const IDENTITY: LinkIdentity = {
   personaId: 7,
@@ -32,7 +33,7 @@ const FIRST: EntryForm = {
 };
 const readable = { cedulaEditable: false, consentNeeded: true };
 
-describe('the PIN, as far as the phone checks it', () => {
+describe('the PIN, as the phone and the server check it (one shared module)', () => {
   it('is 4 to 8 digits', () => {
     for (const ok of ['1357', '13579', '13572468'])
       expect(isPinFormat(ok)).toBe(true);

@@ -1,5 +1,36 @@
 # Acceso por cédula: una sola entrada para la asistencia y los reportes
 
+> ## Cambio del 3 de diciembre: cédula y PIN
+>
+> **Decisión del dueño, vinculante:** «Cédula es el usuario y se pone además contraseña», precisada después: **un PIN de 4
+> caracteres, como un PIN** (acepta de 4 a 8 números). **Sin CAPTCHA y sin «la persona pide y espera aprobación».** Este
+> recuadro manda sobre todo lo que sigue; el resto del documento queda como **historia** y **no se implementa**.
+>
+> **Qué reemplaza a qué**
+>
+> | Antes (este documento, §A, §B, §D, S1–S5) | Ahora |
+> | --- | --- |
+> | El teléfono **reclama** una cédula y espera que un aprobador la apruebe (`claim_account`, `approve_claim`, `reject_claim`, cola, ventana de 25, topes por obra y día, vencimiento, códigos de obra) | Una persona de confianza **registra** al trabajador (`register_person`) y le **entrega en persona una clave de un solo uso** (8 caracteres, vence a los 7 días). No hay cola |
+> | `POST /api/auth/native/device` (cuenta anónima al abrir la app) + `claim` + `claim-status` + `claim/cancel` + `config` | La cuenta anónima se crea **solo después** de comprobar la credencial: `POST /api/auth/native/activate` (cédula + clave + PIN nuevo + versión del texto) y `POST /api/auth/native/cedula-login` (cédula + PIN, teléfono nuevo o tras reinstalar). Un intento errado **no crea ninguna cuenta**. `POST /api/auth/native/pin` cambia el PIN |
+> | Quién aprueba: oficina (los tres roles) y residente (almacenistas de su obra) | Quien **registra** y **restablece**: la oficina (los tres cargos, cualquier obra) y el residente (**solo almacenistas de su obra**). Retirar: igual; reintegrar, mover y borrar a quien nunca activó: solo la oficina |
+> | Interruptores `claims_open`, `claim_requires_code`, topes en `claim_settings` | **Un solo interruptor** en la base, `access_settings.cedula_access_enabled` (nace en falso, solo la oficina, con registro de cambios) |
+> | CAPTCHA en el registro anónimo como defensa | **Ya no hace falta** (no se crea cuenta sin clave o PIN válidos); el servidor lo deja opcional (`NUXT_DEVICE_CAPTCHA_REQUIRED`, por defecto no) |
+> | «Cédula terminada en 7890» en una tarjeta de aprobación | Lista de **personas de la obra** (`GET /api/people`) con su estado y el último aviso de seguridad («entró en otro teléfono el …», «bloqueada por intentos fallidos») y un toque para **restablecer** |
+> | Contraseña | **PIN** (en rutas, tipos y textos en español: «PIN»), 4 a 8 números, hash `bcrypt` de `pgcrypto`, nunca guardado ni registrado |
+>
+> **Lo que sigue igual:** la cuenta del teléfono es una cuenta **anónima de Supabase sin rol**; el rol sale de `people` por
+> `jwt_role()`/`account_role()` (no se escribe `auth.users` ni se usa `service_role`); la cédula solo llega a la base como HMAC
+> con pimienta del servidor (`normalizeCedula`); retirar/reintegrar; sin texto de consentimiento publicado no se activa.
+>
+> **El PIN y el bloqueo:** 4 números son 10.000 combinaciones, así que se rechazan los fáciles (todo igual, secuencias, pares
+> repetidos, años 1940–2030, los más comunes, los primeros o últimos cuatro de su cédula) y **3 fallos seguidos por cédula
+> bloquean 15 minutos, doblando hasta 24 h**, contados entre activar y entrar; el hash no lo puede leer ningún rol.
+>
+> Operación y orden de encendido: `web/docs/operacion.md`, «Acceso por cédula y PIN: encendido». Diseño de la base:
+> `web/supabase/migrations/20261203000000_cedula_accounts.sql`.
+
+---
+
 Diseño y plan, 2026-12-03. Rama `unified`. Reemplaza la entrada con Google, Apple y correo de
 [`2026-12-02-identidad-cuentas-reporte.md`](./2026-12-02-identidad-cuentas-reporte.md) §2.2, §2.7 (flujo de ID token) y las tareas
 TC.0, TC.2 y TC.8. **Todo lo demás de ese §2 sigue valiendo** (§2.5 roles y aprobación, §2.6 qué se guarda dónde, el modelo de

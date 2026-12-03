@@ -42,7 +42,7 @@ function harness(change: PinGateway['change']) {
 async function fill(
   ctl: () => ChangePinController,
   current = '1357',
-  next = '2468',
+  next = '7391',
   repeat = next,
 ) {
   await act(async () => {
@@ -67,7 +67,7 @@ describe('«Cambiar mi PIN»', () => {
         epoch: () => 1,
       },
     });
-    await createPinGateway(api).change('1357', '2468');
+    await createPinGateway(api).change('1357', '7391');
     expect(seen[0].url).toBe('https://onsite.test/api/auth/native/pin');
     expect(seen[0].init.method).toBe('POST');
     expect(new Headers(seen[0].init.headers).get('authorization')).toBe(
@@ -75,7 +75,7 @@ describe('«Cambiar mi PIN»', () => {
     );
     expect(JSON.parse(String(seen[0].init.body))).toEqual({
       currentPin: '1357',
-      newPin: '2468',
+      newPin: '7391',
     });
   });
 
@@ -88,7 +88,11 @@ describe('«Cambiar mi PIN»', () => {
     await fill(ctl, '1357', '12');
     await act(async () => ctl().submit());
     expect(ctl().problems.next).toBeDefined();
-    await fill(ctl, '1357', '2468', '2469');
+    // An easy one is refused here too, with the server's words.
+    await fill(ctl, '1357', '1234');
+    await act(async () => ctl().submit());
+    expect(ctl().problems.next).toBe('Elige un PIN menos fácil de adivinar');
+    await fill(ctl, '1357', '7391', '7392');
     await act(async () => ctl().submit());
     expect(ctl().problems.repeat).toBeDefined();
     expect(change).not.toHaveBeenCalled();
@@ -99,7 +103,7 @@ describe('«Cambiar mi PIN»', () => {
     const ctl = harness(change);
     await fill(ctl);
     await act(async () => ctl().submit());
-    expect(change).toHaveBeenCalledWith('1357', '2468');
+    expect(change).toHaveBeenCalledWith('1357', '7391');
     expect(ctl().done).toBe(true);
     expect(ctl().form).toEqual({ current: '', next: '', repeat: '' });
   });
@@ -161,7 +165,7 @@ describe('«Cambiar mi PIN»', () => {
     await fill(() => seen.current as ChangePinController);
     press(r, 'GUARDAR');
     await flush();
-    expect(change).toHaveBeenCalledWith('1357', '2468');
+    expect(change).toHaveBeenCalledWith('1357', '7391');
     expect(textsOf(r)).toContain('Listo: tu PIN nuevo ya sirve.');
     press(r, 'Cancelar');
     expect(onClose).toHaveBeenCalled();

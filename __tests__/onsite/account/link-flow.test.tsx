@@ -32,7 +32,7 @@ jest.mock('@react-navigation/native', () => ({
 const CEDULA_TYPED = '1.098.765.432';
 const CEDULA_DIGITS = '1098765432';
 const KEY = '482916';
-const PIN = '2468';
+const PIN = '7391';
 const IDENTITY = {
   personaId: 4,
   name: 'Juan Pérez',

@@ -63,7 +63,7 @@ function setup(mode: EntryMode, overrides: Partial<EntryDeps> = {}) {
 }
 
 type T = ReturnType<typeof setup>;
-async function typeLogin(t: T, pin = '2468') {
+async function typeLogin(t: T, pin = '7391') {
   await act(async () => t.ctl().setPin(pin));
 }
 async function typeFirst(
@@ -77,8 +77,8 @@ async function typeFirst(
 ) {
   await act(async () => {
     t.ctl().setKey(patch.key ?? '482916');
-    t.ctl().setPin(patch.pin ?? '2468');
-    t.ctl().setPinRepeat(patch.repeat ?? patch.pin ?? '2468');
+    t.ctl().setPin(patch.pin ?? '7391');
+    t.ctl().setPinRepeat(patch.repeat ?? patch.pin ?? '7391');
     t.ctl().setConsent(patch.consent ?? true);
   });
 }
@@ -125,7 +125,7 @@ describe('entering with a cédula and a PIN', () => {
     expect(t.deps.enter).toHaveBeenCalledWith({
       kind: CedulaEntryKind.LOGIN,
       cedula: '1098765432',
-      pin: '2468',
+      pin: '7391',
       claimantPersonaId: 7,
     });
     expect(t.onEntered).toHaveBeenCalledTimes(1);
@@ -141,7 +141,7 @@ describe('entering with a cédula and a PIN', () => {
       kind: CedulaEntryKind.ACTIVATE,
       cedula: '1098765432',
       key: '482916',
-      pin: '2468',
+      pin: '7391',
       consentVersion: '2026-12-03',
       claimantPersonaId: 7,
     });
@@ -159,7 +159,7 @@ describe('entering with a cédula and a PIN', () => {
     await typeFirst(first, { pin: '12', repeat: '12' });
     await send(first);
     expect(first.ctl().problems.pin).toBeDefined();
-    await typeFirst(first, { pin: '2468', repeat: '2469' });
+    await typeFirst(first, { pin: '7391', repeat: '7392' });
     await send(first);
     expect(first.ctl().problems.pinRepeat).toBeDefined();
     await typeFirst(first, { consent: false });
@@ -266,13 +266,27 @@ describe('entering with a cédula and a PIN', () => {
     }
   });
 
-  it('a PIN the server finds too easy is said, and the person chooses another', async () => {
+  it('a PIN everyone reaches for, or the ends of her own cédula, is refused before anything is asked of the server', async () => {
+    const t = setup(EntryMode.FIRST_TIME);
+    await flush();
+    for (const easy of ['1234', '0000', '2468', '5432']) {
+      await typeFirst(t, { pin: easy });
+      await send(t);
+      expect([easy, t.ctl().problems.pin]).toEqual([
+        easy,
+        'Elige un PIN menos fácil de adivinar',
+      ]);
+    }
+    expect(t.deps.enter).not.toHaveBeenCalled();
+  });
+
+  it('a PIN the server still finds too easy is said in its words, and the person chooses another', async () => {
     const enter = jest.fn(async () => {
       throw refusal(400, undefined, 'Elige un PIN menos fácil de adivinar.');
     });
     const t = setup(EntryMode.FIRST_TIME, { enter });
     await flush();
-    await typeFirst(t, { pin: '1234' });
+    await typeFirst(t, { pin: '7391' });
     await send(t);
     expect(t.ctl().notice?.failure).toBe(EntryFailure.WEAK_PIN);
   });
@@ -280,7 +294,7 @@ describe('entering with a cédula and a PIN', () => {
   it('a login the server answers with a changed authorization asks to accept it, and then sends the version', async () => {
     const enter = jest
       .fn()
-      .mockRejectedValueOnce(refusal(409, { consentVersion: '2026-12-10' }))
+      .mockRejectedValueOnce(refusal(409, { requiredConsent: '2026-12-10' }))
       .mockResolvedValue(undefined);
     const t = setup(EntryMode.LOGIN, { enter });
     await flush();
@@ -344,7 +358,7 @@ describe('entering with a cédula and a PIN', () => {
     await typeFirst(t);
     await send(t);
     const held = JSON.stringify({ ...t.ctl(), consent: undefined });
-    for (const secret of ['1098765432', '1.098.765.432', '482916', '2468']) {
+    for (const secret of ['1098765432', '1.098.765.432', '482916', '7391']) {
       expect(held).not.toContain(secret);
     }
   });

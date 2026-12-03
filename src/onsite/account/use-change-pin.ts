@@ -5,7 +5,8 @@ import {
   ENTRY_PROBLEM_TEXTS,
   CHANGE_PIN_TEXTS,
 } from './texts';
-import { digitsOf, isPinFormat, MAX_PIN_DIGITS } from './pin-rules';
+import { isEasyPin, isPinFormat } from '~/features/auth/pin';
+import { digitsOf, MAX_PIN_DIGITS } from './pin-rules';
 import type { PinGateway } from './pin-gateway';
 
 export interface ChangePinForm {
@@ -75,6 +76,8 @@ export function useChangePin(gateway: PinGateway): ChangePinController {
     const found: ChangePinController['problems'] = {};
     if (typed.current === '') found.current = ENTRY_PROBLEM_TEXTS.pin;
     if (!isPinFormat(typed.next)) found.next = ENTRY_PROBLEM_TEXTS.pinFormat;
+    // The server also refuses the first and last four digits of the person's own cédula, which only it knows here.
+    else if (isEasyPin(typed.next)) found.next = ENTRY_FAILURE_TEXTS.weakPin;
     else if (typed.next !== typed.repeat)
       found.repeat = ENTRY_PROBLEM_TEXTS.pinMatch;
     setProblems(found);

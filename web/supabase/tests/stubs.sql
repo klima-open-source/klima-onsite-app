@@ -21,6 +21,11 @@ create function auth.uid() returns uuid language sql stable as $$
   select nullif(auth.jwt() ->> 'sub', '')::uuid
 $$;
 
+-- Supabase installs pgcrypto in the schema `extensions` (the credentials of people use its `crypt` and `gen_salt`).
+create schema extensions;
+create extension pgcrypto with schema extensions;
+grant usage on schema extensions to anon, authenticated;
+
 create schema storage;
 create table storage.buckets (
   id text primary key, name text not null, public boolean not null,

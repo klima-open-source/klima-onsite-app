@@ -51,8 +51,106 @@ export enum RejectReason {
 }
 
 export enum PersonStatus {
+  /** Registered, with a one-time key and no account yet (or after a reset). */
+  REGISTERED = 'registrada',
   ACTIVE = 'activo',
   RETIRED = 'retirado',
+}
+
+/** What activating and entering answer, as the database says it (`access_outcome`). Only the first is a success. */
+export enum AccessOutcome {
+  OK = 'ok',
+  INVALID_CREDENTIALS = 'credenciales_invalidas',
+  LOCKED = 'bloqueada',
+  UNAVAILABLE = 'no_disponible',
+  CONSENT_REQUIRED = 'consentimiento_requerido',
+  PIN_REFUSED = 'pin_no_valido',
+}
+
+export enum RegisterOutcome {
+  REGISTERED = 'registrada',
+  ALREADY_REGISTERED = 'ya_registrada',
+}
+
+/**
+ * Where a person's access by cédula stands, as the server says it. «Registrada» waits for her first sign-in with
+ * the one-time key; «bloqueada» was locked by failed attempts until the office or her resident restores it.
+ */
+export enum AccessStatus {
+  REGISTERED = 'registrada',
+  ACTIVE = 'activa',
+  RETIRED = 'retirada',
+  BLOCKED = 'bloqueada',
+}
+
+/** What the server records about a person's access that someone should be able to read on her row. */
+export enum AccessEventKind {
+  REGISTERED = 'registrada',
+  ACTIVATED = 'activada',
+  NEW_PHONE = 'entro_en_otro_telefono',
+  LOCKED = 'bloqueada_por_intentos_fallidos',
+  RESET = 'acceso_restablecido',
+}
+
+export interface AccessEvent {
+  kind: AccessEventKind
+  /** ISO. */
+  at: string
+}
+
+/**
+ * A person as the list of «Personas» shows her: never her whole cédula, and the actions the server lets the
+ * caller take on her (a resident only on her own project's storekeepers).
+ */
+export interface RegisteredPerson {
+  id: string
+  name: string
+  cedulaLast4: string
+  company: string
+  role: ClaimableRole
+  status: AccessStatus
+  project: ProjectOption | null
+  /** The latest event worth reading, or null. */
+  lastEvent: AccessEvent | null
+  canReset: boolean
+  canRetire: boolean
+  canReinstate: boolean
+  canMove: boolean
+}
+
+/** The one-time key a registration or a reset returns, once: never read again, never stored. */
+export interface ActivationKey {
+  activationKey: string
+}
+
+export interface RegisteredAccess extends ActivationKey {
+  person: RegisteredPerson
+}
+
+/** What the office's bulk import answers for a row (`import_outcome`): only its place and this, never the row. */
+export enum ImportOutcome {
+  CREATED = 'creada',
+  ALREADY_REGISTERED = 'ya_registrada',
+  DUPLICATE_IN_FILE = 'duplicada_en_el_archivo',
+  INVALID_CEDULA = 'cedula_invalida',
+  INVALID_ROLE = 'rol_invalido',
+  INVALID_DATA = 'datos_invalidos',
+}
+
+export interface ImportResult {
+  /** The row's place in the list that was sent, from 0. */
+  index: number
+  outcome: ImportOutcome
+}
+
+/** What `POST /api/people/import` answers: one result per row, in order. */
+export interface ImportReport {
+  results: ImportResult[]
+}
+
+/** The admin's switch for access by cédula. */
+export interface AccessSwitch {
+  enabled: boolean
 }
 
 /** A person of a project as the one who may retire her sees her: no cédula, only its last four digits. */
@@ -97,6 +195,8 @@ export interface PendingClaim {
   /** Beyond the approver's window: the office sees it, a resident does not. */
   heldForOffice: boolean
   canDecide: boolean
+  /** Why the caller cannot decide it, in words for the screen; null when she can. */
+  cannotDecideReason: string | null
   createdAt: string
 }
 
@@ -134,4 +234,32 @@ export interface ClaimSettings {
   updatedBy: string | null
   /** When (ISO); null if nobody ever did. */
   updatedAt: string | null
+}
+
+/** The two switches of the claims, as the settings screen sends them. */
+export type ClaimSwitches = Pick<ClaimSettings, 'claimsOpen' | 'claimRequiresCode'>
+
+/** Which of the two switches. The values are the names the settings travel with. */
+export enum ClaimSwitch {
+  CLAIMS_OPEN = 'claimsOpen',
+  REQUIRES_CODE = 'claimRequiresCode',
+}
+
+/** A switch the office asked to turn, waiting for her confirmation. */
+export interface ClaimSwitchChange {
+  name: ClaimSwitch
+  value: boolean
+}
+
+/** The limits as a form holds them: a field may be empty while it is typed. */
+export type ClaimLimitsDraft = Record<keyof ClaimLimits, number | null>
+
+/** When the caller's project got its join code; the code itself can never be read again. */
+export interface JoinCodeStatus {
+  rotatedAt: string | null
+}
+
+/** A code just put on a project: the only time anyone sees it. */
+export interface RotatedJoinCode {
+  code: string
 }

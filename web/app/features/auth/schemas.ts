@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ClaimableRole } from '~/features/people/types'
+import { isPinFormat } from '~/features/auth/pin'
 
 export const LoginSchema = z.object({
   email: z.email('Escribe un correo válido.'),
@@ -38,62 +38,47 @@ export const NativeRefreshSchema = z.object({ refreshToken: z.string().min(1).ma
 
 export type LoginFormData = z.infer<typeof LoginSchema>
 
+const CedulaField = z
+  .string('Escribe tu cédula.')
+  .trim()
+  .min(1, 'Escribe tu cédula.')
+  .max(32, 'La cédula no es válida.')
+
+/** 4 to 8 digits; whether it is an easy one is checked apart, with the person's cédula at hand. */
+const PinField = z
+  .string('Escribe tu PIN.')
+  .refine(isPinFormat, 'El PIN son de 4 a 8 números.')
+
+const ConsentField = z.string('Falta aceptar la autorización.').trim().min(1, 'Falta aceptar la autorización.').max(64)
+
+/** The answer to a CAPTCHA, when the phone solved one: only passed through, never required unless the server says so. */
+const CaptchaField = z.string().min(1, 'Falta la verificación de seguridad.').max(4096).optional()
+
 /**
- * What the phone sends to get an account of its own: nothing, or the token of a CAPTCHA it solved. Unknown fields
- * (the app's version, say) are dropped, not refused.
+ * The first entry of a registered person: her cédula, the one-time key she was handed and a PIN of her own, with the
+ * version of the consent text she accepted. The cédula goes as typed: the server reduces it to digits and hashes it.
  */
-export const DeviceSchema = z.object({
-  captchaToken: z.string().min(1, 'Falta la verificación de seguridad.').max(4096).optional(),
+export const ActivateSchema = z.object({
+  cedula: CedulaField,
+  key: z.string('Escribe tu clave.').trim().min(1, 'Escribe tu clave.').max(32, 'La clave no es válida.'),
+  pin: PinField,
+  consentVersion: ConsentField,
+  captchaToken: CaptchaField,
 })
 
-/** A person's name and her company as the database holds them (`claim_account` checks the same ranges). */
-const MIN_NAME_LENGTH = 3
-const MAX_NAME_LENGTH = 120
-const MAX_COMPANY_LENGTH = 80
-/** Longer than any code a project has: a guard on the size of the body, not a rule on the code. */
-const MAX_CODE_LENGTH = 32
-
 /**
- * What the phone sends to claim a person. The cédula travels as typed (the server reduces it to digits, hashes it
- * and forgets it); the project is the place's id in Solarverso, the project's code, or both (the code wins).
+ * Entering on a new phone, or after a reinstall: cédula and PIN. The consent version is sent only when the server
+ * asked for a new one.
  */
-export const ClaimSchema = z
-  .object({
-    cedula: z
-      .string('Escribe tu cédula.')
-      .trim()
-      .min(1, 'Escribe tu cédula.')
-      .max(32, 'La cédula no es válida.'),
-    name: z
-      .string('Escribe tu nombre.')
-      .trim()
-      .min(MIN_NAME_LENGTH, 'Escribe tu nombre completo.')
-      .max(MAX_NAME_LENGTH, 'El nombre es demasiado largo.'),
-    company: z
-      .string('Escribe tu empresa.')
-      .trim()
-      .min(1, 'Escribe tu empresa.')
-      .max(MAX_COMPANY_LENGTH, 'El nombre de la empresa es demasiado largo.'),
-    role: z.enum(ClaimableRole, 'Elige tu cargo.'),
-    solarversoId: z
-      .number('La obra no es válida.')
-      .int('La obra no es válida.')
-      .positive('La obra no es válida.')
-      .optional(),
-    // Case, spaces and hyphens are no part of a project's code (its alphabet has none): a typo of that kind is not
-    // a wrong code, which the database counts against the account.
-    code: z
-      .string()
-      .transform((typed) => typed.toUpperCase().replace(/[\s-]/g, ''))
-      .pipe(z.string().min(1).max(MAX_CODE_LENGTH, 'El código no es válido.'))
-      .optional(),
-    consentVersion: z
-      .string('Falta aceptar la autorización.')
-      .trim()
-      .min(1, 'Falta aceptar la autorización.')
-      .max(64),
-  })
-  .refine((claim) => claim.solarversoId !== undefined || claim.code !== undefined, {
-    path: ['code'],
-    message: 'Falta la obra: el lugar o el código.',
-  })
+export const CedulaLoginSchema = z.object({
+  cedula: CedulaField,
+  pin: PinField,
+  consentVersion: ConsentField.optional(),
+  captchaToken: CaptchaField,
+})
+
+/** The signed-in person changes her PIN: the current one, and a new one. */
+export const ChangePinSchema = z.object({
+  currentPin: z.string('Escribe tu PIN actual.').min(1, 'Escribe tu PIN actual.').max(64, 'El PIN no es válido.'),
+  newPin: PinField,
+})
