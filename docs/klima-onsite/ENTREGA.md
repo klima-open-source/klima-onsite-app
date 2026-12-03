@@ -47,8 +47,8 @@ npm run android             # compilación debug
 - **No:** un teléfono real; el Supabase alojado; el servidor desplegado; iOS; la cámara y el rostro de verdad; el GPS; la
   compilación release.
 
-El 2 de diciembre, sobre el commit `f20c476`, `npm run verify -- --db` terminó en verde: 1901 pruebas de la app, las del
-servidor y la web (125 archivos), y las comprobaciones de acceso contra el Postgres local.
+Sobre el commit `0a081a6` (rama `entrega`), `npm run verify -- --db` terminó en «verify-all: todo en verde»: 1926 pruebas de la
+app, 2096 de la web y el servidor (128 archivos, 2 omitidas) y las comprobaciones de acceso contra el Postgres local.
 
 ## Por dónde empezar: identidad
 
