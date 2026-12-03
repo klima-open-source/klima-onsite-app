@@ -213,6 +213,30 @@ reportes).
 de la referencia con `RNFS.downloadFile` (cabecera de autorización), el orden de las políticas del depósito en Storage real, el
 reproductor en un navegador.
 
+## Inventario hablado
+
+**Rama aparte `inventario-hablado`, no incluida en la entrega; la conexión con la plataforma de inventarios queda señalada para que
+Edgar y Camilo la conecten.**
+
+**Qué es.** El almacenista dice los movimientos del almacén («llegaron 40 paneles, salieron 12 para la mesa 3, devolvieron 2 rollos de
+cable»); la app los convierte en movimientos, se los muestra en «Esto fue lo que entendí» para editar, descartar o confirmar, y los
+guarda. Una tarjeta «Inventario» al final de la casa del almacenista (antes de «Foto del día») con la acción «Dictar movimientos»;
+«Movimientos de hoy» y el saldo por artículo, solo de lo confirmado. El camino es el de un reporte (teléfono → bandeja de salida →
+transcripción → lectura con Claude → guardado), con un esquema tipado propio: el modelo **no confirma nada** y **no inventa cantidades**
+(«unos paneles» sale sin número y la persona lo escribe).
+
+**La plataforma de inventarios no está conectada.** Todo funciona dentro de esta app y su base; el paso a la plataforma externa es **una
+sola costura** con instrucciones para Edgar y Camilo: `web/server/utils/inventory-connector.ts` (bloque de comentarios en español, un
+`NotConfiguredConnector` que marca `no_configurado`, y un esqueleto `PlatformConnector` con marcas `TODO(edgar-camilo)`) y
+[`web/docs/inventario-conector.md`](../../web/docs/inventario-conector.md). La oficina ve lo que espera en `/inventario`.
+
+**Dónde está.** Teléfono: `src/onsite/inventory/**`. Servidor: `web/server/api/inventory/**`, `web/server/utils/inventory-*.ts`. Web:
+`web/app/features/inventory/**` y `web/app/pages/inventario.vue`. Base: `20261203030000_inventory`, después de las de la entrega (sola, en
+su transacción; no está en `apply-december.sh`). Detalle en `web/docs/ARCHITECTURE.md`.
+
+**Nunca se probó** con audio real de obra (ruido, nombres de materiales), en un teléfono real, ni contra Groq, Claude o Supabase alojados;
+y la plataforma externa no existe todavía.
+
 ## Base de datos y despliegue
 
 - Producción tiene las migraciones hasta `20261201000000_site_groups` (comprobado el 2 de diciembre, 8:11 p. m.).

@@ -646,6 +646,32 @@ fotograma de la construcción. No frena ni retrasa ningún reporte ni la asisten
 - **Web:** `/fotograma` para la oficina y el residente: un reproductor que recorre el primer cuadro de cada día, con los días sin
   foto como huecos, que precarga y pide las páginas a medida que avanza; el administrador renombra y retira puntos desde ahí.
 
+## Inventario hablado
+
+Rama aparte `inventario-hablado`, no incluida en la entrega. El almacenista **dice** los movimientos del almacén («llegaron 40
+paneles, salieron 12 para la mesa 3») en vez de teclearlos; la app los convierte en movimientos, se los muestra para confirmar y los
+guarda. El camino de la voz es el de un reporte: teléfono → bandeja de salida → servidor → transcripción (Groq) y lectura con Claude
+(`server/utils/inventory-review.ts`, con el mismo modelo, parámetros y tope que `report-review.ts`) → guardado → se le muestra de vuelta.
+
+- **Datos** (`20261203030000_inventory`): `inventory_dictations` (la transcripción; el audio no se guarda), `inventory_movements`
+  (tipo `entrada|salida|devolucion|ajuste`, cantidad nullable **solo mientras es propuesta**, unidad de un conjunto cerrado más `otro`,
+  estado `propuesto|confirmado|descartado`, y el estado del envío a la plataforma `pendiente|enviado|fallido|no_configurado`),
+  `inventory_items` (catálogo aprendido de lo confirmado, que lo escribe un disparador) e `inventory_item_links` (vacía, solo admin).
+  RLS por operación: leen los asignados a la obra y el administrador; proponen, confirman y descartan **lo propio** el almacenista y el
+  residente de la obra; un SST lee y no confirma; **nadie edita lo confirmado** (un disparador lo impide: se corrige con un `ajuste`) y
+  nadie borra. Guarda y confirma, cada una en una transacción, `save_inventory_proposals` y `confirm_inventory_movements`; el saldo es
+  `inventory_balances`, solo de lo confirmado y por artículo y unidad.
+- **Lectura tipada** (`app/features/inventory/extraction.ts`): nunca JSON libre. Tipos cerrados, unidades mapeadas (lo desconocido es
+  `otro`), y **una cantidad solo si está entre los números que se dijeron** (`spoken-numbers.ts`: cifras y palabras, «media», «doce»):
+  «unos paneles» sale sin cantidad y la persona la escribe; el modelo nunca inventa una.
+- **Teléfono** (`src/onsite/inventory/`): una tarjeta «Inventario» en la casa del almacenista (después de las demás, antes de «Foto del
+  día»); la grabación usa el grabador de la app y espera en una cola de `onsite.db` **de la persona** (`sentAsOf`, nunca el id de la
+  cuenta) que sale con la misma corrida de la bandeja de salida. Las propuestas aparecen cuando el servidor responde.
+- **La costura con la plataforma de inventarios** (`server/utils/inventory-connector.ts`, `inventory-sync.ts`): lo único que falta.
+  Ver [`inventario-conector.md`](./inventario-conector.md).
+- **Web:** `/inventario` (permiso `inventory:sync`, solo administrador): lista de solo lectura de lo confirmado con el estado de su
+  envío y el filtro «sin enviar».
+
 ## Instalación
 
 Una tarjeta arriba del login y de la pantalla del reporte (`features/install/`) hasta que la app
