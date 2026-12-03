@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useContext, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -34,12 +34,37 @@ import {
   NoticeCard,
   RevealContext,
 } from './EntryFields';
+import type { Reveal } from './EntryFields';
 import { EntryMode, EntryStage } from './entry-form';
 import { MAX_PIN_DIGITS } from './pin-rules';
 import { ENTRY_STAGE_TEXTS, ENTRY_TEXTS } from './texts';
 import type { EntryController } from './use-cedula-entry';
 
 const MAX_CEDULA_CHARS = 16;
+
+/** Where to scroll so a field that took the focus has air above it. */
+export function revealField(y: number): number {
+  return Math.max(0, y - JORNADA_SPACE.lg);
+}
+
+/**
+ * Where to scroll when a notice appears: far enough that the primary action's bottom edge is in view, but never past the
+ * top of the notice — the whole notice is read before anything. When both fit in the visible part (keyboard open, a
+ * short phone), both are seen; when they cannot, the notice is first and the action is one scroll away.
+ */
+export function revealNotice(input: {
+  notice: number;
+  action: number | null;
+  viewport: number;
+}): number {
+  const noticeTop = Math.max(0, input.notice - JORNADA_SPACE.lg);
+  if (input.action === null || input.viewport <= 0) return noticeTop;
+  const actionInView = Math.max(
+    0,
+    input.action - input.viewport + JORNADA_SPACE.lg,
+  );
+  return Math.min(actionInView, noticeTop);
+}
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
@@ -55,6 +80,22 @@ const styles = StyleSheet.create({
   section: { marginTop: JORNADA_SPACE.xl },
   sheetGap: { height: JORNADA_SPACE.md },
 });
+
+/** The primary action's place, which tells the frame where its bottom edge is. */
+function ActionSlot(props: { children: React.ReactNode }): React.JSX.Element {
+  const reveal = useContext(RevealContext);
+  return (
+    <View
+      style={styles.submit}
+      onLayout={event => {
+        const { y, height } = event.nativeEvent.layout;
+        reveal.action(y + height);
+      }}
+    >
+      {props.children}
+    </View>
+  );
+}
 
 /** What both entry screens are driven by: only the state of `useCedulaEntry` and where each link goes. */
 export interface EntryViewProps {
@@ -156,13 +197,31 @@ function EntryFrame(props: {
   const { controller: c } = props.view;
   const notice = stageNotice(c.stage);
   const scroll = useRef<ScrollView>(null);
-  // A notice that appears is brought to the top of the view: under the keyboard of a short phone it would be out of sight.
-  const reveal = useCallback((y: number) => {
-    scroll.current?.scrollTo({
-      y: Math.max(0, y - JORNADA_SPACE.lg),
-      animated: true,
-    });
-  }, []);
+  const viewport = useRef(0);
+  const actionBottom = useRef<number | null>(null);
+  const reveal = useMemo<Reveal>(
+    () => ({
+      field: y =>
+        scroll.current?.scrollTo({ y: revealField(y), animated: true }),
+      action: bottom => {
+        actionBottom.current = bottom;
+      },
+      // After the layout settles (the notice and the button measure in the same pass).
+      notice: y => {
+        setTimeout(() => {
+          scroll.current?.scrollTo({
+            y: revealNotice({
+              notice: y,
+              action: actionBottom.current,
+              viewport: viewport.current,
+            }),
+            animated: true,
+          });
+        }, 0);
+      },
+    }),
+    [],
+  );
   return (
     <KeyboardAvoidingView
       style={styles.screen}
@@ -184,6 +243,10 @@ function EntryFrame(props: {
       ) : (
         <ScrollView
           ref={scroll}
+          onLayout={event => {
+            viewport.current = event.nativeEvent.layout.height;
+          }}
+          automaticallyAdjustKeyboardInsets
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={[
             styles.content,
@@ -310,7 +373,7 @@ export function LoginView(
         <NoticeCard mode={EntryMode.LOGIN} notice={c.notice} />
       ) : null}
       {c.resetRequired ? null : (
-        <View style={styles.submit}>
+        <ActionSlot>
           <BigActionButton
             label={ENTRY_TEXTS.enter}
             variant={ButtonVariant.FILLED}
@@ -321,7 +384,7 @@ export function LoginView(
               c.submit().catch(() => undefined);
             }}
           />
-        </View>
+        </ActionSlot>
       )}
       <View style={styles.quiet}>
         <BigActionButton
@@ -418,7 +481,7 @@ export function FirstTimeView(props: EntryViewProps): React.JSX.Element {
         />
       ) : null}
       {c.resetRequired ? null : (
-        <View style={styles.submit}>
+        <ActionSlot>
           <BigActionButton
             label={ENTRY_TEXTS.activate}
             variant={ButtonVariant.FILLED}
@@ -429,7 +492,7 @@ export function FirstTimeView(props: EntryViewProps): React.JSX.Element {
               c.submit().catch(() => undefined);
             }}
           />
-        </View>
+        </ActionSlot>
       )}
     </EntryFrame>
   );

@@ -342,7 +342,8 @@ describe('a wait and a closed access', () => {
     expect(hasButton(r2, 'Soy de la oficina')).toBe(true);
   });
 
-  it('a notice that appears scrolls itself into view (under the keyboard of a short phone), and is announced', () => {
+  it('a notice that appears scrolls so the whole notice is read and the primary action is in view when both fit (keyboard open, short phone)', () => {
+    jest.useFakeTimers();
     const r = first(
       controller({
         notice: { failure: EntryFailure.CREDENTIALS, minutes: null },
@@ -351,7 +352,22 @@ describe('a wait and a closed access', () => {
     const scroll = r.root.findByType(require('react-native').ScrollView);
     const scrollTo = jest.fn();
     scroll.instance.scrollTo = scrollTo;
-    // The deepest view with a layout handler that holds the announced text: the notice's own wrapper.
+    // A 250 dp viewport (360×640 with the keyboard up); the action ends at 560, the notice starts at 400.
+    act(() =>
+      scroll.props.onLayout({ nativeEvent: { layout: { height: 250 } } }),
+    );
+    const layoutOf = (node: ReactTestInstance, y: number, height = 0) =>
+      act(() =>
+        node.props.onLayout({ nativeEvent: { layout: { y, height } } }),
+      );
+    const action = r.root
+      .findAll(
+        n =>
+          typeof n.props.onLayout === 'function' &&
+          n.findAll(c => c.props.accessibilityLabel === 'ACTIVAR').length > 0,
+      )
+      .pop() as ReactTestInstance;
+    layoutOf(action, 500, 60);
     const holder = r.root
       .findAll(
         n =>
@@ -360,10 +376,53 @@ describe('a wait and a closed access', () => {
             .length > 0,
       )
       .pop() as ReactTestInstance;
-    act(() => holder.props.onLayout({ nativeEvent: { layout: { y: 500 } } }));
-    expect(scrollTo).toHaveBeenCalledWith({ y: 484, animated: true });
+    layoutOf(holder, 400);
+    act(() => {
+      jest.runOnlyPendingTimers();
+    });
+    // 560 - 250 + 16 = 326: the action's bottom is in view and the notice (from 400) is whole above it.
+    expect(scrollTo).toHaveBeenLastCalledWith({ y: 326, animated: true });
     expect(
       r.root.findAll(n => n.props.accessibilityLiveRegion === 'assertive'),
     ).not.toHaveLength(0);
+    jest.useRealTimers();
+  });
+
+  it('when the notice and the action cannot both fit, the notice comes first (the action is one scroll away); the numbers', () => {
+    const {
+      revealNotice,
+      revealField,
+    } = require('../../../src/onsite/account/EntryView');
+    expect(revealNotice({ notice: 400, action: 560, viewport: 250 })).toBe(326);
+    expect(revealNotice({ notice: 100, action: 600, viewport: 250 })).toBe(84);
+    expect(revealNotice({ notice: 100, action: null, viewport: 250 })).toBe(84);
+    expect(revealNotice({ notice: 10, action: 600, viewport: 0 })).toBe(0);
+    expect(revealField(300)).toBe(284);
+    expect(revealField(5)).toBe(0);
+  });
+
+  it('a field that takes the focus is brought into view', () => {
+    const r = first(controller());
+    const scroll = r.root.findByType(require('react-native').ScrollView);
+    const scrollTo = jest.fn();
+    scroll.instance.scrollTo = scrollTo;
+    const key = r.root.find(
+      n =>
+        n.props.accessibilityLabel === 'Clave temporal (8 números)' &&
+        typeof n.props.onFocus === 'function',
+    );
+    act(() => key.props.onFocus());
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+  });
+
+  it('every digits field keeps a numeric keypad, shown or masked (inputMode as well as keyboardType)', () => {
+    const r = login(controller());
+    const pin = field(r, 'PIN');
+    expect(pin.props.inputMode).toBe('numeric');
+    expect(pin.props.keyboardType).toBe('number-pad');
+    press(r, 'Mostrar PIN');
+    expect(field(r, 'PIN').props.secureTextEntry).toBe(false);
+    expect(field(r, 'PIN').props.inputMode).toBe('numeric');
+    expect(field(r, 'PIN').props.keyboardType).toBe('number-pad');
   });
 });

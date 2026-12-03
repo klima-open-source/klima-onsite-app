@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -88,12 +88,23 @@ export const fieldStyles = StyleSheet.create({
 });
 
 /**
- * Where the screen scrolls to when a notice appears: on a short phone with the keyboard open the notice sits under the
- * fold, so the frame gives each notice a way to bring itself into view. Without a frame it does nothing.
+ * How a field, a notice and the primary action tell their frame where they sit (y in its scroll content), so that on a
+ * short phone with the keyboard open the focused field, the full notice and the button stay reachable. Without a frame
+ * (a sheet scrolls by itself) each does nothing.
  */
-export const RevealContext = createContext<(y: number) => void>(
-  () => undefined,
-);
+export interface Reveal {
+  /** A field took the focus: bring it into view. */
+  field(y: number): void;
+  /** A notice appeared at `y`. */
+  notice(y: number): void;
+  /** The primary action's bottom edge, kept in view when it fits with the notice. */
+  action(bottom: number): void;
+}
+export const RevealContext = createContext<Reveal>({
+  field: () => undefined,
+  notice: () => undefined,
+  action: () => undefined,
+});
 
 export function Problem(props: { text: string }): React.JSX.Element {
   return (
@@ -126,9 +137,16 @@ export function DigitsField(props: {
   onSubmit?: () => void;
 }): React.JSX.Element {
   const [shown, setShown] = useState(false);
+  const reveal = useContext(RevealContext);
+  const top = useRef(0);
   return (
     <>
-      <View style={fieldStyles.label}>
+      <View
+        style={fieldStyles.label}
+        onLayout={event => {
+          top.current = event.nativeEvent.layout.y;
+        }}
+      >
         <JText role={TextRole.LABEL}>{props.label}</JText>
       </View>
       <View style={fieldStyles.row}>
@@ -137,7 +155,11 @@ export function DigitsField(props: {
           value={props.display ? props.display(props.value) : props.value}
           onChangeText={props.onChange}
           accessibilityLabel={props.label}
+          // A numeric keypad in both states: `inputMode` is what Android reads when the field is not masked, where
+          // `keyboardType` alone falls back to a keyboard with punctuation.
+          inputMode="numeric"
           keyboardType="number-pad"
+          onFocus={() => reveal.field(top.current)}
           secureTextEntry={props.secret === true && !shown}
           maxLength={props.maxLength}
           autoCorrect={false}
@@ -237,7 +259,7 @@ export function NoticeCard(props: {
   return (
     <View
       style={fieldStyles.notice}
-      onLayout={event => reveal(event.nativeEvent.layout.y)}
+      onLayout={event => reveal.notice(event.nativeEvent.layout.y)}
     >
       <Card variant={CardVariant.WARN}>
         <JText

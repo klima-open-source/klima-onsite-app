@@ -1,5 +1,5 @@
 import React from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import {
   BigActionButton,
   ButtonSize,
@@ -14,7 +14,6 @@ import { CHANGE_PIN_TEXTS } from './texts';
 import type { ChangePinController } from './use-change-pin';
 
 const styles = StyleSheet.create({
-  scroll: { maxHeight: 420 },
   line: { marginTop: JORNADA_SPACE.md },
   gap: { height: JORNADA_SPACE.md },
 });
@@ -32,8 +31,9 @@ export function ChangePinSheet(props: {
       onClose={props.onClose}
       title={CHANGE_PIN_TEXTS.title}
       closeLabel={CHANGE_PIN_TEXTS.cancel}
+      revealKey={c.message ?? (c.done ? CHANGE_PIN_TEXTS.done : null)}
     >
-      <ScrollView style={styles.scroll} keyboardShouldPersistTaps="handled">
+      <View>
         <DigitsField
           label={CHANGE_PIN_TEXTS.current}
           value={c.form.current}
@@ -82,7 +82,7 @@ export function ChangePinSheet(props: {
             c.submit().catch(() => undefined);
           }}
         />
-      </ScrollView>
+      </View>
     </Sheet>
   );
 }

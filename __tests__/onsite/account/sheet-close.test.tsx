@@ -98,3 +98,58 @@ describe('«Salir de esta cuenta» closes by back, the scrim and «No salir»', 
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('a sheet keeps its message and its action reachable with the keyboard open', () => {
+  it('what it says scrolls inside the card (keyboard-aware), and the close control is outside that scroll, always in view', () => {
+    const r = render(
+      <ChangePinSheet open onClose={jest.fn()} controller={CONTROLLER} />,
+    );
+    const scroll = r.root.findByType(require('react-native').ScrollView);
+    expect(scroll.props.keyboardShouldPersistTaps).toBe('handled');
+    expect(
+      scroll.findAll(n => n.props.accessibilityLabel === 'GUARDAR').length,
+    ).toBeGreaterThan(0);
+    expect(
+      scroll.findAll(n => n.props.accessibilityLabel === 'Cancelar'),
+    ).toHaveLength(0);
+    expect(
+      r.root.findAll(n => n.props.accessibilityLabel === 'Cancelar').length,
+    ).toBeGreaterThan(0);
+  });
+
+  it('an error that appears scrolls the content to its end: the message and the button are in view, never clamped', () => {
+    jest.useFakeTimers();
+    const message =
+      'Tu PIN está bloqueado. Pídele a tu residente o a la oficina que restablezca tu acceso.';
+    let show: (text: string) => void = () => undefined;
+    function Host() {
+      const [text, setText] = React.useState<string | null>(null);
+      show = setText;
+      return (
+        <ChangePinSheet
+          open
+          onClose={jest.fn()}
+          controller={{ ...CONTROLLER, message: text }}
+        />
+      );
+    }
+    const r = render(<Host />);
+    const scrollToEnd = jest.fn();
+    r.root.findByType(require('react-native').ScrollView).instance.scrollToEnd =
+      scrollToEnd;
+    act(() => {
+      show(message);
+    });
+    act(() => {
+      jest.runOnlyPendingTimers();
+    });
+    expect(scrollToEnd).toHaveBeenCalled();
+    const clamped = r.root.findAll(
+      n =>
+        n.props.numberOfLines !== undefined &&
+        JSON.stringify(n.props.children) === JSON.stringify(message),
+    );
+    expect(clamped).toHaveLength(0);
+    jest.useRealTimers();
+  });
+});

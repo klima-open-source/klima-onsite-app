@@ -38,6 +38,7 @@ export function DeleteAccountSheet(props: {
       title={DELETE_ACCOUNT_TEXTS.title}
       closeLabel={sent ? DELETE_ACCOUNT_TEXTS.close : DELETE_ACCOUNT_TEXTS.keep}
       closeIsTheAction={sent}
+      revealKey={c.message}
     >
       {sent ? (
         <>
