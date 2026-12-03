@@ -672,26 +672,44 @@ tanda), sola, en su propia transacción, como las demás y **fuera de hora pico*
 10. **Prueba de la tarea (en el proyecto de pruebas, no en producción):** que una persona activada tenga rol sin token nuevo y
     que quien entró en otro teléfono deje al anterior sin rol y sin obra al instante.
 
-### 11. La foto del día (`20261203010000_photo_of_the_day`)
+### 11. La foto del día (`20261203010000_photo_of_the_day` y `20261203011000_photo_of_the_day_storage`)
 
-Una foto al día de cada punto de la obra, desde el mismo lugar, para armar el avance como un fotograma. Va **después** del
-paso 10 (usa `jwt_role`, `author_display_name`, `report_clock`, `is_admin` e `is_supervisor`), sola, en su propia transacción
-(`begin; <archivo>; commit;`; su primera sentencia pone `lock_timeout`). **Solo agrega** dos tablas, un tipo y funciones nuevas:
-el único bloqueo sobre tablas que existen es `SHARE ROW EXCLUSIVE` sobre `projects` y `auth.users` mientras se crean las
-llaves. **No toca `storage.objects`:** las fotos van al depósito de los reportes (`report-media`), en
-`<obra>/photo-points/<punto>/…`, y sus políticas ya dicen quién escribe y quién lee en la carpeta de una obra.
+Una foto al día de cada punto de la obra, desde el mismo lugar, para armar el avance como un fotograma. Van **después** del
+paso 10 (usan `jwt_role`, `author_display_name`, `report_clock`, `is_admin` e `is_supervisor`), cada una **sola, en su propia
+transacción** (`begin; <archivo>; commit;`; la primera sentencia de cada una pone `lock_timeout`), la primera y luego la
+segunda. **Solo agregan**: dos tablas, un tipo, funciones y un depósito nuevos. La primera solo bloquea `projects` y `auth.users`
+(`SHARE ROW EXCLUSIVE`, mientras se crean las llaves). La segunda es mínima a propósito, como la de las visitas: `create policy`
+sobre `storage.objects` toma `ACCESS EXCLUSIVE` hasta el commit, así que va sola y dura milisegundos; no cambia ninguna política
+existente (el depósito de los reportes queda como estaba).
 
 1. **Quién:** crea puntos el residente de la obra (y un administrador); renombra y retira un administrador; manda fotogramas
-   quien tiene rol de residente, SST o almacenista asignado a la obra; lee la oficina y las personas asignadas a esa obra
-   (no su terreno). Nadie borra. Máximo **3 puntos activos por obra**, en la base.
-2. **El día lo pone la base:** `taken_on` es la fecha de Bogotá de `taken_at`, que debe estar entre 15 días atrás y 10 minutos
-   adelante. El primer fotograma aceptado de un punto en un día (`first_of_day`) es el que cubre el día y el que se publica
-   en el hilo de Discord de la obra; un índice único parcial deja uno solo.
-3. **Sin posición:** ni la tabla ni los archivos la guardan; el servidor reescribe cada foto sin metadatos antes de guardarla.
-4. **Discord:** el primer fotograma del día se publica después de responder (`afterResponse`), con la misma clave
-   (`messageNonce`) que los reportes; si falla, queda sin publicar (`published_at` nulo) y se reintenta con el siguiente
-   fotograma de la obra. Si la obra no tiene hilo, no se publica.
-5. **Prueba:** `./scripts/test-db.sh` (bloque 172) y, en el proyecto de pruebas, que una persona de otra obra no lea ni mande.
+   quien tiene rol de residente, SST o almacenista asignado a la obra; lee la oficina y las personas asignadas a esa obra.
+   **Ni el terreno, ni la gracia de 15 días de una asignación terminada, ni el líder regional** leen ni mandan nada de esto
+   (en las tablas y en el depósito). Nadie borra. Máximo **3 puntos activos por obra**, en la base.
+2. **Las únicas puertas:** nadie inserta directo en las tablas (sin permiso ni política de inserción); entran por
+   `create_photo_point` y `add_photo_frame`, que comprueban a quien llama, la obra, la carpeta y que el archivo existe y lo subió
+   ella. El mismo id de la misma persona es un reintento y no hace nada; el de otra persona se contesta igual que un punto que
+   no puede usar (no se puede averiguar si un id existe).
+3. **El depósito `photo-day`** (privado, 4 MB, solo JPEG): `<obra>/<punto>/frame-<id>.jpg` o `ref-<id>.jpg`. Sus políticas
+   copian las de las tablas; solo se borra el archivo propio que ninguna fila nombra (limpieza tras un rechazo).
+4. **El día lo pone la base:** un cuadro que llega dentro de 30 minutos de su captura se mandó con señal: cuenta con la hora y el
+   día **del servidor**. Uno que esperó más (la cola del teléfono) es `late`: su hora se acepta solo si no está más de 10 minutos
+   en el futuro ni a más de 15 días, y cuenta para su día. El primero de cada punto y día (`first_of_day`) es el que lo cubre
+   (índice único parcial); un cuadro tardío **nunca** se lo quita a uno que ya está, y uno de un día sin cuadro pasa a ser el de
+   ese día, pero **no se publica en Discord si su día tiene más de 2 días**.
+5. **Sin posición:** ni la tabla ni los cuadros la guardan. El teléfono no la pide ni la deja en la foto, y el servidor reescribe
+   cada foto sin metadatos antes de guardarla **y de nuevo antes de servirla o publicarla**. Límite honesto: la base no puede leer
+   bytes; quien tenga sesión y se salte el servidor puede subir un archivo propio con metadatos a la carpeta de su obra (solo
+   su obra lo ve en el depósito); lo que sale por la API o por Discord siempre va reescrito, y el reproductor web lee la
+   dirección firmada del depósito tal como quedó guardado.
+6. **Discord, a lo sumo una vez:** el primer cuadro del día se publica después de responder (`afterResponse`). Antes se
+   **reclama** (`claim_photo_frame_publication`: un solo llamador lo gana); se publica y se marca. Una reclamación de más de
+   5 minutos (quien la tenía murió) puede tomarse de nuevo: **ese es el único hueco** (el `messageNonce` de Discord solo cubre unos
+   minutos). Tras 5 reclamaciones el cuadro se aparta (`publish_gave_up_at`) y ya no se reintenta. El reintento es el cuadro
+   siguiente de la obra, que prueba hasta 3 pendientes, los menos intentados primero. **No hay ruta programada:** los reportes
+   tampoco la tienen para reintentarse (los reintenta el teléfono). Sin hilo en la obra no se publica.
+7. **Prueba:** `./scripts/test-db.sh` (bloque 172) y, en el proyecto de pruebas, que una persona de otra obra no lea ni mande, y
+   que un administrador sin obra pueda crear un punto.
 
 ### Acceso por cédula y PIN: encendido
 
