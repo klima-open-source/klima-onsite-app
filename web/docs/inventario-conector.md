@@ -11,13 +11,16 @@ está conectada. Esa conexión es **una sola costura**: un archivo.
 
 1. El almacenista toca **Dictar movimientos** y habla: «llegaron 40 paneles, salieron 12 para la mesa 3, devolvieron 2 rollos de cable».
 2. La grabación sale con la bandeja de salida del teléfono (sin señal espera; es de **la persona**, nunca de otra) a
-   `POST /api/inventory/dictations`. El servidor la transcribe (Groq, el mismo paso de los reportes) y Claude la lee con **su propio
+   `POST /api/inventory/dictations`. El servidor la **reclama** (una petición a la vez, hasta 3 intentos), la transcribe (Groq, el mismo paso de los reportes) y Claude la lee con **su propio
    esquema tipado** (`web/app/features/inventory/extraction.ts`): movimientos de cuatro tipos, unidades de un conjunto cerrado, y una
    cantidad solo si **alguien la dijo** (un número que el modelo ponga y que no esté en lo dictado se descarta: «unos paneles» queda
-   sin cantidad). Eso se guarda como **propuestas**. El modelo no confirma nada.
+   sin cantidad). Eso se guarda como **propuestas** y **la transcripción se borra en la misma transacción** (mientras no se lee, solo la
+   ve su autora y un admin; el audio nunca se guarda). Si tras 3 intentos no se pudo leer, la grabación se da por leída sin propuestas
+   (`unreadable_reason`), sale de la cola del teléfono y este dice «No pudimos entender esta grabación. Díctala de nuevo.». El modelo no confirma nada.
 3. En «Esto fue lo que entendí» la persona edita, descarta y **confirma** (`POST /api/inventory/confirmations`). Lo confirmado no se
    edita nunca: una corrección es un `ajuste` nuevo. El saldo (`inventory_balances`) cuenta solo lo confirmado.
-4. **Después de responderle**, el servidor entrega a la plataforma lo confirmado que siga sin enviar. Eso es lo que van a conectar.
+4. **Después de responderle**, un barrido entrega a la plataforma **toda la cola** que siga sin enviar (de todas las obras y de todas las
+   personas). Eso es lo que van a conectar.
 
 ## Qué hay que hacer (en este orden)
 
@@ -30,7 +33,7 @@ está conectada. Esa conexión es **una sola costura**: un archivo.
    `web/nuxt.config.ts` y `NUXT_INVENTORY_PLATFORM_URL`, `NUXT_INVENTORY_PLATFORM_API_KEY` en `web/.env.example`; los valores reales,
    en el gestor de secretos del despliegue. Agreguen las dos (vacías) a `web/vitest.setup.ts`.
 4. **Vincular los artículos**: llenar `inventory_item_links` (`project_id`, `item_key`, `platform_sku`), hoy vacía, solo admin. El
-   servidor ya entrega el SKU de cada movimiento en `platformSku` (lo lee con `inventory_platform_skus`, que no deja salir nada más).
+   barrido ya entrega el SKU de cada movimiento en `platformSku` (lo trae `inventory_pending_pushes`, que no deja salir nada más).
 5. **Probar** con un doble (ver «Cómo se prueba») y, solo después, con la plataforma real en un entorno de prueba.
 
 ## Lo que recibe `pushMovement`
@@ -69,15 +72,23 @@ debe duplicar** el movimiento.
 
 ## Cuándo se dispara
 
-- **Después de confirmar**, nunca antes: `POST /api/inventory/confirmations` responde y, con el mismo patrón de
-  `afterResponse` de la publicación en Discord, `pushPendingMovements` (`web/server/utils/inventory-sync.ts`) entrega lo confirmado de
-  esa persona que siga `pendiente`, `fallido` o `no_configurado`, con menos de 5 intentos, hasta 20 por vez, del más viejo al más nuevo.
-- **Reintentos:** en la siguiente confirmación de la persona; no hay cron. Si quieren un barrido, que sea una ruta de
-  `server/routes/cron/` con su secreto, como las demás.
-- Lo que hoy quedó `no_configurado` se reenvía **solo** cuando la fábrica devuelva un conector real.
-- El envío corre con **el token de la propia persona** (RLS): solo ve y marca sus movimientos. Es una decisión que conviene saber: un
-  movimiento de un almacenista que no vuelva a confirmar nada no se reintenta hasta que lo haga. Si necesitan un barrido de todos,
-  hagan una ruta con credenciales del robot de recordatorios (`robot-session.ts`), **nunca** con `service_role`.
+La cola es **de todos**, no de quien confirma (`pushPendingMovements`, `web/server/utils/inventory-sync.ts`):
+
+- **Qué toma:** cada movimiento `confirmado` en `pendiente`, `fallido` o `no_configurado` con menos de 5 intentos (`MAX_PUSH_ATTEMPTS`), de
+  cualquier obra y de cualquier persona (también de quien ya no confirma, fue retirada o se movió), del más viejo al más nuevo, en tandas
+  de 20 (`PUSH_BATCH_SIZE`) y con un presupuesto total de 60 s (`PUSH_SWEEP_BUDGET_MS`); lo que no alcance espera al siguiente barrido.
+- **Con qué sesión:** la del **robot de recordatorios** (como las publicaciones y los barridos que ya hay), nunca `service_role`. La base
+  solo deja escribir el estado del envío (`external_*`) al robot y a un admin, por `record_inventory_push`; **ninguna persona** puede
+  marcar su propio movimiento como enviado ni gastar sus intentos.
+- **Cuándo corre:** después de la respuesta de **cualquier confirmación** (`afterResponse`, el patrón de Discord). **No hay un cron diario**:
+  el repo no tiene ninguna ruta programada que le corresponda (`oym-sweep` es de las visitas O&M). Si lo quieren, es una ruta nueva en
+  `server/routes/cron/` con `isScheduler` y una línea en `vercel.json` que llame a `pushPendingMovements(event)`.
+- **Sin plataforma conectada** (`configured = false`, hoy): el barrido **no hace nada y no marca nada**; lo confirmado queda `pendiente`.
+  En el momento en que la fábrica devuelva un conector real (`configured = true`), el siguiente barrido recoge **todo** lo
+  `pendiente`, `fallido` o `no_configurado` bajo el tope. No hay nada que migrar a mano.
+- **Reabrir un fallo final:** un `fallido` con 5 intentos (o un rechazo final) no se reintenta solo. Un admin lo reabre con **«Reintentar»**
+  en `/inventario` (`reopen_inventory_push`): vuelve a `pendiente` con los intentos en cero y queda anotado en `inventory_push_events`
+  (quién y cuándo). Solo un admin, y solo un `fallido`.
 
 ## Cómo se prueba
 
@@ -90,15 +101,16 @@ compruebe la cabecera de idempotencia y que cada código HTTP lleve al resultado
 - **Nunca** bloquear la confirmación del almacenista por la plataforma: el envío va después de la respuesta y un fallo allí no cambia lo
   que la persona confirmó. No hagan `await` del envío dentro del handler.
 - **Nunca** usar la `service_role` de Supabase. El conector no habla con la base: solo con la plataforma; lo que se guarda lo guarda
-  `inventory-sync.ts`.
+  `inventory-sync.ts`, con la sesión del robot.
 - **Nunca** reintentar sin tope ni pausa dentro de `pushMovement`: un intento, un resultado.
 - **Nunca** escribir en el registro lo que la persona dijo.
 - **Nunca** editar un movimiento confirmado (la base lo impide): una corrección es un `ajuste` nuevo.
 
 ## Lo que queda abierto, para ustedes
 
-- **Reabrir un movimiento que llegó al tope** (5 intentos o rechazo final). Hoy se queda `fallido` para que una persona lo mire; la base
-  no deja bajar `external_attempts` (solo suben). Reabrirlo es una función de admin que ustedes decidan (con su migración).
+- **Un barrido diario aparte**, si quieren uno (ver «Cuándo se dispara»): hoy el barrido corre tras cada confirmación de cualquiera.
+- **Con un conector real de 10 s de plazo**, una tanda de 20 en serie puede tardar 200 s dentro de una función ya respondida: miren el
+  límite de `waitUntil` de Vercel al conectar y ajusten `PUSH_BATCH_SIZE` / `PUSH_SWEEP_BUDGET_MS`.
 - **Quién ve qué en `/inventario`:** hoy solo el administrador; el filtro «sin enviar» muestra lo `pendiente`, `fallido` y `no_configurado`.
 - **Sentido de `devolucion`:** hoy es «volvió al almacén» (suma). Si la plataforma la entiende como devolución a proveedor, se traduce
   en `pushMovement`, no en nuestros datos.
@@ -109,7 +121,7 @@ compruebe la cabecera de idempotencia y que cada código HTTP lleve al resultado
 | --- | --- |
 | La costura | `web/server/utils/inventory-connector.ts` |
 | Quien llama al conector y guarda su respuesta | `web/server/utils/inventory-sync.ts` |
-| Datos, RLS, saldo, SKUs | `web/supabase/migrations/20261203040000_inventory.sql` |
+| Datos, RLS, saldo, la cola del envío | `web/supabase/migrations/20261203040000_inventory.sql` |
 | Lectura tipada de lo dictado | `web/app/features/inventory/extraction.ts`, `web/server/utils/inventory-review.ts` |
 | Rutas | `web/server/api/inventory/` |
 | Consultas | `web/server/utils/inventory-repository.ts` |

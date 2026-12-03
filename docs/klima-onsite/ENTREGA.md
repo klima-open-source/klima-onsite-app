@@ -231,8 +231,17 @@ sola costura** con instrucciones para Edgar y Camilo: `web/server/utils/inventor
 [`web/docs/inventario-conector.md`](../../web/docs/inventario-conector.md). La oficina ve lo que espera en `/inventario`.
 
 **Dónde está.** Teléfono: `src/onsite/inventory/**`. Servidor: `web/server/api/inventory/**`, `web/server/utils/inventory-*.ts`. Web:
-`web/app/features/inventory/**` y `web/app/pages/inventario.vue`. Base: `20261203040000_inventory`, después de las de la entrega (sola, en
-su transacción; no está en `apply-december.sh`). Detalle en `web/docs/ARCHITECTURE.md`.
+`web/app/features/inventory/**` y `web/app/pages/inventario.vue`. Detalle en `web/docs/ARCHITECTURE.md`.
+
+**Base de datos: requisitos y orden.** `20261203040000_inventory` va **sola**, en su propia transacción, y **después** de: la de cédula
+(`20261203000000_cedula_accounts`: `my_accounts()` y el rol de la persona), la de términos (`20261203010000_terms_v2`), la de foto del día
+(`20261203020000_photo_of_the_day`: `is_assigned_to_project`) y `report_clock()` (`20261129020000_hardening`). **No depende** de la rama de
+cronograma (`cronograma-avance`, que usa `20261203030000`) y puede aplicarse antes o después de ella; el sello `040000` existe para que no
+choquen. No está en `apply-december.sh`. **Qué guarda:** la transcripción de lo dictado vive solo hasta que se lee (se borra en la misma
+transacción que guarda las propuestas, y hasta entonces solo la ven quien dictó y un admin); el audio nunca se guarda.
+**Prueba de humo tras aplicarla:** con el token de un almacenista, `update inventory_movements set external_sync_state = 'enviado'` debe
+dar «permission denied» (nadie escribe el estado del envío salvo el robot y un admin).
+**Antes de dar el inventario a Edgar y Camilo:** el robot de recordatorios debe poder iniciar sesión (ya lo usa todo lo programado).
 
 **Nunca se probó** con audio real de obra (ruido, nombres de materiales), en un teléfono real, ni contra Groq, Claude o Supabase alojados;
 y la plataforma externa no existe todavía.

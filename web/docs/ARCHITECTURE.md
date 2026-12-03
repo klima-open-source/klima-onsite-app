@@ -653,10 +653,13 @@ paneles, salieron 12 para la mesa 3») en vez de teclearlos; la app los conviert
 guarda. El camino de la voz es el de un reporte: teléfono → bandeja de salida → servidor → transcripción (Groq) y lectura con Claude
 (`server/utils/inventory-review.ts`, con el mismo modelo, parámetros y tope que `report-review.ts`) → guardado → se le muestra de vuelta.
 
-- **Datos** (`20261203040000_inventory`): `inventory_dictations` (la transcripción; el audio no se guarda), `inventory_movements`
+- **Datos** (`20261203040000_inventory`): `inventory_dictations` (la transcripción solo hasta leerla; el audio no se guarda), `inventory_movements`
   (tipo `entrada|salida|devolucion|ajuste`, cantidad nullable **solo mientras es propuesta**, unidad de un conjunto cerrado más `otro`,
   estado `propuesto|confirmado|descartado`, y el estado del envío a la plataforma `pendiente|enviado|fallido|no_configurado`),
-  `inventory_items` (catálogo aprendido de lo confirmado, que lo escribe un disparador) e `inventory_item_links` (vacía, solo admin).
+  `inventory_items` (catálogo aprendido de lo confirmado, que lo escribe un disparador), `inventory_item_links` (vacía, solo admin) e
+  `inventory_push_events` (quién reabrió un envío fallido). La transcripción de una dictación se borra en la misma transacción que
+  guarda sus propuestas, y mientras tanto solo la ven su autora y un admin; una dictación se lee de a una petición y a lo sumo 3 veces
+  (después se da por no leída, sin propuestas). Nadie escribe `external_*` (el estado del envío): solo el robot y un admin.
   RLS por operación: leen los asignados a la obra y el administrador; proponen, confirman y descartan **lo propio** el almacenista y el
   residente de la obra; un SST lee y no confirma; **nadie edita lo confirmado** (un disparador lo impide: se corrige con un `ajuste`) y
   nadie borra. Guarda y confirma, cada una en una transacción, `save_inventory_proposals` y `confirm_inventory_movements`; el saldo es
