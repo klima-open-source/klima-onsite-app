@@ -63,7 +63,14 @@ PIN solo se pide en un teléfono nuevo. Todo está detrás del interruptor `cedu
 
 **Revisión.** Una revisión de seguridad (hecha por un modelo, no por una persona) encontró cinco problemas importantes y
 ninguno crítico. **Ya están arreglados en el código de esta rama** (el commit «ronda 1» de identidad y los que le siguen),
-y una segunda lectura de ese arreglo está en curso: **no se afirma que haya pasado**. Qué se hizo:
+y se leyó otras tres veces. **Las cuatro lecturas las hizo un modelo, ninguna una persona: antes de encender el interruptor hace falta una revisión humana de seguridad de la identidad** (migración `20261203000000`, repositorio de personas, rutas, `src/onsite/auth/**`). Qué cerró cada ronda:
+
+- **Ronda 1:** cinco problemas importantes (escalera de bloqueo, carreras de registro/retiro, contadores por credencial, funciones abiertas a `anon`, HMAC con pimienta).
+- **Ronda 2:** un fallo importante y menores (la escalera se olvidaba tras su último paso, tope por dispositivo, contador de la persona sin olvido, hash con la huella, solo cuentas anónimas, términos v2, cargador, historial por persona).
+- **Ronda 3:** tres importantes (una cuenta de teléfono reemplazada seguía leyendo, unión de cuentas sin límites ni forma de quitarla, el historial seguía a la persona también en ubicación y presencia) y menores (cargador sin la conexión en un argumento).
+- **Ronda 4:** tres importantes alrededor de la cuenta de correo unida: se vuelve a comprobar (confirmada, no anónima, el mismo cargo) cada vez que cuenta, al leer y al heredar obras; retirar a la persona termina también las obras de esa cuenta de correo; quitarla termina las obras que heredó.
+
+Qué se hizo en las dos primeras:
 
 1. El bloqueo por teléfono escala (15 min, doblando hasta 24 h) y la escalera no se olvida mientras haya un bloqueo vigente.
 2. Retirar o restablecer a una persona toma el mismo candado que entrar o activar, así que no quedan carreras que dejen obra
@@ -118,14 +125,14 @@ sirvió a otra persona) es 403 `device_closed` —el teléfono descarta esa cuen
   «Personas», o la columna de correo del listado) solo se acepta si tiene el correo **confirmado**, no es anónima y su cargo es **el mismo** que
   el de la persona (residente, SST o almacenista: nunca administrador, líder, oficina, robot ni técnico); se puede quitar («Quitar cuenta de correo»,
   sola mientras la persona no haya activado; con un motivo escrito si ya activó). Aporta sus filas a lo «mío» de la persona y sigue funcionando igual; no hereda lo
-  que la persona hace desde el teléfono, y la persona sin obra propia toma las obras activas y reales de esa cuenta al activar (con la oficina como quien las asignó y su origen anotado). Lo heredado no se deshace al quitar la cuenta.
+  que la persona hace desde el teléfono, y la persona sin obra propia toma las obras activas y reales de esa cuenta al activar (con la oficina como quien las asignó y su origen anotado). Al quitar la cuenta terminan las obras que la persona heredó de ella (el aviso dice cuántas); las que la oficina le dio directamente se quedan. Si el correo de esa cuenta deja de coincidir (se desconfirma o pasa a otro cargo, p. ej. administrador), se ignora al leer y al heredar y la lista de personas lo dice («la cuenta de correo unida ya no coincide»). **Retirar** a la persona termina también las obras de su cuenta de correo unida (queda en el evento) y **reintegrarla no las devuelve**: la oficina las asigna de nuevo; su rol en Supabase sigue siendo del dueño. **Restablecer** el acceso (`reset_access`) no toca la cuenta de correo: es un asunto del teléfono.
 - **Términos de presencia.** Quien entra con cédula no tiene dónde aceptar los términos del registro de llegada (solo se
   aceptan en la web con correo). El servidor responde `sin_terminos` y el teléfono pausa ese registro hasta el próximo
   arranque en frío, sin error y sin reintentos. Decidir con jurídica dónde se aceptan es del dueño.
 - **Lo que no se pudo arreglar sin decisión:** quien conozca una cédula puede forzar un restablecimiento gastando sus 10
   intentos; los residentes que solo tienen cédula (sin correo) no pueden usar «Personas»; la empresa es texto libre.
 
-La app de identidad (`src/onsite/auth/**`) no tuvo revisión independiente.
+La app de identidad (`src/onsite/auth/**`) no tuvo revisión independiente. **Límites conocidos que quedan:** una credencial buena que termina en «consentimiento requerido» cuesta un `crypt` sin sumar al tope del dispositivo (CPU de alguien con una clave vigente); dos personas distintas que entran a la vez desde una cuenta libre ven un 503 en lugar de `device_closed` (la invariante se mantiene); la oficina puede enumerar qué correos existen al unir; `people_maintenance_loads` no cuenta las uniones de correo; la comprobación de «no anónima» lee `raw_app_meta_data` y no la columna `is_anonymous`.
 
 **Lo que no se pudo comprobar sin el Supabase alojado:** que `pgcrypto` esté en el esquema `extensions`; el inicio de
 sesión anónimo y sus códigos de error; el límite de creación de cuentas anónimas; renovar y cerrar una sesión anónima

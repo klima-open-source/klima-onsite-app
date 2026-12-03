@@ -858,6 +858,10 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
   jurídica y «Allow anonymous sign-ins» en Supabase, y confirmar con Supabase que la cuota de cuentas anónimas alcanza.
 - Un residente registra a sus almacenistas y entrega la clave en persona; si ve algo raro, restablece con un toque. **Un residente que solo tiene cédula (sin correo) no puede usar «Personas»**: esa pantalla pide una sesión de correo.
 
+### La cuenta de correo unida a una persona (qué pasa con ella)
+
+La oficina puede unir a una persona la cuenta de correo que ya tiene («Unir con cuenta de correo»). Reglas, todas **vueltas a comprobar cada vez que cuentan** (al leer lo «mío» y al heredar obras, no solo al unir): correo confirmado, no anónima y el mismo cargo que la persona. Si el rol de esa cuenta cambia después (p. ej. a administrador) o se desconfirma, se ignora y la lista de «Personas» lo marca. **Retirar** a la persona termina también las obras de su cuenta de correo unida (en el mismo paso, con una nota en el evento); **reintegrarla no las devuelve** (se asignan de nuevo); quitarle su rol en Supabase sigue siendo del dueño. **Restablecer el acceso** no toca la cuenta de correo (es un asunto del teléfono). **Quitar la cuenta** termina las obras que la persona heredó de ella y dice cuántas; las que la oficina le dio directamente se quedan.
+
 ### Cargar el listado de personal (lo corre el dueño de la base)
 
 Para tener a toda la gente registrada **antes** de que nadie abra la app. Es un script que **corre el dueño desde su terminal**, con
