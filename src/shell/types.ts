@@ -9,6 +9,10 @@ export enum ShellRoute {
   ASISTENCIA = 'Asistencia',
   ENTRAR = 'Entrar',
   KLIMA = 'Klima',
+  /** «Activar mi cuenta»: a field person's claim, from the profile of attendance. */
+  ACTIVAR = 'Activar',
+  /** «Esperando aprobación» and its siblings: what the phone's own account is waiting for. */
+  ESPERA = 'Espera',
   /** Development builds only: what the shared Klima domain needs from this phone's engine. */
   DIAGNOSTICO = 'Diagnostico',
 }
@@ -30,6 +34,8 @@ export type ShellStackParams = {
     | undefined;
   [ShellRoute.ENTRAR]: { email?: string; next?: OnsiteScreen } | undefined;
   [ShellRoute.KLIMA]: NavigatorScreenParams<OnsiteStackParams> | undefined;
+  [ShellRoute.ACTIVAR]: undefined;
+  [ShellRoute.ESPERA]: undefined;
   [ShellRoute.DIAGNOSTICO]: undefined;
 } & {
   /** Development builds only: its name lives with the gallery, never in a release bundle. */

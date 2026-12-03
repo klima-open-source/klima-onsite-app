@@ -69,6 +69,15 @@ export default defineNuxtConfig({
     // not asked to update — below it the app still sends what it has.
     nativeReportEnabled: true,
     nativeMinVersion: '',
+    // The way in with cédula and PIN has ONE kill switch, and it is in the database (`access_settings`, closed until the
+    // office opens it): GoTrue and PostgREST answer to the public key directly, so no flag here could be enforced.
+    // The routes ask for the answer to a CAPTCHA only when this is a literal `true`. It is `false`: no account is made
+    // without a valid one-time key or PIN, so a CAPTCHA no longer protects the routes. The answer is passed through to
+    // Supabase when the phone has one.
+    deviceCaptchaRequired: false,
+    // Secret that makes the digest of a cédula (`HMAC-SHA256`) unguessable from the cédula alone: at least 32
+    // characters, kept in the secrets manager. Lost, every person claims again; changed, the digests no longer match.
+    cedulaPepper: '',
     // The company bot's Discord token. Whoever holds it can act as the bot.
     discordBotToken: '',
     // Discord's API. Only overridden to point at a stand-in during local tests.

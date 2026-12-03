@@ -1,3 +1,4 @@
+import type { AccountStatus } from '~/features/people/types'
 import type { User } from '~/types/user'
 import type { RequirePermission } from '~~/server/utils/guard'
 
@@ -13,6 +14,10 @@ declare module 'h3' {
      * which installs it before any route runs. Call it at the top of a handler.
      */
     requirePermission: RequirePermission
+    /** The role the database gives this request's account when its token has none (`my_role()`), asked once. */
+    accountRole?: string
+    /** Where this request's account stands (`my_account_status()`), asked once; null when the database cannot say. */
+    accountStatus?: AccountStatus | null
   }
 }
 

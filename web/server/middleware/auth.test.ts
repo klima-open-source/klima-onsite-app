@@ -20,6 +20,10 @@ vi.mock('~~/server/utils/auth-api', async (importActual) => ({
   refreshSession,
 }))
 
+// What the database adds when a token carries no role: the repository's own test covers it, here it is a stand-in.
+const { withAccountRole } = vi.hoisted(() => ({ withAccountRole: vi.fn() }))
+vi.mock('~~/server/utils/account-repository', () => ({ withAccountRole }))
+
 const { getAuthSession, clearAuthSession, setAuthSession, getBearerToken } = vi.hoisted(() => ({
   getAuthSession: vi.fn(),
   clearAuthSession: vi.fn(),
@@ -84,6 +88,7 @@ beforeEach(() => {
   clearAuthSession.mockClear()
   setAuthSession.mockClear()
   getBearerToken.mockReset().mockReturnValue(null)
+  withAccountRole.mockReset().mockImplementation(async (_event, user) => user)
 })
 
 describe('auth middleware', () => {
@@ -328,5 +333,98 @@ describe('auth middleware with a bearer token', () => {
     expect(fetchMe.mock.calls.map((call) => call[1])).toEqual([SESSION.accessToken])
     expect(getBearerToken).not.toHaveBeenCalled()
     expect(cleared).toBe(false)
+  })
+})
+
+describe('auth middleware and the role the database gives', () => {
+  const BEARER = 'bearer-token-1'
+  const approved = { ...userWith(''), role: UserRole.STOREKEEPER }
+
+  it('a bearer account with no role in its token gets the one the database gives, asked with its own token', async () => {
+    getBearerToken.mockReturnValue(BEARER)
+    fetchMe.mockResolvedValue(userWith(''))
+    withAccountRole.mockResolvedValue(approved)
+
+    const { outcome, context } = await callAuth('/api/projects')
+
+    expect(outcome).toEqual({ kind: 'resolved' })
+    expect(withAccountRole.mock.calls[0]?.[2]).toBe(BEARER)
+    expect(context.user?.role).toBe(UserRole.STOREKEEPER)
+    expect(() => context.requirePermission('reports:create')).not.toThrow()
+    expect(() => context.requirePermission('people:register')).toThrowError(
+      expect.objectContaining({ statusCode: 403 }),
+    )
+  })
+
+  it('an account the database gives no role stays denied: 403, not a session of someone', async () => {
+    getBearerToken.mockReturnValue(BEARER)
+    fetchMe.mockResolvedValue(userWith(''))
+
+    const { context } = await callAuth('/api/projects')
+
+    expect(() => context.requirePermission('projects:read')).toThrowError(
+      expect.objectContaining({ statusCode: 403 }),
+    )
+  })
+
+  it('a cookie session gets it too', async () => {
+    fetchMe.mockResolvedValue(userWith(''))
+    withAccountRole.mockResolvedValue(approved)
+
+    const { context } = await callAuth('/api/projects', SESSION)
+
+    expect(withAccountRole.mock.calls[0]?.[2]).toBe(SESSION.accessToken)
+    expect(context.user?.role).toBe(UserRole.STOREKEEPER)
+  })
+
+  it('a renewed session gets it too', async () => {
+    fetchMe.mockRejectedValue(new AppError('UNAUTHORIZED', 'jwt expired'))
+    refreshSession.mockResolvedValue({
+      user: userWith(''),
+      session: { accessToken: 'access-new', refreshToken: 'refresh-new' },
+    })
+    withAccountRole.mockResolvedValue(approved)
+
+    const { context } = await callAuth('/api/projects', SESSION)
+
+    expect(withAccountRole.mock.calls[0]?.[2]).toBe('access-new')
+    expect(context.user?.role).toBe(UserRole.STOREKEEPER)
+  })
+
+  it('a database that cannot answer fails the request as an outage and signs nobody out', async () => {
+    getBearerToken.mockReturnValue(BEARER)
+    fetchMe.mockResolvedValue(userWith(''))
+    withAccountRole.mockRejectedValue(new AppError('NETWORK', 'down'))
+
+    const { outcome, cleared } = await callAuth('/api/projects')
+
+    expect(outcome).toEqual({ kind: 'error', status: 503 })
+    expect(cleared).toBe(false)
+  })
+
+  it('the change of PIN is resolved from its bearer token, though it sits under /api/auth', async () => {
+    getBearerToken.mockReturnValue(BEARER)
+    fetchMe.mockResolvedValue(userWith(''))
+
+    for (const path of ['/api/auth/native/pin']) {
+      const { outcome, context } = await callAuth(path)
+
+      expect(outcome).toEqual({ kind: 'resolved' })
+      expect(context.user?.id).toBe('1')
+      expect(context.accessToken).toBe(BEARER)
+    }
+  })
+
+  it('the change of PIN without a session answers 401', async () => {
+    expect((await callAuth('/api/auth/native/pin')).outcome).toEqual({ kind: 'error', status: 401 })
+  })
+
+  it('the way in stays open: login, refresh, activate and cedula-login need no session and ask nobody', async () => {
+    getBearerToken.mockReturnValue(BEARER)
+
+    for (const path of ['/api/auth/native/login', '/api/auth/native/refresh', '/api/auth/native/activate', '/api/auth/native/cedula-login']) {
+      expect((await callAuth(path)).outcome).toEqual({ kind: 'resolved' })
+    }
+    expect(fetchMe).not.toHaveBeenCalled()
   })
 })

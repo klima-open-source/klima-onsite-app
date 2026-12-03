@@ -20,6 +20,7 @@ import {
   TextRole,
   TextTone,
 } from '../ui/tokens';
+import { INVITE_TEXTS } from '../onsite/account/texts';
 import { ENTRY_TEXTS } from './texts';
 
 const LOGO_BADGE = 48;
@@ -42,6 +43,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  invite: { marginBottom: JORNADA_SPACE.lg },
   doors: { alignSelf: 'stretch', marginTop: JORNADA_SPACE.lg },
   doorsSideBySide: { flexDirection: 'row', alignItems: 'center' },
   door: { flex: 1 },
@@ -69,7 +71,15 @@ const DECORATIVE = {
  */
 export function EntryScreen(props: {
   onAttendance: () => void;
+  /** «Soy residente, almacenista o SST»: to «Activar mi cuenta». */
   onAccount: () => void;
+  /** «Soy de la oficina»: the email sign-in, for the office only. */
+  onOffice: () => void;
+  /**
+   * A gentle, closable invitation to activate an account: only given to a
+   * phone that already has an attendance profile. Nothing waits on it.
+   */
+  invite?: { onActivate: () => void; onDismiss: () => void };
   onLogoLongPress?: () => void;
 }): React.JSX.Element {
   const insets = useSafeAreaInsets();
@@ -114,6 +124,30 @@ export function EntryScreen(props: {
         ]}
       >
         <View>
+          {props.invite ? (
+            <View style={styles.invite}>
+              <Card variant={CardVariant.LIME} title={INVITE_TEXTS.title}>
+                <JText
+                  role={TextRole.BODY}
+                  tone={CARD_TEXT[CardVariant.LIME].body}
+                >
+                  {INVITE_TEXTS.body}
+                </JText>
+                <BigActionButton
+                  label={INVITE_TEXTS.activate}
+                  variant={ButtonVariant.OUTLINE}
+                  size={ButtonSize.L}
+                  onPress={props.invite.onActivate}
+                />
+                <BigActionButton
+                  label={INVITE_TEXTS.notNow}
+                  variant={ButtonVariant.QUIET}
+                  size={ButtonSize.L}
+                  onPress={props.invite.onDismiss}
+                />
+              </Card>
+            </View>
+          ) : null}
           <Card
             variant={CardVariant.SKY}
             title={ENTRY_TEXTS.attendanceCardTitle}
@@ -139,12 +173,19 @@ export function EntryScreen(props: {
             <View style={landscape ? styles.door : null}>
               <BigActionButton
                 label={ENTRY_TEXTS.accountTitle}
-                variant={ButtonVariant.QUIET}
+                sublabel={ENTRY_TEXTS.accountSubtitle}
+                variant={ButtonVariant.OUTLINE}
                 size={ButtonSize.L}
                 onPress={props.onAccount}
               />
             </View>
           </View>
+          <BigActionButton
+            label={ENTRY_TEXTS.officeTitle}
+            variant={ButtonVariant.QUIET}
+            size={ButtonSize.L}
+            onPress={props.onOffice}
+          />
         </View>
         <View style={styles.maker}>
           <JText role={TextRole.BODY} tone={TextTone.SOFT}>

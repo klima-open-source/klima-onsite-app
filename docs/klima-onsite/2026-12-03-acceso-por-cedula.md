@@ -1,5 +1,36 @@
 # Acceso por cédula: una sola entrada para la asistencia y los reportes
 
+> ## Cambio del 3 de diciembre: cédula y PIN
+>
+> **Decisión del dueño, vinculante:** «Cédula es el usuario y se pone además contraseña», precisada después: **un PIN de 4
+> caracteres, como un PIN** (acepta de 4 a 8 números). **Sin CAPTCHA y sin «la persona pide y espera aprobación».** Este
+> recuadro manda sobre todo lo que sigue; el resto del documento queda como **historia** y **no se implementa**.
+>
+> **Qué reemplaza a qué**
+>
+> | Antes (este documento, §A, §B, §D, S1–S5) | Ahora |
+> | --- | --- |
+> | El teléfono **reclama** una cédula y espera que un aprobador la apruebe (`claim_account`, `approve_claim`, `reject_claim`, cola, ventana de 25, topes por obra y día, vencimiento, códigos de obra) | Una persona de confianza **registra** al trabajador (`register_person`) y le **entrega en persona una clave de un solo uso** (8 caracteres, vence a los 7 días). No hay cola |
+> | `POST /api/auth/native/device` (cuenta anónima al abrir la app) + `claim` + `claim-status` + `claim/cancel` + `config` | La cuenta anónima se crea **solo después** de comprobar la credencial: `POST /api/auth/native/activate` (cédula + clave + PIN nuevo + versión del texto) y `POST /api/auth/native/cedula-login` (cédula + PIN, teléfono nuevo o tras reinstalar). Un intento errado **no crea ninguna cuenta**. `POST /api/auth/native/pin` cambia el PIN |
+> | Quién aprueba: oficina (los tres roles) y residente (almacenistas de su obra) | Quien **registra** y **restablece**: la oficina (los tres cargos, cualquier obra) y el residente (**solo almacenistas de su obra**). Retirar: igual; reintegrar, mover y borrar a quien nunca activó: solo la oficina |
+> | Interruptores `claims_open`, `claim_requires_code`, topes en `claim_settings` | **Un solo interruptor** en la base, `access_settings.cedula_access_enabled` (nace en falso, solo la oficina, con registro de cambios) |
+> | CAPTCHA en el registro anónimo como defensa | **Ya no hace falta** (no se crea cuenta sin clave o PIN válidos); el servidor lo deja opcional (`NUXT_DEVICE_CAPTCHA_REQUIRED`, por defecto no) |
+> | «Cédula terminada en 7890» en una tarjeta de aprobación | Lista de **personas de la obra** (`GET /api/people`) con su estado y el último aviso de seguridad («entró en otro teléfono el …», «bloqueada por intentos fallidos») y un toque para **restablecer** |
+> | Contraseña | **PIN** (en rutas, tipos y textos en español: «PIN»), 4 a 8 números, hash `bcrypt` de `pgcrypto`, nunca guardado ni registrado |
+>
+> **Lo que sigue igual:** la cuenta del teléfono es una cuenta **anónima de Supabase sin rol**; el rol sale de `people` por
+> `jwt_role()`/`account_role()` (no se escribe `auth.users` ni se usa `service_role`); la cédula solo llega a la base como HMAC
+> con pimienta del servidor (`normalizeCedula`); retirar/reintegrar; sin texto de consentimiento publicado no se activa.
+>
+> **El PIN y el bloqueo:** 4 números son 10.000 combinaciones, así que se rechazan los fáciles (todo igual, secuencias, pares
+> repetidos, años 1940–2030, los más comunes, los primeros o últimos cuatro de su cédula) y **3 fallos seguidos por cédula
+> bloquean 15 minutos, doblando hasta 24 h**, contados entre activar y entrar; el hash no lo puede leer ningún rol.
+>
+> Operación y orden de encendido: `web/docs/operacion.md`, «Acceso por cédula y PIN: encendido». Diseño de la base:
+> `web/supabase/migrations/20261203000000_cedula_accounts.sql`.
+
+---
+
 Diseño y plan, 2026-12-03. Rama `unified`. Reemplaza la entrada con Google, Apple y correo de
 [`2026-12-02-identidad-cuentas-reporte.md`](./2026-12-02-identidad-cuentas-reporte.md) §2.2, §2.7 (flujo de ID token) y las tareas
 TC.0, TC.2 y TC.8. **Todo lo demás de ese §2 sigue valiendo** (§2.5 roles y aprobación, §2.6 qué se guarda dónde, el modelo de
@@ -31,8 +62,9 @@ validación biométrica. Esto permite un login incluso sin señal.» Sin Google,
 
 | # | Qué | Dónde | Cuándo |
 | --- | --- | --- | --- |
-| 1 | Encender **«Allow anonymous sign-ins»** | Supabase › Authentication › Sign In / Providers | Antes de probar S2 en producción |
-| 2 | Subir el límite **«Rate limit for anonymous users»** (por defecto 30 por hora por IP) a 300 por hora | Supabase › Authentication › Rate Limits | Antes de S2: todas las llamadas salen de las IP de Vercel, no del teléfono |
+| 1 | **CORREGIDO (S1, ronda 1):** «Allow anonymous sign-ins» **se queda APAGADO** hasta que el CAPTCHA de registros anónimos (Turnstile/hCaptcha de Supabase) esté encendido y probado. Con el registro abierto cualquiera crea cuentas contra `/auth/v1/signup` directamente con la llave pública, sin pasar por Vercel | Supabase › Authentication › Sign In / Providers y › Attack Protection | Antes de probar S2 en producción: primero el CAPTCHA, después el interruptor |
+| 2 | **CORREGIDO (S1, ronda 1): NO subir** el límite «Rate limit for anonymous users» a 300 por hora. Subirlo amplía lo que un atacante puede crear desde su propia IP (el límite es por IP de quien llama a GoTrue; el WAF de Vercel no lo acota porque el atacante no pasa por Vercel). Se deja el valor por defecto; si la cuadrilla compartiera IP y el límite estorbara, se resuelve con el CAPTCHA, no con más cupo | Supabase › Authentication › Rate Limits | — |
+| 2b | El control real vive en la base y lo cambia solo un admin: `claim_settings` (`claims_open` nace en **falso**, `claim_requires_code` nace en **verdadero**), el código de cada obra (guardado como huella) y los topes (ventana del aprobador de 25, 100 pendientes por obra, 40 solicitudes por obra y día, 3 por cédula y día, vencimiento a 14 días, borrado a 30). Las banderas de las rutas del servidor (`NUXT_CLAIM_REQUIRES_CODE`) no se pueden hacer cumplir: PostgREST y GoTrue se llaman directo | Base de datos (`set_claim_settings`) | Abrir solo cuando el CAPTCHA esté puesto y jurídica haya publicado el texto |
 | 3 | Crear la variable privada **`NUXT_CEDULA_PEPPER`** (≥ 32 bytes aleatorios, con respaldo en el gestor de secretos) | Vercel › Environment Variables | Antes de S3 |
 | 4 | **No** poner caducidad por tiempo ni por inactividad de sesión (Pro: «Time-box user sessions», «Inactivity timeout») | Supabase › Authentication › Sessions | Nunca, o ≥ 90 días |
 | 5 | Una regla de límite de tasa en el WAF de Vercel sobre `/api/auth/native/device` y `/api/auth/native/claim` | Vercel › Firewall | Antes de S2 |
@@ -221,9 +253,16 @@ funciones `claim_account`, `pending_claims`, `approve_claim`, `reject_claim`, `c
 ### B.1 La cédula nunca en claro
 
 La cédula viaja del teléfono al servidor por TLS en el cuerpo de `POST /api/auth/native/claim`; `server/utils/cedula.ts`
-(único lugar que la ve) la normaliza a dígitos (5 a 12), calcula `HMAC-SHA256(NUXT_CEDULA_PEPPER, dígitos)` y los
-últimos 4. Solo el HMAC y los 4 dígitos llegan a la base. No se registra (ni en `logger.error`, ni en el cuerpo de
+(único lugar que la ve) la normaliza con `normalizeCedula` (`web/app/features/auth/cedula.ts`, el mismo módulo compartido
+que usa el teléfono para precargarla), calcula `HMAC-SHA256(NUXT_CEDULA_PEPPER, dígitos)` y los últimos 4. Solo el HMAC y los 4 dígitos llegan a la base. No se registra (ni en `logger.error`, ni en el cuerpo de
 errores). Único por persona: `people.cedula_hmac unique`. Pimienta, costo de perderla y razones: §2.6, sin cambios.
+
+**Regla de normalización (decidida; irreversible una vez que exista el primer reclamo real, porque solo se guarda la
+huella y cambiarla equivale a perder la pimienta):** se quitan espacios (también el espacio duro), puntos, comas,
+guiones y apóstrofes; se quitan los **ceros a la izquierda** (ninguna cédula de ciudadanía, tarjeta de identidad ni de
+extranjería empieza en 0, así que no se fusionan dos personas); deben quedar de 5 a 12 dígitos ASCII (`00000` no es una
+cédula). `0123456` y `123456` son la misma persona; `1.234.567` es `1234567`. **Cualquier letra la rechaza** con
+«La cédula no es válida.» (sin repetir lo escrito): **un pasaporte alfanumérico no puede reclamar en la v1.**
 
 ### B.2 La obra
 

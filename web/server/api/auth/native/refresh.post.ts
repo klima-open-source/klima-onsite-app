@@ -1,6 +1,7 @@
 import type { NativeSessionResponse } from '~/features/auth/types'
 import { logger } from '~/core/logger'
 import { NativeRefreshSchema } from '~/features/auth/schemas'
+import { accountOf } from '~~/server/utils/account-repository'
 import { apiError } from '~~/server/utils/api-error'
 import { isRejectedRefresh, refreshSession } from '~~/server/utils/auth-api'
 import {
@@ -21,12 +22,14 @@ export default defineEventHandler(async (event): Promise<NativeSessionResponse> 
   const { refreshToken } = parseOrRefuse(NativeRefreshSchema, await readBody(event))
 
   try {
-    const { user, session } = await refreshSession(event, refreshToken)
+    const { user: signedIn, session } = await refreshSession(event, refreshToken)
+    // The token of an approved phone carries no role; the database does. Never fails: the tokens are issued.
+    const { user, account } = await accountOf(event, signedIn, session.accessToken)
     noStore(event)
     return {
       user,
       session,
-      client: nativeClientConfig(event, user),
+      client: nativeClientConfig(event, user, account),
     } satisfies NativeSessionResponse
   } catch (err) {
     if (isRejectedRefresh(err)) throw apiError('UNAUTHORIZED', MESSAGE_SESSION_EXPIRED)

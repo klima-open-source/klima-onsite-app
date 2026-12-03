@@ -31,6 +31,7 @@ import type { Session } from '~~/server/utils/session'
 import { AppError, normalizeError } from '~/core/errors'
 import { logger } from '~/core/logger'
 import { isPublicRoute, loginUrl } from '~/features/auth/access'
+import { withAccountRole } from '~~/server/utils/account-repository'
 import { fetchMe, isRejectedRefresh, refreshSession } from '~~/server/utils/auth-api'
 import { createPermissionGuard } from '~~/server/utils/guard'
 import {
@@ -80,7 +81,11 @@ async function resolveSession(
   session: Session,
 ): Promise<{ user: User; accessToken: string }> {
   try {
-    return { user: await fetchMe(event, session.accessToken), accessToken: session.accessToken }
+    const user = await fetchMe(event, session.accessToken)
+    return {
+      user: await withAccountRole(event, user, session.accessToken),
+      accessToken: session.accessToken,
+    }
   } catch (err) {
     if (!TOKEN_REJECTED.includes(normalizeError(err).code)) throw err
   }
@@ -88,7 +93,10 @@ async function resolveSession(
   try {
     const renewed = await refreshSession(event, session.refreshToken)
     setAuthSession(event, renewed.session)
-    return { user: renewed.user, accessToken: renewed.session.accessToken }
+    return {
+      user: await withAccountRole(event, renewed.user, renewed.session.accessToken),
+      accessToken: renewed.session.accessToken,
+    }
   } catch (err) {
     throw isRejectedRefresh(err) ? new AppError('UNAUTHORIZED', normalizeError(err).message) : err
   }
@@ -145,7 +153,7 @@ export default defineEventHandler(async (event) => {
 /** A native client: never refreshed here, never answered with cookies or a redirect. */
 async function resolveBearer(event: H3Event, accessToken: string): Promise<void> {
   try {
-    event.context.user = await fetchMe(event, accessToken)
+    event.context.user = await withAccountRole(event, await fetchMe(event, accessToken), accessToken)
     event.context.accessToken = accessToken
   } catch (err) {
     if (TOKEN_REJECTED.includes(normalizeError(err).code)) {

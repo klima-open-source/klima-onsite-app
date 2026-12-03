@@ -1,7 +1,7 @@
 import type { User } from '~/types/user'
 import { describe, expect, it } from 'vitest'
 import { UserRole } from '~/types/user'
-import { loginUrl, pageAccess } from './access'
+import { isPublicRoute, loginUrl, pageAccess } from './access'
 import { decodeRedirect } from './redirect'
 
 // The page half of authorization. Both the route middleware and — through it —
@@ -29,6 +29,24 @@ describe('pageAccess', () => {
   it('leaves the scheduled jobs to check their own secret: no session can reach them', () => {
     expect(pageAccess(null, '/cron/reminders')).toBe('public')
     expect(pageAccess(null, '/cronograma')).toBe('unauthenticated')
+  })
+
+  it('keeps the change of PIN closed, though it sits under /api/auth, and the way in open', () => {
+    // The change of PIN is asked by a signed-in person: the session is resolved for it, while the rest of /api/auth
+    // stays the way in.
+    expect(isPublicRoute('/api/auth/native/pin')).toBe(false)
+    expect(pageAccess(null, '/api/auth/native/pin')).toBe('unauthenticated')
+    for (const path of [
+      '/api/auth/native/login',
+      '/api/auth/native/refresh',
+      '/api/auth/native/logout',
+      '/api/auth/native/activate',
+      '/api/auth/native/cedula-login',
+      '/api/auth/native/pins',
+      '/api/auth/login',
+    ]) {
+      expect(isPublicRoute(path)).toBe(true)
+    }
   })
 
   it('sends a visitor without a session to sign in', () => {
@@ -69,5 +87,22 @@ describe('loginUrl', () => {
 
     expect(url.pathname).toBe('/login')
     expect(decodeRedirect(url.searchParams.get('redirect'))).toBe('/reports/2024?page=2')
+  })
+
+})
+
+describe('«Personas»', () => {
+  it('opens «Personas» to the office and the resident, and to nobody else', () => {
+    const allowed = [UserRole.ADMIN, UserRole.RESIDENT]
+    for (const role of Object.values(UserRole)) {
+      const expected = allowed.includes(role) ? 'allowed' : 'forbidden'
+      expect(pageAccess(userWith(role), '/personas')).toBe(expected)
+    }
+  })
+
+  it('denies «Personas» to a role-less session and to one the app does not know', () => {
+    expect(pageAccess(userWith(''), '/personas')).toBe('forbidden')
+    expect(pageAccess(userWith('invitado'), '/personas')).toBe('forbidden')
+    expect(pageAccess(null, '/personas')).toBe('unauthenticated')
   })
 })

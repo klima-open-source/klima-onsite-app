@@ -1,0 +1,445 @@
+import type { H3Event } from 'h3'
+import { isError } from 'h3'
+import { FetchError } from 'ofetch'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  AccessEventKind,
+  AccessStatus,
+  ClaimableRole,
+  ImportOutcome,
+} from '~/features/people/types'
+import {
+  listPeople,
+  loadAccessSwitch,
+  movePerson,
+  registerPeopleBulk,
+  registerPerson,
+  reinstatePerson,
+  resetAccess,
+  retirePerson,
+  setAccessEnabled,
+} from './people-repository'
+
+// The calls to the database's functions of people: what is sent (the caller's own token, the names of the arguments),
+// what is read back, and how a refusal reaches the person — in the words the database wrote.
+
+vi.mock('~/core/logger', () => ({ logger: { error: vi.fn(() => 'logged') } }))
+
+const fetcher = vi.fn()
+const event = { context: { accessToken: 'user-token' } } as unknown as H3Event
+
+function failure(status: number, data: unknown): FetchError {
+  const error = new FetchError(`[POST] "https://supabase.test/rest/v1/rpc/x": ${status} Error`)
+  error.response = { status } as Response
+  error.data = data
+  return error
+}
+
+async function refusalOf(run: () => Promise<unknown>) {
+  try {
+    await run()
+  } catch (err) {
+    if (!isError(err)) throw err
+    return { status: err.statusCode, data: err.data as unknown }
+  }
+  throw new Error('it did not refuse')
+}
+
+const PERSON_ID = '00000000-0000-4000-8000-00000000000a'
+const PROJECT_ID = '10000000-0000-4000-8000-000000000001'
+
+beforeEach(() => {
+  fetcher.mockReset()
+  vi.stubGlobal('$fetch', fetcher)
+})
+
+describe('registerPerson', () => {
+  const INPUT = {
+    projectId: PROJECT_ID,
+    cedulaDigest: 'a'.repeat(64),
+    cedulaLast4: '7890',
+    name: 'Ana Pérez',
+    company: 'Solé',
+    role: ClaimableRole.STOREKEEPER,
+    callerIsOffice: false,
+  }
+  const REGISTERED_ROW = {
+    outcome: 'registrada',
+    person_id: PERSON_ID,
+    activation_key: 'K7M2QX9A',
+    existing_project_code: null,
+    existing_project_name: null,
+    existing_status: null,
+    project_code: '0054',
+    project_name: 'Magangué',
+  }
+
+  it("sends the digest and the person with the caller's own token, and nothing of the cédula", async () => {
+    fetcher.mockResolvedValue([REGISTERED_ROW])
+
+    await registerPerson(event, INPUT)
+
+    expect(fetcher).toHaveBeenCalledWith(
+      '/rest/v1/rpc/register_person',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ Authorization: 'Bearer user-token' }),
+        body: {
+          p_project_id: PROJECT_ID,
+          p_cedula_hmac: 'a'.repeat(64),
+          p_last4: '7890',
+          p_name: 'Ana Pérez',
+          p_company: 'Solé',
+          p_role: 'almacenista',
+        },
+      }),
+    )
+  })
+
+  it('gives back the key once and the row the list will show her, with what the caller may do', async () => {
+    fetcher.mockResolvedValue([REGISTERED_ROW])
+
+    const answer = await registerPerson(event, INPUT)
+    const office = await registerPerson(event, { ...INPUT, callerIsOffice: true })
+
+    expect(answer).toEqual({
+      registered: {
+        activationKey: 'K7M2QX9A',
+        person: {
+          id: PERSON_ID,
+          name: 'Ana Pérez',
+          cedulaLast4: '7890',
+          company: 'Solé',
+          role: ClaimableRole.STOREKEEPER,
+          status: AccessStatus.REGISTERED,
+          project: { id: PROJECT_ID, code: '0054', name: 'Magangué' },
+          lastEvent: { kind: AccessEventKind.REGISTERED, at: expect.any(String) },
+          canReset: true,
+          canRetire: true,
+          canReinstate: false,
+          canMove: false,
+        },
+      },
+    })
+    expect('registered' in office && office.registered.person.canMove).toBe(true)
+  })
+
+  it('says where a cédula already is, with no key, for whoever the database lets know', async () => {
+    fetcher.mockResolvedValue([
+      {
+        outcome: 'ya_registrada',
+        person_id: PERSON_ID,
+        activation_key: null,
+        existing_project_code: '0054',
+        existing_project_name: 'Magangué',
+        existing_status: 'registrada',
+        project_code: null,
+        project_name: null,
+      },
+    ])
+
+    expect(await registerPerson(event, INPUT)).toEqual({
+      already: { personId: PERSON_ID, projectName: 'Magangué', status: 'registrada' },
+    })
+  })
+
+  it('says only that she exists when the database hides where', async () => {
+    fetcher.mockResolvedValue([
+      {
+        outcome: 'ya_registrada',
+        person_id: null,
+        activation_key: null,
+        existing_project_code: null,
+        existing_project_name: null,
+        existing_status: null,
+        project_code: null,
+        project_name: null,
+      },
+    ])
+
+    expect(await registerPerson(event, INPUT)).toEqual({
+      already: { personId: null, projectName: null, status: null },
+    })
+  })
+
+  it.each([
+    ['42501', 403, 'FORBIDDEN'],
+    ['22023', 400, 'BAD_REQUEST'],
+    ['54000', 429, 'CONFLICT'],
+  ])(
+    'puts a refusal %s in the words the database wrote, with status %i',
+    async (code, status, kind) => {
+      fetcher.mockRejectedValue(failure(400, { code, message: 'Lo dice la base.' }))
+
+      expect(await refusalOf(() => registerPerson(event, INPUT))).toEqual({
+        status,
+        data: { status: kind, message: 'Lo dice la base.' },
+      })
+    },
+  )
+
+  it('refuses an answer that is not what the database promises', async () => {
+    fetcher.mockResolvedValue([{ outcome: 'aprobada' }])
+
+    await expect(registerPerson(event, INPUT)).rejects.toThrow()
+  })
+
+  it("does not put anything else in the person's mouth: an outage is the transport's generic answer", async () => {
+    fetcher.mockRejectedValue(failure(500, { message: 'relation "people" does not exist' }))
+
+    const { data } = await refusalOf(() => registerPerson(event, INPUT))
+
+    expect(JSON.stringify(data)).not.toContain('people')
+  })
+})
+
+describe('registerPeopleBulk', () => {
+  const ROW = {
+    cedulaDigest: 'a'.repeat(64),
+    cedulaLast4: '7890',
+    name: 'Persona Uno',
+    company: 'Solé',
+    role: 'almacenista',
+    projectId: PROJECT_ID,
+  }
+
+  it('sends the rows with their digests, in order, and gives back one outcome per row, in order, with nothing of the row', async () => {
+    fetcher.mockResolvedValue([
+      { idx: 1, outcome: 'cedula_invalida' },
+      { idx: 0, outcome: 'creada' },
+      { idx: 2, outcome: 'ya_registrada' },
+    ])
+
+    const answer = await registerPeopleBulk(event, [
+      ROW,
+      { ...ROW, cedulaDigest: null, cedulaLast4: null, projectId: undefined },
+      { ...ROW, role: 'admin' },
+    ])
+
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/register_people_bulk')
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      headers: expect.objectContaining({ Authorization: 'Bearer user-token' }),
+      body: {
+        p_rows: [
+          {
+            cedula_hmac: 'a'.repeat(64),
+            last4: '7890',
+            name: 'Persona Uno',
+            company: 'Solé',
+            role: 'almacenista',
+            project_id: PROJECT_ID,
+          },
+          {
+            cedula_hmac: null,
+            last4: null,
+            name: 'Persona Uno',
+            company: 'Solé',
+            role: 'almacenista',
+            project_id: null,
+          },
+          {
+            cedula_hmac: 'a'.repeat(64),
+            last4: '7890',
+            name: 'Persona Uno',
+            company: 'Solé',
+            role: 'admin',
+            project_id: PROJECT_ID,
+          },
+        ],
+      },
+    })
+    expect(answer).toEqual([
+      { index: 0, outcome: ImportOutcome.CREATED },
+      { index: 1, outcome: ImportOutcome.INVALID_CEDULA },
+      { index: 2, outcome: ImportOutcome.ALREADY_REGISTERED },
+    ])
+  })
+
+  it("refuses an outcome it does not know, and says «only the office» in the database's words", async () => {
+    fetcher.mockResolvedValue([{ idx: 0, outcome: 'aprobada' }])
+    await expect(registerPeopleBulk(event, [ROW])).rejects.toThrow()
+
+    fetcher.mockRejectedValue(
+      failure(403, { code: '42501', message: 'Solo la oficina importa personas.' }),
+    )
+    expect(await refusalOf(() => registerPeopleBulk(event, [ROW]))).toEqual({
+      status: 403,
+      data: { status: 'FORBIDDEN', message: 'Solo la oficina importa personas.' },
+    })
+  })
+})
+
+describe('resetAccess', () => {
+  it('asks for a new key for the person and gives it back', async () => {
+    fetcher.mockResolvedValue('Z3N8MP4Q')
+
+    expect(await resetAccess(event, PERSON_ID)).toBe('Z3N8MP4Q')
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/reset_access')
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ body: { p_person_id: PERSON_ID } })
+  })
+
+  it('refuses an answer that is not a key', async () => {
+    fetcher.mockResolvedValue({ key: 'x' })
+
+    await expect(resetAccess(event, PERSON_ID)).rejects.toThrow()
+  })
+})
+
+const PERSON_ROW = {
+  id: PERSON_ID,
+  full_name: 'Nora Almacén',
+  cedula_last4: '0001',
+  company: 'Solé',
+  role: 'almacenista',
+  status: 'activo',
+  project_id: PROJECT_ID,
+  project_code: '0054',
+  project_name: 'Magangué',
+  can_retire: true,
+  blocked: false,
+  last_event: 'activada',
+  last_event_at: '2026-12-03T10:00:00.000Z',
+  can_reset: true,
+  can_reinstate: false,
+  can_move: false,
+}
+
+describe('listPeople', () => {
+  it('asks for a page and one row more, and gives the row of each person with what the caller may do and no digest', async () => {
+    fetcher.mockResolvedValue([{ ...PERSON_ROW, cedula_hmac: 'leaked' }])
+
+    const page = await listPeople(event, 2)
+
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ body: { p_limit: 51, p_offset: 50 } })
+    expect(page).toEqual({
+      hasMore: false,
+      items: [
+        {
+          id: PERSON_ID,
+          name: 'Nora Almacén',
+          cedulaLast4: '0001',
+          company: 'Solé',
+          role: ClaimableRole.STOREKEEPER,
+          status: AccessStatus.ACTIVE,
+          project: { id: PROJECT_ID, code: '0054', name: 'Magangué' },
+          lastEvent: { kind: AccessEventKind.ACTIVATED, at: '2026-12-03T10:00:00.000Z' },
+          canReset: true,
+          canRetire: true,
+          canReinstate: false,
+          canMove: false,
+        },
+      ],
+    })
+    expect(JSON.stringify(page)).not.toContain('leaked')
+  })
+
+  it.each([
+    ['registrada', false, AccessStatus.REGISTERED],
+    ['activo', false, AccessStatus.ACTIVE],
+    ['activo', true, AccessStatus.BLOCKED],
+    ['registrada', true, AccessStatus.BLOCKED],
+    ['retirado', false, AccessStatus.RETIRED],
+    ['retirado', true, AccessStatus.RETIRED],
+  ])('names a person %s (locked: %s) %s', async (status, blocked, expected) => {
+    fetcher.mockResolvedValue([{ ...PERSON_ROW, status, blocked }])
+
+    expect((await listPeople(event, 1)).items[0]?.status).toBe(expected)
+  })
+
+  it.each([
+    ['registrada', AccessEventKind.REGISTERED],
+    ['activada', AccessEventKind.ACTIVATED],
+    ['entro_en_otro_telefono', AccessEventKind.NEW_PHONE],
+    ['bloqueada', AccessEventKind.LOCKED],
+    ['clave_restablecida', AccessEventKind.RESET],
+  ])('names the event %s %s', async (event_, kind) => {
+    fetcher.mockResolvedValue([{ ...PERSON_ROW, last_event: event_ }])
+
+    expect((await listPeople(event, 1)).items[0]?.lastEvent?.kind).toBe(kind)
+  })
+
+  it('reads a person imported with no project as one with none', async () => {
+    fetcher.mockResolvedValue([
+      { ...PERSON_ROW, project_id: null, project_code: null, project_name: null },
+    ])
+
+    expect((await listPeople(event, 1)).items[0]?.project).toBeNull()
+  })
+
+  it('says no event when there is none, and says there is more when the extra row comes', async () => {
+    fetcher.mockResolvedValue([
+      { ...PERSON_ROW, last_event: null, last_event_at: null },
+      ...Array.from({ length: 50 }, () => PERSON_ROW),
+    ])
+
+    const page = await listPeople(event, 1)
+
+    expect(page.items[0]?.lastEvent).toBeNull()
+    expect(page.hasMore).toBe(true)
+    expect(page.items).toHaveLength(50)
+  })
+
+  it('refuses a row that is not what the database promises', async () => {
+    fetcher.mockResolvedValue([{ ...PERSON_ROW, role: 'admin' }])
+    await expect(listPeople(event, 1)).rejects.toThrow()
+    fetcher.mockResolvedValue([{ ...PERSON_ROW, last_event: 'algo' }])
+    await expect(listPeople(event, 1)).rejects.toThrow()
+  })
+})
+
+describe('retiring, reinstating and moving', () => {
+  it('send the names of their arguments', async () => {
+    fetcher.mockResolvedValue(null)
+
+    await retirePerson(event, PERSON_ID)
+    await reinstatePerson(event, PERSON_ID)
+    await movePerson(event, PERSON_ID, PROJECT_ID)
+
+    expect(
+      fetcher.mock.calls.map(([path, options]) => [path, (options as { body: unknown }).body]),
+    ).toEqual([
+      ['/rest/v1/rpc/retire_person', { p_person_id: PERSON_ID }],
+      ['/rest/v1/rpc/reinstate_person', { p_person_id: PERSON_ID }],
+      ['/rest/v1/rpc/move_person', { p_person_id: PERSON_ID, p_project_id: PROJECT_ID }],
+    ])
+  })
+
+  it('put a refusal in the words the database wrote', async () => {
+    fetcher.mockRejectedValue(
+      failure(403, { code: '42501', message: 'No puedes retirar a esa persona.' }),
+    )
+
+    expect(await refusalOf(() => retirePerson(event, PERSON_ID))).toEqual({
+      status: 403,
+      data: { status: 'FORBIDDEN', message: 'No puedes retirar a esa persona.' },
+    })
+  })
+})
+
+describe('the kill switch', () => {
+  it('reads whether it is open', async () => {
+    fetcher.mockResolvedValue([{ cedula_access_enabled: true }])
+
+    expect(await loadAccessSwitch(event)).toEqual({ enabled: true })
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      query: { select: 'cedula_access_enabled', limit: 1 },
+    })
+  })
+
+  it('reads an empty answer, which is what a caller without the right gets, as a failure', async () => {
+    fetcher.mockResolvedValue([])
+
+    await expect(loadAccessSwitch(event)).rejects.toThrow()
+  })
+
+  it('opens and closes it by the name of its argument', async () => {
+    fetcher.mockResolvedValue(null)
+
+    await setAccessEnabled(event, true)
+
+    expect(fetcher.mock.calls[0]).toEqual([
+      '/rest/v1/rpc/set_cedula_access',
+      expect.objectContaining({ body: { p_enabled: true } }),
+    ])
+  })
+})

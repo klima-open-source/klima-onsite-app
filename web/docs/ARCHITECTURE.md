@@ -415,6 +415,22 @@ Funciones (las `security definer` empiezan por comprobar quién llama):
 
 ## Roles y RLS
 
+**Acceso por cédula y PIN (`20261203000000`).** La cédula es el usuario y se pone además un PIN. Quien lo merece **registra** a
+un trabajador (`register_person`: la oficina, los tres cargos de obra en cualquier obra; el residente, almacenista de su obra) y
+le entrega en persona una clave de un solo uso; el trabajador entra con cédula + clave y se pone su PIN de 4 a 8 números
+(`activate_account`), y en un teléfono nuevo entra con cédula + PIN (`sign_in_with_cedula`), lo que mueve el vínculo y deja al
+teléfono anterior sin rol al instante. Además del rol del token, una persona activa tiene su rol en `people.role` (tipo
+`claimable_role`: `residente`, `sst`, `almacenista`; ningún rol de oficina cabe ahí). `jwt_role()` es el único lugar donde se
+lee: primero el del token, y si no hay, el de la persona activa ligada a `auth.uid()` (`approved_role()`). La cuenta del
+teléfono es anónima y no tiene rol: no lee ni escribe nada (`record_location_pings`, `record_usage_events` y las suscripciones
+push piden rol por un disparador). La cédula solo existe como HMAC calculado por el servidor (`people.cedula_hmac`); la clave y
+el PIN, solo como `crypt(…, gen_salt('bf', 12))` de `pgcrypto` en `person_credentials`: ningún rol de la API, ni la oficina,
+lee esas columnas. Los intentos fallidos se cuentan **por cédula** (conocida o no) en `access_attempts`: 3 seguidos bloquean 15
+minutos y el bloqueo se duplica hasta 24 horas; todo fallo responde igual y corre un `crypt`. El interruptor es
+`access_settings.cedula_access_enabled` (nace en falso, solo la oficina). Retirar, reintegrar, mover o restablecer a una
+persona deja un evento en `people_events` (solo se agrega) con el nombre de quien actuó, y termina su asignación en la misma
+sentencia (`people_end_assignments`).
+
 El rol vive en `app_metadata.role` del usuario de Supabase Auth, que solo la `service_role` puede
 escribir. Una cuenta nueva no tiene rol y no puede hacer nada. Un solo rol por cuenta, y cuatro
 **capacidades** que se suman en la base:
