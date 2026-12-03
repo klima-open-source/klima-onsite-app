@@ -155,7 +155,7 @@ describe('after a confirmation, the platform is told', () => {
     const { connector, received } = fakeConnector(new Error('socket hang up'), { outcome: PushOutcome.SENT, externalRef: 'PLAT-2' })
     inventoryConnector.mockReturnValue(connector)
     listPushable.mockResolvedValue([pending(), pending({ id: '60000000-0000-4000-8000-000000000002' })])
-    const logged = vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+    const logged = vi.spyOn(logger, 'error').mockImplementation(() => 'logged')
 
     await expect(pushPendingMovements(event)).resolves.toBeUndefined()
 
@@ -168,7 +168,7 @@ describe('after a confirmation, the platform is told', () => {
     inventoryConnector.mockReturnValue(fakeConnector({ outcome: PushOutcome.SENT, externalRef: 'PLAT-3' }).connector)
     listPushable.mockResolvedValue([pending(), pending({ id: '60000000-0000-4000-8000-000000000002' })])
     recordPush.mockRejectedValueOnce(new Error('base caída'))
-    vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+    vi.spyOn(logger, 'error').mockImplementation(() => 'logged')
 
     await pushPendingMovements(event)
 
@@ -177,7 +177,7 @@ describe('after a confirmation, the platform is told', () => {
 
   it('never throws, whatever fails', async () => {
     listMyAccountIds.mockRejectedValue(new Error('sin base'))
-    vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+    vi.spyOn(logger, 'error').mockImplementation(() => 'logged')
 
     await expect(pushPendingMovements(event)).resolves.toBeUndefined()
     expect(recordPush).not.toHaveBeenCalled()
@@ -219,7 +219,7 @@ describe('with no platform connected (today)', () => {
     )
     inventoryConnector.mockImplementation(real)
     listPushable.mockResolvedValue([pending({ externalAttempts: 2, externalSyncState: ExternalSyncState.FAILED })])
-    const logged = vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+    const logged = vi.spyOn(logger, 'error').mockImplementation(() => 'logged')
 
     await pushPendingMovements(event)
     await pushPendingMovements(event)
@@ -239,7 +239,7 @@ describe('with no platform connected (today)', () => {
     )
     inventoryConnector.mockImplementation(real)
     listPushable.mockResolvedValue([pending({ externalSyncState: ExternalSyncState.NOT_CONFIGURED })])
-    vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+    vi.spyOn(logger, 'error').mockImplementation(() => 'logged')
 
     await pushPendingMovements(event)
 
@@ -249,7 +249,7 @@ describe('with no platform connected (today)', () => {
   it('never throws, and the factory returns a connector whose only answer is «not configured»', async () => {
     const real = await vi.importActual<typeof import('~~/server/utils/inventory-connector')>('~~/server/utils/inventory-connector')
     const connector = real.inventoryConnector(event)
-    vi.spyOn(logger, 'error').mockImplementation(() => undefined)
+    vi.spyOn(logger, 'error').mockImplementation(() => 'logged')
 
     await expect(connector.pushMovement({} as MovementToPush)).resolves.toEqual({ outcome: PushOutcome.NOT_CONFIGURED })
     expect(connector.findItem).toBeUndefined()

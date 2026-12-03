@@ -104,3 +104,9 @@ export interface SyncedMovement extends InventoryMovement {
   externalError: string | null
   externalAttempts: number
 }
+
+/** The office's list: every confirmed movement, or only those that have not reached the platform. */
+export enum SyncFilter {
+  ALL = 'all',
+  UNSENT = 'unsent',
+}
