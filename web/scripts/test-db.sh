@@ -109,3 +109,59 @@ SQL
   wait
   run -f "$ROOT/supabase/tests/ledger-concurrency.sql"
 fi
+
+# The way in under concurrency: an entry against a retirement, an activation against a reset and against itself. One
+# session holds the person's lock inside an open transaction for a second and a half; the other arrives meanwhile and
+# must wait, and then find the person as the first one left her.
+echo "Access checks: entries and changes of a person race."
+run -f "$ROOT/supabase/tests/access-concurrency-setup.sql"
+cc() { run -At -c "select v from test.cc where k = '$1'"; }
+X_CEDULA=2000000001; Y_CEDULA=2000000002; Z_CEDULA=2000000003; W_CEDULA=2000000004; Q_CEDULA=2000000005
+# B's attempt: records what it was answered and how long it waited. $1 name, $2 SQL expression giving the jsonb.
+timed() {
+  run -At -f - <<SQL
+select clock_timestamp() as t0 \gset
+select $2 ->> 'outcome' as outcome \gset
+insert into test.cc_results (k, outcome, waited_ms)
+values ('$1', :'outcome', round(extract(epoch from clock_timestamp() - :'t0'::timestamptz) * 1000));
+SQL
+}
+# 1. A retires X while B tries to enter as her from a new device.
+run -c "begin; select test.sign_in_as('ana'); select public.retire_person(test.cc('x_person')::uuid); reset role; select pg_sleep(1.5); commit;" &
+a_pid=$!
+sleep 0.5
+timed b_retired_entry "test.try_pin('$(cc d1)'::uuid, '$X_CEDULA', '7351')"
+wait "$a_pid"
+# 2. A enters as Q from a new device and holds; B retires Q meanwhile.
+run -c "begin; insert into test.cc_results (k, outcome) select 'a_entry_then_retire', test.try_pin('$(cc d2)'::uuid, '$Q_CEDULA', '7351') ->> 'outcome'; select pg_sleep(1.5); commit;" &
+a_pid=$!
+sleep 0.5
+run -c "begin; select test.sign_in_as('ana'); select public.retire_person(test.person_id('$Q_CEDULA')); reset role; commit;"
+wait "$a_pid"
+# 3. A resets Y and holds; B activates her with the key A replaced.
+run -f - <<SQL &
+begin;
+select test.sign_in_as('dario');
+select test.reset_key(test.cc('y_person')::uuid) as k \gset
+reset role;
+insert into test.cc values ('k_y2', :'k');
+select pg_sleep(1.5);
+commit;
+SQL
+a_pid=$!
+sleep 0.5
+timed b_old_key "test.try_key('$(cc d3)'::uuid, '$Y_CEDULA', '$(cc k_y)')"
+wait "$a_pid"
+timed y_new_key "test.try_key('$(cc d4)'::uuid, '$Y_CEDULA', '$(cc k_y2)')"
+# 4. Two activations with the same key at once.
+timed z_1 "test.try_key('$(cc d5)'::uuid, '$Z_CEDULA', '$(cc k_z)')" &
+timed z_2 "test.try_key('$(cc d6)'::uuid, '$Z_CEDULA', '$(cc k_z)')" &
+wait
+# 5. A activates W and holds; B resets her meanwhile.
+run -c "begin; insert into test.cc_results (k, outcome) select 'w_activate', test.try_key('$(cc d9)'::uuid, '$W_CEDULA', '$(cc k_w)') ->> 'outcome'; select pg_sleep(1.5); commit;" &
+a_pid=$!
+sleep 0.5
+run -c "begin; select test.sign_in_as('dario'); select test.reset_key(test.cc('w_person')::uuid); reset role; commit;"
+wait "$a_pid"
+run -f "$ROOT/supabase/tests/access-concurrency.sql"
+echo "Access checks: the races end as the first one left the person."

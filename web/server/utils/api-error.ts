@@ -67,3 +67,12 @@ export function conflictError(message: string, payload: Record<string, unknown>)
     data: { status: 'CONFLICT', message, payload },
   })
 }
+
+/** 403 with something the caller needs to act on (what to ask for) in `payload`. */
+export function forbiddenError(message: string, payload: Record<string, unknown>) {
+  return createError({
+    statusCode: 403,
+    statusMessage: 'FORBIDDEN',
+    data: { status: 'FORBIDDEN', message, payload },
+  })
+}

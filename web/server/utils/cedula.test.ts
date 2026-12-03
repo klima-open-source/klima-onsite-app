@@ -2,7 +2,7 @@ import type { H3Event } from 'h3'
 import { createHmac } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { isError } from 'h3'
-import { cedulaDigest, refuseEasyPin, tryCedulaDigest } from './cedula'
+import { cedulaDigest, credentialMac, refuseEasyPin, SecretKind, tryCedulaDigest } from './cedula'
 
 // The only place a cédula is seen. What leaves it is a digest and the last four digits; what is asserted is that
 // the digest is the HMAC the documentation says, that typing a cédula differently does not change it, that another
@@ -163,5 +163,27 @@ describe('tryCedulaDigest', () => {
 
     const { status } = await refusal(() => tryCedulaDigest(event, '1234567'))
     expect(status).toBe(500)
+  })
+})
+
+describe('credentialMac', () => {
+  it('is the HMAC of the kind and the secret under the pepper, in hex', () => {
+    expect(credentialMac(event, SecretKind.PIN, '7351')).toBe(createHmac('sha256', PEPPER).update('pin:7351').digest('hex'))
+    expect(credentialMac(event, SecretKind.KEY, 'K7M2QX9A')).toBe(createHmac('sha256', PEPPER).update('key:K7M2QX9A').digest('hex'))
+  })
+
+  it('is not the same for a key and a PIN that read alike, nor under another pepper, and is never the secret', () => {
+    expect(credentialMac(event, SecretKind.PIN, '7351')).not.toBe(credentialMac(event, SecretKind.KEY, '7351'))
+    const before = credentialMac(event, SecretKind.PIN, '7351')
+    withPepper('otra-pimienta-de-prueba-que-pasa-de-treinta-y-dos-caracteres')
+    expect(credentialMac(event, SecretKind.PIN, '7351')).not.toBe(before)
+    expect(before).toMatch(/^[0-9a-f]{64}$/)
+    expect(before).not.toContain('7351')
+  })
+
+  it('refuses to work without a pepper', async () => {
+    withPepper('')
+
+    expect((await refusal(() => credentialMac(event, SecretKind.PIN, '7351'))).status).toBe(500)
   })
 })

@@ -61,12 +61,12 @@ describe('registerPerson', () => {
     name: 'Ana Pérez',
     company: 'Solé',
     role: ClaimableRole.STOREKEEPER,
+    keyMac: 'b'.repeat(64),
     callerIsOffice: false,
   }
   const REGISTERED_ROW = {
     outcome: 'registrada',
     person_id: PERSON_ID,
-    activation_key: 'K7M2QX9A',
     existing_project_code: null,
     existing_project_name: null,
     existing_status: null,
@@ -91,12 +91,13 @@ describe('registerPerson', () => {
           p_name: 'Ana Pérez',
           p_company: 'Solé',
           p_role: 'almacenista',
+          p_key_mac: 'b'.repeat(64),
         },
       }),
     )
   })
 
-  it('gives back the key once and the row the list will show her, with what the caller may do', async () => {
+  it('gives back the row the list will show her, with what the caller may do, and no key (it is the route\'s)', async () => {
     fetcher.mockResolvedValue([REGISTERED_ROW])
 
     const answer = await registerPerson(event, INPUT)
@@ -104,7 +105,6 @@ describe('registerPerson', () => {
 
     expect(answer).toEqual({
       registered: {
-        activationKey: 'K7M2QX9A',
         person: {
           id: PERSON_ID,
           name: 'Ana Pérez',
@@ -129,7 +129,6 @@ describe('registerPerson', () => {
       {
         outcome: 'ya_registrada',
         person_id: PERSON_ID,
-        activation_key: null,
         existing_project_code: '0054',
         existing_project_name: 'Magangué',
         existing_status: 'registrada',
@@ -148,7 +147,6 @@ describe('registerPerson', () => {
       {
         outcome: 'ya_registrada',
         person_id: null,
-        activation_key: null,
         existing_project_code: null,
         existing_project_name: null,
         existing_status: null,
@@ -270,18 +268,25 @@ describe('registerPeopleBulk', () => {
 })
 
 describe('resetAccess', () => {
-  it('asks for a new key for the person and gives it back', async () => {
-    fetcher.mockResolvedValue('Z3N8MP4Q')
+  it('sends the digest of the new key for the person, never the key, with the caller\'s own token', async () => {
+    fetcher.mockResolvedValue(null)
 
-    expect(await resetAccess(event, PERSON_ID)).toBe('Z3N8MP4Q')
+    await resetAccess(event, PERSON_ID, 'c'.repeat(64))
+
     expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/reset_access')
-    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ body: { p_person_id: PERSON_ID } })
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      headers: expect.objectContaining({ Authorization: 'Bearer user-token' }),
+      body: { p_person_id: PERSON_ID, p_key_mac: 'c'.repeat(64) },
+    })
   })
 
-  it('refuses an answer that is not a key', async () => {
-    fetcher.mockResolvedValue({ key: 'x' })
+  it('puts a refusal in the words the database wrote', async () => {
+    fetcher.mockRejectedValue(failure(403, { code: '42501', message: 'No puedes restablecer a esa persona.' }))
 
-    await expect(resetAccess(event, PERSON_ID)).rejects.toThrow()
+    expect(await refusalOf(() => resetAccess(event, PERSON_ID, 'c'.repeat(64)))).toEqual({
+      status: 403,
+      data: { status: 'FORBIDDEN', message: 'No puedes restablecer a esa persona.' },
+    })
   })
 })
 

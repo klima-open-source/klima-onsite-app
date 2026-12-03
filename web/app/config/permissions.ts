@@ -241,11 +241,16 @@ export const AUTH_PUBLIC_ROUTE_PREFIXES = [
 ] as const
 
 /**
- * Under a public prefix and still not open: the door a signed-in person uses to change her PIN. The session is
- * resolved for it (the handler has to know whose PIN it is). An exception to `AUTH_PUBLIC_ROUTE_PREFIXES` by route,
- * whole segments only: the way in (`/api/auth/native/login`, `/refresh`, `/activate`, `/cedula-login`) stays open.
+ * Under a public prefix and still not open: the doors a device account uses with its own session — to enter (`activate`,
+ * `cedula-login`: the database counts every failure against that device, so the session is resolved for them) and to change
+ * a PIN. An exception to `AUTH_PUBLIC_ROUTE_PREFIXES` by route, whole segments only: the way to GET a device account
+ * (`/api/auth/native/device`) and `login`, `refresh` and `logout` stay open.
  */
-export const AUTH_SESSION_ROUTES = ['/api/auth/native/pin'] as const
+export const AUTH_SESSION_ROUTES = [
+  '/api/auth/native/pin',
+  '/api/auth/native/activate',
+  '/api/auth/native/cedula-login',
+] as const
 
 /**
  * Which permission each **page** needs. Pages are a tree the user navigates, so

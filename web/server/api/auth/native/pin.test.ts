@@ -1,5 +1,6 @@
 import type { H3Event } from 'h3'
 import { isError } from 'h3'
+import { createHmac } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AccessOutcome } from '~/features/people/types'
 import { UserRole } from '~/types/user'
@@ -13,6 +14,9 @@ vi.mock('~~/server/utils/access-repository', () => access)
 
 const logged = vi.hoisted(() => ({ error: vi.fn(() => 'logged') }))
 vi.mock('~/core/logger', () => ({ logger: logged }))
+
+const PEPPER = 'pimienta-de-prueba-de-al-menos-treinta-y-dos-caracteres'
+vi.stubGlobal('useRuntimeConfig', () => ({ cedulaPepper: PEPPER }))
 
 let body: unknown = null
 let headers: Record<string, string> = {}
@@ -58,7 +62,12 @@ describe('POST /api/auth/native/pin', () => {
   it('changes the PIN and answers 204, to be kept by no cache', async () => {
     expect(await call()).toEqual({ status: 204, result: null })
     expect(access.changePin).toHaveBeenCalledOnce()
-    expect(access.changePin.mock.calls[0]?.slice(1)).toEqual(['7351', '8264'])
+    expect(access.changePin.mock.calls[0]?.[1]).toEqual({
+      currentMac: createHmac('sha256', PEPPER).update('pin:7351').digest('hex'),
+      newMac: createHmac('sha256', PEPPER).update('pin:8264').digest('hex'),
+    })
+    // What goes to the database is the digest: neither PIN as typed.
+    expect(JSON.stringify(access.changePin.mock.calls)).not.toMatch(/7351|8264/)
     expect(responseHeaders['cache-control']).toBe('no-store')
   })
 
@@ -113,12 +122,16 @@ describe('POST /api/auth/native/pin', () => {
     expect(locked.result).toMatchObject({ payload: { retryAfterSeconds: 900 } })
   })
 
-  it("a new PIN the database refuses is the same message as the server's", async () => {
-    access.changePin.mockResolvedValue({ ...OK, outcome: AccessOutcome.PIN_REFUSED })
+  it('a PIN closed by ten failures in all is a 403 that says to ask for a reset', async () => {
+    access.changePin.mockResolvedValue({ ...OK, outcome: AccessOutcome.RESET_REQUIRED })
 
     expect(await call()).toEqual({
-      status: 400,
-      result: { status: 'BAD_REQUEST', message: 'Elige un PIN menos fácil de adivinar.' },
+      status: 403,
+      result: {
+        status: 'FORBIDDEN',
+        message: 'Acceso bloqueado. Pide que te lo restablezcan.',
+        payload: { reason: 'reset_required' },
+      },
     })
   })
 

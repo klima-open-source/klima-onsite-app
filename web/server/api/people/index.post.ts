@@ -2,7 +2,8 @@ import type { RegisteredAccess } from '~/features/people/types'
 import { RegisterSchema } from '~/features/people/schemas'
 import { UserRole } from '~/types/user'
 import { conflictError } from '~~/server/utils/api-error'
-import { cedulaDigest } from '~~/server/utils/cedula'
+import { newActivationKey } from '~~/server/utils/activation-key'
+import { cedulaDigest, credentialMac, SecretKind } from '~~/server/utils/cedula'
 import { noStore } from '~~/server/utils/native-client'
 import { registerPerson } from '~~/server/utils/people-repository'
 import { parseOrRefuse, requireJson, requireUser } from '~~/server/utils/request'
@@ -21,6 +22,8 @@ export default defineEventHandler(async (event): Promise<RegisteredAccess> => {
   const body = parseOrRefuse(RegisterSchema, await readBody(event))
   const { digest, last4 } = cedulaDigest(event, body.cedula)
 
+  // The server makes the key and the database only ever sees its digest: the key is in this answer and nowhere else.
+  const activationKey = newActivationKey()
   const registration = await registerPerson(event, {
     projectId: body.projectId,
     cedulaDigest: digest,
@@ -28,6 +31,7 @@ export default defineEventHandler(async (event): Promise<RegisteredAccess> => {
     name: body.name,
     company: body.company,
     role: body.role,
+    keyMac: credentialMac(event, SecretKind.KEY, activationKey),
     callerIsOffice: requireUser(event).role === UserRole.ADMIN,
   })
 
@@ -42,5 +46,5 @@ export default defineEventHandler(async (event): Promise<RegisteredAccess> => {
   }
 
   noStore(event)
-  return registration.registered
+  return { activationKey, person: registration.registered.person }
 })

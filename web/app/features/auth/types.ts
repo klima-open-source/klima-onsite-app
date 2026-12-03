@@ -60,3 +60,13 @@ export interface NativePublicConfig {
   claimsOpen: boolean
   consentPublished: boolean
 }
+
+/**
+ * What `POST /api/auth/native/activate` and `/cedula-login` answer: who the device account is now, with her role, and
+ * the state of her account. The session is NOT in it: the phone already holds the one of its device account (from
+ * `POST /api/auth/native/device`) and keeps it.
+ */
+export interface NativeEntryResponse {
+  user: User
+  client: NativeClientConfig
+}

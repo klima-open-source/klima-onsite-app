@@ -424,9 +424,13 @@ teléfono anterior sin rol al instante. Además del rol del token, una persona a
 lee: primero el del token, y si no hay, el de la persona activa ligada a `auth.uid()` (`approved_role()`). La cuenta del
 teléfono es anónima y no tiene rol: no lee ni escribe nada (`record_location_pings`, `record_usage_events` y las suscripciones
 push piden rol por un disparador). La cédula solo existe como HMAC calculado por el servidor (`people.cedula_hmac`); la clave y
-el PIN, solo como `crypt(…, gen_salt('bf', 12))` de `pgcrypto` en `person_credentials`: ningún rol de la API, ni la oficina,
-lee esas columnas. Los intentos fallidos se cuentan **por cédula** (conocida o no) en `access_attempts`: 3 seguidos bloquean 15
-minutos y el bloqueo se duplica hasta 24 horas; todo fallo responde igual y corre un `crypt`. El interruptor es
+el PIN, solo como `crypt(…, gen_salt('bf', 10))` de `pgcrypto` en `person_credentials`: ningún rol de la API, ni la oficina,
+lee esas columnas. Los intentos fallidos se cuentan **por dispositivo** (la cuenta anónima del teléfono) y por cédula en `access_attempts` y
+`access_digest_failures`, conocida o no: 3 seguidos bloquean ese dispositivo 15 minutos y el bloqueo se duplica hasta 24 horas
+sin olvidarse mientras haya bloqueo; 10 en total contra una cédula cierran el PIN (o la clave) hasta un restablecimiento. A la
+base la clave y el PIN llegan solo como HMAC con la pimienta del servidor (`bcrypt` costo 10 de ese resultado), los controles
+baratos van antes de cualquier `crypt`, y todo fallo responde igual. Quien cambia a una persona (entrar, retirar, restablecer,
+mover) toma antes el mismo lock por cédula y relee su estado. El interruptor es
 `access_settings.cedula_access_enabled` (nace en falso, solo la oficina). Retirar, reintegrar, mover o restablecer a una
 persona deja un evento en `people_events` (solo se agrega) con el nombre de quien actuó, y termina su asignación en la misma
 sentencia (`people_end_assignments`).

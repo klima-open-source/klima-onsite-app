@@ -4,7 +4,8 @@
  * The rule that shapes it: every credential failure — a wrong key, a used or expired one, a wrong PIN, an unknown cédula,
  * a retired person, a person with no PIN — is ONE status with ONE message, so nothing here says who exists. A lock
  * is told apart because the person has to wait (429 with the seconds), and it is the same for a cédula nobody
- * registered. `satisfies Record<…>` over the enum makes a new outcome a compile error until it has its words.
+ * registered; so is a credential closed by ten failures in all (403, «pide que te lo restablezcan»): only a reset opens
+ * it. `satisfies Record<…>` over the enum makes a new outcome a compile error until it has its words.
  */
 import type { ApiError } from '~~/server/utils/api-error'
 import type { AccessResult } from '~~/server/utils/access-repository'
@@ -12,6 +13,7 @@ import { AccessOutcome } from '~/features/people/types'
 import {
   apiError,
   conflictError,
+  forbiddenError,
   tooManyRequestsError,
   unavailableError,
 } from '~~/server/utils/api-error'
@@ -42,8 +44,8 @@ const REFUSALS = {
     conflictError('La autorización de datos cambió. Acéptala de nuevo.', {
       requiredConsent: result.requiredConsent,
     }),
-  [AccessOutcome.PIN_REFUSED]: () =>
-    apiError('BAD_REQUEST', 'Elige un PIN menos fácil de adivinar.'),
+  [AccessOutcome.RESET_REQUIRED]: () =>
+    forbiddenError('Acceso bloqueado. Pide que te lo restablezcan.', { reason: 'reset_required' }),
 } as const satisfies Record<Refusal, (door: Door, result: AccessResult) => ApiError>
 
 /** Nothing when the entry was a success; the refusal in the table's words for anything else. */
