@@ -81,7 +81,7 @@ beforeEach(() => {
 
 describe('syncSolarverso', () => {
   it('sends what the parser kept and nothing personal', async () => {
-    const result = await syncSolarverso(event, 'robot-token')
+    const result = await syncSolarverso(event, 'robot-token', true)
 
     expect(result).toEqual({ updated: 2, added: 0, farms: { updated: 2, added: 1 } })
     const [, items, token] = repository.applySolarversoSync.mock.calls[0]!
@@ -113,14 +113,14 @@ describe('syncSolarverso', () => {
     const running: SolarversoProject = { ...MAGANGUE, id: 9101, code: '0091', phase: 'Operación' }
     solarverso.listSolarversoProjects.mockResolvedValue(new Map([[running.id, running]]))
 
-    await syncSolarverso(event, 'robot-token')
+    await syncSolarverso(event, 'robot-token', true)
 
     const [, items] = repository.applySolarversoSync.mock.calls[0]!
     expect(items).toEqual([expect.objectContaining({ code: '0091', underConstruction: false })])
   })
 
   it('operating farms go in a second call with the same session', async () => {
-    const result = await syncSolarverso(event, 'robot-token')
+    const result = await syncSolarverso(event, 'robot-token', true)
 
     expect(result).toEqual({ updated: 2, added: 0, farms: { updated: 2, added: 1 } })
     expect(repository.applyOperatingFarms).toHaveBeenCalledTimes(1)
@@ -148,7 +148,7 @@ describe('syncSolarverso', () => {
     const failure = new Error('timeout')
     repository.applyOperatingFarms.mockRejectedValue(failure)
 
-    await expect(syncSolarverso(event, 'robot-token')).resolves.toEqual({ updated: 2, added: 0, farms: null })
+    await expect(syncSolarverso(event, 'robot-token', true)).resolves.toEqual({ updated: 2, added: 0, farms: null })
     expect(logger.error).toHaveBeenCalledWith('solarverso', failure)
   })
 
@@ -191,7 +191,7 @@ describe('syncSolarverso: the project reports', () => {
     repository.listSolarversoReportTargets.mockResolvedValue([target(5401)])
     solarverso.fetchSolarversoReport.mockResolvedValue(REPORT)
 
-    await syncSolarverso(event, 'robot-token')
+    await syncSolarverso(event, 'robot-token', true)
 
     expect(repository.listSolarversoReportTargets).toHaveBeenCalledWith(event, 'robot-token')
     expect(solarverso.fetchSolarversoReport).toHaveBeenCalledWith(event, 5401)
@@ -205,11 +205,23 @@ describe('syncSolarverso: the project reports', () => {
     )
   })
 
+  it('without withReports (the admin\'s button) the project sync stands alone: no targets, no report, no write', async () => {
+    repository.listSolarversoReportTargets.mockResolvedValue([target(1)])
+    solarverso.fetchSolarversoReport.mockResolvedValue(REPORT)
+
+    const result = await syncSolarverso(event)
+
+    expect(result).toEqual({ updated: 2, added: 0, farms: { updated: 2, added: 1 } })
+    expect(repository.listSolarversoReportTargets).not.toHaveBeenCalled()
+    expect(solarverso.fetchSolarversoReport).not.toHaveBeenCalled()
+    expect(repository.applySolarversoReports).not.toHaveBeenCalled()
+  })
+
   it('keeps the order the database gave (oldest report first) when it calls', async () => {
     repository.listSolarversoReportTargets.mockResolvedValue([target(30), target(10), target(20)])
     solarverso.fetchSolarversoReport.mockResolvedValue(REPORT)
 
-    await syncSolarverso(event, 'robot-token')
+    await syncSolarverso(event, 'robot-token', true)
 
     expect(solarverso.fetchSolarversoReport.mock.calls.map(([, id]) => id)).toEqual([30, 10, 20])
   })
@@ -227,7 +239,7 @@ describe('syncSolarverso: the project reports', () => {
       return REPORT
     })
 
-    await syncSolarverso(event, 'robot-token')
+    await syncSolarverso(event, 'robot-token', true)
 
     expect(most).toBe(3)
     expect(sent()).toHaveLength(10)
@@ -237,7 +249,7 @@ describe('syncSolarverso: the project reports', () => {
     repository.listSolarversoReportTargets.mockResolvedValue(Array.from({ length: 7 }, (_, i) => target(i + 1)))
     solarverso.fetchSolarversoReport.mockResolvedValue(REPORT)
 
-    await syncSolarverso(event, 'robot-token')
+    await syncSolarverso(event, 'robot-token', true)
 
     expect(repository.applySolarversoReports.mock.calls.length).toBeGreaterThanOrEqual(2)
     expect(sent().toSorted((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7])
@@ -250,7 +262,7 @@ describe('syncSolarverso: the project reports', () => {
       return REPORT
     })
 
-    const result = await syncSolarverso(event, 'robot-token')
+    const result = await syncSolarverso(event, 'robot-token', true)
 
     expect(result).toEqual({ updated: 2, added: 0, farms: { updated: 2, added: 1 } })
     expect(solarverso.fetchSolarversoReport.mock.calls.length).toBeLessThan(30)
@@ -264,7 +276,7 @@ describe('syncSolarverso: the project reports', () => {
     repository.listSolarversoReportTargets.mockResolvedValue([target(1), target(2), target(3), target(4)])
     solarverso.fetchSolarversoReport.mockRejectedValue(refusal())
 
-    const result = await syncSolarverso(event, 'robot-token')
+    const result = await syncSolarverso(event, 'robot-token', true)
 
     expect(solarverso.fetchSolarversoReport).toHaveBeenCalledTimes(1)
     expect(vi.mocked(logger.error).mock.calls.filter(([scope]) => scope === 'cronograma')).toHaveLength(1)
@@ -279,7 +291,7 @@ describe('syncSolarverso: the project reports', () => {
       .mockResolvedValueOnce(REPORT)
       .mockResolvedValueOnce(REPORT)
 
-    await syncSolarverso(event, 'robot-token')
+    await syncSolarverso(event, 'robot-token', true)
 
     expect(solarverso.fetchSolarversoReport).toHaveBeenCalledTimes(3)
     expect(logger.error).toHaveBeenCalledWith('cronograma', expect.any(Error))
@@ -290,7 +302,7 @@ describe('syncSolarverso: the project reports', () => {
     repository.listSolarversoReportTargets.mockResolvedValue([target(1, 8)])
     solarverso.fetchSolarversoReport.mockResolvedValue(null)
 
-    await syncSolarverso(event, 'robot-token')
+    await syncSolarverso(event, 'robot-token', true)
 
     expect(repository.applySolarversoReports).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledWith('cronograma', expect.any(Error))
@@ -301,7 +313,7 @@ describe('syncSolarverso: the project reports', () => {
     repository.listSolarversoReportTargets.mockResolvedValue([target(1, 5), target(2, 4), target(3, 0)])
     solarverso.fetchSolarversoReport.mockResolvedValue(supplyOnly)
 
-    await syncSolarverso(event, 'robot-token')
+    await syncSolarverso(event, 'robot-token', true)
 
     expect(sent().toSorted()).toEqual([2, 3])
     expect(logger.error).toHaveBeenCalledWith(
@@ -314,11 +326,11 @@ describe('syncSolarverso: the project reports', () => {
     repository.listSolarversoReportTargets.mockResolvedValue([target(1)])
     solarverso.fetchSolarversoReport.mockResolvedValue(REPORT)
     repository.applySolarversoReports.mockRejectedValue(new Error('db'))
-    await expect(syncSolarverso(event, 'robot-token')).resolves.toMatchObject({ updated: 2 })
+    await expect(syncSolarverso(event, 'robot-token', true)).resolves.toMatchObject({ updated: 2 })
 
     repository.listSolarversoReportTargets.mockRejectedValue(new Error('404'))
     solarverso.fetchSolarversoReport.mockClear()
-    await expect(syncSolarverso(event, 'robot-token')).resolves.toMatchObject({ updated: 2 })
+    await expect(syncSolarverso(event, 'robot-token', true)).resolves.toMatchObject({ updated: 2 })
     expect(solarverso.fetchSolarversoReport).not.toHaveBeenCalled()
   })
 })

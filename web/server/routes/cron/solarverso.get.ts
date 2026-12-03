@@ -22,7 +22,7 @@ export default defineEventHandler(async (event) => {
 
   const token = await botSession(event)
   try {
-    return await syncSolarverso(event, token)
+    return await syncSolarverso(event, token, true)
   } finally {
     await endBotSession(event, token)
   }

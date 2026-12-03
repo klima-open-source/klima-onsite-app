@@ -294,6 +294,10 @@ lectura: nada se escribe en Solarverso.
 - **Condición de Solarverso:** la cuenta de servicio debe poder leer `/project/:id/activities/report_project/`. No se
   comprobó (se leyó con el permiso de otro usuario). Si se la rechazan, la tarea lo anota en el log (`cronograma`) y la
   tarjeta solo muestra el hito en curso.
-- **No verificado:** la forma real del reporte más allá de la ilustrada, un teléfono real, el tiempo de Solarverso frente
-  al límite de la tarea.
+- **Lo que se vio y lo que no del reporte:** la forma real del reporte se observó **una vez, a mano** (con el permiso de
+  otra persona): el texto de los suministros sí dice «llegada al proyecto AAAA-MM-DD» y los porcentajes llegan como
+  números. **La cuenta de servicio del servidor nunca se probó en ese endpoint.**
+- **Solo la tarea de las 4:00 lee los reportes:** el botón de copiar de un admin (`POST /api/projects/sync`) hace solo la
+  copia de proyectos, como antes de esta rama.
+- **No verificado:** un teléfono real, el tiempo de Solarverso frente al límite de la tarea.
 

@@ -39,7 +39,7 @@ describe('GET /cron/solarverso', () => {
     syncSolarverso.mockResolvedValue({ updated: 3, added: 1, farms: { updated: 4, added: 0 } })
 
     expect(await solarverso(event)).toEqual({ updated: 3, added: 1, farms: { updated: 4, added: 0 } })
-    expect(syncSolarverso).toHaveBeenCalledWith(event, 'bot-token')
+    expect(syncSolarverso).toHaveBeenCalledWith(event, 'bot-token', true)
     expect(endBotSession).toHaveBeenCalledWith(event, 'bot-token')
   })
 

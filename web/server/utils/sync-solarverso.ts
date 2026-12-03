@@ -140,12 +140,14 @@ async function syncReports(event: H3Event, token?: string): Promise<void> {
  * Solarverso does not answer, nothing is written: the copy stays as it was.
  * Right after, a second call tells the database which farms already operate,
  * with the same session; if it fails, the first already stands, the failure is
- * logged and tomorrow's copy tries again. Last, the reports of the works that have people (`syncReports`). With `token`, the database call runs as that session (the robot's); without
+ * logged and tomorrow's copy tries again. With `withReports` (the scheduled job only), last, the reports of the works that have people (`syncReports`). With `token`, the database call runs as that session (the robot's); without
  * it, as the signed-in user's.
  */
 export async function syncSolarverso(
   event: H3Event,
   token?: string,
+  /** Only the scheduled job reads the reports: a person waiting on a button gets the project sync alone. */
+  withReports = false,
 ): Promise<SolarversoSyncResult> {
   let projects: Map<number, SolarversoProject>
   try {
@@ -169,7 +171,7 @@ export async function syncSolarverso(
     logger.error('solarverso', err)
   }
 
-  await syncReports(event, token)
+  if (withReports) await syncReports(event, token)
 
   return { ...result, farms }
 }
