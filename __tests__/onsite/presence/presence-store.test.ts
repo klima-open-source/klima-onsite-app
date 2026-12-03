@@ -515,28 +515,29 @@ describe('the presence store: the phone’s id', () => {
   });
 });
 
-describe('the presence store: when the arrival bursts ran', () => {
-  it('keeps farm ids and times only, per person, forgets them with the tracker, and reads anything else as none', () => {
+describe('the presence store: the arrival bursts’ counts', () => {
+  it('keeps farm ids with the last hour’s times and a bare day count, per person, forgets them with the tracker, and reads anything else as none', () => {
     const db = freshDb();
     const store = createPresenceStore(db);
     const ana = store.forOwner(ANA);
-    expect(ana.bursts()).toEqual({});
-    ana.saveBursts({ a: [T0, T0 + 60_000] });
-    expect(ana.bursts()).toEqual({ a: [T0, T0 + 60_000] });
-    expect(store.forOwner(BETO).bursts()).toEqual({});
+    const log = { recent: { a: [T0, T0 + 60_000] }, day: { since: T0, count: 2 } };
+    expect(ana.bursts()).toEqual({ recent: {}, day: null });
+    ana.saveBursts(log);
+    expect(ana.bursts()).toEqual(log);
+    expect(store.forOwner(BETO).bursts()).toEqual({ recent: {}, day: null });
 
     const rows = db
       .execute("SELECT key, value FROM onsite_kv WHERE key LIKE 'presence_bursts:%'")
       .rows.map(row => `${String(row.key)}=${String(row.value)}`);
-    expect(rows).toEqual([`presence_bursts:${ANA}={"a":[${T0},${T0 + 60_000}]}`]);
+    expect(rows).toEqual([`presence_bursts:${ANA}=${JSON.stringify(log)}`]);
 
-    db.execute("UPDATE onsite_kv SET value = '{\"a\":[\"x\"]}' WHERE key = ?", [
-      `presence_bursts:${ANA}`,
-    ]);
-    expect(ana.bursts()).toEqual({});
+    for (const unreadable of ['{"a":[1]}', '{"recent":{"a":["x"]},"day":null}', '{"recent":{},"day":{"since":"x","count":1}}']) {
+      db.execute('UPDATE onsite_kv SET value = ? WHERE key = ?', [unreadable, `presence_bursts:${ANA}`]);
+      expect(ana.bursts()).toEqual({ recent: {}, day: null });
+    }
 
-    ana.saveBursts({ a: [T0] });
+    ana.saveBursts(log);
     ana.forgetTracker();
-    expect(ana.bursts()).toEqual({});
+    expect(ana.bursts()).toEqual({ recent: {}, day: null });
   });
 });

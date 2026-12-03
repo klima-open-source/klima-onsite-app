@@ -12,7 +12,6 @@ import {
   BURST_MAX_FIXES,
   BURST_MAX_MS,
   BURST_MAX_PER_DAY,
-  BURST_MAX_PER_FARM_PER_DAY,
   BURST_MAX_PER_FARM_PER_HOUR,
   burstAfter,
   burstAllowed,
@@ -85,10 +84,8 @@ describe('which farm a burst is for', () => {
   });
 });
 
-describe('the caps: per farm per hour, per farm per day, per day', () => {
-  function logOf(entries: Record<string, number[]>): BurstLog {
-    return entries;
-  }
+describe('the caps: per farm per hour, per day', () => {
+  const logOf = (recent: Record<string, number[]>, day: BurstLog['day'] = null): BurstLog => ({ recent, day });
 
   it('a farm gets at most its hourly bursts, then waits for the hour to pass', () => {
     let log: BurstLog = EMPTY_BURST_LOG;
@@ -102,26 +99,40 @@ describe('the caps: per farm per hour, per farm per day, per day', () => {
     expect(burstAllowed(log, 'x', T0 + H + 3 * M)).toBe(true);
   });
 
-  it('a farm gets at most its daily bursts, however they are spread', () => {
-    const times = Array.from({ length: BURST_MAX_PER_FARM_PER_DAY }, (_, i) => T0 + i * 2 * H);
-    const log = logOf({ x: times });
-    const later = T0 + (BURST_MAX_PER_FARM_PER_DAY * 2 + 1) * H;
-    expect(later - times[0]).toBeLessThan(24 * H);
-    expect(burstAllowed(log, 'x', later)).toBe(false);
-    expect(burstAllowed(log, 'x', times[0] + 24 * H + 1)).toBe(true);
+  it('every farm together gets at most the daily total, however the bursts are spread', () => {
+    let log: BurstLog = EMPTY_BURST_LOG;
+    for (let i = 0; i < BURST_MAX_PER_DAY; i += 1) {
+      expect(burstAllowed(log, `f${i}`, T0 + i * H)).toBe(true);
+      log = withBurst(log, `f${i}`, T0 + i * H);
+    }
+    expect(burstAllowed(log, 'new', T0 + 12 * H)).toBe(false);
+    // A day after the first burst the count starts over.
+    expect(burstAllowed(log, 'new', T0 + 24 * H)).toBe(true);
+    expect(withBurst(log, 'new', T0 + 24 * H).day).toEqual({ since: T0 + 24 * H, count: 1 });
   });
 
-  it('every farm together gets at most the daily total (a phone between farms)', () => {
-    const farmsSeen = Array.from({ length: BURST_MAX_PER_DAY }, (_, i) => `f${i}`);
-    const log = logOf(Object.fromEntries(farmsSeen.map((id, i) => [id, [T0 + i * H]])));
-    expect(burstAllowed(log, 'new', T0 + BURST_MAX_PER_DAY * H - 1)).toBe(false);
+  it('keeps no farm’s time beyond the hour, and no farm at all in the day count', () => {
+    let log: BurstLog = EMPTY_BURST_LOG;
+    log = withBurst(log, 'x', T0);
+    log = withBurst(log, 'y', T0 + 40 * M);
+    log = withBurst(log, 'x', T0 + 90 * M);
+    expect(log.recent).toEqual({ y: [T0 + 40 * M], x: [T0 + 90 * M] });
+    log = withBurst(log, 'y', T0 + 3 * H);
+    expect(log.recent).toEqual({ y: [T0 + 3 * H] });
+    expect(log.day).toEqual({ since: T0, count: 4 });
+    // What is on disk reads as counts: no farm id next to a time older than the hour.
+    expect(JSON.stringify(log)).not.toContain(String(T0 + 90 * M));
   });
 
-  it('keeps only the last day, and a time ahead of the clock still counts (a clock set back)', () => {
-    const log = withBurst(logOf({ x: [T0 - 25 * H, T0 - 23 * H], y: [T0 - 30 * H] }), 'x', T0);
-    expect(log).toEqual({ x: [T0 - 23 * H, T0] });
-    const ahead = logOf({ x: Array.from({ length: BURST_MAX_PER_FARM_PER_HOUR }, () => T0 + 2 * H) });
-    expect(burstAllowed(ahead, 'x', T0)).toBe(false);
+  it('a time more than an hour ahead of the clock is dropped, as the tracker does; an hour ahead still counts', () => {
+    const wild = logOf(
+      { x: Array.from({ length: BURST_MAX_PER_FARM_PER_HOUR }, () => T0 + 2 * H) },
+      { since: T0 + 2 * H, count: BURST_MAX_PER_DAY },
+    );
+    expect(burstAllowed(wild, 'x', T0)).toBe(true);
+    expect(withBurst(wild, 'x', T0)).toEqual({ recent: { x: [T0] }, day: { since: T0, count: 1 } });
+    const near = logOf({ x: Array.from({ length: BURST_MAX_PER_FARM_PER_HOUR }, () => T0 + 30 * M) });
+    expect(burstAllowed(near, 'x', T0)).toBe(false);
   });
 });
 
@@ -176,7 +187,7 @@ describe('one burst', () => {
     expect(h.deps.read).toHaveBeenCalledTimes(2);
     expect(result).toMatchObject({ reads: 2, sighted: true });
     expect(h.state().farms.x).toMatchObject({ phase: FarmPhase.ARRIVING, since: { at: T0 + 4 * S } });
-    expect(h.log()).toEqual({ x: [T0] });
+    expect(h.log()).toEqual({ recent: { x: [T0] }, day: { since: T0, count: 1 } });
   });
 
   it('a sharp reading that does not see the farm ends it: the phone is not on it', async () => {
@@ -236,7 +247,10 @@ describe('one burst', () => {
 
   it('over its caps: no request', async () => {
     const h = harness({ readings: [t => sharpOnX(t)] });
-    h.store.saveBursts({ x: Array.from({ length: BURST_MAX_PER_FARM_PER_HOUR }, (_, i) => T0 - i * M) });
+    h.store.saveBursts({
+      recent: { x: Array.from({ length: BURST_MAX_PER_FARM_PER_HOUR }, (_, i) => T0 - i * M) },
+      day: null,
+    });
     const first = trigger(T0);
     h.deps.judge(first);
     expect(await burstAfter(first, FARMS, h.store, h.deps)).toBeNull();

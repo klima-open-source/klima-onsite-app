@@ -1484,7 +1484,10 @@ describe('the arrival burst on screen: a vague reading on a farm asks for a few 
     const ana = h.store.forOwner('ana');
     const kept = JSON.stringify([ana.tracker(), ana.pending(50), ana.bursts()]);
     expect(kept).not.toMatch(/9\.5000123|74\.5000456|latitude|longitude|accuracy/);
-    expect(ana.bursts()).toEqual({ a: [T0 + 60_000] });
+    expect(ana.bursts()).toEqual({
+      recent: { a: [T0 + 60_000] },
+      day: { since: T0 + 60_000, count: 1 },
+    });
   });
 
   it('a sharp reading on screen needs none', async () => {

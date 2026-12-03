@@ -17,10 +17,10 @@
  *   Confirming an arrival needs a second sighting `ARRIVAL_DWELL_MS` later:
  *   that comes from the next trigger (the system's DWELL), never from keeping
  *   the GPS on in between.
- * - **How often.** At most `BURST_MAX_PER_FARM_PER_HOUR` and
- *   `BURST_MAX_PER_FARM_PER_DAY` bursts per farm, and `BURST_MAX_PER_DAY` in
- *   all, counted from when each started (`BurstLog`, kept with the tracker:
- *   farm ids and times only). An edge crossed back and forth, or a home next
+ * - **How often.** At most `BURST_MAX_PER_FARM_PER_HOUR` bursts per farm and
+ *   `BURST_MAX_PER_DAY` in all, counted from when each started (`BurstLog`,
+ *   kept with the tracker: a farm's times for the last hour only, then a bare
+ *   count for the day). An edge crossed back and forth, or a home next
  *   to a farm, cannot keep the GPS on.
  * - **Evidence.** Every reading goes through the tracker like any other, with
  *   the same thresholds and the same watch rules: a burst brings better
@@ -64,19 +64,37 @@ export const BURST_FIX_MAX_AGE_MS = 0;
 /** Bursts per farm in any hour: its ENTER, its DWELL, and one more. */
 export const BURST_MAX_PER_FARM_PER_HOUR = 3;
 
-/** Bursts per farm in any day: a day's arrivals and returns, not an edge crossed all day. */
-export const BURST_MAX_PER_FARM_PER_DAY = 6;
-
-/** Bursts in any day, every farm together (a phone between two farms). */
+/** Bursts in any day, every farm together (a phone between two farms, or an edge crossed all day). */
 export const BURST_MAX_PER_DAY = 12;
 
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
 
-/** When each farm's bursts started (epoch ms), the last day only. Farm ids and times, no position. */
-export type BurstLog = Readonly<Record<string, readonly number[]>>;
+/**
+ * What the caps need, and no more. Per-farm times are kept for the last hour
+ * only (the hourly cap), so no trail of where the person was outlives it; past
+ * the hour there is a bare count for the day, with no farm in it.
+ */
+export interface BurstLog {
+  /** When each farm's bursts started (epoch ms), the last hour only. */
+  readonly recent: Readonly<Record<string, readonly number[]>>;
+  /** The day's count, every farm together: the window opens at the first burst and lasts a day. */
+  readonly day: { readonly since: number; readonly count: number } | null;
+}
 
-export const EMPTY_BURST_LOG: BurstLog = {};
+export const EMPTY_BURST_LOG: BurstLog = { recent: {}, day: null };
+
+/** Whether a kept time is still to be counted: within the hour, or at most an hour ahead of a clock set back. */
+function counts(at: number, now: number): boolean {
+  return at > now - HOUR_MS && at <= now + HOUR_MS;
+}
+
+/** The day's count at `now`; none once its window ended or when it starts ahead of the clock by over an hour. */
+function dayCount(log: BurstLog, now: number): number {
+  const { day } = log;
+  if (!day || day.since > now + HOUR_MS || now - day.since >= DAY_MS) return 0;
+  return day.count;
+}
 
 const ARRIVAL_TRIGGERS: ReadonlySet<SystemTransition> = new Set([
   SystemTransition.ENTER,
@@ -115,31 +133,25 @@ export function burstFarmOf(
   );
 }
 
-/** How many of `times` fall within `windowMs` before `now` (a time ahead of the clock counts). */
-function within(times: readonly number[], now: number, windowMs: number): number {
-  return times.filter(at => at > now - windowMs).length;
-}
-
 /** Whether a burst for `farmId` fits in its caps at `now`. */
 export function burstAllowed(log: BurstLog, farmId: string, now: number): boolean {
-  const mine = log[farmId] ?? [];
-  const all = Object.values(log).flat();
-  return (
-    within(mine, now, HOUR_MS) < BURST_MAX_PER_FARM_PER_HOUR &&
-    within(mine, now, DAY_MS) < BURST_MAX_PER_FARM_PER_DAY &&
-    within(all, now, DAY_MS) < BURST_MAX_PER_DAY
-  );
+  const mine = (log.recent[farmId] ?? []).filter(at => counts(at, now));
+  return mine.length < BURST_MAX_PER_FARM_PER_HOUR && dayCount(log, now) < BURST_MAX_PER_DAY;
 }
 
-/** `log` with a burst for `farmId` started at `now`, and nothing older than a day. */
+/** `log` with a burst for `farmId` started at `now`, and no farm's time older than an hour. */
 export function withBurst(log: BurstLog, farmId: string, now: number): BurstLog {
-  const next: Record<string, readonly number[]> = {};
-  for (const [id, times] of Object.entries(log)) {
-    const kept = times.filter(at => at > now - DAY_MS);
-    if (kept.length > 0) next[id] = kept;
+  const recent: Record<string, readonly number[]> = {};
+  for (const [id, times] of Object.entries(log.recent)) {
+    const kept = times.filter(at => counts(at, now));
+    if (kept.length > 0) recent[id] = kept;
   }
-  next[farmId] = [...(next[farmId] ?? []), now];
-  return next;
+  recent[farmId] = [...(recent[farmId] ?? []), now];
+  const count = dayCount(log, now);
+  return {
+    recent,
+    day: count === 0 || !log.day ? { since: now, count: 1 } : { since: log.day.since, count: count + 1 },
+  };
 }
 
 /** What a burst needs from where it runs (the app on screen, or a transition's job). */

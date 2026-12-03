@@ -71,7 +71,7 @@ export interface PresenceOwnerStore {
   tracker(): TrackerState;
   /** Forgets what the tracker remembers, and when the bursts ran (a sign-out); the queue stays for when the person is back. */
   forgetTracker(): void;
-  /** When the arrival bursts ran, per farm (`burst.ts`); none when nothing readable is kept. */
+  /** The caps' counts of the arrival bursts (`burst.ts`): a farm's times for the last hour, the day's count; none when nothing readable is kept. */
   bursts(): BurstLog;
   saveBursts(log: BurstLog): void;
   /** The oldest `limit` facts waiting. */
@@ -196,15 +196,18 @@ function asMemory(value: unknown): FarmMemory | null {
   };
 }
 
-/** The kept burst log, or none when it is not one. */
+/** The kept burst log, or none when it is not one (an older shape included: its counts are not worth keeping). */
 function asBurstLog(value: unknown): BurstLog {
-  if (!isRecord(value)) return EMPTY_BURST_LOG;
-  const log: Record<string, readonly number[]> = {};
-  for (const [farmId, times] of Object.entries(value)) {
+  if (!isRecord(value) || !isRecord(value.recent)) return EMPTY_BURST_LOG;
+  const recent: Record<string, readonly number[]> = {};
+  for (const [farmId, times] of Object.entries(value.recent)) {
     if (!Array.isArray(times) || !times.every(isTime)) return EMPTY_BURST_LOG;
-    log[farmId] = times;
+    recent[farmId] = times;
   }
-  return log;
+  const { day } = value;
+  if (day === null) return { recent, day: null };
+  if (!isRecord(day) || !isTime(day.since) || !isTime(day.count)) return EMPTY_BURST_LOG;
+  return { recent, day: { since: day.since, count: day.count } };
 }
 
 /** The kept state, or null when it is not one. */
