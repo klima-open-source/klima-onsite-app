@@ -13,7 +13,18 @@ import {
 } from '../facial/bridge';
 import type { AttendanceSnapshot } from '../facial/bridge';
 
+/** How the LAST read of attendance stands: only `OK` says who holds the phone now; the others say it is not known. */
+export enum AttendanceRead {
+  /** A read is in flight: what was read before may be another person's moment. */
+  READING = 'reading',
+  OK = 'ok',
+  /** The last read failed or ran out of time. */
+  FAILED = 'failed',
+}
+
 export interface AttendanceView {
+  /** The state of the last read; the lock of an account opens only on `OK`. */
+  read: AttendanceRead;
   /** null until the bridge answers, and while it cannot: unknown, which the app treats as «no attendance» and goes on. */
   snapshot: AttendanceSnapshot | null;
   /** True once the first read finished, whatever it said — or ran out of time. */
@@ -47,7 +58,15 @@ export function useAttendanceSnapshot(): AttendanceView {
     snapshot: AttendanceSnapshot | null;
     settled: boolean;
     firstReadUnknown: boolean | null;
-  }>({ snapshot: null, settled: false, firstReadUnknown: null });
+    read: AttendanceRead;
+  }>({
+    snapshot: null,
+    settled: false,
+    firstReadUnknown: null,
+    read: AttendanceRead.READING,
+  });
+  /** The newest read: an older one that comes back late says nothing about who holds the phone now. */
+  const newest = useRef(0);
   const mounted = useRef(true);
   const retriesLeft = useRef(MAX_UNKNOWN_RETRIES);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -56,6 +75,10 @@ export function useAttendanceSnapshot(): AttendanceView {
   const deadlines = useRef(new Set<ReturnType<typeof setTimeout>>());
 
   const refresh = useCallback(() => {
+    newest.current += 1;
+    const mine = newest.current;
+    // From now until it answers, who holds the phone is not known: nothing of an account opens on the old answer.
+    setView(previous => ({ ...previous, read: AttendanceRead.READING }));
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<null>(resolve => {
       deadlineTimer = setTimeout(() => resolve(null), READ_DEADLINE_MS);
@@ -65,8 +88,9 @@ export function useAttendanceSnapshot(): AttendanceView {
       snapshot => {
         clearTimeout(deadlineTimer);
         if (deadlineTimer) deadlines.current.delete(deadlineTimer);
-        if (!mounted.current) return;
+        if (!mounted.current || mine !== newest.current) return;
         setView(previous => ({
+          read: snapshot === null ? AttendanceRead.FAILED : AttendanceRead.OK,
           snapshot: snapshot ?? previous.snapshot,
           settled: true,
           firstReadUnknown: previous.settled
@@ -101,6 +125,7 @@ export function useAttendanceSnapshot(): AttendanceView {
 }
 
 export const AttendanceContext = createContext<AttendanceView>({
+  read: AttendanceRead.READING,
   snapshot: null,
   settled: false,
   firstReadUnknown: null,

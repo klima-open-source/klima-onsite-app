@@ -54,6 +54,11 @@ export function claimantLockOf(input: {
   settled: boolean;
   /** Null when attendance could not be read. */
   snapshot: ProfilesOnPhone | null;
+  /**
+   * How the LAST read stands. The snapshot is kept across a failed read, so on its own it could still say «A holds the
+   * phone» when B has marked since: only a read that succeeded and is not being redone opens an account.
+   */
+  read?: 'reading' | 'ok' | 'failed';
 }): LockState {
   const { auth } = input;
   if (
@@ -73,9 +78,11 @@ export function claimantLockOf(input: {
         accountOf(auth.profile) !== AccountStatus.UNCLAIMED);
     return claimed ? { lock: ClaimantLock.UNBOUND, ownerName: null } : OPEN;
   }
-  if (!input.settled) return { lock: ClaimantLock.CHECKING, ownerName: null };
+  if (!input.settled || input.read === 'reading') {
+    return { lock: ClaimantLock.CHECKING, ownerName: null };
+  }
   const { snapshot } = input;
-  if (snapshot === null)
+  if (snapshot === null || input.read === 'failed')
     return { lock: ClaimantLock.UNREADABLE, ownerName: null };
   if (snapshot.currentPersonaId === claimant) return OPEN;
   const owner = snapshot.profiles.find(

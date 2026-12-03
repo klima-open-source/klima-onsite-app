@@ -28,6 +28,7 @@ export function ClaimantGate(props: {
     auth: state,
     settled: attendance.settled,
     snapshot: attendance.snapshot,
+    read: attendance.read,
   });
   const leaving = useDeviceSignOut(signOut, true);
   if (lock === ClaimantLock.OPEN) return <>{props.children}</>;
