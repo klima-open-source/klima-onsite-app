@@ -126,8 +126,8 @@ export const LOCKED_TEXTS = {
   title: 'Cuenta de otra persona',
   ofAnother: (name: string) =>
     `Esta cuenta es de ${name}. Para abrirla, esa persona debe marcar con su cara.`,
-  unreadable:
-    'No pudimos comprobar quién eres. Abre la asistencia e inténtalo de nuevo.',
+  unreadable: 'No pudimos comprobar quién usa este teléfono.',
+  retry: 'Reintentar',
   unbound:
     'No sabemos quién entró en esta cuenta en este teléfono. Para usarla, sal de ella y entra otra vez con tu cédula y tu PIN.',
   gone: 'La persona que entró en esta cuenta ya no está en este teléfono.',

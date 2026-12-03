@@ -57,6 +57,8 @@ export function LockedView(props: {
   onOpenAttendance: () => void;
   /** Only when nobody can be the owner (her profile is gone, or it is not known): leaving the account (it asks first). */
   onLeave: () => void;
+  /** «Reintentar», only when attendance could not be read: the read is made again at once. */
+  onRetry?: () => void;
 }): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const body =
@@ -121,6 +123,17 @@ export function LockedView(props: {
             onPress={props.onOpenAttendance}
           />
         )}
+        {props.lock === ClaimantLock.UNREADABLE && props.onRetry ? (
+          <>
+            <View style={styles.gap} />
+            <BigActionButton
+              label={LOCKED_TEXTS.retry}
+              variant={ButtonVariant.OUTLINE}
+              size={ButtonSize.L}
+              onPress={props.onRetry}
+            />
+          </>
+        ) : null}
         {props.lock === ClaimantLock.GONE ||
         props.lock === ClaimantLock.UNBOUND ? (
           <>

@@ -1557,7 +1557,7 @@ describe('RootNavigator: a phone shared by two people', () => {
   it('fails closed when attendance cannot be read, and says how to try again', async () => {
     const renderer = await open(account(), null);
     expect(textsOf(renderer)).toContain(
-      'No pudimos comprobar quién eres. Abre la asistencia e inténtalo de nuevo.',
+      'No pudimos comprobar quién usa este teléfono.',
     );
     expect(textsOf(renderer)).not.toContain('Buscando tu obra…');
     expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);

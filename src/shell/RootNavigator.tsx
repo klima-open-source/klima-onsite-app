@@ -80,7 +80,7 @@ import { STRIP_TEXTS } from './texts';
 import { AttendanceOrigin, ShellRoute } from './types';
 import type { ShellStackParams } from './types';
 import { useAccountInvite } from './use-account-invite';
-import { useAttendance } from './use-attendance-snapshot';
+import { useAttendance, useAttendanceHold } from './use-attendance-snapshot';
 
 const Stack = createNativeStackNavigator<ShellStackParams>();
 const navigationRef = createNavigationContainerRef<ShellStackParams>();
@@ -359,7 +359,10 @@ function KlimaContent({
   // The home's hold, passed on to the farm-entry record: while a capture is under way
   // (a recording, the camera) the record shows no system dialog — on iOS one makes
   // the app inactive, and the recorder then ends the recording.
-  usePresenceHold(useCaptureUnderWay());
+  const capturing = useCaptureUnderWay();
+  usePresenceHold(capturing);
+  // A re-read of attendance waits for the capture to end: nothing is covered while a recording runs.
+  useAttendanceHold(capturing);
   const projectView = useMyProject();
   // «Buscando tu obra…» is outside Klima's own stack: its sign-out is its own, with progress.
   const loadingSignOut = useSignOut(signOut);

@@ -280,7 +280,7 @@ describe('the development gallery', () => {
     expect(
       shown('Cuenta de otra persona · sin poder comprobar quién eres'),
     ).toContain(
-      'No pudimos comprobar quién eres. Abre la asistencia e inténtalo de nuevo.',
+      'No pudimos comprobar quién usa este teléfono.',
     );
     expect(
       shown('Cuenta de otra persona · su perfil ya no está en el teléfono'),
