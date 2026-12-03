@@ -38,6 +38,7 @@ import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import { ChangePinSheet } from '../account/ChangePinSheet';
+import { DeviceSignOutView } from '../account/DeviceSignOutSheet';
 import { ClaimantLock } from '../account/claimant-lock';
 import { FirstTimeView, LoginView } from '../account/EntryView';
 import { EMPTY_ENTRY_FORM, endedLine, EntryStage } from '../account/entry-form';
@@ -59,7 +60,7 @@ import type { ReporterType } from '../home/homes';
 import { ReporterHomeView } from '../home/ReporterHomeView';
 import type { ReportView } from '../home/use-report';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
-import { menuItems } from '../menu/menu';
+import { MenuEntry, menuItems } from '../menu/menu';
 import { NATIVE_SCREENS } from '../navigation/native-screens';
 import { onTimeShown } from '../on-time/on-time';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
@@ -107,6 +108,8 @@ const SAMPLE_ENTRY_CONTROLLER = {
   problems: {},
   notice: null,
   busy: false,
+  waiting: false,
+  resetRequired: false,
   setCedula: noop,
   setKey: noop,
   setPin: noop,
@@ -114,6 +117,20 @@ const SAMPLE_ENTRY_CONTROLLER = {
   setConsent: noop,
   submit: noopAsync,
 };
+
+/** The controller of a sample: the blocks follow from the notice, as the real one derives them. */
+function sampleController<T extends { notice?: EntryNotice | null }>(
+  patch: T,
+): typeof SAMPLE_ENTRY_CONTROLLER & T {
+  const failure = patch.notice?.failure;
+  return {
+    ...SAMPLE_ENTRY_CONTROLLER,
+    waiting:
+      failure === EntryFailure.LOCKED || failure === EntryFailure.DEVICE_BUSY,
+    resetRequired: failure === EntryFailure.RESET_REQUIRED,
+    ...patch,
+  };
+}
 
 function login(
   patch: {
@@ -128,7 +145,7 @@ function login(
   const { ended, ...controller } = patch;
   return (
     <LoginView
-      controller={{ ...SAMPLE_ENTRY_CONTROLLER, ...controller }}
+      controller={sampleController(controller)}
       ended={ended ?? null}
       onFirstTime={noop}
       onBack={noop}
@@ -148,11 +165,7 @@ function firstTime(
 ): React.JSX.Element {
   return (
     <FirstTimeView
-      controller={{
-        ...SAMPLE_ENTRY_CONTROLLER,
-        consentNeeded: true,
-        ...patch,
-      }}
+      controller={sampleController({ consentNeeded: true, ...patch })}
       onBack={noop}
       onOpenAttendance={noop}
       onOffice={noop}
@@ -355,6 +368,78 @@ function storeReport(
       onOpenAvisos={noop}
       onOpenGuide={noop}
     />
+  );
+}
+
+function leaveSheet(
+  back: () => void,
+  state: { waiting: number | null; online: boolean },
+): React.JSX.Element {
+  return (
+    <DeviceSignOutView
+      {...state}
+      sendingNow={false}
+      busy={false}
+      onClose={back}
+      onConfirm={back}
+      onSendFirst={noop}
+    />
+  );
+}
+
+/** «Mi cuenta» as a cédula session (with its PIN row) or an email one; «Cerrar sesión» opens the real sheet, closable. */
+function AccountSample(props: {
+  withPin: boolean;
+  back: () => void;
+}): React.JSX.Element {
+  const [leaving, setLeaving] = useState(false);
+  const [changing, setChanging] = useState(false);
+  return (
+    <>
+      <MyAccountView
+        user={SAMPLE_USER}
+        project={SAMPLE_PROJECT}
+        items={menuItems({
+          user: SAMPLE_USER,
+          nativeScreens: NATIVE_SCREENS,
+          attendance: SAMPLE_ATTENDANCE,
+        })}
+        signingOut={false}
+        webFailed={false}
+        onSelect={item => {
+          if (props.withPin && item.entry === MenuEntry.SIGN_OUT) {
+            setLeaving(true);
+          }
+        }}
+        onChangePin={props.withPin ? () => setChanging(true) : undefined}
+        onOpenDiagnostics={noop}
+        onBack={noop}
+      />
+      <ChangePinSheet
+        open={changing}
+        onClose={() => setChanging(false)}
+        controller={{
+          form: { current: '', next: '', repeat: '' },
+          problems: {},
+          message: null,
+          done: false,
+          busy: false,
+          set: noop,
+          submit: noopAsync,
+        }}
+      />
+      {leaving ? (
+        <DeviceSignOutView
+          waiting={2}
+          online
+          sendingNow={false}
+          busy={false}
+          onClose={() => setLeaving(false)}
+          onConfirm={props.back}
+          onSendFirst={noop}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -830,11 +915,27 @@ const STATES: ReadonlyArray<{
       }),
   },
   {
-    title: 'Primera vez · clave o cédula incorrectas',
+    title: 'Primera vez · clave incorrecta o vencida',
     render: () =>
       firstTime({
         form: SAMPLE_CLAIM.filledFirstTime,
         notice: { failure: EntryFailure.CREDENTIALS, minutes: null },
+      }),
+  },
+  {
+    title: 'Primera vez · este teléfono bloqueado un rato',
+    render: () =>
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.LOCKED, minutes: 15 },
+      }),
+  },
+  {
+    title: 'Primera vez · actualiza la app',
+    render: () =>
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.UPDATE_REQUIRED, minutes: null },
       }),
   },
   {
@@ -859,10 +960,10 @@ const STATES: ReadonlyArray<{
   },
   {
     title: 'Cambiar mi PIN · acceso bloqueado, hay que restablecerlo',
-    render: () => (
+    render: back => (
       <ChangePinSheet
         open
-        onClose={noop}
+        onClose={back}
         controller={{
           form: { current: '', next: '', repeat: '' },
           problems: {},
@@ -883,10 +984,10 @@ const STATES: ReadonlyArray<{
   },
   {
     title: 'Cambiar mi PIN',
-    render: () => (
+    render: back => (
       <ChangePinSheet
         open
-        onClose={noop}
+        onClose={back}
         controller={{
           form: { current: '', next: '', repeat: '' },
           problems: {},
@@ -916,23 +1017,29 @@ const STATES: ReadonlyArray<{
     render: () => locked(ClaimantLock.GONE),
   },
   {
-    title: 'Mi cuenta',
-    render: () => (
-      <MyAccountView
-        user={SAMPLE_USER}
-        project={SAMPLE_PROJECT}
-        items={menuItems({
-          user: SAMPLE_USER,
-          nativeScreens: NATIVE_SCREENS,
-          attendance: SAMPLE_ATTENDANCE,
-        })}
-        signingOut={false}
-        webFailed={false}
-        onSelect={noop}
-        onOpenDiagnostics={noop}
-        onBack={noop}
-      />
-    ),
+    title:
+      'Mi cuenta (cédula: con «Cambiar mi PIN»; Cerrar sesión abre la hoja)',
+    render: back => <AccountSample withPin back={back} />,
+  },
+  {
+    title: 'Mi cuenta · sesión de correo (sin «Cambiar mi PIN»)',
+    render: back => <AccountSample withPin={false} back={back} />,
+  },
+  {
+    title: 'Salir de esta cuenta · con reportes sin enviar',
+    render: back => leaveSheet(back, { waiting: 2, online: true }),
+  },
+  {
+    title: 'Salir de esta cuenta · sin reportes sin enviar',
+    render: back => leaveSheet(back, { waiting: 0, online: true }),
+  },
+  {
+    title: 'Salir de esta cuenta · sin señal (no se puede enviar primero)',
+    render: back => leaveSheet(back, { waiting: 3, online: false }),
+  },
+  {
+    title: 'Salir de esta cuenta · no se pudieron contar',
+    render: back => leaveSheet(back, { waiting: null, online: true }),
   },
 ];
 
