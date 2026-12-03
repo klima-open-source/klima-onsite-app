@@ -58,6 +58,14 @@ export const BURST_MAX_MS = 12_000;
 /** How long one request may wait. Shorter than the burst, so a second try fits. */
 export const BURST_FIX_TIMEOUT_MS = 8_000;
 
+/**
+ * The first request's wait in a transition's job, shorter than the rest: with
+ * the app closed Android gives a fresh fix only a few times an hour, so the
+ * first request is often the one that brings nothing, and a long wait for it
+ * would eat the job's time before the plan and the sync.
+ */
+export const BURST_BACKGROUND_FIRST_FIX_TIMEOUT_MS = 4_000;
+
 /** How old a reading the system already has may be and still count as fresh. */
 export const BURST_FIX_MAX_AGE_MS = 0;
 
@@ -158,6 +166,8 @@ export function withBurst(log: BurstLog, farmId: string, now: number): BurstLog 
 export interface BurstDeps {
   /** One fresh precise reading, with its signals and watch epoch, within `timeoutMs`; null when none came. */
   read(timeoutMs: number): Promise<Fix | null>;
+  /** A shorter wait for the first request only, when its caller knows it may come up empty. */
+  firstFixTimeoutMs?: number;
   /** Judges one reading with the tracker and keeps what it gives. */
   judge(fix: Fix): void;
   /** Whether to stop now: a capture started, the person changed, or the record was turned off. */
@@ -189,7 +199,8 @@ async function runBurst(deps: BurstDeps, farm: PresenceFarm): Promise<BurstResul
     const remaining = BURST_MAX_MS - (deps.now() - start);
     if (remaining <= 0 || deps.stopped()) break;
     reads += 1;
-    const fix = await deps.read(Math.min(BURST_FIX_TIMEOUT_MS, remaining));
+    const first = reads === 1 ? (deps.firstFixTimeoutMs ?? BURST_FIX_TIMEOUT_MS) : BURST_FIX_TIMEOUT_MS;
+    const fix = await deps.read(Math.min(first, BURST_FIX_TIMEOUT_MS, remaining));
     // Nothing fresh in time: asking again would only keep the GPS on.
     if (!fix || deps.stopped()) break;
     deps.judge(fix);

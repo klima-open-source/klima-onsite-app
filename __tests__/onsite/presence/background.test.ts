@@ -29,6 +29,7 @@ import {
 } from '../../../src/onsite/presence/presence-store';
 import type { PresenceStore } from '../../../src/onsite/presence/presence-store';
 import type { PresenceSyncOutcome } from '../../../src/onsite/presence/presence-sync';
+import { BURST_BACKGROUND_FIRST_FIX_TIMEOUT_MS } from '../../../src/onsite/presence/burst';
 import { GEOFENCE_LOITERING_MS } from '../../../src/onsite/presence/platform-geofences';
 import { ARRIVAL_DWELL_MS, FarmPhase } from '../../../src/onsite/presence/tracker';
 import { openNodeSqlite, tempDir } from '../../../test-support/node-sqlite';
@@ -484,7 +485,11 @@ describe('the arrival burst, after the system says the phone came to a farm', ()
       .mockImplementationOnce(lands(sharpReading, T0 + 65_000));
     await h.handle(enter(T0 + 60_000));
     expect(h.read).toHaveBeenCalledTimes(2);
-    expect(h.read.mock.calls[0][0]).toMatchObject({ maximumAgeMs: 0 });
+    // In the background the first request waits less: a throttled one must not eat the job's time for the sync.
+    expect(h.read.mock.calls[0][0]).toMatchObject({
+      maximumAgeMs: 0,
+      timeoutMs: BURST_BACKGROUND_FIRST_FIX_TIMEOUT_MS,
+    });
     expect(h.store.forOwner('tec').tracker().farms.a).toMatchObject({
       phase: FarmPhase.ARRIVING,
       since: { at: T0 + 65_000, signals: { mocked: false, bootCount: 4, autoTime: true } },

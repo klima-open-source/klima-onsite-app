@@ -37,7 +37,11 @@ import { createOnsiteApi } from '../net/api';
 import { jwtClaims } from '../net/jwt';
 import { usableFarms } from './catalog';
 import { geofencePlan, watchedFarmIds } from './geofence-plan';
-import { BURST_FIX_MAX_AGE_MS, burstAfter } from './burst';
+import {
+  BURST_BACKGROUND_FIRST_FIX_TIMEOUT_MS,
+  BURST_FIX_MAX_AGE_MS,
+  burstAfter,
+} from './burst';
 import { captureUnderWay } from './capture-hold';
 import { platformGeofences } from './platform-geofences';
 import { signalsAt, termsPauseHolds } from './presence-controller';
@@ -162,6 +166,7 @@ async function arrivalBurst(
     return null;
   }
   const result = await burstAfter(fix, farms, store, {
+    firstFixTimeoutMs: BURST_BACKGROUND_FIRST_FIX_TIMEOUT_MS,
     read: async timeoutMs => {
       const reading = await deps.read({
         timeoutMs,

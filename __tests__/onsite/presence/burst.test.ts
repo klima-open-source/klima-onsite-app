@@ -143,6 +143,8 @@ describe('one burst', () => {
     /** How long each request takes. */
     takesMs?: number;
     stopAfter?: number;
+    /** A shorter wait for the first request only. */
+    firstFixTimeoutMs?: number;
   }
 
   function harness(script: Script, startState: TrackerState = EMPTY_TRACKER) {
@@ -166,6 +168,7 @@ describe('one burst', () => {
       }),
       stopped: jest.fn(() => script.stopAfter !== undefined && reads >= script.stopAfter),
       now: () => clock,
+      ...(script.firstFixTimeoutMs === undefined ? {} : { firstFixTimeoutMs: script.firstFixTimeoutMs }),
     };
     const store = {
       tracker: () => state,
@@ -204,6 +207,19 @@ describe('one burst', () => {
     const before = h.state();
     expect(await burstAfter(first, FARMS, h.store, h.deps)).toMatchObject({ reads: 1, sighted: false, last: null });
     expect(h.state()).toBe(before);
+  });
+
+  it('a shorter first request when asked (the background): later ones wait as usual', async () => {
+    const h = harness({
+      readings: [t => vagueOnX(t), t => vagueOnX(t), null],
+      takesMs: BURST_FIX_TIMEOUT_MS,
+      firstFixTimeoutMs: 4 * S,
+    });
+    const first = trigger(T0);
+    h.deps.judge(first);
+    await burstAfter(first, FARMS, h.store, h.deps);
+    expect(h.asked[0]).toBe(4 * S);
+    expect(h.asked[1]).toBe(BURST_FIX_TIMEOUT_MS);
   });
 
   it('at most its readings', async () => {
