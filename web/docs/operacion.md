@@ -757,6 +757,7 @@ existente (el depósito de los reportes queda como estaba).
 (correo y contraseña) y nada de lo de abajo cambia para quien ya usa la app: el interruptor de la base nace en falso y la
 migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es condición del siguiente.
 
+00. **Escribir el canario de la pimienta, antes de abrir el interruptor:** un administrador registra a una persona de prueba (o se corre el cargador): eso escribe el canario. **Comprobar que existe:** `select count(*) from public.access_pepper_canary;` debe dar 1. Mientras no exista, los registros y restablecimientos hechos por un residente y las activaciones y entradas desde un teléfono **fallan cerrados** con el error de configuración (un residente o un teléfono nunca lo escriben).
 0. **Antes de empezar (ya hechos):** la migración del paso 10 aplicada (con `pgcrypto` en `extensions`); el servidor desplegado
    con estas rutas (`/api/auth/native/activate`, `/cedula-login`, `/pin` y `/api/people/*`); y **`drop_legacy` aplicado
    primero** (o el `REVOKE` de `reporting_ranking` confirmado): el registro anónimo da una sesión a cualquiera, y el ranking viejo
@@ -864,6 +865,15 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
 - **Corregir un cargo** se puede mientras la persona no haya activado («Cambiar cargo», solo la oficina, con registro); después ya no. Un nombre mal escrito en el listado se corrige volviendo a importarlo o a cargarlo con el nombre bien: si la persona aún no activó, el nombre se actualiza (el resultado dice «actualizada»); a quien ya activó nunca se le cambia nada por una carga.
 - **Claves al día.** Cada persona que registra o restablece puede entregar **100 claves temporales al día**; «Personas» avisa a partir de 80. Entregar 300 claves exige tres días o varias personas, y cada clave vence a los 7 días: conviene repartir las entregas.
 - **Canario de la pimienta.** La primera vez que **un administrador** (o el cargador del dueño) usa la pimienta, la base guarda una huella (un residente o un teléfono nunca la escriben: no podrían sino fijar un valor equivocado) (HMAC de un texto público con la pimienta). Desde entonces el servidor y el cargador la comprueban: si la pimienta no es la de esa base, el cargador se detiene («la clave secreta no es la del servidor») y el servidor responde con un error de configuración, sin escribir ni mostrar la pimienta. Si de verdad se cambió la pimienta a propósito, nadie podrá entrar: no se hace (ver «Lo que no se puede cambiar»). **Cuándo restablecerlo:** solo si el primer valor que se escribió fue una pimienta equivocada (una carga o un primer registro con la clave mala) y todavía no hay personas que importen, o si se registró de nuevo a todo el mundo con otra pimienta. Lo hace **el dueño de la base**, desde su conexión: `select public.reset_pepper_canary();` (ningún rol de la API puede llamarla); queda una línea en `people_maintenance_loads` con quién y cuándo, sin secreto, y el siguiente uso de confianza escribe el nuevo.
+
+### Si el primer canario se escribió con una pimienta equivocada
+
+Se nota porque el servidor correcto responde con el error de configuración («su clave secreta no es la de esta base») o porque el cargador se detiene con «no es la del servidor». Paso a paso:
+
+1. **Dejar de registrar y de importar** (no cargar más con la pimienta mala) y confirmar cuál es la pimienta que tiene el servidor.
+2. **Si todavía no hay personas registradas** (o solo las de prueba): el dueño de la base corre `select public.reset_pepper_canary();` desde su conexión. El siguiente uso de un administrador o del cargador escribe el canario bueno.
+3. **Si ya hay personas registradas con la pimienta equivocada:** esas personas **no pueden entrar** (sus huellas no coinciden con ninguna cédula escrita con la pimienta buena) y repetir la carga con la pimienta buena no las arregla, las duplica. En este orden: (a) el dueño corre `reset_pepper_canary()`; (b) la oficina **borra a cada una de esas personas** en «Personas» («Borrar a esta persona», una por una; el cargador no borra) o, si son muchas, el dueño pide a quien mantiene la base borrarlas con `erase_person` desde el editor SQL, como administrador; (c) se **corre de nuevo el cargador** con la pimienta buena (el primer uso escribe el canario bueno) y se les entregan sus claves temporales otra vez. Quien ya activó con la pimienta mala tendrá que activarse de nuevo. No se cambia la pimienta del servidor para que coincida con la mala si ya hay gente entrando con la buena.
+4. Comprobar: `select count(*) from public.access_pepper_canary;` da 1 y el servidor deja de responder el error de configuración.
 
 ### La cuenta de correo unida a una persona (qué pasa con ella)
 

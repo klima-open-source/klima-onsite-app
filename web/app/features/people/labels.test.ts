@@ -73,6 +73,7 @@ describe('what erasing a person says it does', () => {
   it('says what is erased, what is kept as the record of the work and that Discord is not touched', () => {
     const text = eraseSummary(person())
     expect(text).toContain('Se borra su nombre, su empresa, su cédula, su PIN y su clave')
+    expect(text).toContain('lo que ella hizo con otras fichas')
     expect(text).toContain('reportes y las fotos ya enviados')
     expect(text).toContain('Discord, que este botón no toca')
     expect(text).not.toContain('correo')

@@ -20,6 +20,14 @@ export async function requirePepperCanary(event: H3Event): Promise<void> {
   const canary = pepperCanaryOf(event)
   if (agreed === canary) return
   const verdict = await checkPepper(event, canary)
+  if (verdict === 'sin_canario') {
+    // Nobody who may write it has used the pepper yet: a resident or a phone must not carry on unchecked.
+    logger.error(
+      'cedula',
+      new Error('The pepper canary does not exist yet: an administrator (or the loader) must write it before the way in opens.'),
+    )
+    throw apiError('SERVER_ERROR', MESSAGE_PEPPER_MISMATCH)
+  }
   if (verdict === 'mismatch') {
     logger.error(
       'cedula',
@@ -27,6 +35,5 @@ export async function requirePepperCanary(event: H3Event): Promise<void> {
     )
     throw apiError('SERVER_ERROR', MESSAGE_PEPPER_MISMATCH)
   }
-  // With no canary yet (and no administrator to write it) nothing was agreed: ask again next time.
-  if (verdict === 'ok') agreed = canary
+  agreed = canary
 }

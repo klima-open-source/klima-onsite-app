@@ -22,6 +22,7 @@ dónde empezar. Nada de esta rama está desplegado en producción.
 2. Leer «Por dónde empezar: identidad» y `src/onsite/auth/README.md`.
 3. Levantar un Supabase de pruebas, aplicar todas las migraciones y abrir «Personas» en un navegador (lista de comprobación en
    «Lo que nunca se abrió en un navegador»).
+3b. **Antes de abrir el interruptor** (en pruebas y en producción): un administrador registra a una persona de prueba, o se corre el cargador: eso escribe el canario de la pimienta (`select count(*) from public.access_pepper_canary;` debe dar 1). Hasta que exista, registrar o restablecer por un residente y activar o entrar desde un teléfono responden con el error de configuración (fallan cerrados).
 4. Instalar la app en un teléfono Android contra ese Supabase y recorrer: primera vez, entrar, PIN equivocado, teléfono nuevo,
    sin señal, foto del día.
 5. Lo que salga de ahí, antes que cualquier pulido visual.

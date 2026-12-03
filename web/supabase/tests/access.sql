@@ -15771,6 +15771,8 @@ do $$
 declare
   v_ana constant uuid := '00000000-0000-0000-0000-00000000000a';
   v_phone uuid := test.new_account();
+  v_phone2 uuid := test.new_account();
+  v_kept jsonb;
   v_key text;
   v_old uuid;
   v_new uuid;
@@ -15801,6 +15803,21 @@ begin
   assert not exists (select 1 from public.people_events where actor_name = 'Persona Borrable'), 'no event of hers carries her name';
   assert (select count(*) from public.people_events where person_id = v_old and actor_name = 'Persona eliminada') >= 1, 'it says so';
   assert (select actor_name from public.people_events where person_id = v_old and event = 'registrada') = 'Darío Admin', 'what the administrator did keeps the administrator''s name';
+  -- E7: a resident who registered someone, then is erased: the name goes from that someone's event too, and only the name.
+  v_key := test.register('dario', '1860000005', 'residente', '10000000-0000-0000-0000-000000000001', 'Residente Borrable');
+  assert test.try_key(v_phone2, '1860000005', v_key) ->> 'outcome' = 'ok', 'a resident activated by cédula';
+  perform test.sign_in_as('dario');
+  perform set_config('request.jwt.claims', json_build_object('sub', v_phone2, 'is_anonymous', true, 'app_metadata', json_build_object('provider', 'anonymous'))::text, true);
+  reset role;
+  perform test.register('dario', '1860000007', 'almacenista', '10000000-0000-0000-0000-000000000001', 'Almacenista Registrado');
+  insert into public.people_events (person_id, event, actor, actor_name, project_id)
+  select p.id, 'registrada', v_phone2, 'Residente Borrable', p.project_id from public.people p where p.cedula_hmac = test.hmac('1860000007');
+  select to_jsonb(e) - 'actor_name' into v_kept from public.people_events e where e.actor = v_phone2 and e.actor_name = 'Residente Borrable' limit 1;
+  perform test.sign_in_as('dario');
+  perform public.erase_person(test.person_id('1860000005'));
+  reset role;
+  assert not exists (select 1 from public.people_events where actor_name = 'Residente Borrable'), 'her name is gone from what she did to others';
+  assert (select to_jsonb(e) - 'actor_name' from public.people_events e where e.id = (v_kept ->> 'id')::uuid) = v_kept, format('and nothing else about that event changed: %s vs %s', v_kept, (select to_jsonb(e) from public.people_events e where e.id = (v_kept ->> 'id')::uuid));
   -- A new registration with the same cédula is a new person who inherits nothing; the freed account can be joined to her.
   v_key := test.register('dario', '1860000001', 'residente', '10000000-0000-0000-0000-000000000001', 'Persona Nueva');
   v_new := test.person_id('1860000001');

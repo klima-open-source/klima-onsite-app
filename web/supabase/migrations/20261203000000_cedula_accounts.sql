@@ -320,8 +320,11 @@ begin
   end if;
   -- And erasing a person may replace the name copies on the events she herself generated, nothing else: only inside
   -- `erase_person`, which names the person in a setting that lasts one transaction.
+  -- (Her own events, and the events about others where one of her accounts is the actor: she registered, reset or joined them.)
   if tg_op = 'UPDATE' and new.actor_name = 'Persona eliminada'
-     and current_setting('klima.erasing', true) = old.person_id::text
+     and (current_setting('klima.erasing', true) = old.person_id::text
+          or old.actor in (select b.account_id from public.person_accounts b where b.person_id = nullif(current_setting('klima.erasing', true), '')::uuid)
+          or old.actor = (select p.user_id from public.people p where p.id = nullif(current_setting('klima.erasing', true), '')::uuid))
      and (to_jsonb(new) - 'actor_name') = (to_jsonb(old) - 'actor_name') then
     return new;
   end if;
@@ -1864,6 +1867,7 @@ declare
   v_person public.people;
   v_ended integer;
   v_phones uuid[];
+  v_accounts uuid[];
 begin
   if not public.is_admin() then
     raise exception 'Solo la oficina borra a una persona.' using errcode = '42501';
@@ -1878,14 +1882,18 @@ begin
   select coalesce(array_agg(x.a), '{}') into v_phones from (
     select b.account_id as a from public.person_accounts b where b.person_id = v_person.id and b.source <> 'enlace_oficina'
     union select v_person.user_id where v_person.user_id is not null) x;
+  select coalesce(array_agg(x.a), '{}') into v_accounts from (
+    select b.account_id as a from public.person_accounts b where b.person_id = v_person.id
+    union select v_person.user_id where v_person.user_id is not null) x;
   -- Then the erasing: what goes is her name, company, cédula (the digest and the last four), PIN and key, the copies of her
-  -- name on her own events and on the assignments of her phones, and her links to email accounts (so that such an account
+  -- name on her own events and on the events of others where she was the actor and on the assignments of her phones, and her links to email accounts (so that such an account
   -- can be joined to the right person later). Her phones' accounts stay, serving nobody. What stays, on purpose: what she
   -- wrote — `reports.author_name`, the taker of her photos and what was already posted to Discord are records of who did
   -- the work — and the audit of what was done to her record.
   perform set_config('klima.erasing', v_person.id::text, true);
   update public.people_events set actor_name = 'Persona eliminada'
-  where person_id = v_person.id and actor_name is not null and (actor = any (v_phones) or actor_name = v_person.full_name);
+  where actor_name is not null
+    and ((person_id = v_person.id and (actor = any (v_phones) or actor_name = v_person.full_name)) or actor = any (v_accounts));
   perform set_config('klima.erasing', '', true);
   update public.project_assignments set user_name = 'Persona eliminada' where user_id = any (v_phones);
   delete from public.person_accounts where person_id = v_person.id and source = 'enlace_oficina';

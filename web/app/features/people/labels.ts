@@ -223,7 +223,7 @@ export function eraseSummary(person: RegisteredPerson): string {
   const email = person.hasLinkedEmail
     ? ' Su cuenta de correo unida deja de trabajar en las obras y se separa de ella (el rol de esa cuenta en Supabase sigue siendo del dueño).'
     : ''
-  return `Vas a borrar a ${person.name}. Se borra su nombre, su empresa, su cédula, su PIN y su clave, y su nombre en las copias de sus eventos y de sus obras. Queda retirada: su teléfono se queda sin acceso y sin obra.${email} Se conserva, porque es el registro del trabajo («quién reportó»): el nombre con que firmó los reportes y las fotos ya enviados, los registros de visita y los mensajes que ya se publicaron en Discord, que este botón no toca; y el registro de lo que se hizo con su ficha. No se puede deshacer.`
+  return `Vas a borrar a ${person.name}. Se borra su nombre, su empresa, su cédula, su PIN y su clave, y su nombre en las copias de sus eventos, en lo que ella hizo con otras fichas (registrar, restablecer, unir) y en sus obras. Queda retirada: su teléfono se queda sin acceso y sin obra.${email} Se conserva, porque es el registro del trabajo («quién reportó»): el nombre con que firmó los reportes y las fotos ya enviados, los registros de visita y los mensajes que ya se publicaron en Discord, que este botón no toca; y el registro de lo que se hizo con su ficha. No se puede deshacer.`
 }
 
 export function moveSummary(person: RegisteredPerson, projectName: string): string {
