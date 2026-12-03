@@ -653,7 +653,7 @@ paneles, salieron 12 para la mesa 3») en vez de teclearlos; la app los conviert
 guarda. El camino de la voz es el de un reporte: teléfono → bandeja de salida → servidor → transcripción (Groq) y lectura con Claude
 (`server/utils/inventory-review.ts`, con el mismo modelo, parámetros y tope que `report-review.ts`) → guardado → se le muestra de vuelta.
 
-- **Datos** (`20261203030000_inventory`): `inventory_dictations` (la transcripción; el audio no se guarda), `inventory_movements`
+- **Datos** (`20261203040000_inventory`): `inventory_dictations` (la transcripción; el audio no se guarda), `inventory_movements`
   (tipo `entrada|salida|devolucion|ajuste`, cantidad nullable **solo mientras es propuesta**, unidad de un conjunto cerrado más `otro`,
   estado `propuesto|confirmado|descartado`, y el estado del envío a la plataforma `pendiente|enviado|fallido|no_configurado`),
   `inventory_items` (catálogo aprendido de lo confirmado, que lo escribe un disparador) e `inventory_item_links` (vacía, solo admin).

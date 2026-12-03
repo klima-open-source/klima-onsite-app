@@ -109,7 +109,7 @@ compruebe la cabecera de idempotencia y que cada código HTTP lleve al resultado
 | --- | --- |
 | La costura | `web/server/utils/inventory-connector.ts` |
 | Quien llama al conector y guarda su respuesta | `web/server/utils/inventory-sync.ts` |
-| Datos, RLS, saldo, SKUs | `web/supabase/migrations/20261203030000_inventory.sql` |
+| Datos, RLS, saldo, SKUs | `web/supabase/migrations/20261203040000_inventory.sql` |
 | Lectura tipada de lo dictado | `web/app/features/inventory/extraction.ts`, `web/server/utils/inventory-review.ts` |
 | Rutas | `web/server/api/inventory/` |
 | Consultas | `web/server/utils/inventory-repository.ts` |

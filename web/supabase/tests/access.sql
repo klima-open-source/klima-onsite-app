@@ -13144,7 +13144,7 @@ declare
   -- (is she someone?), compute from their arguments, or act on rows that are only ever the caller's own.
   v_harmless constant text[] := array[
     'approved_name', 'approved_role', 'assigned_residents', 'author_display_name', 'can_read_visitor_report',
-    'can_move_inventory', 'can_read_inventory', 'confirm_inventory_movements', 'inventory_balances', 'inventory_platform_skus', 'save_inventory_proposals', 'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_publish_photo_frame', 'can_set_photo_point', 'can_take_photo_frame', 'cedula_access_open', 'can_write_visit', 'can_write_visitor_report',
+    'can_hand_off_inventory', 'can_move_inventory', 'can_read_inventory', 'claim_inventory_dictation_read', 'confirm_inventory_movements', 'give_up_inventory_dictation', 'inventory_balances', 'inventory_dictation_is_mine', 'release_inventory_dictation_read', 'save_inventory_proposals', 'save_inventory_transcript', 'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_publish_photo_frame', 'can_set_photo_point', 'can_take_photo_frame', 'cedula_access_open', 'can_write_visit', 'can_write_visitor_report',
     'choosable_projects', 'delete_push_subscription', 'has_accepted_terms', 'has_app_role',
     'is_admin', 'is_assigned_to_project', 'is_auditor', 'is_demo_account', 'is_om_technician', 'is_open_report_of_author', 'is_project_member',
     'is_recent_report_of_author', 'is_reminder_bot', 'is_report_author', 'is_supervisor', 'keys_given_today', 'jwt_role', 'leads_project', 'leads_region',
@@ -15912,8 +15912,8 @@ begin
 
   -- The dictation: the storekeeper of the obra writes hers; another obra's, an SST and the office cannot write one there.
   perform test.sign_in_as('luis');
-  insert into public.inventory_dictations (id, project_id, transcript, spoken_at)
-  values (v_d1, v_proj, 'llegaron 40 paneles', '2026-11-28 10:00:00+00');
+  insert into public.inventory_dictations (id, project_id, spoken_at)
+  values (v_d1, v_proj, '2026-11-28 10:00:00+00');
   reset role;
   assert (select created_by from public.inventory_dictations where id = v_d1) = '00000000-0000-0000-0000-000000001402', 'the author is the session';
   perform test.refuses('olga', format($q$insert into public.inventory_dictations (id, project_id, spoken_at) values (gen_random_uuid(), %L, now())$q$, v_proj));
@@ -15921,7 +15921,23 @@ begin
   perform test.refuses('dario', format($q$insert into public.inventory_dictations (id, project_id, spoken_at) values (gen_random_uuid(), %L, now())$q$, v_proj));
   perform test.refuses('anon', format($q$insert into public.inventory_dictations (id, project_id, spoken_at) values (gen_random_uuid(), %L, now())$q$, v_proj));
   perform test.refuses('luis', format($q$insert into public.inventory_dictations (id, project_id, created_by, spoken_at) values (gen_random_uuid(), %L, '00000000-0000-0000-0000-000000001404', now())$q$, v_proj));
-  perform test.refuses('luis', format($q$insert into public.inventory_dictations (id, project_id, transcript, spoken_at) values (gen_random_uuid(), %L, repeat('x', 6001), now())$q$, v_proj), '23514');
+  -- The transcript is written by its door, and only into her own, unread dictation; never by a direct insert or update.
+  perform test.refuses('luis', format($q$insert into public.inventory_dictations (id, project_id, transcript, spoken_at) values (gen_random_uuid(), %L, 'hola', now())$q$, v_proj));
+  perform test.refuses('luis', format($q$update public.inventory_dictations set transcript = 'otra cosa' where id = %L$q$, v_d1));
+  perform test.refuses('luis', format($q$update public.inventory_dictations set read_at = now() where id = %L$q$, v_d1));
+  perform test.refuses('luis', format($q$select public.save_inventory_transcript(%L, repeat('x', 6001))$q$, v_d1), '23514');
+  perform test.sign_in_as('luis');
+  perform public.save_inventory_transcript(v_d1, 'llegaron 40 paneles');
+  reset role;
+  perform test.sign_in_as('olga');
+  perform public.save_inventory_transcript(v_d1, 'cambiada por otra obra');
+  reset role;
+  assert (select transcript from public.inventory_dictations where id = v_d1) = 'llegaron 40 paneles', 'only its author writes the transcript';
+  -- Who reads it: its author and an admin; not the SST, not the resident, not another obra.
+  assert test.count_as('luis', 'select count(*) from public.inventory_dictations') = 1, 'the author reads her dictation';
+  assert test.count_as('dario', 'select count(*) from public.inventory_dictations') = 1, 'an admin reads it';
+  assert test.count_as('sara', 'select count(*) from public.inventory_dictations') = 0, 'an SST does not read what was said';
+  assert test.count_as('rosa', 'select count(*) from public.inventory_dictations') = 0, 'nor the resident';
 
   -- Proposals: the storekeeper's and the resident's; never anyone else's, never born confirmed.
   perform test.propose('luis', v_m1, v_proj, 'entrada', 'Panel', 40, 'unidad', v_d1);
@@ -15989,8 +16005,8 @@ begin
   perform test.refuses('luis', format($q$update public.inventory_movements set created_by = '00000000-0000-0000-0000-000000001404' where id = %L$q$, v_m1));
   perform test.refuses('luis', format($q$update public.inventory_movements set project_id = %L where id = %L$q$, v_other, v_m1));
   perform test.refuses('luis', format($q$update public.inventory_movements set confirmed_at = now() where id = %L$q$, v_m1));
-  perform test.refuses('luis', format($q$update public.inventory_movements set external_sync_state = 'enviado' where id = %L$q$, v_m1), 'P0001');
-  perform test.refuses('luis', format($q$update public.inventory_movements set status = 'propuesto', external_attempts = 3 where id = %L$q$, v_m1), 'P0001');
+  perform test.refuses('luis', format($q$update public.inventory_movements set external_sync_state = 'enviado' where id = %L$q$, v_m1));
+  perform test.refuses('luis', format($q$update public.inventory_movements set status = 'propuesto', external_attempts = 3 where id = %L$q$, v_m1));
 
   -- Confirming: the person's own, with the server's clock, and the catalogue learns it.
   perform test.confirm('luis', v_m1);
@@ -16014,14 +16030,53 @@ begin
   perform test.refuses('luis', format($q$delete from public.inventory_dictations where id = %L$q$, v_d1));
   assert (select quantity from public.inventory_movements where id = v_m1) = 14, 'the confirmed quantity is as it was confirmed';
 
-  -- The hand-off to the platform is the one thing that moves on a confirmed row, with the author's own token.
-  assert test.affected('luis', format($q$update public.inventory_movements set external_sync_state = 'fallido', external_error = 'sin conexión', external_attempts = 1 where id = %L$q$, v_m1)) = 1, 'a failed push is written';
-  assert test.affected('luis', format($q$update public.inventory_movements set external_sync_state = 'enviado', external_error = null, external_ref = 'PLAT-77', external_attempts = 2 where id = %L$q$, v_m1)) = 1, 'then a sent one, with the platform''s reference';
-  perform test.refuses('luis', format($q$update public.inventory_movements set external_sync_state = 'pendiente', external_ref = null where id = %L$q$, v_m1), 'P0001');
-  perform test.refuses('luis', format($q$update public.inventory_movements set external_attempts = 0 where id = %L$q$, v_m1), 'P0001');
-  perform test.refuses('luis', format($q$update public.inventory_movements set external_ref = 'x' where id = %L$q$, v_m2), '23514');
-  assert test.affected('olga', format($q$update public.inventory_movements set external_sync_state = 'enviado' where id = %L$q$, v_m2)) = 0, 'another obra marks nothing sent';
-  assert test.affected('sara', format($q$update public.inventory_movements set external_sync_state = 'no_configurado' where id = %L$q$, v_m2)) = 0, 'nor an SST';
+  -- THE HAND-OFF TO THE PLATFORM is nobody's to write directly: no API role has a grant on the `external_*` columns.
+  perform test.refuses('luis', format($q$update public.inventory_movements set external_sync_state = 'enviado', external_ref = 'X' where id = %L$q$, v_m1));
+  perform test.refuses('luis', format($q$update public.inventory_movements set external_attempts = 32767 where id = %L$q$, v_m1));
+  perform test.refuses('luis', format($q$update public.inventory_movements set external_error = 'x' where id = %L$q$, v_m1));
+  perform test.refuses('dario', format($q$update public.inventory_movements set external_sync_state = 'enviado' where id = %L$q$, v_m1));
+  perform test.refuses('olga', format($q$update public.inventory_movements set external_sync_state = 'enviado' where id = %L$q$, v_m2));
+  perform test.refuses('sara', format($q$update public.inventory_movements set external_sync_state = 'no_configurado' where id = %L$q$, v_m2));
+  -- Its doors answer only the robot and an admin, and refuse everyone else loudly.
+  perform test.refuses('luis', format($q$select public.record_inventory_push(%L, 'enviado', 'FALSA', null, 1)$q$, v_m1));
+  perform test.refuses('luis', format($q$select public.record_inventory_push(%L, 'fallido', null, 'x', 32767)$q$, v_m1));
+  perform test.refuses('rosa', format($q$select public.record_inventory_push(%L, 'enviado', 'FALSA', null, 1)$q$, v_m1));
+  perform test.refuses('carla', format($q$select * from public.inventory_pending_pushes(5, 20, '{}')$q$));
+  perform test.refuses('luis', $q$select * from public.inventory_pending_pushes(5, 20, '{}')$q$);
+  perform test.refuses('anon', $q$select * from public.inventory_pending_pushes(5, 20, '{}')$q$);
+  assert (select external_sync_state = 'pendiente' and external_attempts = 0 and external_ref is null from public.inventory_movements where id = v_m1), 'so a storekeeper marked nothing sent and burned no attempt';
+  -- The robot sees what waits, of every obra, and writes what the connector said.
+  assert (select count(*) from public.inventory_movements where status = 'confirmado') = 3, 'three confirmed movements wait';
+  perform test.sign_in_as('robot');
+  assert (select count(*) from public.inventory_pending_pushes(5, 20, '{}')) = 3, 'the robot reads the backlog';
+  assert (select count(*) from public.inventory_pending_pushes(5, 20, array[v_m1])) = 2, 'minus what this sweep already tried';
+  assert (select count(*) from public.inventory_pending_pushes(5, 1, '{}')) = 1, 'in bounded batches';
+  perform public.record_inventory_push(v_m1, 'fallido', null, 'sin conexión', 1);
+  reset role;
+  assert (select external_sync_state = 'fallido' and external_error = 'sin conexión' and external_attempts = 1 from public.inventory_movements where id = v_m1), 'a failed push is written by the robot';
+  perform test.sign_in_as('robot');
+  perform public.record_inventory_push(v_m1, 'enviado', 'PLAT-77', null, 2);
+  perform public.record_inventory_push(v_m1, 'fallido', null, 'otra vez', 3);
+  reset role;
+  assert (select external_sync_state = 'enviado' and external_ref = 'PLAT-77' and external_error is null and external_attempts = 2 from public.inventory_movements where id = v_m1), 'a sent one stays sent, with the platform''s reference';
+  perform test.refuses('robot', format($q$select public.record_inventory_push(%L, 'pendiente', null, null, 0)$q$, v_m2), '22023');
+  perform test.sign_in_as('robot');
+  perform public.record_inventory_push(v_m2, 'no_configurado', null, null, 0);
+  perform public.record_inventory_push(v_m2, 'fallido', null, 'rechazado', 5);
+  perform public.record_inventory_push(v_m2, 'fallido', null, 'rechazado', 1);
+  assert (select count(*) from public.inventory_pending_pushes(5, 20, '{}')) = 1, 'a capped failure and a sent one are no longer backlog';
+  reset role;
+  assert (select external_attempts from public.inventory_movements where id = v_m2) = 5, 'the attempts only go up';
+  -- Reopening a capped failure: an admin only, once it failed, and it is recorded.
+  perform test.refuses('luis', format($q$select public.reopen_inventory_push(%L)$q$, v_m2));
+  perform test.refuses('robot', format($q$select public.reopen_inventory_push(%L)$q$, v_m2));
+  perform test.refuses('rosa', format($q$select public.reopen_inventory_push(%L)$q$, v_m2));
+  assert test.json_as('dario', format($q$select to_jsonb(public.reopen_inventory_push(%L))$q$, v_m1)) = 'false', 'a sent one is not reopened';
+  assert test.json_as('dario', format($q$select to_jsonb(public.reopen_inventory_push(%L))$q$, v_m2)) = 'true', 'a capped failure is';
+  assert (select external_sync_state = 'pendiente' and external_attempts = 0 and external_error is null from public.inventory_movements where id = v_m2), 'back to pending with its tries at zero';
+  assert (select count(*) from public.inventory_push_events where movement_id = v_m2 and actor = '00000000-0000-0000-0000-00000000000d') = 1, 'and who reopened it is recorded';
+  assert test.count_as('dario', 'select count(*) from public.inventory_push_events') = 1 and test.count_as('luis', 'select count(*) from public.inventory_push_events') = 0, 'the record is the admin''s';
+  perform test.refuses('dario', format($q$update public.inventory_movements set external_attempts = 0 where id = %L$q$, v_m2));
 
   -- Discarding: her own proposal, once; a discarded row never changes again.
   assert test.affected('luis', format($q$update public.inventory_movements set status = 'descartado' where id = %L$q$, v_m4)) = 1, 'she discards her own proposal';
@@ -16047,16 +16102,18 @@ begin
 
   -- The links to the platform's SKUs: empty, and the admin's alone.
   assert (select count(*) from public.inventory_item_links) = 0, 'empty';
-  assert test.count_as('luis', format($q$select count(*) from public.inventory_platform_skus(%L, array['panel'])$q$, v_proj)) = 0, 'no link, no SKU';
+  perform test.sign_in_as('robot');
+  assert (select count(*) from public.inventory_pending_pushes(5, 20, '{}') where platform_sku is not null) = 0, 'no link, no SKU';
+  reset role;
   perform test.refuses('luis', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'panel', 'SKU-1')$q$, v_proj));
   perform test.refuses('carla', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'panel', 'SKU-1')$q$, v_proj));
   perform test.sign_in_as('dario');
   insert into public.inventory_item_links (project_id, item_key, platform_sku) values (v_proj, 'panel', 'SKU-1');
   reset role;
   assert test.count_as('dario', 'select count(*) from public.inventory_item_links') = 1 and test.count_as('luis', 'select count(*) from public.inventory_item_links') = 0 and test.count_as('rosa', 'select count(*) from public.inventory_item_links') = 0, 'only the admin reads them';
-  assert test.count_as('luis', format($q$select count(*) from public.inventory_platform_skus(%L, array['panel', 'cable'])$q$, v_proj)) = 1, 'the storekeeper of the obra reads the SKU of the keys asked for through the door, and only those';
-  assert test.count_as('olga', format($q$select count(*) from public.inventory_platform_skus(%L, array['panel'])$q$, v_proj)) = 0, 'another obra reads none';
-  assert test.count_as('carla', format($q$select count(*) from public.inventory_platform_skus(%L, array['panel'])$q$, v_proj)) = 0, 'nor the coordinator';
+  perform test.sign_in_as('robot');
+  assert (select count(*) from public.inventory_pending_pushes(5, 20, '{}') where platform_sku = 'SKU-1' and item_key = 'panel') = 1, 'the robot gets the SKU of a linked item with the movement, and no other part of the table';
+  reset role;
   perform test.refuses('dario', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'panel', 'SKU-2')$q$, v_proj), '23505');
   perform test.refuses('dario', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'cable', ' ')$q$, v_proj), '23514');
 
@@ -16087,7 +16144,8 @@ declare
   v_answer jsonb;
 begin
   perform test.sign_in_as('luis');
-  insert into public.inventory_dictations (id, project_id, transcript, spoken_at) values (v_d1, v_proj, 'llegaron 40 paneles y unos cables', '2026-11-28 10:00:00+00');
+  insert into public.inventory_dictations (id, project_id, spoken_at) values (v_d1, v_proj, '2026-11-28 10:00:00+00');
+  perform public.save_inventory_transcript(v_d1, 'llegaron 40 paneles y unos cables');
   reset role;
   v_json := jsonb_build_array(
     jsonb_build_object('id', v_ids[1], 'kind', 'entrada', 'item_name', 'paneles', 'item_key', 'panel', 'quantity', 40, 'unit', 'unidad'),
@@ -16101,16 +16159,22 @@ begin
   assert (select count(*) from public.inventory_movements where dictation_id = v_d1) = 0 and (select read_at from public.inventory_dictations where id = v_d1) is null, 'and the dictation is still unread';
 
   -- Hers: all the proposals at once, and the dictation is read.
+  assert (select transcript from public.inventory_dictations where id = v_d1) is not null, 'while unread it keeps what was said';
   assert test.json_as('luis', format($q$select to_jsonb(public.save_inventory_proposals(%L, %L::jsonb))$q$, v_d1, v_json)) = '3', 'three proposals saved';
+  assert (select transcript is null from public.inventory_dictations where id = v_d1), 'and what was said is gone with them, in the same transaction';
+  perform test.sign_in_as('luis');
+  perform public.save_inventory_transcript(v_d1, 'otra vez');
+  reset role;
+  assert (select transcript is null from public.inventory_dictations where id = v_d1), 'it is not written again once read';
   assert (select count(*) from public.inventory_movements where dictation_id = v_d1 and status = 'propuesto' and created_by = '00000000-0000-0000-0000-000000001402') = 3, 'all proposals, hers';
   assert (select read_at = '2026-11-28 12:00:00+00' from public.inventory_dictations where id = v_d1), 'the dictation is read';
   assert (select quantity is null and unit_other = 'cuñete' from public.inventory_movements where id = v_ids[2]), 'a proposal without a number stays without one';
   -- A retry after a lost answer saves nothing more.
-  assert test.json_as('luis', format($q$select to_jsonb(public.save_inventory_proposals(%L, %L::jsonb))$q$, v_d1, v_json)) = '0', 'a retry is a no-op';
+  assert test.json_as('luis', format($q$select to_jsonb(public.save_inventory_proposals(%L, %L::jsonb))$q$, v_d1, v_json)) = '3', 'a second read writes nothing and answers the proposals the dictation already has';
   assert (select count(*) from public.inventory_movements where dictation_id = v_d1) = 3, 'still three';
   -- A proposal the table refuses refuses them all.
   perform test.sign_in_as('luis');
-  insert into public.inventory_dictations (id, project_id, transcript, spoken_at) values ('50000000-0000-0000-0000-000000018802', v_proj, 'x', now());
+  insert into public.inventory_dictations (id, project_id, spoken_at) values ('50000000-0000-0000-0000-000000018802', v_proj, now());
   reset role;
   perform test.refuses('luis', format($q$select public.save_inventory_proposals('50000000-0000-0000-0000-000000018802', %L::jsonb)$q$,
     jsonb_build_array(jsonb_build_object('id', gen_random_uuid(), 'kind', 'entrada', 'item_name', 'ok', 'item_key', 'ok', 'quantity', 1, 'unit', 'unidad'),
@@ -16149,6 +16213,60 @@ begin
   -- The doors are the signed-in people's: anon calls neither.
   perform test.refuses('anon', $q$select public.save_inventory_proposals(gen_random_uuid(), '[]')$q$);
   perform test.refuses('anon', $q$select public.confirm_inventory_movements('[]', '{}')$q$);
+end $$;
+rollback;
+
+\echo '189. inventario hablado: a dictation is read by one request at a time and at most three times; a third failure gives it up as unreadable with no proposals and nothing said kept'
+begin;
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by)
+select u.id, u.name, '10000000-0000-0000-0000-000000001401', '00000000-0000-0000-0000-00000000000d'
+from (values ('00000000-0000-0000-0000-000000001402'::uuid, 'Luis Almacén')) u (id, name)
+where not exists (select 1 from public.project_assignments a where a.user_id = u.id and a.ended_at is null);
+insert into auth.users (id, email, raw_app_meta_data) values
+  ('00000000-0000-0000-0000-000000001891', 'ofelia@x.test', '{"role":"almacenista","name":"Ofelia Almacén"}');
+insert into test.people (name, id, role, meta) values ('ofelia', '00000000-0000-0000-0000-000000001891', 'almacenista', '{}');
+insert into public.project_assignments (user_id, user_name, project_id, assigned_by)
+values ('00000000-0000-0000-0000-000000001891', 'Ofelia Almacén', '10000000-0000-0000-0000-000000001402', '00000000-0000-0000-0000-00000000000d');
+
+do $$
+declare
+  v_proj constant uuid := '10000000-0000-0000-0000-000000001401';
+  v_d constant uuid := '50000000-0000-0000-0000-000000018901';
+begin
+  perform test.sign_in_as('luis');
+  insert into public.inventory_dictations (id, project_id, spoken_at) values (v_d, v_proj, now());
+  reset role;
+  -- Only its author claims it, and only a claim at a time.
+  assert test.json_as('ofelia', format($q$select to_jsonb(public.claim_inventory_dictation_read(%L))$q$, v_d)) = '0', 'another obra claims nothing';
+  assert test.json_as('sara', format($q$select to_jsonb(public.claim_inventory_dictation_read(%L))$q$, v_d)) = '0', 'nor an SST';
+  assert test.json_as('luis', format($q$select to_jsonb(public.claim_inventory_dictation_read(%L))$q$, v_d)) = '1', 'the first claim is the first try';
+  assert test.json_as('luis', format($q$select to_jsonb(public.claim_inventory_dictation_read(%L))$q$, v_d)) = '0', 'a second request while it is being read is turned away';
+  -- A failed read lets go; the next one is the second try.
+  perform test.sign_in_as('luis');
+  perform public.release_inventory_dictation_read(v_d);
+  reset role;
+  assert test.json_as('luis', format($q$select to_jsonb(public.claim_inventory_dictation_read(%L))$q$, v_d)) = '2', 'the second try';
+  -- A claim older than 150 seconds is the dead reader''s: taken again.
+  perform set_config('klima.test_now', '2026-11-28 12:03:00+00', false);
+  assert test.json_as('luis', format($q$select to_jsonb(public.claim_inventory_dictation_read(%L))$q$, v_d)) = '3', 'a reader that died is replaced';
+  perform set_config('klima.test_now', '2026-11-28 12:00:00+00', false);
+  -- Not given up before the third try is made, and then only by its author.
+  assert test.json_as('luis', format($q$select to_jsonb(public.give_up_inventory_dictation(%L, 'lectura'))$q$, v_d)) = 'true', 'after three tries it is given up';
+  assert (select read_at is not null and transcript is null and unreadable_reason = 'lectura' from public.inventory_dictations where id = v_d), 'read, with nothing said kept, and why';
+  assert (select count(*) from public.inventory_movements where dictation_id = v_d) = 0, 'with no proposals';
+  assert test.json_as('luis', format($q$select to_jsonb(public.claim_inventory_dictation_read(%L))$q$, v_d)) = '0', 'and it is never read again';
+  assert test.json_as('luis', format($q$select to_jsonb(public.save_inventory_proposals(%L, '[]'))$q$, v_d)) = '0', 'saving into it writes nothing';
+  -- Too early to give up, or somebody else's: nothing.
+  perform test.sign_in_as('luis');
+  insert into public.inventory_dictations (id, project_id, spoken_at) values ('50000000-0000-0000-0000-000000018902', v_proj, now());
+  reset role;
+  assert test.json_as('luis', format($q$select to_jsonb(public.give_up_inventory_dictation('50000000-0000-0000-0000-000000018902', 'lectura'))$q$)) = 'false', 'not before the third try';
+  assert test.json_as('ofelia', format($q$select to_jsonb(public.give_up_inventory_dictation(%L, 'lectura'))$q$, v_d)) = 'false', 'nor by someone else';
+  perform test.refuses('luis', $q$update public.inventory_dictations set read_attempts = 0$q$);
+  assert (select unreadable_reason is null and read_at is null from public.inventory_dictations where id = '50000000-0000-0000-0000-000000018902'), 'it is still waiting';
+  -- The checks of the table: what was said never outlives the reading.
+  perform test.expect_error($q$update public.inventory_dictations set transcript = 'x' where read_at is not null$q$, '23514');
+  perform test.expect_error($q$update public.inventory_dictations set read_attempts = 4$q$, '23514');
 end $$;
 rollback;
 

@@ -1,7 +1,7 @@
 /**
  * «Inventario hablado»: what the storekeeper says becomes movements of the obra's stock. These are the app's own
  * types, shared by the server, the web and the phone; the values of every enum are the database's
- * (`20261203030000_inventory.sql`).
+ * (`20261203040000_inventory.sql`).
  */
 
 /** What happened to the stock. */

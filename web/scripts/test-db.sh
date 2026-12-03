@@ -219,3 +219,24 @@ if command -v bun >/dev/null 2>&1; then
 else
   echo "Staff loader: not checked (bun is not installed)."
 fi
+
+# A dictation read twice at once (a phone that gave up waiting and sent it again): A saves its proposals and holds the
+# dictation's lock for a second and a half; B arrives meanwhile, waits, and finds it already read.
+echo "Access checks: two reads of one dictation race."
+run -f "$ROOT/supabase/tests/inventory-concurrency-setup.sql"
+PROPOSAL_A='[{"id":"60000000-0000-0000-0000-00000000c0a1","kind":"entrada","item_name":"de A uno","item_key":"a uno","quantity":1,"unit":"unidad"},{"id":"60000000-0000-0000-0000-00000000c0a2","kind":"entrada","item_name":"de A dos","item_key":"a dos","quantity":2,"unit":"unidad"}]'
+PROPOSAL_B='[{"id":"60000000-0000-0000-0000-00000000c0b1","kind":"entrada","item_name":"de B uno","item_key":"b uno","quantity":1,"unit":"unidad"},{"id":"60000000-0000-0000-0000-00000000c0b2","kind":"entrada","item_name":"de B dos","item_key":"b dos","quantity":2,"unit":"unidad"}]'
+run -c "begin; select test.sign_in_as('luis'); insert into test.inv_results (k, saved) select 'a', public.save_inventory_proposals('50000000-0000-0000-0000-00000000c001', '$PROPOSAL_A'::jsonb); select pg_sleep(1.5); commit;" &
+a_pid=$!
+sleep 0.5
+run -At -f - <<SQL
+select clock_timestamp() as t0 \gset
+begin;
+select test.sign_in_as('luis');
+select public.save_inventory_proposals('50000000-0000-0000-0000-00000000c001', '$PROPOSAL_B'::jsonb) as saved \gset
+commit;
+insert into test.inv_results (k, saved, waited_ms)
+values ('b', :saved, round(extract(epoch from clock_timestamp() - :'t0'::timestamptz) * 1000));
+SQL
+wait "$a_pid"
+run -f "$ROOT/supabase/tests/inventory-concurrency.sql"

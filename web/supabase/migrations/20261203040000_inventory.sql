@@ -4,9 +4,11 @@
 -- Rama aparte `inventario-hablado`: not part of the December release.
 --
 -- WHAT IS STORED.
---   * `inventory_dictations`: one spoken dictation — who, which obra, when, and the TRANSCRIPT (the audio itself is
---     not kept: what the person said is what the proposals came from). The id is made by the phone, so a retry of the
---     upload is the same dictation.
+--   * `inventory_dictations`: one spoken dictation — who, which obra, when. The audio is not kept, and the TRANSCRIPT
+--     only until the dictation is read (the proposals saved, or the dictation given up as unreadable): the same
+--     transaction empties it, and a check keeps it empty. Until then only its author and an admin can read it. The id
+--     is made by the phone, so a retry of the upload is the same dictation; reading is claimed first (one reader at a
+--     time, at most 3 tries), so two requests for one dictation never leave proposals twice.
 --   * `inventory_movements`: one movement. A proposal (`propuesto`) is the model's reading and nobody's word until the
 --     person confirms it (`confirmado`) or throws it away (`descartado`). `quantity` is null only while it is a
 --     proposal: the model never invents a number, and the person fills in what was not said.
@@ -22,7 +24,9 @@
 -- NOBODY EDITS A CONFIRMED MOVEMENT. A correction is a new `ajuste`. A trigger refuses any change to a confirmed row
 -- except the four `external_*` columns, which carry the hand-off to the external inventory platform: they are written
 -- by the server with the person's own token (never the `service_role`), after the response. A discarded row never
--- changes. There are no deletes at all: no grant and no policy.
+-- changes. There are no deletes at all: no grant and no policy. NOBODY writes the `external_*` columns directly: no
+-- grant to any API role. They are written by `record_inventory_push` (the reminders robot or an admin, after the
+-- response) and `reopen_inventory_push` (an admin, audited, for a capped failure).
 --
 -- WHO. Read: an admin, and the people assigned to the project today in a reporting role (resident, SST, storekeeper);
 -- and anyone's own rows by her PERSON (`my_accounts()`), so a person who entered on a new phone still reads what her old
@@ -30,8 +34,12 @@
 -- storekeeper or the resident assigned to the project. An SST reads and cannot confirm; a storekeeper of another obra
 -- reads and writes nothing here.
 --
+-- PREREQUISITES, in this order: `20261203000000_cedula_accounts` (`my_accounts()`, the role from the person),
+-- `20261203010000_terms_v2` and `20261203020000_photo_of_the_day` (`is_assigned_to_project`), and `report_clock()` from
+-- `20261129020000_hardening`. Independent of the cronograma branch. It goes ALONE, in its own transaction.
+--
 -- Locks on existing tables, held until the migration commits: `projects` and `auth.users` SHARE ROW EXCLUSIVE while the
--- foreign keys are created. Nothing is rewritten. Run it in its own transaction.
+-- foreign keys are created. Nothing is rewritten.
 
 set local lock_timeout = '3s';
 
@@ -41,6 +49,8 @@ create type public.inventory_unit as enum ('unidad', 'caja', 'rollo', 'metro', '
 create type public.inventory_status as enum ('propuesto', 'confirmado', 'descartado');
 create type public.inventory_adjust_direction as enum ('suma', 'resta');
 create type public.inventory_sync_state as enum ('pendiente', 'enviado', 'fallido', 'no_configurado');
+-- Why a dictation was given up: which stage could not be done three times.
+create type public.inventory_unreadable_reason as enum ('transcripcion', 'lectura');
 
 -- ─── Who is asking ───────────────────────────────────────────────────────────
 
@@ -74,14 +84,21 @@ create table public.inventory_dictations (
   id uuid primary key,
   project_id uuid not null references public.projects (id),
   created_by uuid not null default auth.uid() references auth.users (id),
-  -- What was said, as Whisper wrote it. Null until it is transcribed.
+  -- What was said, as Whisper wrote it, ONLY until the dictation is read: then it is null, always.
   transcript text check (transcript is null or char_length(transcript) <= 6000),
   spoken_at timestamptz not null,
   created_at timestamptz not null default now(),
-  -- Set once the proposals were made (or none was found): a dictation read is never read again.
+  -- Set once the proposals were made (or none was found, or it was given up): a dictation read is never read again.
   read_at timestamptz,
+  -- Reads tried (each claim counts one) and when the last one began: one reader at a time, three tries at most.
+  read_attempts smallint not null default 0 check (read_attempts between 0 and 3),
+  read_claimed_at timestamptz,
+  -- Set when it was given up after three tries: read, with no proposals.
+  unreadable_reason public.inventory_unreadable_reason,
   -- The composite key the movements point at, so a movement can never name a dictation of another obra.
-  unique (id, project_id)
+  unique (id, project_id),
+  check (read_at is null or transcript is null),
+  check (unreadable_reason is null or read_at is not null)
 );
 
 create index inventory_dictations_project_idx on public.inventory_dictations (project_id, created_at);
@@ -89,22 +106,20 @@ create index inventory_dictations_created_by_idx on public.inventory_dictations 
 
 alter table public.inventory_dictations enable row level security;
 
+-- Only its author (by person) and an admin: the transcript is speech, and not everything said near the microphone is
+-- inventory. Nobody else of the obra reads it.
 create policy inventory_dictations_select on public.inventory_dictations for select to authenticated
-  using (public.can_read_inventory(project_id) or created_by in (select public.my_accounts()));
+  using (public.is_admin() or created_by in (select public.my_accounts()));
 create policy inventory_dictations_insert on public.inventory_dictations for insert to authenticated
   with check (
     created_by = auth.uid() and read_at is null
     and public.can_move_inventory(project_id)
   );
--- Only to write the transcript and mark it read, and only while it is not read yet.
-create policy inventory_dictations_update on public.inventory_dictations for update to authenticated
-  using (created_by in (select public.my_accounts()) and read_at is null and public.can_move_inventory(project_id))
-  with check (created_by in (select public.my_accounts()) and public.can_move_inventory(project_id));
+-- No update policy and no update grant: the doors below write the transcript, the claim and the reading.
 
 revoke all on public.inventory_dictations from public, anon, authenticated;
 grant select on public.inventory_dictations to authenticated;
-grant insert (id, project_id, transcript, spoken_at) on public.inventory_dictations to authenticated;
-grant update (transcript, read_at) on public.inventory_dictations to authenticated;
+grant insert (id, project_id, spoken_at) on public.inventory_dictations to authenticated;
 
 -- ─── Movements ───────────────────────────────────────────────────────────────
 
@@ -181,9 +196,9 @@ grant select on public.inventory_movements to authenticated;
 grant insert (
   id, project_id, dictation_id, kind, adjust_direction, item_name, item_key, quantity, unit, unit_other, place, note, spoken_at
 ) on public.inventory_movements to authenticated;
+-- Never the `external_*` columns: the hand-off to the platform is written only by the doors at the end of this file.
 grant update (
-  kind, adjust_direction, item_name, item_key, quantity, unit, unit_other, place, note, status,
-  external_sync_state, external_ref, external_error, external_attempts
+  kind, adjust_direction, item_name, item_key, quantity, unit, unit_other, place, note, status
 ) on public.inventory_movements to authenticated;
 
 -- What may change, and when. Security INVOKER: it only reads the two rows it is given.
@@ -214,7 +229,9 @@ begin
     if old.external_sync_state = 'enviado' and new.external_sync_state <> 'enviado' then
       raise exception 'Un movimiento ya enviado no vuelve a pendiente.' using errcode = 'P0001';
     end if;
-    if new.external_attempts < old.external_attempts then
+    -- Only `reopen_inventory_push` lowers them, for this one movement.
+    if new.external_attempts < old.external_attempts
+       and current_setting('klima.reopening', true) is distinct from old.id::text then
       raise exception 'Los intentos de envío no se reducen.' using errcode = 'P0001';
     end if;
     return new;
@@ -320,43 +337,149 @@ grant execute on function public.inventory_balances(uuid, integer, integer) to a
 
 -- ─── The doors the server uses ───────────────────────────────────────────────
 
--- Saves what the model proposed for a dictation, and marks the dictation read, in ONE transaction: a retry after a lost
--- answer can never leave proposals twice. Security INVOKER: the policies decide, so a person saves only into her own
--- dictation. A dictation already read, or not hers, saves nothing and answers 0 — the same answer for both.
-create function public.save_inventory_proposals(p_dictation_id uuid, p_movements jsonb) returns integer
+-- Whose dictation is it, and may she still write in that obra: the one rule of every door below.
+create function public.inventory_dictation_is_mine(p_dictation_id uuid) returns boolean
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.inventory_dictations d
+    where d.id = p_dictation_id and d.created_by in (select public.my_accounts())
+      and public.can_move_inventory(d.project_id)
+  )
+$$;
+
+revoke execute on function public.inventory_dictation_is_mine(uuid) from public, anon;
+grant execute on function public.inventory_dictation_is_mine(uuid) to authenticated;
+
+-- Claims the right to read a dictation: exactly one caller gets a number (the tries made, this one included), until the
+-- claim is older than 150 seconds (the reader died). Answers 0 when it is already read, already being read, not hers, or
+-- three tries were made. The row is locked, so two requests for one dictation never both read it.
+create function public.claim_inventory_dictation_read(p_dictation_id uuid) returns smallint
 language plpgsql
+security definer
 set search_path = ''
 as $$
 declare
-  v_project uuid;
-  v_spoken timestamptz;
+  v_row public.inventory_dictations;
+begin
+  if not public.inventory_dictation_is_mine(p_dictation_id) then
+    return 0;
+  end if;
+  select * into v_row from public.inventory_dictations where id = p_dictation_id for update;
+  if v_row.read_at is not null or v_row.read_attempts >= 3
+     or (v_row.read_claimed_at is not null and v_row.read_claimed_at > public.report_clock() - interval '150 seconds') then
+    return 0;
+  end if;
+  update public.inventory_dictations
+  set read_attempts = read_attempts + 1, read_claimed_at = public.report_clock()
+  where id = p_dictation_id;
+  return v_row.read_attempts + 1;
+end;
+$$;
+
+revoke execute on function public.claim_inventory_dictation_read(uuid) from public, anon;
+grant execute on function public.claim_inventory_dictation_read(uuid) to authenticated;
+
+-- A read that failed lets go of its claim, so the next try (the phone's own, after its wait) is not turned away.
+create function public.release_inventory_dictation_read(p_dictation_id uuid) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if public.inventory_dictation_is_mine(p_dictation_id) then
+    update public.inventory_dictations set read_claimed_at = null where id = p_dictation_id and read_at is null;
+  end if;
+end;
+$$;
+
+revoke execute on function public.release_inventory_dictation_read(uuid) from public, anon;
+grant execute on function public.release_inventory_dictation_read(uuid) to authenticated;
+
+-- What Whisper wrote, kept only until the dictation is read (a retry then does not pay for it twice).
+create function public.save_inventory_transcript(p_dictation_id uuid, p_transcript text) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if public.inventory_dictation_is_mine(p_dictation_id) then
+    update public.inventory_dictations set transcript = p_transcript where id = p_dictation_id and read_at is null;
+  end if;
+end;
+$$;
+
+revoke execute on function public.save_inventory_transcript(uuid, text) from public, anon;
+grant execute on function public.save_inventory_transcript(uuid, text) to authenticated;
+
+-- Saves what the model proposed for a dictation, empties its transcript and marks it read, in ONE transaction, with the
+-- dictation locked: idempotent. A second call for a dictation already read (a retry, a request that came late) writes
+-- nothing and answers how many proposals the dictation already has. Not hers: 0, the same as «nothing».
+create function public.save_inventory_proposals(p_dictation_id uuid, p_movements jsonb) returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_row public.inventory_dictations;
   v_saved integer;
 begin
-  select d.project_id, d.spoken_at into v_project, v_spoken
-  from public.inventory_dictations d
-  where d.id = p_dictation_id and d.read_at is null and d.created_by in (select public.my_accounts());
-  if v_project is null then
+  if not public.inventory_dictation_is_mine(p_dictation_id) then
     return 0;
+  end if;
+  select * into v_row from public.inventory_dictations where id = p_dictation_id for update;
+  if v_row.read_at is not null then
+    return (select count(*) from public.inventory_movements m where m.dictation_id = p_dictation_id)::integer;
   end if;
 
   insert into public.inventory_movements (
-    id, project_id, dictation_id, kind, adjust_direction, item_name, item_key, quantity, unit, unit_other, place, note, spoken_at
+    id, project_id, dictation_id, kind, adjust_direction, item_name, item_key, quantity, unit, unit_other, place, note, spoken_at, created_by
   )
-  select m.id, v_project, p_dictation_id, m.kind, m.adjust_direction, m.item_name, m.item_key, m.quantity, m.unit,
-         m.unit_other, m.place, m.note, v_spoken
+  select m.id, v_row.project_id, p_dictation_id, m.kind, m.adjust_direction, m.item_name, m.item_key, m.quantity, m.unit,
+         m.unit_other, m.place, m.note, v_row.spoken_at, auth.uid()
   from jsonb_to_recordset(coalesce(p_movements, '[]'::jsonb)) as m (
     id uuid, kind public.inventory_kind, adjust_direction public.inventory_adjust_direction, item_name text,
     item_key text, quantity numeric, unit public.inventory_unit, unit_other text, place text, note text
   );
   get diagnostics v_saved = row_count;
 
-  update public.inventory_dictations set read_at = public.report_clock() where id = p_dictation_id;
+  update public.inventory_dictations set read_at = public.report_clock(), transcript = null where id = p_dictation_id;
   return v_saved;
 end;
 $$;
 
 revoke execute on function public.save_inventory_proposals(uuid, jsonb) from public, anon;
 grant execute on function public.save_inventory_proposals(uuid, jsonb) to authenticated;
+
+-- Gives a dictation up after three tries: read, with no proposals, its transcript emptied and why recorded. Refused
+-- (nothing happens) before the third try or when it is already read.
+create function public.give_up_inventory_dictation(p_dictation_id uuid, p_reason public.inventory_unreadable_reason)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_row public.inventory_dictations;
+begin
+  if not public.inventory_dictation_is_mine(p_dictation_id) then
+    return false;
+  end if;
+  select * into v_row from public.inventory_dictations where id = p_dictation_id for update;
+  if v_row.read_at is not null or v_row.read_attempts < 3 then
+    return false;
+  end if;
+  update public.inventory_dictations
+  set read_at = public.report_clock(), transcript = null, unreadable_reason = p_reason
+  where id = p_dictation_id;
+  return true;
+end;
+$$;
+
+revoke execute on function public.give_up_inventory_dictation(uuid, public.inventory_unreadable_reason) from public, anon;
+grant execute on function public.give_up_inventory_dictation(uuid, public.inventory_unreadable_reason) to authenticated;
 
 -- «Confirmar»: the proposals the person kept, with the edits she made (the whole movement as she left it), and the
 -- ones she threw away, all or nothing. Answers the ids confirmed NOW: a proposal already decided (a retry) is left as it
@@ -394,6 +517,128 @@ $$;
 revoke execute on function public.confirm_inventory_movements(jsonb, uuid[]) from public, anon;
 grant execute on function public.confirm_inventory_movements(jsonb, uuid[]) to authenticated;
 
+-- ─── The hand-off to the platform ────────────────────────────────────────────
+
+-- Who may write the hand-off: the reminders robot (the server's after-response work) and an admin. Nobody else, and
+-- everyone else is refused loudly (the first line of each function).
+create function public.can_hand_off_inventory() returns boolean
+language sql stable
+set search_path = ''
+as $$
+  select public.is_admin() or public.is_reminder_bot()
+$$;
+
+revoke execute on function public.can_hand_off_inventory() from public, anon;
+grant execute on function public.can_hand_off_inventory() to authenticated;
+
+-- What waits for the platform, of EVERY obra, oldest first: confirmed and pending, failed or not configured, under the
+-- cap of tries, not in `p_exclude` (what this sweep already tried), each with the platform's SKU if its item is linked.
+create function public.inventory_pending_pushes(p_max_attempts integer, p_limit integer, p_exclude uuid[])
+returns table (
+  id uuid, project_id uuid, project_code text, project_name text, kind public.inventory_kind,
+  adjust_direction public.inventory_adjust_direction, item_name text, item_key text, platform_sku text, quantity numeric,
+  unit public.inventory_unit, unit_other text, place text, note text, spoken_at timestamptz, confirmed_at timestamptz,
+  external_sync_state public.inventory_sync_state, external_attempts smallint
+)
+language plpgsql stable
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.can_hand_off_inventory() then
+    raise exception 'Solo el administrador o el robot envían inventario.' using errcode = '42501';
+  end if;
+  return query
+  select m.id, m.project_id, p.code, p.name, m.kind, m.adjust_direction, m.item_name, m.item_key, l.platform_sku,
+         m.quantity, m.unit, m.unit_other, m.place, m.note, m.spoken_at, m.confirmed_at, m.external_sync_state,
+         m.external_attempts
+  from public.inventory_movements m
+  join public.projects p on p.id = m.project_id
+  left join public.inventory_item_links l on l.project_id = m.project_id and l.item_key = m.item_key
+  where m.status = 'confirmado' and m.external_sync_state <> 'enviado'
+    and m.external_attempts < least(coalesce(p_max_attempts, 5), 32767)
+    and m.id <> all (coalesce(p_exclude, '{}'::uuid[]))
+  order by m.confirmed_at, m.id
+  limit least(coalesce(p_limit, 20), 100);
+end;
+$$;
+
+revoke execute on function public.inventory_pending_pushes(integer, integer, uuid[]) from public, anon;
+grant execute on function public.inventory_pending_pushes(integer, integer, uuid[]) to authenticated;
+
+-- What the connector said about one movement. Only a confirmed one that was not sent; attempts only go up.
+create function public.record_inventory_push(
+  p_id uuid, p_state public.inventory_sync_state, p_ref text, p_error text, p_attempts integer
+) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.can_hand_off_inventory() then
+    raise exception 'Solo el administrador o el robot envían inventario.' using errcode = '42501';
+  end if;
+  if p_state = 'pendiente' then
+    raise exception 'Un envío no vuelve a pendiente.' using errcode = '22023';
+  end if;
+  update public.inventory_movements
+  set external_sync_state = p_state, external_ref = p_ref, external_error = p_error,
+      external_attempts = greatest(external_attempts, least(p_attempts, 32767))
+  where id = p_id and status = 'confirmado' and external_sync_state <> 'enviado';
+end;
+$$;
+
+revoke execute on function public.record_inventory_push(uuid, public.inventory_sync_state, text, text, integer) from public, anon;
+grant execute on function public.record_inventory_push(uuid, public.inventory_sync_state, text, text, integer) to authenticated;
+
+-- The admin's «Reintentar»: a failure that reached the cap goes back to pending with its tries at zero, and the
+-- reopening is recorded (who, when). Only a failed one, and only an admin.
+create table public.inventory_push_events (
+  id uuid primary key default gen_random_uuid(),
+  movement_id uuid not null references public.inventory_movements (id),
+  actor uuid not null references auth.users (id),
+  actor_name text not null,
+  note text not null,
+  created_at timestamptz not null default now()
+);
+
+create index inventory_push_events_movement_idx on public.inventory_push_events (movement_id, created_at);
+create index inventory_push_events_actor_idx on public.inventory_push_events (actor);
+
+alter table public.inventory_push_events enable row level security;
+create policy inventory_push_events_select on public.inventory_push_events for select to authenticated using (public.is_admin());
+-- No insert, update or delete policy and no grant: `reopen_inventory_push` is the only writer.
+revoke all on public.inventory_push_events from public, anon, authenticated;
+grant select on public.inventory_push_events to authenticated;
+
+create function public.reopen_inventory_push(p_id uuid) returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_row public.inventory_movements;
+begin
+  if not public.is_admin() then
+    raise exception 'Solo un administrador reabre un envío.' using errcode = '42501';
+  end if;
+  select * into v_row from public.inventory_movements where id = p_id for update;
+  if not found or v_row.status <> 'confirmado' or v_row.external_sync_state <> 'fallido' then
+    return false;
+  end if;
+  perform set_config('klima.reopening', p_id::text, true);
+  update public.inventory_movements
+  set external_sync_state = 'pendiente', external_error = null, external_attempts = 0
+  where id = p_id;
+  insert into public.inventory_push_events (movement_id, actor, actor_name, note)
+  values (p_id, auth.uid(), public.author_display_name(), format('Reabierto tras %s intento(s): %s', v_row.external_attempts, coalesce(v_row.external_error, 'sin detalle')));
+  return true;
+end;
+$$;
+
+revoke execute on function public.reopen_inventory_push(uuid) from public, anon;
+grant execute on function public.reopen_inventory_push(uuid) to authenticated;
+
 -- ─── The link to the platform's SKUs ─────────────────────────────────────────
 
 -- Where the mapping between OUR item key and the platform's SKU belongs (docs/inventario-conector.md). Empty today.
@@ -422,21 +667,3 @@ revoke all on public.inventory_item_links from public, anon, authenticated;
 grant select on public.inventory_item_links to authenticated;
 grant insert (project_id, item_key, platform_sku) on public.inventory_item_links to authenticated;
 grant update (platform_sku) on public.inventory_item_links to authenticated;
-
--- The platform's SKU of each item key of an obra, for the push to the platform (`inventory_item_links` is the admin's
--- to edit and to read; whoever pushes runs with the person's own token, so it reads through this). Only the keys asked
--- for, and only to someone who reads that obra's inventory. Security DEFINER, and nothing else of the table leaves.
-create function public.inventory_platform_skus(p_project_id uuid, p_item_keys text[])
-returns table (item_key text, platform_sku text)
-language sql stable
-security definer
-set search_path = ''
-as $$
-  select l.item_key, l.platform_sku
-  from public.inventory_item_links l
-  where public.can_read_inventory(p_project_id) and l.project_id = p_project_id
-    and l.item_key = any (coalesce(p_item_keys, '{}'::text[]))
-$$;
-
-revoke execute on function public.inventory_platform_skus(uuid, text[]) from public, anon;
-grant execute on function public.inventory_platform_skus(uuid, text[]) to authenticated;

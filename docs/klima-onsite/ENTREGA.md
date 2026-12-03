@@ -231,7 +231,7 @@ sola costura** con instrucciones para Edgar y Camilo: `web/server/utils/inventor
 [`web/docs/inventario-conector.md`](../../web/docs/inventario-conector.md). La oficina ve lo que espera en `/inventario`.
 
 **Dónde está.** Teléfono: `src/onsite/inventory/**`. Servidor: `web/server/api/inventory/**`, `web/server/utils/inventory-*.ts`. Web:
-`web/app/features/inventory/**` y `web/app/pages/inventario.vue`. Base: `20261203030000_inventory`, después de las de la entrega (sola, en
+`web/app/features/inventory/**` y `web/app/pages/inventario.vue`. Base: `20261203040000_inventory`, después de las de la entrega (sola, en
 su transacción; no está en `apply-december.sh`). Detalle en `web/docs/ARCHITECTURE.md`.
 
 **Nunca se probó** con audio real de obra (ruido, nombres de materiales), en un teléfono real, ni contra Groq, Claude o Supabase alojados;
