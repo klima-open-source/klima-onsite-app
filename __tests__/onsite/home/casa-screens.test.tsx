@@ -433,6 +433,19 @@ describe('«Mi cuenta»', () => {
     expect(buttonLabels(again.renderer)).not.toContain('Eliminar mi cuenta');
   });
 
+  it('an account that holds nobody (no role, no person) has no «Eliminar mi cuenta»: nothing to erase', () => {
+    mockSession.state = {
+      ...(sessionOf('') as object),
+      profile: {
+        ...(sessionOf('') as { profile: object }).profile,
+        user: { ...USER, email: '', role: '' },
+      },
+    };
+    expect(buttonLabels(account().renderer)).not.toContain(
+      'Eliminar mi cuenta',
+    );
+  });
+
   it('says who is signed in, the rows the menu had, and the version', () => {
     const { renderer } = account();
     expect(textsOf(renderer)).toEqual(

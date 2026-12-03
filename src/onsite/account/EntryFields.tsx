@@ -252,6 +252,9 @@ export function NoticeCard(props: {
   onUpdate?: () => void;
 }): React.JSX.Element {
   const reveal = useContext(RevealContext);
+  // Brought into view once, when it appears: a layout that only moves (a field's own message above it) must not
+  // pull the screen back while the person types elsewhere.
+  const revealed = useRef(false);
   // A wait is redrawn as its minutes pass: that is read politely, a new refusal at once.
   const waits =
     props.notice.failure === EntryFailure.LOCKED ||
@@ -259,7 +262,11 @@ export function NoticeCard(props: {
   return (
     <View
       style={fieldStyles.notice}
-      onLayout={event => reveal.notice(event.nativeEvent.layout.y)}
+      onLayout={event => {
+        if (revealed.current) return;
+        revealed.current = true;
+        reveal.notice(event.nativeEvent.layout.y);
+      }}
     >
       <Card variant={CardVariant.WARN}>
         <JText

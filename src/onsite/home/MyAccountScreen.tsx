@@ -76,13 +76,14 @@ export function MyAccountScreen(props: {
     sessionKind(state.profile) === SessionKind.DEVICE;
   const [changingPin, setChangingPin] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const personKey =
+    hasPin && state.status === SessionStatus.SIGNED_IN
+      ? ownerKeyOf(state.profile)
+      : null;
   const deleteRequest = useDeleteRequest({
     gateway: useMemo(() => createDeleteRequestGateway(api), [api]),
     store: deleteRequestStore,
-    ownerKey:
-      hasPin && state.status === SessionStatus.SIGNED_IN
-        ? ownerKeyOf(state.profile)
-        : null,
+    ownerKey: personKey,
   });
   const pin = useChangePin(useMemo(() => createPinGateway(api), [api]));
   const signOut = useSignOutState(actions.signOut);
@@ -108,8 +109,9 @@ export function MyAccountScreen(props: {
         webFailed={webFailed}
         onSelect={select}
         onChangePin={hasPin ? () => setChangingPin(true) : undefined}
+        // Only an account that holds a person can ask: with none there is nothing to erase and nothing to say.
         deleteAccount={
-          hasPin
+          personKey !== null
             ? {
                 requestedOn: deleteRequest.requestedOn,
                 onOpen: () => setDeleting(true),

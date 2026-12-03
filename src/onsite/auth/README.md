@@ -121,3 +121,18 @@ respuesta del intento.
   por persona (`delete-request-store.ts`), y desde ahí la fila se cambia por «Solicitud enviada el …»; el teléfono no la cancela, la oficina se encarga.
 - **Texto de autorización**: sigue cerrado mientras falten `{CORREO_DATOS}` y `{URL_POLITICA}` (legal los da; nada se inventa).
   `consentMissingValues` los nombra y una corrida de salida con `KLIMA_REQUIRE_CONSENT=1` falla diciendo cuáles faltan.
+
+## Ronda de relectura
+
+- **Antes de cualquier compilación de release: `npm run check:release`.** Sale con error, nombrando `{CORREO_DATOS}` y `{URL_POLITICA}`, mientras el texto de
+  autorización de `consent.ts` no esté completo; con el texto completo sale en 0. **No está en `npm run verify`**: este sigue en verde mientras jurídica no
+  responde y «Primera vez» queda cerrada a propósito.
+- **El candado nunca desmonta la casa por una relectura**: la deja montada bajo una cubierta opaca (el estado, la navegación y una grabación sobreviven) y solo
+  la desmonta una lectura que SALIÓ BIEN y dice que el perfil es de otra persona o ya no está. Una lectura que falla muestra «No pudimos comprobar quién usa este
+  teléfono» con «Reintentar» y se reintenta sola con retroceso (2, 5, 15 y luego 30 s), sin rendirse. Volver al primer plano no relee antes de
+  `ATTENDANCE_FOREGROUND_MIN_GAP_MS` (10 s) tras una lectura buena, y mientras hay una captura en curso las relecturas esperan a que termine.
+- **Tres textos de red**: sin interfaz → «Sin señal»; con interfaz y la llamada no contestó → «No pudimos conectar. Puede ser la señal o el servicio»; el
+  servidor contestó 5xx → «El servicio no responde». NetInfo corre sin verificación de alcance, así que «conectado» solo quiere decir que hay interfaz.
+- **La renovación con la respuesta perdida es un retraso, no una recuperación**: un token realmente perdido se dice una vez «luego» y la siguiente negativa ya
+  termina la sesión; es deliberado.
+- La tarea de presencia en segundo plano traduce cuenta → persona con la misma regla de dueño (`backgroundTokens`).

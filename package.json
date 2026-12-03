@@ -10,6 +10,7 @@
     "test": "jest",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.shared.json",
     "verify": "scripts/verify-all.sh",
+    "check:release": "node scripts/check-release.js",
     "postinstall": "node scripts/postinstall.js && node scripts/patch-geolocation.js"
   },
   "dependencies": {

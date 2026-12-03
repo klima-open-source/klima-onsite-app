@@ -401,6 +401,33 @@ describe('a wait and a closed access', () => {
     expect(revealField(5)).toBe(0);
   });
 
+  it('a notice is brought into view once: a layout that only moves does not pull the screen back', () => {
+    jest.useFakeTimers();
+    const r = first(
+      controller({
+        notice: { failure: EntryFailure.CREDENTIALS, minutes: null },
+      }),
+    );
+    const scroll = r.root.findByType(require('react-native').ScrollView);
+    const scrollTo = jest.fn();
+    scroll.instance.scrollTo = scrollTo;
+    const holder = r.root
+      .findAll(
+        n =>
+          typeof n.props.onLayout === 'function' &&
+          n.findAll(c => c.props.accessibilityLiveRegion === 'assertive')
+            .length > 0,
+      )
+      .pop() as ReactTestInstance;
+    act(() => holder.props.onLayout({ nativeEvent: { layout: { y: 400 } } }));
+    act(() => holder.props.onLayout({ nativeEvent: { layout: { y: 460 } } }));
+    act(() => {
+      jest.runOnlyPendingTimers();
+    });
+    expect(scrollTo).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
+  });
+
   it('a field that takes the focus is brought into view', () => {
     const r = first(controller());
     const scroll = r.root.findByType(require('react-native').ScrollView);
