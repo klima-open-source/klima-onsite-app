@@ -19,7 +19,11 @@ function renderAt(width: number, height: number) {
           insets: { top: 24, left: 0, right: 0, bottom: 0 },
         }}
       >
-        <EntryScreen onAttendance={jest.fn()} onAccount={jest.fn()} />
+        <EntryScreen
+          onAttendance={jest.fn()}
+          onAccount={jest.fn()}
+          onOffice={jest.fn()}
+        />
       </SafeAreaProvider>,
     );
   });
@@ -53,7 +57,8 @@ describe('Inicio on a short, wide screen (760×360)', () => {
     );
     expect(inside.map(node => node.props.accessibilityLabel)).toEqual([
       expect.stringMatching(/^MARCAR ASISTENCIA/),
-      'Soy residente, almacenista o SST: entrar a reportar',
+      'Soy residente, almacenista o SST. Entrar a reportar',
+      'Soy de la oficina',
     ]);
   });
 
@@ -70,7 +75,7 @@ describe('Inicio on a short, wide screen (760×360)', () => {
 describe('Inicio on a phone in portrait (360×760)', () => {
   it('stacks the doors and keeps the footer sentence', () => {
     const renderer = renderAt(360, 760);
-    expect(buttonLabels(renderer).length).toBe(2);
+    expect(buttonLabels(renderer).length).toBe(3);
     expect(textsOf(renderer)).toContain('Una app de Solé');
     const rows = renderer.root.findAll(
       node =>
@@ -96,13 +101,13 @@ describe('Inicio as the home of a phone that only marks attendance', () => {
     );
   }
 
-  it('has the navy header of every home, with the app and what it is for', () => {
+  it('has the light header of every screen, with the app and what it is for', () => {
     const renderer = renderAt(360, 760);
     const header = renderer.root.find(
       node =>
         typeof node.type === 'string' && node.props.testID === 'screen-header',
     );
-    expect(flat(header.props.style).backgroundColor).toBe(JORNADA_COLORS.marca);
+    expect(flat(header.props.style).backgroundColor).toBe(JORNADA_COLORS.fondo);
     expect(textsOf(renderer)).toEqual(
       expect.arrayContaining([
         'Klima Onsite',
@@ -124,11 +129,18 @@ describe('Inicio as the home of a phone that only marks attendance', () => {
     expect(style(mark).minHeight).toBe(80);
   });
 
-  it('signing in to report is there, clearly lighter: a quiet link, never filled', () => {
+  it('activating an account is there, clearly lighter than attendance: an outline, never filled', () => {
     const renderer = renderAt(360, 760);
     const account = button(renderer, 'Soy residente, almacenista o SST');
-    expect(style(account).backgroundColor).toBe('transparent');
+    expect(style(account).backgroundColor).toBe(JORNADA_COLORS.fondo);
     expect(style(account).minHeight).toBeGreaterThanOrEqual(56);
+  });
+
+  it('the office has a small quiet link of its own, never filled', () => {
+    const renderer = renderAt(360, 760);
+    const office = button(renderer, 'Soy de la oficina');
+    expect(style(office).backgroundColor).toBe('transparent');
+    expect(style(office).minHeight).toBeGreaterThanOrEqual(56);
   });
 
   it('shows no attendance times: on a phone with no profile there is none to show', () => {
@@ -139,6 +151,7 @@ describe('Inicio as the home of a phone that only marks attendance', () => {
   it('each door does what it did', () => {
     const onAttendance = jest.fn();
     const onAccount = jest.fn();
+    const onOffice = jest.fn();
     let renderer!: TestRenderer.ReactTestRenderer;
     act(() => {
       renderer = TestRenderer.create(
@@ -148,14 +161,51 @@ describe('Inicio as the home of a phone that only marks attendance', () => {
             insets: { top: 24, left: 0, right: 0, bottom: 0 },
           }}
         >
-          <EntryScreen onAttendance={onAttendance} onAccount={onAccount} />
+          <EntryScreen
+            onAttendance={onAttendance}
+            onAccount={onAccount}
+            onOffice={onOffice}
+          />
         </SafeAreaProvider>,
       );
     });
     act(() => button(renderer, 'MARCAR ASISTENCIA').props.onPress());
     act(() => button(renderer, 'Soy residente').props.onPress());
+    act(() => button(renderer, 'Soy de la oficina').props.onPress());
     expect(onAttendance).toHaveBeenCalledTimes(1);
     expect(onAccount).toHaveBeenCalledTimes(1);
+    expect(onOffice).toHaveBeenCalledTimes(1);
+  });
+
+  it('the invitation is only there when it is given, closable, and leads to the same place', () => {
+    const none = renderAt(360, 760);
+    expect(textsOf(none)).not.toContain('¿Reportas en tu obra?');
+    const onActivate = jest.fn();
+    const onDismiss = jest.fn();
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      renderer = TestRenderer.create(
+        <SafeAreaProvider
+          initialMetrics={{
+            frame: { x: 0, y: 0, width: 360, height: 760 },
+            insets: { top: 24, left: 0, right: 0, bottom: 0 },
+          }}
+        >
+          <EntryScreen
+            onAttendance={jest.fn()}
+            onAccount={jest.fn()}
+            onOffice={jest.fn()}
+            invite={{ onActivate, onDismiss }}
+          />
+        </SafeAreaProvider>,
+      );
+    });
+    expect(textsOf(renderer)).toContain('¿Reportas en tu obra?');
+    act(() => button(renderer, 'Entrar a reportar').props.onPress());
+    act(() => button(renderer, 'Ahora no').props.onPress());
+    expect(onActivate).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(button(renderer, 'Entrar a reportar').props.style).toBeDefined();
   });
 });
 
@@ -183,6 +233,7 @@ describe('the logo on Inicio', () => {
           <EntryScreen
             onAttendance={jest.fn()}
             onAccount={jest.fn()}
+            onOffice={jest.fn()}
             onLogoLongPress={onLogoLongPress}
           />
         </SafeAreaProvider>,

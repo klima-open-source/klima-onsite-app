@@ -12,6 +12,7 @@ import {
   PencilIcon,
   SmartphoneIcon,
   TrophyIcon,
+  UserCheckIcon,
 } from '@lucide/vue'
 import { logger } from '~/core/logger'
 import InstallCard from '~/features/install/components/InstallCard.vue'
@@ -231,6 +232,17 @@ const AFTER = 'ml-auto text-right text-lg font-normal text-foreground/80'
           No pudimos activarlos en este teléfono. Puedes intentarlo más tarde.
         </p>
       </template>
+
+      <Button
+        v-if="can('people:register')"
+        type="button"
+        variant="ghost"
+        :class="ROW"
+        @click="go('/personas')"
+      >
+        <UserCheckIcon class="size-6" aria-hidden="true" />
+        Personas
+      </Button>
 
       <Button
         v-if="can('ranking:read')"

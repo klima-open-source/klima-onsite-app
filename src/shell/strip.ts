@@ -4,7 +4,7 @@ import type { RootStackParams } from '../facial/navigation/types';
 import { STRIP_TEXTS } from './texts';
 
 export enum ShellStripKind {
-  SIGN_IN = 'sign_in',
+  ACTIVATE = 'activate',
   BACK_TO_KLIMA = 'back_to_klima',
 }
 
@@ -22,9 +22,9 @@ const STRIP_ROUTES: ReadonlySet<keyof RootStackParams> = new Set([
 /**
  * The 56 dp strip under the attendance stack. Only on its Login and Dashboard;
  * never over a camera, the consent or a result. Without a session the Login
- * offers to sign in; with one, Login and Dashboard offer the way back (to the
- * board for the office). A restoring or expired session counts as one: the
- * way back leads to where the person can enter again.
+ * offers to enter with a cédula; with one, Login and Dashboard offer the way
+ * back (to the board for the office). A restoring or expired session counts as
+ * one: the way back leads to where the person can enter again.
  */
 export function shellStripFor(state: {
   facialRoute: keyof RootStackParams | null;
@@ -35,7 +35,7 @@ export function shellStripFor(state: {
   if (facialRoute === null || !STRIP_ROUTES.has(facialRoute)) return null;
   if (session === SessionStatus.SIGNED_OUT) {
     return facialRoute === 'Login'
-      ? { kind: ShellStripKind.SIGN_IN, label: STRIP_TEXTS.signIn }
+      ? { kind: ShellStripKind.ACTIVATE, label: STRIP_TEXTS.activate }
       : null;
   }
   return {

@@ -1,6 +1,5 @@
 import React from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import Feather from 'react-native-vector-icons/Feather';
+import { Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import {
   useSafeAreaFrame,
   useSafeAreaInsets,
@@ -20,10 +19,12 @@ import {
   TextRole,
   TextTone,
 } from '../ui/tokens';
+import { INVITE_TEXTS } from '../onsite/account/texts';
+import { LOOK_ICONS } from '../onsite/look/icons';
 import { ENTRY_TEXTS } from './texts';
 
-const LOGO_BADGE = 48;
-const LOGO_SIZE = 28;
+const LOGO_WIDTH = 78;
+const LOGO_HEIGHT = 29;
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: JORNADA_COLORS.fondo },
@@ -34,14 +35,12 @@ const styles = StyleSheet.create({
     paddingTop: JORNADA_SPACE.lg,
     justifyContent: 'space-between',
   },
-  badge: {
-    width: LOGO_BADGE,
-    height: LOGO_BADGE,
-    borderRadius: LOGO_BADGE / 2,
-    backgroundColor: JORNADA_COLORS.acento,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  invite: { marginBottom: JORNADA_SPACE.lg },
+  // The card has no inner rhythm of its own: the text, the button and the quiet link are spaced here, and the card's
+  // padding closes it (the quiet link's own height already leaves air under «Ahora no»).
+  inviteAction: { marginTop: JORNADA_SPACE.md },
+  inviteQuiet: { marginTop: JORNADA_SPACE.xs, marginBottom: -JORNADA_SPACE.sm },
+  logo: { width: LOGO_WIDTH, height: LOGO_HEIGHT, resizeMode: 'contain' },
   doors: { alignSelf: 'stretch', marginTop: JORNADA_SPACE.lg },
   doorsSideBySide: { flexDirection: 'row', alignItems: 'center' },
   door: { flex: 1 },
@@ -69,24 +68,28 @@ const DECORATIVE = {
  */
 export function EntryScreen(props: {
   onAttendance: () => void;
+  /** «Soy residente, almacenista o SST»: to «Activar mi cuenta». */
   onAccount: () => void;
+  /** «Soy de la oficina»: the email sign-in, for the office only. */
+  onOffice: () => void;
+  /**
+   * A gentle, closable invitation to activate an account: only given to a
+   * phone that already has an attendance profile. Nothing waits on it.
+   */
+  invite?: { onActivate: () => void; onDismiss: () => void };
   onLogoLongPress?: () => void;
 }): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const frame = useSafeAreaFrame();
   // Landscape: the two ways side by side, so both are in view without scrolling.
   const landscape = frame.width > frame.height;
-  const logo = (
-    <View style={styles.badge}>
-      <Feather name="sun" size={LOGO_SIZE} color={JORNADA_COLORS.marca} />
-    </View>
-  );
+  const logo = <Image source={LOOK_ICONS.logo} style={styles.logo} />;
   return (
     <View style={styles.screen}>
       <ScreenHeader
         title={ENTRY_TEXTS.title}
         subtitle={ENTRY_TEXTS.tagline}
-        trailing={
+        above={
           props.onLogoLongPress ? (
             // Not a control: out of the focus order, or Android paints its grey
             // focus square on it once the phone leaves touch mode (a key, then a rotation).
@@ -114,6 +117,34 @@ export function EntryScreen(props: {
         ]}
       >
         <View>
+          {props.invite ? (
+            <View style={styles.invite}>
+              <Card variant={CardVariant.LIME} title={INVITE_TEXTS.title}>
+                <JText
+                  role={TextRole.BODY}
+                  tone={CARD_TEXT[CardVariant.LIME].body}
+                >
+                  {INVITE_TEXTS.body}
+                </JText>
+                <View style={styles.inviteAction}>
+                  <BigActionButton
+                    label={INVITE_TEXTS.activate}
+                    variant={ButtonVariant.OUTLINE}
+                    size={ButtonSize.L}
+                    onPress={props.invite.onActivate}
+                  />
+                </View>
+                <View style={styles.inviteQuiet}>
+                  <BigActionButton
+                    label={INVITE_TEXTS.notNow}
+                    variant={ButtonVariant.QUIET}
+                    size={ButtonSize.L}
+                    onPress={props.invite.onDismiss}
+                  />
+                </View>
+              </Card>
+            </View>
+          ) : null}
           <Card
             variant={CardVariant.SKY}
             title={ENTRY_TEXTS.attendanceCardTitle}
@@ -132,6 +163,7 @@ export function EntryScreen(props: {
                 icon="log-in"
                 variant={ButtonVariant.FILLED}
                 size={ButtonSize.DOOR}
+                soft
                 onPress={props.onAttendance}
               />
             </View>
@@ -139,12 +171,19 @@ export function EntryScreen(props: {
             <View style={landscape ? styles.door : null}>
               <BigActionButton
                 label={ENTRY_TEXTS.accountTitle}
-                variant={ButtonVariant.QUIET}
+                sublabel={ENTRY_TEXTS.accountSubtitle}
+                variant={ButtonVariant.OUTLINE}
                 size={ButtonSize.L}
                 onPress={props.onAccount}
               />
             </View>
           </View>
+          <BigActionButton
+            label={ENTRY_TEXTS.officeTitle}
+            variant={ButtonVariant.QUIET}
+            size={ButtonSize.L}
+            onPress={props.onOffice}
+          />
         </View>
         <View style={styles.maker}>
           <JText role={TextRole.BODY} tone={TextTone.SOFT}>

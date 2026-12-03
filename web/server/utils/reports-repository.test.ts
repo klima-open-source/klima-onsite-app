@@ -20,6 +20,7 @@ import {
   findPublishableReport,
   lenientList,
   listAssignedProjects,
+  listMyAccountIds,
   listMyBlockers,
   listMyMonthAssignments,
   listMyMonthReports,
@@ -553,12 +554,12 @@ describe('«Lo que pediste»: the blockers a person opened', () => {
 
   it('asks only for hers, the newest first, with who closed each one, one row more than a page', async () => {
     supabaseRequest.mockResolvedValue([])
-    await listMyBlockers(event, 'ana', 2)
+    await listMyBlockers(event, ['ana', 'ana-old'], 2)
     expect(supabaseRequest.mock.calls[0]![2]).toBe('/blockers')
     expect(supabaseRequest.mock.calls[0]![3]?.query).toEqual({
       select:
         'id,description,category,status,created_at,closed_at,closer:reports!blockers_closed_report_id_fkey(author_name)',
-      opened_by: 'eq.ana',
+      opened_by: 'in.(ana,ana-old)',
       order: 'created_at.desc,id.desc',
       limit: 31,
       offset: 30,
@@ -567,7 +568,7 @@ describe('«Lo que pediste»: the blockers a person opened', () => {
 
   it('a closed one says who closed it; an open one, or a closing report she cannot read, names nobody', async () => {
     supabaseRequest.mockResolvedValue([row(1, { author_name: 'Ana Residente' }), row(2, null)])
-    expect(await listMyBlockers(event, 'ana', 1)).toEqual({
+    expect(await listMyBlockers(event, ['ana'], 1)).toEqual({
       items: [
         {
           id: 'b1',
@@ -594,7 +595,7 @@ describe('«Lo que pediste»: the blockers a person opened', () => {
 
   it('a reason this server does not know yet never fails the page: it reads as «otro», and is logged', async () => {
     supabaseRequest.mockResolvedValue([{ ...row(1, null), category: 'categoria_nueva' }, row(2, null)])
-    const page = await listMyBlockers(event, 'ana', 1)
+    const page = await listMyBlockers(event, ['ana'], 1)
     expect(page.items.map((item) => [item.id, item.category])).toEqual([
       ['b1', VarianceReason.OTHER],
       ['b2', VarianceReason.MATERIALS],
@@ -604,7 +605,7 @@ describe('«Lo que pediste»: the blockers a person opened', () => {
 
   it('a page never carries the row that only says more follow', async () => {
     supabaseRequest.mockResolvedValue(Array.from({ length: 31 }, (_, n) => row(n, null)))
-    const page = await listMyBlockers(event, 'ana', 1)
+    const page = await listMyBlockers(event, ['ana'], 1)
     expect(page.items).toHaveLength(30)
     expect(page.hasMore).toBe(true)
   })
@@ -667,7 +668,7 @@ describe('reportes a tiempo: one person’s month, as she may read it', () => {
       },
     ])
 
-    expect(await listMyMonthAssignments(event, 'ana', '2026-12')).toEqual([
+    expect(await listMyMonthAssignments(event, ['ana'], '2026-12')).toEqual([
       { from: '2026-11-20T13:00:00+00:00', until: null, realProject: true },
       { from: '2026-11-01T13:00:00+00:00', until: '2026-12-02T17:00:00+00:00', realProject: false },
       { from: '2026-10-01T13:00:00+00:00', until: '2026-12-01T17:00:00+00:00', realProject: false },
@@ -675,7 +676,7 @@ describe('reportes a tiempo: one person’s month, as she may read it', () => {
     expect(supabaseRequest.mock.calls[0]![2]).toBe('/project_assignments')
     expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({
       select: 'assigned_at,ended_at,project:projects(is_test)',
-      user_id: 'eq.ana',
+      user_id: 'in.(ana)',
       assigned_at: 'lt.2027-01-01T00:00:00-05:00',
       or: '(ended_at.is.null,ended_at.gte."2026-12-01T00:00:00-05:00")',
     })
@@ -694,7 +695,7 @@ describe('reportes a tiempo: one person’s month, as she may read it', () => {
       reportRow('r4', { moment: ReportMoment.AFTERNOON, extracted_at: null }),
     ])
 
-    expect(await listMyMonthReports(event, 'ana', '2026-12')).toEqual([
+    expect(await listMyMonthReports(event, ['ana'], '2026-12')).toEqual([
       {
         date: '2026-12-01',
         moment: ReportMoment.MORNING,
@@ -730,7 +731,7 @@ describe('reportes a tiempo: one person’s month, as she may read it', () => {
     expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({
       select:
         'id,report_date,moment,report_type,extracted_at,resident_text,extraction_failed,project:projects(is_test)',
-      author_id: 'eq.ana',
+      author_id: 'in.(ana)',
       and: '(report_date.gte.2026-12-01,report_date.lte.2026-12-31)',
     })
   })
@@ -748,7 +749,7 @@ describe('reportes a tiempo: one person’s month, as she may read it', () => {
         { report_id: 'r3', transcript: null },
       ])
 
-    const reports = await listMyMonthReports(event, 'ana', '2026-12')
+    const reports = await listMyMonthReports(event, ['ana'], '2026-12')
 
     expect(reports.map((report) => report.heard)).toEqual([true, true, false])
     expect(supabaseRequest.mock.calls[1]![2]).toBe('/report_media')
@@ -757,5 +758,34 @@ describe('reportes a tiempo: one person’s month, as she may read it', () => {
       kind: `eq.${MediaKind.AUDIO}`,
       report_id: 'in.(r2,r3)',
     })
+  })
+})
+
+describe('what is hers follows her person: the accounts of the session', () => {
+  it('asks the database which accounts are hers (it knows from the session alone) and reads the list', async () => {
+    supabaseRequest.mockResolvedValue(['ana-new', 'ana-old'])
+
+    expect(await listMyAccountIds(event)).toEqual(['ana-new', 'ana-old'])
+    expect(supabaseRequest.mock.calls[0]![2]).toBe('/rpc/my_accounts')
+    expect(supabaseRequest.mock.calls[0]![3]).toMatchObject({ method: 'POST', body: {} })
+  })
+
+  it('a retired person has none, and then nothing is read at all', async () => {
+    supabaseRequest.mockResolvedValue([])
+
+    expect(await listMyAccountIds(event)).toEqual([])
+    expect(await listMyBlockers(event, [], 1)).toEqual({ items: [], hasMore: false })
+    expect(await listMyMonthAssignments(event, [], '2026-12')).toEqual([])
+    expect(await listMyMonthReports(event, [], '2026-12')).toEqual([])
+    expect(supabaseRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the reports, the assignments and the blockers of every account of hers', async () => {
+    supabaseRequest.mockResolvedValue([])
+    await listMyMonthReports(event, ['a', 'b'], '2026-12')
+    await listMyMonthAssignments(event, ['a', 'b'], '2026-12')
+
+    expect(supabaseRequest.mock.calls[0]![3]?.query).toMatchObject({ author_id: 'in.(a,b)' })
+    expect(supabaseRequest.mock.calls[1]![3]?.query).toMatchObject({ user_id: 'in.(a,b)' })
   })
 })

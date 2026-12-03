@@ -253,9 +253,11 @@ describe('the storekeeper’s home', () => {
   it('the store’s report is its one action, then Jornada, Avisos and Mi registro', async () => {
     const { renderer } = storeHome();
     await settle();
-    expect(textsOf(renderer).slice(0, 2)).toEqual([
-      'Almacén · 0054',
-      'Magangué Occidente',
+    expect(textsOf(renderer).slice(0, 4)).toEqual([
+      'L',
+      'Almacenista',
+      '0054 · Magangué Occidente',
+      'Reporte del almacén',
     ]);
     expect(buttonLabels(renderer)).toEqual([
       'REPORTE DE AUDIO. Cómo va el almacén',
@@ -339,7 +341,7 @@ describe('the store’s report', () => {
     expect(hasButton(renderer, 'Volver')).toBe(false);
     expect(textsOf(renderer)).toEqual(
       expect.arrayContaining([
-        'Almacén · 0054',
+        'Reporte del almacén',
         'Guardado. Se envía solo cuando haya señal.',
         'a 0054 · Magangué Occidente · 1 audio',
       ]),
@@ -538,7 +540,7 @@ describe('a capture the phone could not keep, seen from the store’s home (M4)'
     await settle();
     press(view.renderer, 'Volver');
     await settle();
-    expect(textsOf(view.renderer)).toContain('Almacén · 0054');
+    expect(textsOf(view.renderer)).toContain('Reporte del almacén');
     return view;
   }
 

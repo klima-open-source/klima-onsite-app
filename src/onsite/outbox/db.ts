@@ -113,6 +113,39 @@ const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    // «Foto del día» (`src/onsite/photo-day/`). A frame waiting to go out, with the person it was taken for: the
+    // queue is the person's, and a frame only ever goes out with that person's session. The photo is a file in the
+    // outbox's folder (`rel_path`, relative to the documents folder). The columns are the fact and nothing else: who,
+    // which point, how it was framed, when — never a position. `captured_on` is the Bogotá day, to know what the
+    // person has already taken today. The framings are the shared `PhotoFraming`'s values, frozen here.
+    version: 3,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS photo_frame_queue (
+        id          TEXT PRIMARY KEY,
+        owner_id    TEXT NOT NULL,
+        project_id  TEXT NOT NULL,
+        point_id    TEXT NOT NULL,
+        framing     TEXT NOT NULL CHECK (framing IN ('same', 'different')),
+        captured_at TEXT NOT NULL,
+        captured_on TEXT NOT NULL,
+        rel_path    TEXT NOT NULL,
+        mime        TEXT NOT NULL,
+        size_bytes  INTEGER NOT NULL CHECK (size_bytes > 0)
+      )`,
+      'CREATE INDEX IF NOT EXISTS photo_frame_queue_owner_idx ON photo_frame_queue (owner_id, captured_at)',
+    ],
+  },
+  {
+    // «Foto del día», second step: a frame the server refused for good stays on the phone with the reason
+    // (`refused_reason`, a `PhotoRefusal` value) until the person lets it go, and a resident may ask for a frame to
+    // become the point's reference photo (`use_as_reference`). Only adds columns.
+    version: 4,
+    statements: [
+      'ALTER TABLE photo_frame_queue ADD COLUMN refused_reason TEXT',
+      'ALTER TABLE photo_frame_queue ADD COLUMN use_as_reference INTEGER NOT NULL DEFAULT 0',
+    ],
+  },
 ];
 
 const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

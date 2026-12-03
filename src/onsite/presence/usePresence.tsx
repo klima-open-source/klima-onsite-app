@@ -32,6 +32,7 @@ import { isConnected, onConnectivityRegained } from '../../platform/net-state';
 import { clockSignals } from '../../platform/clock';
 import { secureRandomUuid } from '../../platform/polyfills';
 import { SessionStatus } from '../auth/auth-service';
+import { sentAsOf } from '../auth/session-kind';
 import type { AuthState } from '../auth/auth-service';
 import { useSession } from '../auth/SessionProvider';
 import { setCaptureUnderWay } from './capture-hold';
@@ -49,7 +50,7 @@ import { createPresenceSync } from './presence-sync';
 export function presenceOwner(state: AuthState): string | null {
   if (state.status !== SessionStatus.SIGNED_IN) return null;
   const { user } = state.profile;
-  return termsRequiredFor(user.role) ? user.id : null;
+  return termsRequiredFor(user.role) ? sentAsOf(user) : null;
 }
 
 const PresenceContext = createContext<{

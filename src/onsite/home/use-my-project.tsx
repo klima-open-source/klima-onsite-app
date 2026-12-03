@@ -39,6 +39,7 @@ import { logger } from '~/core/logger';
 import { onConnectivityRegained } from '../../platform/net-state';
 import { canOpen } from '../auth/access';
 import { SessionStatus } from '../auth/auth-service';
+import { ownerKeyOf } from '../auth/session-kind';
 import { useSession } from '../auth/SessionProvider';
 import { OnsiteScreen } from '../navigation/screens';
 import { createMyProjectCache, fetchMyProject } from './my-project';
@@ -91,6 +92,8 @@ interface MyProjectView {
 
 interface MyProjectShared extends MyProjectView {
   hold(level: HomeHold): void;
+  /** Asks the server for the project again, now: the person was told it is being set. */
+  askAgain(): void;
   /** The home holds a report on screen: what the home is built from waits. */
   held: boolean;
   /** A capture is under way on the home (`HomeHold.CAPTURE`). */
@@ -102,6 +105,7 @@ const NOT_NEEDED: MyProjectShared = {
   status: ProjectStatus.NOT_NEEDED,
   problem: null,
   hold: () => undefined,
+  askAgain: () => undefined,
   held: false,
   capturing: false,
 };
@@ -129,7 +133,7 @@ export function MyProjectProvider(props: {
     state.status === SessionStatus.SIGNED_IN &&
     state.profile.client.reportScreen &&
     canOpen(state.profile.user, OnsiteScreen.HOY)
-      ? state.profile.user.id
+      ? ownerKeyOf(state.profile)
       : null;
   const [view, setView] = useState<State>({
     userId: null,
@@ -138,6 +142,8 @@ export function MyProjectProvider(props: {
     problem: null,
     next: null,
   });
+  const [asked, setAsked] = useState(0);
+  const askAgain = useCallback(() => setAsked(count => count + 1), []);
   const [level, setLevel] = useState(HomeHold.NONE);
   const held = level !== HomeHold.NONE;
   /** Read by a late answer: set at once by `hold`, not a render later. */
@@ -288,7 +294,7 @@ export function MyProjectProvider(props: {
       stopWatchingNetwork();
       appState.remove();
     };
-  }, [userId, cache]);
+  }, [userId, cache, asked]);
 
   // Safe again: what the server said meanwhile is applied now.
   useEffect(() => {
@@ -308,6 +314,7 @@ export function MyProjectProvider(props: {
           status: view.status,
           problem: view.problem,
           hold,
+          askAgain,
           held,
           capturing: level === HomeHold.CAPTURE,
         }
@@ -316,6 +323,7 @@ export function MyProjectProvider(props: {
           status:
             userId === null ? ProjectStatus.NOT_NEEDED : ProjectStatus.READING,
           hold,
+          askAgain,
           held,
           capturing: level === HomeHold.CAPTURE,
         };
@@ -327,9 +335,9 @@ export function MyProjectProvider(props: {
 }
 
 /** The signed-in person's project, as the provider above knows it. */
-export function useMyProject(): MyProjectView {
-  const { project, status, problem } = useContext(MyProjectContext);
-  return { project, status, problem };
+export function useMyProject(): MyProjectView & { askAgain(): void } {
+  const { project, status, problem, askAgain } = useContext(MyProjectContext);
+  return { project, status, problem, askAgain };
 }
 
 /**

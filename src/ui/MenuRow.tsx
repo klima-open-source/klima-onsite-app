@@ -1,8 +1,10 @@
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Image, Pressable, StyleSheet, View } from 'react-native';
+import type { ImageSourcePropType } from 'react-native';
 import Feather from 'react-native-vector-icons/Feather';
 import { JText } from './JText';
 import {
+  ICON_STROKE,
   JORNADA_COLORS,
   JORNADA_RADIUS,
   JORNADA_SPACE,
@@ -18,7 +20,9 @@ export enum MenuRowRole {
 
 export interface MenuRowProps {
   /** A Feather glyph name. */
-  icon: string;
+  icon?: string;
+  /** The attendance's own picture instead of a glyph (`src/onsite/look/icons.ts`). */
+  image?: ImageSourcePropType;
   label: string;
   detail?: string;
   trailing?: string;
@@ -54,12 +58,20 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginRight: JORNADA_SPACE.md,
   },
+  picture: {
+    width: ICON_SIZE,
+    height: ICON_SIZE,
+    resizeMode: 'contain',
+    tintColor: ICON_STROKE,
+  },
   press: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     minHeight: ROW_HEIGHT,
     paddingVertical: JORNADA_SPACE.sm,
+    // A value on the right keeps its distance from the edge of the row.
+    paddingRight: JORNADA_SPACE.md,
   },
   texts: { flex: 1 },
   trailing: { marginLeft: JORNADA_SPACE.md },
@@ -85,11 +97,20 @@ export function MenuRow(props: MenuRowProps): React.JSX.Element {
         style={[styles.press, disabled && styles.disabled]}
       >
         <View style={styles.icon}>
-          <Feather
-            name={props.icon}
-            size={ICON_SIZE}
-            color={JORNADA_COLORS.marca}
-          />
+          {props.image ? (
+            <Image
+              source={props.image}
+              style={styles.picture}
+              accessibilityElementsHidden
+              importantForAccessibility="no"
+            />
+          ) : props.icon ? (
+            <Feather
+              name={props.icon}
+              size={ICON_SIZE}
+              color={JORNADA_COLORS.marca}
+            />
+          ) : null}
         </View>
         <View style={styles.texts}>
           <JText role={TextRole.LABEL}>{label}</JText>

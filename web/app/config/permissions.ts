@@ -47,6 +47,24 @@ import { UserRole } from '~/types/user'
  *   farms the phone watches for that. Every role holds it, as `usage:write`: whoever enters a farm
  *   leaves the record. The database stores it only for a moment the person had accepted the terms,
  *   and never a position. Nobody reads anyone's entries through the app.
+ * - `people:register` — register a worker (name, cédula, company, role, project) and hand her a one-time key. The
+ *   database decides WHICH: a resident only a storekeeper of her own project, the office the three field roles.
+ * - `people:reset` — give a person back her way in (a new one-time key; the PIN and the bound phone stop at once).
+ *   The same reach as retiring.
+ * - `people:retire` — end a person's role. The database allows a resident only her own storekeepers.
+ * - `people:reinstate` — give a retired person her role back: the office.
+ * - `people:move` — move a person to another project: the office.
+ * - `people:link` — join a person to the email account she already has, so her history follows her: the office.
+ * - `people:erase` — erase a person's record (her name, cédula, PIN and key; what she wrote stays): the office.
+ * - `people:settings` — open and close the way in with cédula and PIN for everyone: the office.
+ * - `photos:read` — read the photo points of one's obra and their reference photo: every role that sees an obra.
+ * - `photos:capture` — be asked for the photo of the day and send a frame of a point: the three reporting roles
+ *   (resident, SST, storekeeper). The database decides WHICH obra: the one they are assigned to.
+ * - `photos:create` — create a photo point of an obra, and change its reference photo: the obra's resident and the
+ *   office's admin. The database checks it again.
+ * - `photos:manage` — rename or retire a photo point: the admin.
+ * - `photos:watch` — the fotograma: the frames of every point of the obras one follows, in order: the office and
+ *   the resident of the obra.
  */
 export type Permission =
   | 'projects:read'
@@ -66,6 +84,19 @@ export type Permission =
   | 'visitors:report'
   | 'visitors:read'
   | 'presence:write'
+  | 'people:register'
+  | 'people:reset'
+  | 'people:retire'
+  | 'people:reinstate'
+  | 'people:move'
+  | 'people:link'
+  | 'people:erase'
+  | 'people:settings'
+  | 'photos:read'
+  | 'photos:capture'
+  | 'photos:create'
+  | 'photos:manage'
+  | 'photos:watch'
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.ADMIN]: 'Ingeniero de proyectos',
@@ -91,6 +122,8 @@ const SITE_REPORTER_PERMISSIONS = [
   'usage:write',
   'terms:accept',
   'presence:write',
+  'photos:read',
+  'photos:capture',
 ] as const satisfies readonly Permission[]
 
 /**
@@ -110,6 +143,8 @@ const OFFICE_READER_PERMISSIONS = [
   'visits:audit',
   'visitors:read',
   'presence:write',
+  'photos:read',
+  'photos:watch',
 ] as const satisfies readonly Permission[]
 
 /**
@@ -146,6 +181,18 @@ export const ROLE_PERMISSIONS = {
     'visitors:report',
     'visitors:read',
     'presence:write',
+    'people:register',
+    'people:reset',
+    'people:retire',
+    'people:reinstate',
+    'people:move',
+    'people:link',
+    'people:erase',
+    'people:settings',
+    'photos:read',
+    'photos:create',
+    'photos:manage',
+    'photos:watch',
   ],
   [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,
   [UserRole.QUALITY]: OFFICE_READER_PERMISSIONS,
@@ -172,6 +219,13 @@ export const ROLE_PERMISSIONS = {
     'terms:accept',
     'visitors:report',
     'presence:write',
+    'people:register',
+    'people:reset',
+    'people:retire',
+    'photos:read',
+    'photos:capture',
+    'photos:create',
+    'photos:watch',
   ],
   // Never sees a project, a report or the board: only the visits it makes, the visitors it
   // reports at a farm, its own farm entries, and the terms those rest on.
@@ -210,6 +264,19 @@ export const AUTH_PUBLIC_ROUTE_PREFIXES = [
 ] as const
 
 /**
+ * Under a public prefix and still not open: the doors a device account uses with its own session — to enter (`activate`,
+ * `cedula-login`: the database counts every failure against that device, so the session is resolved for them) and to change
+ * a PIN. An exception to `AUTH_PUBLIC_ROUTE_PREFIXES` by route, whole segments only: the way to GET a device account
+ * (`/api/auth/native/device`) and `login`, `refresh` and `logout` stay open.
+ */
+export const AUTH_SESSION_ROUTES = [
+  '/api/auth/native/pin',
+  '/api/auth/native/activate',
+  '/api/auth/native/cedula-login',
+  '/api/auth/native/delete-request',
+] as const
+
+/**
  * Which permission each **page** needs. Pages are a tree the user navigates, so
  * they are declared as a tree and enforced once, in the global route middleware,
  * before any page renders: every page needs an entry and one that is missing is
@@ -232,4 +299,9 @@ export const AUTH_ROUTE_PERMISSIONS = {
   '/oficina': 'notices:read',
   '/uso': 'usage:read',
   '/asignaciones': 'assignments:manage',
+  // Whoever registers people: register a person, see the people of the project and (the office) the settings.
+  // Its sections hide by their own permission (retire, settings, import); the endpoints ask again.
+  '/personas': 'people:register',
+  // The fotograma: the photo of the day of each point of an obra, in order.
+  '/fotograma': 'photos:watch',
 } as const satisfies Record<string, Permission>

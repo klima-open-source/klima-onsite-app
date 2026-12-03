@@ -96,7 +96,14 @@ describe('BigActionButton', () => {
       disabled: true,
     });
     expect(t.renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
-    expect(styleOf(t.pressable()).opacity).toBe(0.4);
+    // Grey, not a faded copy of the active one.
+    expect(styleOf(t.pressable()).opacity).toBeUndefined();
+    expect(styleOf(t.pressable()).backgroundColor).toBe(
+      JORNADA_COLORS.desactivadoFondo,
+    );
+    expect(styleOf(t.pressable()).borderColor).toBe(
+      JORNADA_COLORS.desactivadoBorde,
+    );
   });
 
   it('label, sublabel and hint reach the accessibility label', () => {

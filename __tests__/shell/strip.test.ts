@@ -23,14 +23,14 @@ const ROUTES: Array<keyof RootStackParams> = [
 const SESSIONS = Object.values(SessionStatus);
 
 describe('shellStripFor', () => {
-  it('without a session the attendance Login offers to sign in', () => {
+  it('without a session the attendance Login offers to activate an account', () => {
     expect(
       shellStripFor({
         facialRoute: 'Login',
         session: SessionStatus.SIGNED_OUT,
         home: null,
       }),
-    ).toEqual({ kind: ShellStripKind.SIGN_IN, label: STRIP_TEXTS.signIn });
+    ).toEqual({ kind: ShellStripKind.ACTIVATE, label: STRIP_TEXTS.activate });
   });
 
   it('without a session the Dashboard has no strip', () => {

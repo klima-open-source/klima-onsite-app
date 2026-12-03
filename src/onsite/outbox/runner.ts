@@ -36,6 +36,10 @@ import {
 } from '~/features/reports/outbox';
 import { createCoalescingRunner } from '~/features/reports/sync-lock';
 import type { OnsiteApi, TokenSource } from '../net/api';
+import type { FramesQueue } from '../photo-day/frames-queue';
+import { sendQueuedFrames } from '../photo-day/frames-sender';
+import { createFrameGateway } from '../photo-day/photo-gateway';
+import type { FrameGateway } from '../photo-day/photo-gateway';
 import type { OutboxLease, WriteFence } from './lease';
 import { createNativeGateway } from './native-gateway';
 import type {
@@ -84,6 +88,11 @@ export interface OutboxDb {
   store: SqliteOutboxStore;
   lease: OutboxLease;
   files: OnsiteFiles;
+  /**
+   * The frames of «Foto del día» waiting to go out. They ride this run — the same lease, the same person, the same
+   * check before every call — after the reports, and never hold one back. Absent where nothing sends frames.
+   */
+  frames?: FramesQueue;
 }
 
 /** How a run ended. Whatever `error` says, it means "retry later". */
@@ -175,6 +184,19 @@ function checkedBeforeEachCall(
   };
 }
 
+/** The frame gateway, with the same check before every call as the reports'. */
+function checkedFramesBeforeEachCall(
+  gateway: FrameGateway,
+  check: () => void,
+): FrameGateway {
+  return {
+    async uploadFrame(frame, file) {
+      check();
+      await gateway.uploadFrame(frame, file);
+    },
+  };
+}
+
 /**
  * Prunes, then sends. Takes the fenced view only: every write of a run must
  * check, in its own transaction, that the run still holds the lease.
@@ -233,7 +255,7 @@ export function createOnsiteRunner(deps: OnsiteRunnerDeps): OnsiteRunner {
     outbox: OutboxDb,
     ownerId: string,
   ): Promise<RunOutcome> {
-    const { lease, store, files } = outbox;
+    const { lease, store, files, frames } = outbox;
     const { holder } = deps;
     const epoch = deps.tokens.epoch();
     const run = new AbortController();
@@ -286,10 +308,33 @@ export function createOnsiteRunner(deps: OnsiteRunnerDeps): OnsiteRunner {
         }),
         beforeEachCall,
       );
-      const result = await Promise.race([
-        pruneAndSend(view, gateway, ownerId, deps.today(), now()),
-        tooLong,
-      ]);
+      const sendEverything = async (): Promise<SyncResult> => {
+        const reports = await pruneAndSend(
+          view,
+          gateway,
+          ownerId,
+          deps.today(),
+          now(),
+        );
+        // The photos of the day go after the reports, for this person only, and only while the connection holds.
+        if (frames && reports.stoppedBy === null) {
+          await sendQueuedFrames({
+            queue: frames.forOwner(ownerId),
+            files,
+            gateway: checkedFramesBeforeEachCall(
+              createFrameGateway({
+                api: deps.api,
+                sizeOfUri: uri => files.sizeOfUri(uri),
+                signal: run.signal,
+                sentAs: ownerId,
+              }),
+              beforeEachCall,
+            ),
+          });
+        }
+        return reports;
+      };
+      const result = await Promise.race([sendEverything(), tooLong]);
       return {
         ownerId,
         skipped: null,

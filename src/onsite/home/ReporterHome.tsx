@@ -12,6 +12,9 @@ import type { User } from '~/types/user';
 import { useJornada } from '../day/use-jornada';
 import { useMyRequests } from '../notices/use-my-requests';
 import { useMyOnTime } from '../on-time/use-my-on-time';
+import { usePhotoDay } from '../photo-day/use-photo-day';
+import { photoDayViewOf } from '../photo-day/photo-day-view';
+import type { PhotoFlowMode } from '../photo-day/photo-day';
 import type { AttendanceSummary } from './casa';
 import type { ReporterType } from './homes';
 import type { HomeProject } from './my-project';
@@ -31,6 +34,8 @@ export interface ReporterHomeProps {
   onOpenGuide: (moment: ReportMoment, type: ReportType) => void;
   onOpenAvisos: () => void;
   onOpenRecord: () => void;
+  /** «Foto del día»: where its card leads. */
+  onOpenPhoto: (mode: PhotoFlowMode) => void;
   /** A band of the room around it (a newer version), under the header. */
   notice?: React.ReactNode;
   /** Tests give their own outbox folder and recorder parts. */
@@ -40,7 +45,7 @@ export interface ReporterHomeProps {
 /** Where a home's cards lead: given by the navigator. */
 export type HomeNavigation = Pick<
   ReporterHomeProps,
-  'onOpenJornada' | 'onOpenGuide' | 'onOpenAvisos' | 'onOpenRecord'
+  'onOpenJornada' | 'onOpenGuide' | 'onOpenAvisos' | 'onOpenRecord' | 'onOpenPhoto'
 >;
 
 export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
@@ -52,6 +57,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
   const { jornada } = useJornada();
   const { changed } = useMyRequests();
   const onTime = useMyOnTime();
+  const photoDay = photoDayViewOf(usePhotoDay(), props.onOpenPhoto);
 
   if (home.cameraOpen) {
     return <ReportCamera report={home.report} onDone={home.closeCamera} />;
@@ -60,6 +66,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
   return (
     <ReporterHomeView
       type={props.type}
+      user={props.user}
       project={props.project}
       attendance={props.attendance}
       jornada={jornada}
@@ -69,6 +76,7 @@ export function ReporterHome(props: ReporterHomeProps): React.JSX.Element {
       report={home.report}
       signingOut={props.signingOut}
       notice={props.notice}
+      photoDay={photoDay}
       onOpenCamera={home.openCamera}
       onSendNow={home.sendNow}
       onOpenJornada={props.onOpenJornada}

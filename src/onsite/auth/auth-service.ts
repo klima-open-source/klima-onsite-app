@@ -2,6 +2,7 @@ import { createFetch } from 'ofetch';
 import { AppError } from '~/core/errors';
 import { logger } from '~/core/logger';
 import type { NativeClientConfig } from '~/features/auth/types';
+import { AccountStatus } from '~/features/people/types';
 import { SUBMIT_REQUEST_TIMEOUT_MS } from '~/features/reports/outbox-timeouts';
 import type { User } from '~/types/user';
 import { scrubError, withDeadline } from '../net/api';
@@ -13,6 +14,15 @@ import type {
   KeyValueStore,
   ProfileCache,
 } from './profile-cache';
+import {
+  isEndedDevice,
+  isIdleDevice as isIdleDeviceProfile,
+  ownerKeyOf,
+  readAccount,
+  readEndReason,
+  SessionKind,
+  sessionKind,
+} from './session-kind';
 import type { StoredTokens, TokenVault } from './session-store';
 
 export enum SessionStatus {
@@ -33,6 +43,13 @@ export type AuthState =
 
 export interface AuthService extends TokenSource {
   signIn(email: string, password: string): Promise<CachedProfile>;
+  /**
+   * Enters with a cédula: the first time with the temporary key and a chosen PIN, afterwards with the PIN alone
+   * (a new phone, a reinstall). The session it makes is the same as an email one (Keychain, renewals, sign-out
+   * marker), of the phone's own kind, and it is bound at once to the attendance profile whose cédula was used.
+   * It never replaces an email session that is open, being restored or expired, nor a phone's own that is open.
+   */
+  enterWithCedula(entry: CedulaEntry): Promise<CachedProfile>;
   /** What the app opens with: the cached profile, with or without signal. Never waits for the network. */
   restore(): Promise<AuthState>;
   /** Tries again to bring the profile back while RESTORING; the shell calls it on foreground and when the signal returns. */
@@ -40,10 +57,40 @@ export interface AuthService extends TokenSource {
   signOut(): Promise<void>;
 }
 
+export enum CedulaEntryKind {
+  /** The first time: the temporary key and the PIN chosen now. */
+  ACTIVATE = 'activate',
+  /** Any later time: the cédula and the PIN. */
+  LOGIN = 'login',
+}
+
+/** What entering needs; none of it is kept, logged or put in a message (`post` scrubs the request from every error). */
+export type CedulaEntry = (
+  | {
+      kind: CedulaEntryKind.ACTIVATE;
+      cedula: string;
+      key: string;
+      pin: string;
+      consentVersion: string;
+    }
+  | {
+      kind: CedulaEntryKind.LOGIN;
+      cedula: string;
+      pin: string;
+      consentVersion?: string;
+    }
+) & {
+  /** The attendance profile (its persona id) whose cédula this is: the account is bound to it. */
+  claimantPersonaId: number;
+};
+
 enum AuthEndpoint {
   LOGIN = '/api/auth/native/login',
   REFRESH = '/api/auth/native/refresh',
   LOGOUT = '/api/auth/native/logout',
+  DEVICE = '/api/auth/native/device',
+  ACTIVATE = '/api/auth/native/activate',
+  CEDULA_LOGIN = '/api/auth/native/cedula-login',
 }
 
 /**
@@ -53,13 +100,18 @@ enum AuthEndpoint {
 const AUTH_REQUEST_TIMEOUT_MS = SUBMIT_REQUEST_TIMEOUT_MS;
 /**
  * A renewal whose answer was lost must be retried while Supabase still accepts
- * the old refresh token (its "reuse interval", 10 s by default). So each attempt
- * has its own short deadline and all three fit inside that window:
- * 3 x 2.5 s + 2 x 0.25 s = 8 s. Owner/ops: check that setting (plan, Phase 1 notes).
+ * the old refresh token (its "reuse interval", 10 s by default): the server
+ * rotates the token even when the answer never arrives. A field network takes
+ * seconds for the round trip (the server renews and then reads the account), so
+ * each attempt has 8 s; two attempts start 8.5 s apart, inside that window:
+ * the second goes out at 8 s + 0.5 s, before the 10 s are over.
+ * Owner/ops: check that setting (plan, Phase 1 notes).
  */
-const REFRESH_ATTEMPT_TIMEOUT_MS = 2_500;
-const REFRESH_ATTEMPTS = 3;
-const REFRESH_RETRY_DELAY_MS = 250;
+export const REFRESH_ATTEMPT_TIMEOUT_MS = 8_000;
+export const REFRESH_ATTEMPTS = 2;
+export const REFRESH_RETRY_DELAY_MS = 500;
+/** What Supabase's reuse interval is assumed to be: the second attempt must start inside it. */
+export const REFRESH_REUSE_WINDOW_MS = 10_000;
 /**
  * Signing out is best effort: the remote part (renew + revoke) never keeps the
  * person waiting longer than this. With the durable marker written alongside
@@ -83,8 +135,13 @@ const MESSAGE_STORAGE_FAILED =
   'No pudimos leer la sesión guardada en este teléfono. Intenta de nuevo.';
 /** An access token this close to expiring counts as expired. */
 const EXPIRY_SKEW_MS = 30_000;
+/** What a person may read when something of this phone's session is open and she enters with a cédula. */
+const MESSAGE_SESSION_OPEN = 'Ya hay una sesión abierta en este teléfono.';
 /** The only HTTP status that ends a session. */
 const HTTP_UNAUTHORIZED = 401;
+const HTTP_FORBIDDEN = 403;
+/** What the 403 says in `payload.reason` when the phone's account can no longer enter anyone (too many failures, or it served another person). */
+const DEVICE_CLOSED_REASON = 'device_closed';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -129,7 +186,12 @@ function parseProfile(raw: unknown): Pick<CachedProfile, 'user' | 'client'> {
   }
   return {
     user: user as unknown as User,
-    client: client as unknown as NativeClientConfig,
+    // An older server sends none, a newer one a state this version may not know: both read as «no account flow».
+    client: {
+      ...(client as unknown as NativeClientConfig),
+      account: readAccount(client.account),
+      endReason: readEndReason(client.endReason),
+    },
   };
 }
 
@@ -486,13 +548,25 @@ export function createAuthService(deps: {
         timeoutMs: REFRESH_ATTEMPT_TIMEOUT_MS,
       });
     } catch (err) {
-      if (!isRefused(err)) throw err;
+      if (!isRefused(err)) {
+        // This token may have been rotated by the server even though the answer never came back.
+        if (isTransient(err)) maybeRotated = stored.refreshToken;
+        throw err;
+      }
       if (stale()) return null;
       const current = await currentTokens();
       if (stale()) return null;
       if (current && current.refreshToken !== stored.refreshToken) {
         observe(current);
         return current.accessToken;
+      }
+      if (maybeRotated === stored.refreshToken) {
+        // A refusal of a token an earlier lost answer may have rotated says nothing sure about the session: it is
+        // said once as «try later», not as the end. A refusal of a token that never failed in transit does end it.
+        maybeRotated = null;
+        const unsure = new AppError('NETWORK');
+        notRetried.add(unsure);
+        throw unsure;
       }
       return expire(started);
     }
@@ -507,10 +581,32 @@ export function createAuthService(deps: {
     }
     try {
       const { user, client: config } = parseProfile(raw);
-      const profile = {
-        user,
-        client: config,
+      const before = state.profile;
+      const ownAccount =
+        before !== null && sessionKind(before) === SessionKind.DEVICE;
+      // A renewal whose `my_person()` failed on the server comes back without a person id: that is «unchanged», not «none».
+      // The key everything personal is kept under must not flip from the person to the account on a silence; it only
+      // lets go when the server says the binding ended (the account is `desactivada`, with its reason).
+      const keepsPerson =
+        ownAccount &&
+        !user.personId &&
+        Boolean(before.user.personId) &&
+        config.account !== AccountStatus.DEACTIVATED;
+      const profile: CachedProfile = {
+        user: keepsPerson ? { ...user, personId: before.user.personId } : user,
+        // The server answers `null` when the database cannot say: only an explicit state changes what a
+        // phone's own account is known to be, so the flow never steps back to «sin reclamar» on a silence.
+        client: {
+          ...config,
+          account:
+            config.account ??
+            (ownAccount ? readAccount(before.client.account) : null),
+        },
         savedAt: new Date().toISOString(),
+        // Whose claim it is belongs to the session, not to the answer of a renewal.
+        ...(ownAccount && before.claimantPersonaId !== undefined
+          ? { claimantPersonaId: before.claimantPersonaId }
+          : {}),
       };
       profileTruth = profile;
       await profiles
@@ -532,7 +628,11 @@ export function createAuthService(deps: {
         if (stored === undefined) stored = await currentTokens();
         return await renewOnce(started, stored);
       } catch (err) {
-        if (attempt < REFRESH_ATTEMPTS && isTransient(err)) {
+        if (
+          attempt < REFRESH_ATTEMPTS &&
+          isTransient(err) &&
+          !notRetried.has(err as object)
+        ) {
           await sleep(REFRESH_RETRY_DELAY_MS);
           continue;
         }
@@ -548,6 +648,11 @@ export function createAuthService(deps: {
       }
     }
   }
+
+  /** The refresh token of the last renewal that failed in transit: the server may already have rotated it. */
+  let maybeRotated: string | null = null;
+  /** Failures that are said once and not retried inside the same renewal (a retry would only be refused again). */
+  const notRetried = new WeakSet<object>();
 
   function refresh(): Promise<string | null> {
     const started = generation;
@@ -711,14 +816,16 @@ export function createAuthService(deps: {
     return next;
   }
 
-  async function performSignIn(
-    email: string,
-    password: string,
+  /** Any sign-in: a call that answers with a session (email login, the phone's own account) and what is kept of it. */
+  async function establish(
+    endpoint: AuthEndpoint,
+    body: Record<string, unknown>,
+    claimantPersonaId?: number,
   ): Promise<CachedProfile> {
     // A sign-out still finishing must not clear what this sign-in is about to write.
     if (signingOut) await signingOut.catch(() => undefined);
-    const raw = await post(AuthEndpoint.LOGIN, {
-      body: { email, password },
+    const raw = await post(endpoint, {
+      body,
       timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
     });
     // Everything is checked before anything is touched: an invalid answer changes nothing.
@@ -754,12 +861,118 @@ export function createAuthService(deps: {
     if (unsaved === tokens) unsaved = null;
     // Only now that the pair is on disk may a sign-out marker go.
     await unmarkSignedOut();
-    const profile = { user, client: config, savedAt: new Date().toISOString() };
+    const profile: CachedProfile = {
+      user,
+      client: config,
+      savedAt: new Date().toISOString(),
+      // Whose it is, written with the session itself: there is no moment of a session with no owner.
+      ...(claimantPersonaId === undefined ? {} : { claimantPersonaId }),
+    };
     profileTruth = profile;
     await profiles
       .write(profile, asked)
       .catch(err => logger.error('auth', err));
     emit(signedIn(profile));
+    return profile;
+  }
+
+  /** The session of the phone's own account that is held and can be used, or null. */
+  function heldDevice(): CachedProfile | null {
+    return state.status === SessionStatus.SIGNED_IN &&
+      sessionKind(state.profile) === SessionKind.DEVICE
+      ? state.profile
+      : null;
+  }
+
+  /**
+   * The bearer token of the phone's own account: the held one (renewed if it is about to expire), or, when there is
+   * none, a new account (`/device`). The account is kept across failed attempts and reused by every later one; it is
+   * made only when the person presses the button, never at start.
+   */
+  async function deviceToken(): Promise<string> {
+    if (heldDevice()) {
+      let tokens = await guarded(currentTokens);
+      if (tokens && isExpired(tokens.accessToken, Date.now())) {
+        await refresh().catch(() => undefined);
+        tokens = heldDevice() ? await guarded(currentTokens) : null;
+      }
+      if (tokens) return tokens.accessToken;
+    }
+    await establish(AuthEndpoint.DEVICE, {});
+    const tokens = await guarded(currentTokens);
+    if (!tokens) throw malformed();
+    return tokens.accessToken;
+  }
+
+  function isReplaceableAccount(err: AppError): boolean {
+    const status = err.context?.httpStatus;
+    return (
+      status === HTTP_UNAUTHORIZED ||
+      (status === HTTP_FORBIDDEN &&
+        err.context?.payload?.reason === DEVICE_CLOSED_REASON)
+    );
+  }
+
+  async function performEnterWithCedula(
+    entry: CedulaEntry,
+  ): Promise<CachedProfile> {
+    // Only a phone with no session, or whose own account is idle or ended, enters: an email session (open,
+    // restoring or expired) is someone's and her outbox's, and an account that holds a person is left first.
+    const live = heldDevice();
+    const blocked =
+      state.status === SessionStatus.RESTORING ||
+      (state.status === SessionStatus.SIGNED_IN &&
+        (live === null ||
+          !(isIdleDeviceProfile(live) || isEndedDevice(live)))) ||
+      (state.status === SessionStatus.EXPIRED &&
+        state.profile !== null &&
+        sessionKind(state.profile) === SessionKind.EMAIL);
+    if (blocked) throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
+    const { claimantPersonaId, ...credentials } = entry;
+    const { kind, ...body } = credentials;
+    const endpoint =
+      kind === CedulaEntryKind.ACTIVATE
+        ? AuthEndpoint.ACTIVATE
+        : AuthEndpoint.CEDULA_LOGIN;
+    const started = generation;
+    const send = (accessToken: string) =>
+      post(endpoint, { body, accessToken, timeoutMs: AUTH_REQUEST_TIMEOUT_MS });
+    let raw: unknown;
+    try {
+      raw = await send(await deviceToken());
+    } catch (err) {
+      // A 401 is «no valid session» — the phone's account is gone (revoked, or never took); a 403 `device_closed` is an
+      // account that can no longer enter anyone (twenty failures, or it already served another person): one new one, and once.
+      if (!(err instanceof AppError) || !isReplaceableAccount(err)) {
+        throw err;
+      }
+      await establish(AuthEndpoint.DEVICE, {});
+      const tokens = await guarded(currentTokens);
+      if (!tokens) throw malformed();
+      raw = await send(tokens.accessToken);
+    }
+    // The answer is who the account is now (her role, her person, her state); the session is the one already held.
+    const { user, client: config } = parseProfile(raw);
+    if (started !== generation && !heldDevice()) {
+      throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
+    }
+    return writeProfile({ user, client: config, claimantPersonaId });
+  }
+
+  /** Saves the profile the session stands behind and shows it, unless a sign-in or sign-out got in first. */
+  async function writeProfile(
+    next: Omit<CachedProfile, 'savedAt'>,
+  ): Promise<CachedProfile> {
+    const asked = generation;
+    const profile: CachedProfile = {
+      ...next,
+      savedAt: new Date().toISOString(),
+    };
+    profileTruth = profile;
+    await profiles
+      .write(profile, asked)
+      .catch(err => logger.error('auth', err));
+    if (asked === generation) emit(signedIn(profile));
     return profile;
   }
 
@@ -800,6 +1013,13 @@ export function createAuthService(deps: {
   return {
     epoch: () => generation,
 
+    ownerOf(sub) {
+      const current = state.profile;
+      return current !== null && current.user.id === sub
+        ? ownerKeyOf(current) ?? sub
+        : sub;
+    },
+
     async accessToken() {
       const started = generation;
       const stored = await guarded(currentTokens);
@@ -814,7 +1034,10 @@ export function createAuthService(deps: {
 
     refresh,
 
-    signIn: performSignIn,
+    signIn: (email, password) =>
+      establish(AuthEndpoint.LOGIN, { email, password }),
+
+    enterWithCedula: performEnterWithCedula,
 
     restore: () => restoreNow(),
 

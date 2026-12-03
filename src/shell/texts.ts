@@ -6,12 +6,14 @@ export const ENTRY_TEXTS = {
   attendanceCardBody: 'Dos segundos, con tu cara. Funciona sin internet.',
   attendanceTitle: 'MARCAR ASISTENCIA',
   attendanceSubtitle: 'Con tu cara, sin cuenta',
-  accountTitle: 'Soy residente, almacenista o SST: entrar a reportar',
+  accountTitle: 'Soy residente, almacenista o SST',
+  accountSubtitle: 'Entrar a reportar',
+  officeTitle: 'Soy de la oficina',
   maker: 'Una app de Solé',
 } as const;
 
 export const STRIP_TEXTS = {
-  signIn: '¿Residente u oficina? Entra con tu cuenta',
+  activate: '¿Reportas en obra? Entra con tu cédula',
   backToHome: 'Volver al inicio',
   backToBoard: 'Volver al tablero',
 } as const;

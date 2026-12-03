@@ -1,3 +1,4 @@
+import type { AccountEndReason, AccountStatus } from '~/features/people/types'
 import type { User } from '~/types/user'
 
 /**
@@ -23,6 +24,13 @@ export interface NativeClientConfig {
   reportScreen: boolean
   /** `x.y.z`; null when there is no minimum. Below it the app asks to update — and keeps sending. */
   minVersion: string | null
+  /**
+   * Where the account stands (`my_account_status()`); null when the database cannot say yet (the claims migration
+   * is not applied), which the phone reads as «no account flow here».
+   */
+  account: AccountStatus | null
+  /** Why a `desactivada` account no longer holds her person; null for any other state, or when the database cannot say. */
+  endReason: AccountEndReason | null
 }
 
 export interface NativeSessionTokens {
@@ -38,5 +46,15 @@ export interface NativeSessionTokens {
 export interface NativeSessionResponse {
   user: User
   session: NativeSessionTokens
+  client: NativeClientConfig
+}
+
+/**
+ * What `POST /api/auth/native/activate` and `/cedula-login` answer: who the device account is now, with her role, and
+ * the state of her account. The session is NOT in it: the phone already holds the one of its device account (from
+ * `POST /api/auth/native/device`) and keeps it.
+ */
+export interface NativeEntryResponse {
+  user: User
   client: NativeClientConfig
 }

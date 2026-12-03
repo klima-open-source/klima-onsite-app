@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -19,6 +20,7 @@ import { ScreenHeader } from '../../ui/ScreenHeader';
 import {
   JORNADA_BORDER,
   JORNADA_COLORS,
+  JORNADA_FONT,
   JORNADA_RADIUS,
   JORNADA_SPACE,
   MAX_FONT_SCALE,
@@ -28,6 +30,7 @@ import {
   JORNADA_TYPE,
 } from '../../ui/tokens';
 import { SIGN_IN_TEXTS } from '../home/texts';
+import { LOOK_ICONS } from '../look/icons';
 import { useSession } from './SessionProvider';
 import { signInFailureLine, signInProblems } from './sign-in';
 import type { SignInProblems } from './sign-in';
@@ -41,16 +44,18 @@ const styles = StyleSheet.create({
     paddingTop: JORNADA_SPACE.sm,
     paddingBottom: JORNADA_SPACE.xl,
   },
+  logo: { width: 78, height: 29, resizeMode: 'contain', marginTop: JORNADA_SPACE.sm },
   label: { marginTop: JORNADA_SPACE.lg, marginBottom: JORNADA_SPACE.xs },
   field: {
     minHeight: FIELD_HEIGHT,
     borderWidth: JORNADA_BORDER.control,
-    borderColor: JORNADA_COLORS.tinta,
+    borderColor: JORNADA_COLORS.tintaSuave,
     // A box, not a pill: a pill reads as a button.
     borderRadius: JORNADA_RADIUS.campo,
     paddingHorizontal: JORNADA_SPACE.md,
     backgroundColor: JORNADA_COLORS.fondo,
     color: JORNADA_COLORS.tinta,
+    fontFamily: JORNADA_FONT.fontFamily,
     fontSize: JORNADA_TYPE[TextRole.BODY_LG].fontSize,
   },
   passwordRow: { flexDirection: 'row', alignItems: 'stretch' },
@@ -185,7 +190,12 @@ export function SignInScreen(props: {
           { paddingBottom: insets.bottom + JORNADA_SPACE.xl },
         ]}
       >
-
+        <Image
+          source={LOOK_ICONS.logo}
+          style={styles.logo}
+          accessibilityElementsHidden
+          importantForAccessibility="no"
+        />
         <View style={styles.label}>
           <JText role={TextRole.LABEL}>{SIGN_IN_TEXTS.email}</JText>
         </View>
@@ -265,6 +275,7 @@ export function SignInScreen(props: {
             label={SIGN_IN_TEXTS.submit}
             variant={ButtonVariant.FILLED}
             size={ButtonSize.XL}
+            soft
             busy={busy}
             onPress={submit}
           />

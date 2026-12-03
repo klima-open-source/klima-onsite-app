@@ -17,7 +17,13 @@ import {
   RESTORE_AUTO_RETRY_MS,
 } from '../../../src/onsite/auth/auth-service';
 import type { AuthState } from '../../../src/onsite/auth/auth-service';
-import { SessionStatus } from '../../../src/onsite/auth/auth-service';
+import {
+  REFRESH_ATTEMPT_TIMEOUT_MS,
+  REFRESH_ATTEMPTS,
+  REFRESH_RETRY_DELAY_MS,
+  REFRESH_REUSE_WINDOW_MS,
+  SessionStatus,
+} from '../../../src/onsite/auth/auth-service';
 import type {
   StoredTokens,
   TokenVault,
@@ -776,18 +782,79 @@ describe('what a refresh failure may say', () => {
     expect(err).toBeInstanceOf(AppError);
   });
 
-  it('three attempts fit inside the 10 s reuse window', async () => {
+  it('two attempts of 8 s, the second starting inside the 10 s reuse window', async () => {
+    expect(REFRESH_ATTEMPT_TIMEOUT_MS).toBe(8_000);
+    expect(REFRESH_ATTEMPTS).toBe(2);
+    expect(REFRESH_ATTEMPT_TIMEOUT_MS + REFRESH_RETRY_DELAY_MS).toBeLessThan(
+      REFRESH_REUSE_WINDOW_MS,
+    );
     const hang = () => new Promise<Response>(() => {});
-    const t = setup({ tokens: PAIR, answers: [hang, hang, hang] });
+    const t = setup({ tokens: PAIR, answers: [hang, hang] });
 
     const outcome = t.service.refresh().then(
       () => 'done',
       () => 'failed',
     );
-    await jest.advanceTimersByTimeAsync(8_000);
+    await jest.advanceTimersByTimeAsync(REFRESH_ATTEMPT_TIMEOUT_MS);
+    expect(t.fetchImpl).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(REFRESH_RETRY_DELAY_MS);
+    expect(t.fetchImpl).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(REFRESH_ATTEMPT_TIMEOUT_MS);
 
     expect(await outcome).toBe('failed');
-    expect(t.fetchImpl).toHaveBeenCalledTimes(3);
+    expect(t.fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('a renewal that timed out leaves the session as it was: signed in, same pair, nothing ended', async () => {
+    const hang = () => new Promise<Response>(() => {});
+    const t = setup({ tokens: PAIR, profile: CACHED, answers: [hang, hang] });
+    await t.ready;
+    await t.service.restore();
+    const outcome = t.service.refresh().catch(() => 'failed');
+    await jest.advanceTimersByTimeAsync(20_000);
+    expect(await outcome).toBe('failed');
+    expect(t.changes.some(c => c.status === SessionStatus.EXPIRED)).toBe(false);
+    expect(t.peek()).toEqual(PAIR);
+  });
+
+  it('callers that ask together share one renewal: one request, one rotated pair', async () => {
+    const t = setup({
+      tokens: PAIR,
+      answers: [json(200, session(FRESH('a2'), 'r2'))],
+    });
+    const [one, two, three] = await Promise.all([
+      t.service.refresh(),
+      t.service.refresh(),
+      t.service.refresh(),
+    ]);
+    expect(t.fetchImpl).toHaveBeenCalledTimes(1);
+    expect([one, two, three]).toEqual([FRESH('a2'), FRESH('a2'), FRESH('a2')]);
+  });
+
+  it('a refusal of a token whose earlier answer was lost is not the end the first time (the server may have rotated it); a clean refusal is', async () => {
+    const hang = () => new Promise<Response>(() => {});
+    const refusal = () =>
+      json(401, { status: 'UNAUTHORIZED', message: 'Sesión vencida.' });
+    const t = setup({
+      tokens: PAIR,
+      profile: CACHED,
+      answers: [hang, hang, refusal(), refusal()],
+    });
+    await t.ready;
+    await t.service.restore();
+    const lost = t.service.refresh().catch(() => 'failed');
+    await jest.advanceTimersByTimeAsync(20_000);
+    await lost;
+    // The next renewal is refused for the same token: said as «try later», the session stays.
+    await expect(t.service.refresh()).rejects.toMatchObject({
+      code: 'NETWORK',
+    });
+    expect(t.changes.some(c => c.status === SessionStatus.EXPIRED)).toBe(false);
+    // Refused again with nothing lost in between: now it is the end.
+    const last = t.service.refresh();
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(await last).toBeNull();
+    expect(t.changes.at(-1)?.status).toBe(SessionStatus.EXPIRED);
   });
 });
 

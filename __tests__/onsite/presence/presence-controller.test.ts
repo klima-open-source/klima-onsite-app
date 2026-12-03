@@ -17,7 +17,6 @@ import {
   PRESENCE_FIX_EVERY_MS,
   PRESENCE_RESUME_GAP_MS,
   PRESENCE_FORBIDDEN_RETRY_MS,
-  PRESENCE_TERMS_PAUSE_MS,
   PresenceChoice,
   PresenceIntroStep,
 } from '../../../src/onsite/presence/presence-controller';
@@ -463,7 +462,7 @@ describe('the server pass', () => {
 });
 
 describe('terms not accepted', () => {
-  it('pauses the record quietly: no reading, no fact, nothing on screen — and tries again a day later', async () => {
+  it('pauses the record quietly: no reading, no fact, nothing on screen, no retry — until the next cold start', async () => {
     const h = harness();
     h.store.forOwner('ana').saveConsent(PresenceConsent.ACCEPTED);
     h.sync.mockResolvedValueOnce({ ...QUIET, noTerms: true });
@@ -478,8 +477,10 @@ describe('terms not accepted', () => {
     expect(h.controller.snapshot().step).toBe(PresenceIntroStep.NONE);
     expect(mockLogError).not.toHaveBeenCalled();
 
-    await jest.advanceTimersByTimeAsync(PRESENCE_TERMS_PAUSE_MS);
-    expect(h.location.fix.mock.calls.length).toBeGreaterThan(reads);
+    // Days later, still the app of the same start: nothing was read and nothing was asked again.
+    await jest.advanceTimersByTimeAsync(5 * 24 * 60 * 60_000);
+    expect(h.location.fix.mock.calls.length).toBe(reads);
+    expect(h.sync).toHaveBeenCalledTimes(1);
   });
 });
 

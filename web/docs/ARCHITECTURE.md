@@ -415,6 +415,26 @@ Funciones (las `security definer` empiezan por comprobar quién llama):
 
 ## Roles y RLS
 
+**Acceso por cédula y PIN (`20261203000000`).** La cédula es el usuario y se pone además un PIN. Quien lo merece **registra** a
+un trabajador (`register_person`: la oficina, los tres cargos de obra en cualquier obra; el residente, almacenista de su obra) y
+le entrega en persona una clave de un solo uso; el trabajador entra con cédula + clave y se pone su PIN de 4 a 8 números
+(`activate_account`), y en un teléfono nuevo entra con cédula + PIN (`sign_in_with_cedula`), lo que mueve el vínculo y deja al
+teléfono anterior sin rol al instante. Además del rol del token, una persona activa tiene su rol en `people.role` (tipo
+`claimable_role`: `residente`, `sst`, `almacenista`; ningún rol de oficina cabe ahí). `jwt_role()` es el único lugar donde se
+lee: primero el del token, y si no hay, el de la persona activa ligada a `auth.uid()` (`approved_role()`). La cuenta del
+teléfono es anónima y no tiene rol: no lee ni escribe nada (`record_location_pings`, `record_usage_events` y las suscripciones
+push piden rol por un disparador). La cédula solo existe como HMAC calculado por el servidor (`people.cedula_hmac`); la clave y
+el PIN, solo como `crypt(…, gen_salt('bf', 10))` de `pgcrypto` en `person_credentials`: ningún rol de la API, ni la oficina,
+lee esas columnas. Los intentos fallidos se cuentan **por dispositivo** (la cuenta anónima del teléfono) y por cédula en `access_attempts` y
+`access_digest_failures`, conocida o no: 3 seguidos bloquean ese dispositivo 15 minutos y el bloqueo se duplica hasta 24 horas
+sin olvidarse mientras haya bloqueo; 10 en total contra una cédula cierran el PIN (o la clave) hasta un restablecimiento. A la
+base la clave y el PIN llegan solo como HMAC con la pimienta del servidor (`bcrypt` costo 10 de ese resultado), los controles
+baratos van antes de cualquier `crypt`, y todo fallo responde igual. Quien cambia a una persona (entrar, retirar, restablecer,
+mover) toma antes el mismo lock por cédula y relee su estado. El interruptor es
+`access_settings.cedula_access_enabled` (nace en falso, solo la oficina). Retirar, reintegrar, mover o restablecer a una
+persona deja un evento en `people_events` (solo se agrega) con el nombre de quien actuó, y termina su asignación en la misma
+sentencia (`people_end_assignments`).
+
 El rol vive en `app_metadata.role` del usuario de Supabase Auth, que solo la `service_role` puede
 escribir. Una cuenta nueva no tiene rol y no puede hacer nada. Un solo rol por cuenta, y cuatro
 **capacidades** que se suman en la base:
@@ -602,6 +622,29 @@ otra cosa). No se graba la pantalla.
   (el borrado programado queda para después).
 - **Oficina** (`/uso`, `usage:read`): `usage_summary` y `usage_by_user` (solo residentes) para hoy,
   7 o 30 días, y una tabla por residente que resalta a quien no abre la app hace 2 días o más.
+
+## Foto del día
+
+Cada día se le pide a la gente de una obra **una** foto desde el mismo lugar, para que con las semanas los cuadros armen un
+fotograma de la construcción. No frena ni retrasa ningún reporte ni la asistencia.
+
+- **Datos** (`20261203020000_photo_of_the_day`, `20261203021000_photo_of_the_day_storage`): `photo_points` (hasta 3 activos por
+  obra: nombre de 40 letras, pista de 80, foto de referencia, `retired_at`) y `photo_frames` (punto, día de Bogotá, quién,
+  cuándo, encuadre `same`/`different`, si es el primero del día, si llegó tarde y el estado de su publicación). Se escriben solo
+  por `create_photo_point` y `add_photo_frame`; las fotos viven en su propio depósito `photo-day`, con políticas iguales a las de
+  las tablas. Los permisos están en `app/config/permissions.ts` (`photos:*`).
+- **El día** lo decide la base: un cuadro mandado con señal cuenta a la hora del servidor; uno que esperó en la cola del
+  teléfono, a la hora de su captura (nunca en el futuro ni a más de 15 días), sin quitarle el «primero del día» a otro.
+- **Servidor:** rutas delgadas bajo `server/api/photo-points/`; las consultas viven en `server/utils/photos-repository.ts`; la
+  foto se reescribe sin metadatos al guardarla y siempre que sale (API, reproductor y Discord); las páginas de cuadros van por cursor y cada foto se sirve desde el servidor, que el navegador guarda; el
+  primer cuadro del día se publica en el hilo de Discord de la obra (`publish-photo-frame.ts`), reclamándolo antes.
+- **Teléfono** (`src/onsite/photo-day/`): una tarjeta pequeña al final de la casa; cámara con la referencia en transparencia
+  (la referencia se baja una vez al disco, en segundo plano, y se lee de ahí: sin señal también); los fotogramas esperan en la
+  cola de `onsite.db` **de la persona que los tomó** y salen con la bandeja de salida (mismo candado, misma sesión, misma
+  comprobación antes de cada llamada): nunca con otra identidad. Si el servidor rechaza uno para siempre, la foto **se conserva**
+  con la razón y la persona la descarta.
+- **Web:** `/fotograma` para la oficina y el residente: un reproductor que recorre el primer cuadro de cada día, con los días sin
+  foto como huecos, que precarga y pide las páginas a medida que avanza; el administrador renombra y retira puntos desde ahí.
 
 ## Instalación
 

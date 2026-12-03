@@ -18,6 +18,7 @@ import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controlle
 import { NATIVE_APP_VERSION } from '../../../src/onsite/version';
 import {
   buttonLabels,
+  flush,
   hasButton,
   press,
   render,
@@ -33,6 +34,14 @@ function textsOf(renderer: ReturnType<typeof render>): string[] {
 }
 
 jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
+// «Mi cuenta» reads the kind of the session (a PIN to change only for the phone's own account) and its api.
+const mockSession: { state: unknown; api: unknown } = {
+  state: { status: 'signed_in', profile: null },
+  api: { request: jest.fn() },
+};
+jest.mock('../../../src/onsite/auth/SessionProvider', () => ({
+  useSession: () => mockSession,
+}));
 
 const QUIET: OutboxSnapshot = {
   pendingMine: 0,
@@ -331,12 +340,29 @@ describe('«Mi registro»', () => {
 });
 
 describe('«Mi cuenta»', () => {
+  const sessionOf = (email: string) => ({
+    status: 'signed_in',
+    profile: {
+      user: { ...USER, email },
+      client: { reportScreen: true, minVersion: null, account: null },
+      savedAt: '2026-12-04T00:00:00.000Z',
+    },
+  });
+  beforeEach(() => {
+    mockSession.state = sessionOf(USER.email);
+  });
+
   function account(overrides: Partial<KlimaActions> = {}) {
     const given = { ...actions(), ...overrides };
     const renderer = render(
       <MyAccountScreen
         user={USER}
-        attendance={{ profiles: 1, ownerPersonaId: 1, ownerName: 'Ana', waiting: 0 }}
+        attendance={{
+          profiles: 1,
+          ownerPersonaId: 1,
+          ownerName: 'Ana',
+          waiting: 0,
+        }}
         project={{ id: 'p1', code: '0054', name: 'Magangué Occidente' }}
         actions={given}
         onBack={jest.fn()}
@@ -344,6 +370,81 @@ describe('«Mi cuenta»', () => {
     );
     return { renderer, actions: given };
   }
+
+  it('the office’s email session has no PIN to change; the phone’s own account has «Cambiar mi PIN», which opens its sheet', () => {
+    expect(buttonLabels(account().renderer)).not.toContain('Cambiar mi PIN');
+    mockSession.state = sessionOf('');
+    const { renderer } = account();
+    expect(buttonLabels(renderer)).toContain('Cambiar mi PIN');
+    press(renderer, 'Cambiar mi PIN');
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'PIN de ahora',
+        'PIN nuevo',
+        'Repite el PIN nuevo',
+      ]),
+    );
+  });
+
+  it('«Eliminar mi cuenta» is only the phone’s own account’s, last on the screen, and the day replaces it once asked (it is still there after a relaunch)', async () => {
+    const AsyncStorage = require('@react-native-async-storage/async-storage');
+    await AsyncStorage.clear();
+    expect(buttonLabels(account().renderer)).not.toContain(
+      'Eliminar mi cuenta',
+    );
+
+    mockSession.state = {
+      ...(sessionOf('') as object),
+      profile: {
+        ...(sessionOf('') as { profile: object }).profile,
+        user: { ...USER, email: '', personId: 'persona-1' },
+      },
+    };
+    (mockSession.api as { request: jest.Mock }).request.mockResolvedValue({
+      requestedAt: '2026-12-05T02:30:00.000Z',
+    });
+    const { renderer } = account();
+    const labels = buttonLabels(renderer);
+    expect(labels).toContain('Eliminar mi cuenta');
+    // At the bottom: after everything else the screen offers.
+    expect(
+      labels.filter(l => l !== 'Cerrar' && l !== 'No pedirlo').at(-1),
+    ).toBe('Eliminar mi cuenta');
+    press(renderer, 'Eliminar mi cuenta');
+    press(renderer, 'PEDIR QUE ELIMINEN MI CUENTA');
+    await flush();
+    expect(textsOf(renderer)).toContain(
+      'Solicitud enviada el 4 de diciembre de 2026.',
+    );
+    expect(buttonLabels(renderer)).not.toContain('Eliminar mi cuenta');
+    expect(
+      (mockSession.api as { request: jest.Mock }).request,
+    ).toHaveBeenCalledWith(
+      '/api/auth/native/delete-request',
+      expect.objectContaining({ method: 'POST' }),
+    );
+
+    // Another launch: the day is read back, and the row is not offered again.
+    const again = account();
+    await flush();
+    expect(textsOf(again.renderer)).toContain(
+      'Solicitud enviada el 4 de diciembre de 2026.',
+    );
+    expect(buttonLabels(again.renderer)).not.toContain('Eliminar mi cuenta');
+  });
+
+  it('an account that holds nobody (no role, no person) has no «Eliminar mi cuenta»: nothing to erase', () => {
+    mockSession.state = {
+      ...(sessionOf('') as object),
+      profile: {
+        ...(sessionOf('') as { profile: object }).profile,
+        user: { ...USER, email: '', role: '' },
+      },
+    };
+    expect(buttonLabels(account().renderer)).not.toContain(
+      'Eliminar mi cuenta',
+    );
+  });
 
   it('says who is signed in, the rows the menu had, and the version', () => {
     const { renderer } = account();

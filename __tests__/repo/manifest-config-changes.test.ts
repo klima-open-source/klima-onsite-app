@@ -96,7 +96,9 @@ describe('what the captures of a report need from the phone', () => {
     'utf8',
   );
   const permission = (name: string) =>
-    new RegExp(`<uses-permission android:name="android.permission.${name}"\\s*/>`);
+    new RegExp(
+      `<uses-permission android:name="android.permission.${name}"\\s*/>`,
+    );
 
   it('Android asks for the microphone and can buzz; the library’s shared-storage permissions are taken out', () => {
     expect(manifest).toMatch(permission('RECORD_AUDIO'));
@@ -108,11 +110,15 @@ describe('what the captures of a report need from the phone', () => {
         ),
       );
     }
-    expect(manifest).toContain('xmlns:tools="http://schemas.android.com/tools"');
+    expect(manifest).toContain(
+      'xmlns:tools="http://schemas.android.com/tools"',
+    );
   });
 
   it('nothing records in the background: no microphone service on Android, no audio background mode on iOS', () => {
-    expect(manifest).not.toMatch(/FOREGROUND_SERVICE_MICROPHONE|foregroundServiceType="microphone"/);
+    expect(manifest).not.toMatch(
+      /FOREGROUND_SERVICE_MICROPHONE|foregroundServiceType="microphone"/,
+    );
     expect(plist).not.toMatch(/<string>audio<\/string>/);
   });
 
@@ -128,13 +134,29 @@ describe('what the farm-entry record needs from the phone', () => {
   const read = (...parts: string[]) =>
     fs.readFileSync(path.join(root, ...parts), 'utf8');
   const plistText = read('ios', 'Facial', 'Info.plist');
-  const background = read('android', 'app', 'src', 'presenceBackground', 'AndroidManifest.xml');
+  const background = read(
+    'android',
+    'app',
+    'src',
+    'presenceBackground',
+    'AndroidManifest.xml',
+  );
   const gradle = read('android', 'app', 'build.gradle');
-  const rules = read('android', 'app', 'src', 'main', 'res', 'xml', 'data_extraction_rules.xml');
+  const rules = read(
+    'android',
+    'app',
+    'src',
+    'main',
+    'res',
+    'xml',
+    'data_extraction_rules.xml',
+  );
   const permissionsOf = (xml: string) =>
-    [...xml.matchAll(/<uses-permission android:name="android\.permission\.([A-Z_]+)"\s*\/>/g)].map(
-      match => match[1],
-    );
+    [
+      ...xml.matchAll(
+        /<uses-permission android:name="android\.permission\.([A-Z_]+)"\s*\/>/g,
+      ),
+    ].map(match => match[1]);
 
   it('the shared manifest has nothing of the record with the app closed: a Play upload needs no background declaration', () => {
     expect(permissionsOf(manifest)).not.toContain('ACCESS_BACKGROUND_LOCATION');
@@ -148,20 +170,28 @@ describe('what the farm-entry record needs from the phone', () => {
       'ACCESS_BACKGROUND_LOCATION',
       'RECEIVE_BOOT_COMPLETED',
     ]);
-    expect(background).not.toMatch(/WAKE_LOCK|FOREGROUND_SERVICE|foregroundServiceType/);
+    expect(background).not.toMatch(
+      /WAKE_LOCK|FOREGROUND_SERVICE|foregroundServiceType/,
+    );
   });
 
   it('its components: a private receiver, a job only JobScheduler binds, and a boot receiver shipped disabled', () => {
     const block = (name: string) =>
-      new RegExp(`<(receiver|service)\\s+android:name="co\\.solenium\\.facial\\.${name}"([^>]*)>`).exec(
-        background,
-      )?.[2] ?? '';
-    expect(block('KlimaGeofenceReceiver')).toContain('android:exported="false"');
-    expect(block('KlimaPresenceJobService')).toContain('android:exported="false"');
+      new RegExp(
+        `<(receiver|service)\\s+android:name="co\\.solenium\\.facial\\.${name}"([^>]*)>`,
+      ).exec(background)?.[2] ?? '';
+    expect(block('KlimaGeofenceReceiver')).toContain(
+      'android:exported="false"',
+    );
+    expect(block('KlimaPresenceJobService')).toContain(
+      'android:exported="false"',
+    );
     expect(block('KlimaPresenceJobService')).toContain(
       'android:permission="android.permission.BIND_JOB_SERVICE"',
     );
-    expect(block('KlimaGeofenceBootReceiver')).toContain('android:enabled="false"');
+    expect(block('KlimaGeofenceBootReceiver')).toContain(
+      'android:enabled="false"',
+    );
     expect(background).toContain('android.intent.action.BOOT_COMPLETED');
     expect(background).toContain('android.intent.action.MY_PACKAGE_REPLACED');
     expect(background).not.toContain('KlimaPresenceTaskService');
@@ -169,13 +199,21 @@ describe('what the farm-entry record needs from the phone', () => {
 
   it('a Gradle property turns it on: by default debug yes, release no', () => {
     expect(gradle).toContain('findProperty("klimaPresenceBackground")');
-    expect(gradle).toContain('asked != null ? asked.toString().toBoolean() : buildType == "debug"');
-    expect(gradle).toContain('getByName(buildType).manifest.srcFile "src/presenceBackground/AndroidManifest.xml"');
-    expect(gradle).toMatch(/buildConfigField "boolean", "KLIMA_PRESENCE_BACKGROUND"/);
+    expect(gradle).toContain(
+      'asked != null ? asked.toString().toBoolean() : buildType == "debug"',
+    );
+    expect(gradle).toContain(
+      'getByName(buildType).manifest.srcFile "src/presenceBackground/AndroidManifest.xml"',
+    );
+    expect(gradle).toMatch(
+      /buildConfigField "boolean", "KLIMA_PRESENCE_BACKGROUND"/,
+    );
   });
 
   it('Klima’s data never moves to another phone, whatever Android 12+ transfers', () => {
-    expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"');
+    expect(manifest).toContain(
+      'android:dataExtractionRules="@xml/data_extraction_rules"',
+    );
     for (const kept of [
       'onsite.db',
       'onsite.db-wal',
@@ -183,7 +221,10 @@ describe('what the farm-entry record needs from the phone', () => {
       'klima_geofences.xml',
       'klima_geofence_watch.xml',
     ]) {
-      expect([kept, rules.split('<device-transfer>')[1]?.includes(`path="${kept}"`)]).toEqual([kept, true]);
+      expect([
+        kept,
+        rules.split('<device-transfer>')[1]?.includes(`path="${kept}"`),
+      ]).toEqual([kept, true]);
     }
   });
 

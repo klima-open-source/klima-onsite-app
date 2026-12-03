@@ -21,6 +21,13 @@ export const COPIED_TEXTS = {
   sessionEnded: 'Tu sesión se cerró. Entra otra vez para enviar.',
 } as const;
 
+/** A person of the phone's own account (cédula and PIN: no web account) with a role and no project to report on. */
+export const NO_PROJECT_TEXTS = {
+  title: 'Todavía no tienes obra asignada.',
+  body: 'Pide a tu residente o a la oficina que te asigne.',
+  askAgain: 'Revisar de nuevo',
+} as const;
+
 export const USE_WEB_TEXTS = {
   title: 'Por ahora, reporta en la web',
   body: 'Tu reporte sigue en Klima Onsite en el navegador.',
@@ -44,6 +51,7 @@ export const SESSION_TEXTS = {
   markAttendance: 'Marcar asistencia',
   expiredTitle: 'Entra otra vez',
   signInAction: 'Entrar',
+  activate: 'Soy de campo: entrar a reportar',
   restoringTitle: 'Abriendo tu sesión…',
   restoringHint: 'Puedes marcar tu asistencia mientras tanto.',
   restoringSlow: '¿Tarda mucho?',

@@ -109,3 +109,113 @@ SQL
   wait
   run -f "$ROOT/supabase/tests/ledger-concurrency.sql"
 fi
+
+# The way in under concurrency: an entry against a retirement, an activation against a reset and against itself. One
+# session holds the person's lock inside an open transaction for a second and a half; the other arrives meanwhile and
+# must wait, and then find the person as the first one left her.
+echo "Access checks: entries and changes of a person race."
+run -f "$ROOT/supabase/tests/access-concurrency-setup.sql"
+cc() { run -At -c "select v from test.cc where k = '$1'"; }
+X_CEDULA=2000000001; Y_CEDULA=2000000002; Z_CEDULA=2000000003; W_CEDULA=2000000004; Q_CEDULA=2000000005
+# B's attempt: records what it was answered and how long it waited. $1 name, $2 SQL expression giving the jsonb.
+timed() {
+  run -At -f - <<SQL
+select clock_timestamp() as t0 \gset
+select $2 ->> 'outcome' as outcome \gset
+insert into test.cc_results (k, outcome, waited_ms)
+values ('$1', :'outcome', round(extract(epoch from clock_timestamp() - :'t0'::timestamptz) * 1000));
+SQL
+}
+# 1. A retires X while B tries to enter as her from a new device.
+run -c "begin; select test.sign_in_as('ana'); select public.retire_person(test.cc('x_person')::uuid); reset role; select pg_sleep(1.5); commit;" &
+a_pid=$!
+sleep 0.5
+timed b_retired_entry "test.try_pin('$(cc d1)'::uuid, '$X_CEDULA', '7351')"
+wait "$a_pid"
+# 2. A enters as Q from a new device and holds; B retires Q meanwhile.
+run -c "begin; insert into test.cc_results (k, outcome) select 'a_entry_then_retire', test.try_pin('$(cc d2)'::uuid, '$Q_CEDULA', '7351') ->> 'outcome'; select pg_sleep(1.5); commit;" &
+a_pid=$!
+sleep 0.5
+run -c "begin; select test.sign_in_as('ana'); select public.retire_person(test.person_id('$Q_CEDULA')); reset role; commit;"
+wait "$a_pid"
+# 3. A resets Y and holds; B activates her with the key A replaced.
+run -f - <<SQL &
+begin;
+select test.sign_in_as('dario');
+select test.reset_key(test.cc('y_person')::uuid) as k \gset
+reset role;
+insert into test.cc values ('k_y2', :'k');
+select pg_sleep(1.5);
+commit;
+SQL
+a_pid=$!
+sleep 0.5
+timed b_old_key "test.try_key('$(cc d3)'::uuid, '$Y_CEDULA', '$(cc k_y)')"
+wait "$a_pid"
+timed y_new_key "test.try_key('$(cc d4)'::uuid, '$Y_CEDULA', '$(cc k_y2)')"
+# 4. Two activations with the same key at once.
+timed z_1 "test.try_key('$(cc d5)'::uuid, '$Z_CEDULA', '$(cc k_z)')" &
+timed z_2 "test.try_key('$(cc d6)'::uuid, '$Z_CEDULA', '$(cc k_z)')" &
+wait
+# 5. A activates W and holds; B resets her meanwhile.
+run -c "begin; insert into test.cc_results (k, outcome) select 'w_activate', test.try_key('$(cc d9)'::uuid, '$W_CEDULA', '$(cc k_w)') ->> 'outcome'; select pg_sleep(1.5); commit;" &
+a_pid=$!
+sleep 0.5
+run -c "begin; select test.sign_in_as('dario'); select test.reset_key(test.cc('w_person')::uuid); reset role; commit;"
+wait "$a_pid"
+run -f "$ROOT/supabase/tests/access-concurrency.sql"
+echo "Access checks: the races end as the first one left the person."
+
+# The owner's staff loader, against the same throwaway database, with an invented list: the same normalisation and digest
+# as the routes, the same role mapping as the web import, idempotent, and nothing of a row in what it prints.
+if command -v bun >/dev/null 2>&1; then
+  PEPPER='pimienta-de-prueba-de-al-menos-treinta-y-dos-caracteres'
+  CSV="$DATA/staff.csv"
+  run -c "insert into public.projects (id, code, name) values ('10000000-0000-0000-0000-0000000000aa', 'SOLE', 'Solé')"
+  printf 'Nombre;Empresa;Cédula;Cargo;Ubicación;Código de obra;Correo\nPersona Prueba Uno;Empresa Falsa;1.000.000.001;Almacenista;Zona Falsa;sole;\nPersona Prueba Dos;Empresa Falsa;1000000002;Operario;;;\nPersona Prueba Tres;Empresa Falsa;abc;Residente;;;\nPersona Prueba Cuatro;Empresa Falsa;1000000004;Profesional SST;;NOEXISTE;\n' > "$CSV"
+  LOADER_URL="postgresql://postgres@/postgres?host=$DATA&port=$PORT"
+  load() { (cd "$ROOT" && KLIMA_DB_URL="$LOADER_URL" NUXT_CEDULA_PEPPER="$PEPPER" bun run --silent load-people "$CSV" --yes); }
+  first="$(load)"
+  echo "$first"
+  second="$(load)"
+  fail() { echo "STAFF LOADER CHECK FAILED: $1" >&2; exit 1; }
+  grep -q 'creada: 2' <<<"$first" || fail 'two people are created'
+  grep -q 'Solo asistencia (no se cargan): filas 3' <<<"$first" || fail 'attendance-only is left out and counted'
+  grep -q 'Cédula inválida: filas 4' <<<"$first" || fail 'a bad cédula is told by place'
+  grep -q 'Obra desconocida (se cargan sin obra): filas 5' <<<"$first" || fail 'an unknown project is told by place'
+  grep -q 'ya_registrada: 2' <<<"$second" || fail 'the same file again creates nothing'
+  if grep -Eq 'Persona|Empresa|1000000|1\.000|postgresql|pimienta' <<<"$first$second"; then fail 'the output carries a name, a number or a secret'; fi
+  [ "$(run -At -c "select count(*) from public.people where status = 'registrada' and created_by is null")" = 2 ] || fail 'two people are registered'
+  [ "$(run -At -c "select count(*) from public.person_credentials where (key_hash is not null or pin_hash is not null) and person_id in (select id from public.people where created_by is null)")" = 0 ] || fail 'no key was issued'
+  expected="$(printf %s 1000000001 | openssl dgst -sha256 -hmac "$PEPPER" -hex | sed 's/^.* //')"
+  [ "$(run -At -c "select count(*) from public.people where cedula_hmac = '$expected' and project_id = '10000000-0000-0000-0000-0000000000aa' and role = 'almacenista'")" = 1 ] \
+    || fail 'the digest and the role and the project are the ones the routes and the web import make'
+  [ "$(run -At -c "select count(*) from public.people_events where event = 'registrada' and actor is null and actor_name = 'carga de mantenimiento'")" = 2 ] || fail 'the audit says it was a maintenance load'
+  [ "$(run -At -c "select string_agg(created || '/' || already_registered || '/' || refused, ',' order by loaded_at) from public.people_maintenance_loads")" = '2/0/0,0/2/0' ] || fail 'one line of counts per run'
+  # The first use wrote the canary: another pepper stops the load before anything is written, and nothing is written without a yes.
+  [ "$(run -At -c "select count(*) from public.access_pepper_canary")" = 1 ] || fail 'the pepper canary was not written'
+  wrong="$( (cd "$ROOT" && KLIMA_DB_URL="$LOADER_URL" NUXT_CEDULA_PEPPER='otra-pimienta-de-prueba-de-al-menos-32-caracteres' bun run --silent load-people "$CSV" --yes) 2>&1 || true)"
+  grep -q 'no es la del servidor' <<<"$wrong" || { echo "$wrong" >&2; fail 'another pepper was not stopped'; }
+  noyes="$( (cd "$ROOT" && KLIMA_DB_URL="$LOADER_URL" NUXT_CEDULA_PEPPER="$PEPPER" bun run --silent load-people "$CSV" </dev/null) 2>&1 || true)"
+  grep -q 'sin confirmación' <<<"$noyes" || fail 'it wrote without a yes'
+  grep -q 'Destino:' <<<"$first" || fail 'it did not say where it writes'
+  # A Windows «CSV» (Windows-1252, tabs) is read, and a corrected name updates a person who has not activated.
+  printf 'Nombre\tEmpresa\tC\xe9dula\tCargo\nPersona Prueba G\xe1mez\tEmpresa Falsa\t1000000001\tAlmacenista\n' > "$CSV"
+  fixed="$(load)"
+  grep -q 'actualizada: 1' <<<"$fixed" || fail 'a corrected name did not update the person'
+  [ "$(run -At -c "select count(*) from public.people where full_name = 'Persona Prueba Gámez' and status = 'registrada'")" = 1 ] || fail 'the Windows-1252 name was not read right'
+  printf 'Nombre;Empresa;C\xc3\xa9dula;Cargo\nPersona G\xef\xbf\xbdmez;Empresa Falsa;1000000001;Almacenista\n' > "$CSV"
+  if load >/dev/null 2>"$DATA/err2"; then fail 'a damaged character was loaded'; fi
+  # Without the migration it says which one is missing.
+  printf 'Nombre;Empresa;Cédula;Cargo\nPersona Prueba Uno;Empresa Falsa;1000000001;Almacenista\n' > "$CSV"
+  run -c "drop function public.maintenance_register_people(jsonb)"
+  if load >/dev/null 2>"$DATA/err"; then fail 'it loaded without its function'; fi
+  grep -q '20261203000000_cedula_accounts' "$DATA/err" || fail 'it does not say which migration is missing'
+  # A connection that fails says no host, no user and no password, and a database error says only its class.
+  bad="$( (cd "$ROOT" && KLIMA_DB_URL='postgresql://dueno:clave-secreta-falsa@127.0.0.1:1/prueba' NUXT_CEDULA_PEPPER="$PEPPER" bun run --silent load-people "$CSV") 2>&1 || true)"
+  if grep -Eq 'clave-secreta-falsa|dueno|127\.0\.0\.1|prueba' <<<"$bad"; then fail 'a failed connection printed part of the connection string'; fi
+  grep -q 'sin conexión' <<<"$bad" || fail 'a failed connection says it had none'
+  echo "Staff loader: created, idempotent, nothing of a row in its output."
+else
+  echo "Staff loader: not checked (bun is not installed)."
+fi

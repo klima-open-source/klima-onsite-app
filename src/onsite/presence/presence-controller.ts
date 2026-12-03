@@ -22,9 +22,11 @@
  *   (403) stops everything for `PRESENCE_FORBIDDEN_RETRY_MS`: the role in the
  *   token can take up to an hour to change.
  * - **Terms.** A fact refused because the person has no terms that cover it
- *   pauses the record for `PRESENCE_TERMS_PAUSE_MS`, quietly: no reading, no
- *   new fact, nothing on screen. Then it tries again — at most one refused
- *   batch a day until the terms are accepted, never a storm.
+ *   means the arrival record is not active for this person (a person of the
+ *   phone's own account accepts the presence terms nowhere: on the web only,
+ *   and that is the owner's and legal's to settle): the record pauses,
+ *   quietly — no reading, no new fact, nothing on screen, no retry — until the
+ *   next cold start of the app, which tries once and, if refused, pauses again.
  * - **With the app closed** (Android with `geofences.available`): «all the
  *   time» is asked right after the permission while in use — on Android 11+
  *   after a line that says what the settings page is for. After each reading
@@ -89,8 +91,6 @@ const LOG_SCOPE = 'presence';
 export const PRESENCE_FIX_EVERY_MS = 10 * 60_000;
 /** Coming back to the front this soon after a reading takes no new one. */
 export const PRESENCE_RESUME_GAP_MS = 60_000;
-/** How long the record stays quiet after the server said the person has no terms that cover it. */
-export const PRESENCE_TERMS_PAUSE_MS = 24 * 60 * 60_000;
 /** After a 403, how long before trying again (the role in a token can take up to an hour to change). */
 export const PRESENCE_FORBIDDEN_RETRY_MS = 60 * 60_000;
 
@@ -156,11 +156,9 @@ export async function signalsAt(
   };
 }
 
-/** Whether a pause kept at `pausedAt` (terms not accepted) still holds at `now`. */
-export function termsPauseHolds(pausedAt: number | null, now: number): boolean {
-  if (pausedAt === null) return false;
-  const age = now - pausedAt;
-  return age >= 0 && age < PRESENCE_TERMS_PAUSE_MS;
+/** Whether the record is paused (terms not accepted): it stays so until the next cold start of the app ends it. */
+export function termsPauseHolds(pausedAt: number | null): boolean {
+  return pausedAt !== null;
 }
 
 /** Which screen of «Antes de empezar» is due, if any. */
@@ -243,6 +241,8 @@ export function createPresenceController(
   deps: PresenceControllerDeps,
 ): PresenceController {
   const now = deps.now ?? Date.now;
+  /** When this runtime began: a pause kept before it is of a cold start that is over. */
+  const startedAt = now();
   const random = deps.random ?? Math.random;
   const listeners = new Set<() => void>();
   let current: PresenceSnapshot = {
@@ -416,6 +416,14 @@ export function createPresenceController(
   }
 
   async function runSync(asked: number): Promise<void> {
+    // Paused for the terms: nothing is asked of the server until the next cold start (the facts wait in the queue).
+    if (owner !== null) {
+      try {
+        if (paused(deps.open().forOwner(owner))) return;
+      } catch (err) {
+        logger.error(LOG_SCOPE, err);
+      }
+    }
     const outcome = await deps.sync();
     if (asked !== generation) return;
     if (outcome.forbidden) {
@@ -453,10 +461,15 @@ export function createPresenceController(
     }, wait);
   }
 
-  /** Whether the record is quiet because the terms were not accepted (see `PRESENCE_TERMS_PAUSE_MS`). */
+  /** Whether the record is quiet because the terms were not accepted: until the next cold start, which tries once more. */
   function paused(store: PresenceOwnerStore): boolean {
     try {
-      return termsPauseHolds(store.pausedAt(), now());
+      const at = store.pausedAt();
+      if (at !== null && at < startedAt) {
+        store.resume();
+        return false;
+      }
+      return termsPauseHolds(at);
     } catch (err) {
       logger.error(LOG_SCOPE, err);
       return false;

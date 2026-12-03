@@ -25,7 +25,7 @@ export enum SupabaseApi {
 }
 
 export interface SupabaseRequest {
-  method?: 'GET' | 'POST' | 'PATCH'
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   query?: Record<string, string | number>
   body?: Record<string, unknown> | Record<string, unknown>[] | Blob
   headers?: Record<string, string>
@@ -109,6 +109,35 @@ export function isMissingColumn(err: unknown): boolean {
     data !== null &&
     MISSING_COLUMN_CODES.includes(String((data as { code?: unknown }).code))
   )
+}
+
+/**
+ * PostgREST answering that a function the call names is not there — a migration the code calls is not applied yet.
+ * Not in the schema cache (PGRST202), or undefined function (42883).
+ */
+const MISSING_FUNCTION_CODES: readonly string[] = ['PGRST202', '42883']
+
+export function isMissingFunction(err: unknown): boolean {
+  if (!(err instanceof FetchError)) return false
+  const data: unknown = err.data
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    MISSING_FUNCTION_CODES.includes(String((data as { code?: unknown }).code))
+  )
+}
+
+/**
+ * What a function of the database raised on purpose (`raise exception … using errcode`): its SQLSTATE and its own
+ * words, which the functions write to be shown. Null for anything else — an outage, a bad request, a body that is
+ * not a PostgREST error — which is never a refusal to put in the user's mouth.
+ */
+export function databaseRefusal(err: unknown): { code: string; message: string } | null {
+  if (!(err instanceof FetchError)) return null
+  const data: unknown = err.data
+  if (typeof data !== 'object' || data === null) return null
+  const { code, message } = data as { code?: unknown; message?: unknown }
+  return typeof code === 'string' && typeof message === 'string' ? { code, message } : null
 }
 
 export async function supabaseRequest(

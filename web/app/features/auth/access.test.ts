@@ -1,7 +1,10 @@
+import type { Permission } from '~/config/permissions'
 import type { User } from '~/types/user'
 import { describe, expect, it } from 'vitest'
+import { ROLE_PERMISSIONS } from '~/config/permissions'
+import { hasPermission } from '~/core/permissions'
 import { UserRole } from '~/types/user'
-import { loginUrl, pageAccess } from './access'
+import { isPublicRoute, loginUrl, pageAccess } from './access'
 import { decodeRedirect } from './redirect'
 
 // The page half of authorization. Both the route middleware and — through it —
@@ -29,6 +32,29 @@ describe('pageAccess', () => {
   it('leaves the scheduled jobs to check their own secret: no session can reach them', () => {
     expect(pageAccess(null, '/cron/reminders')).toBe('public')
     expect(pageAccess(null, '/cronograma')).toBe('unauthenticated')
+  })
+
+  it('keeps the doors of a device account closed, though they sit under /api/auth, and the way to get one open', () => {
+    // Entering and changing a PIN are done by a device account with its own session, which is resolved for them (the
+    // database counts every failure against that device); the rest of /api/auth stays the way in.
+    for (const path of [
+      '/api/auth/native/pin',
+      '/api/auth/native/activate',
+      '/api/auth/native/cedula-login',
+    ]) {
+      expect(isPublicRoute(path)).toBe(false)
+      expect(pageAccess(null, path)).toBe('unauthenticated')
+    }
+    for (const path of [
+      '/api/auth/native/login',
+      '/api/auth/native/refresh',
+      '/api/auth/native/logout',
+      '/api/auth/native/device',
+      '/api/auth/native/pins',
+      '/api/auth/login',
+    ]) {
+      expect(isPublicRoute(path)).toBe(true)
+    }
   })
 
   it('sends a visitor without a session to sign in', () => {
@@ -69,5 +95,35 @@ describe('loginUrl', () => {
 
     expect(url.pathname).toBe('/login')
     expect(decodeRedirect(url.searchParams.get('redirect'))).toBe('/reports/2024?page=2')
+  })
+
+})
+
+describe('«Personas»', () => {
+  it('opens «Personas» to the office and the resident, and to nobody else', () => {
+    const allowed = [UserRole.ADMIN, UserRole.RESIDENT]
+    for (const role of Object.values(UserRole)) {
+      const expected = allowed.includes(role) ? 'allowed' : 'forbidden'
+      expect(pageAccess(userWith(role), '/personas')).toBe(expected)
+    }
+  })
+
+  it('denies «Personas» to a role-less session and to one the app does not know', () => {
+    expect(pageAccess(userWith(''), '/personas')).toBe('forbidden')
+    expect(pageAccess(userWith('invitado'), '/personas')).toBe('forbidden')
+    expect(pageAccess(null, '/personas')).toBe('unauthenticated')
+  })
+
+  it('gives the actions on people by role: the resident registers, restores and retires; only the office moves and reinstates', () => {
+    const holders = (permission: Permission) =>
+      Object.values(UserRole).filter((role) => hasPermission(ROLE_PERMISSIONS, role, permission))
+    expect(holders('people:register')).toEqual([UserRole.ADMIN, UserRole.RESIDENT])
+    expect(holders('people:reset')).toEqual([UserRole.ADMIN, UserRole.RESIDENT])
+    expect(holders('people:retire')).toEqual([UserRole.ADMIN, UserRole.RESIDENT])
+    expect(holders('people:move')).toEqual([UserRole.ADMIN])
+    expect(holders('people:link')).toEqual([UserRole.ADMIN])
+    expect(holders('people:erase')).toEqual([UserRole.ADMIN])
+    expect(holders('people:reinstate')).toEqual([UserRole.ADMIN])
+    expect(holders('people:settings')).toEqual([UserRole.ADMIN])
   })
 })

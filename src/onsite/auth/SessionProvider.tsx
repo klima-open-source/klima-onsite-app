@@ -13,7 +13,7 @@ import { ONSITE_API_BASE_URLS, ONSITE_ENVIRONMENT } from '../config/api';
 import { createOnsiteApi } from '../net/api';
 import type { OnsiteApi } from '../net/api';
 import { createAuthService, SessionStatus } from './auth-service';
-import type { AuthState } from './auth-service';
+import type { AuthState, CedulaEntry } from './auth-service';
 import { createProfileCache, OnsiteStorageKey } from './profile-cache';
 import type { CachedProfile } from './profile-cache';
 import { createKeychainVault } from './session-store';
@@ -30,6 +30,10 @@ export interface SessionContextValue {
   provisional: boolean;
   api: OnsiteApi;
   signIn(email: string, password: string): Promise<void>;
+  /** Renews the session now: the role, the person, the screens turned on. */
+  renewSession(): Promise<void>;
+  /** Enters with a cédula (`AuthService.enterWithCedula`); only when the person asks, never at start. */
+  enterWithCedula(entry: CedulaEntry): Promise<void>;
   /** May take up to ~16 s on a bad connection (see `SIGN_OUT_REMOTE_TIMEOUT_MS`): show progress. */
   signOut(): Promise<void>;
   /** Tries again to bring the profile back while RESTORING: call it on foreground and when the signal returns. */
@@ -139,6 +143,15 @@ export function SessionProvider(props: {
     },
     [service],
   );
+  const enterWithCedula = useCallback(
+    async (entry: CedulaEntry) => {
+      await service.enterWithCedula(entry);
+    },
+    [service],
+  );
+  const renewSession = useCallback(async () => {
+    await service.refresh();
+  }, [service]);
   const signOut = useCallback(() => service.signOut(), [service]);
   const retryRestore = useCallback(() => service.retryRestore(), [service]);
   const epoch = useCallback(() => service.epoch(), [service]);
@@ -150,11 +163,23 @@ export function SessionProvider(props: {
         provisional,
         api,
         signIn,
+        enterWithCedula,
+        renewSession,
         signOut,
         retryRestore,
         epoch,
       },
-    [state, provisional, api, signIn, signOut, retryRestore, epoch],
+    [
+      state,
+      provisional,
+      api,
+      signIn,
+      enterWithCedula,
+      renewSession,
+      signOut,
+      retryRestore,
+      epoch,
+    ],
   );
 
   return (

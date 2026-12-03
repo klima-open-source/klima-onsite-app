@@ -21,9 +21,12 @@ import { ReviewStatus } from '~/features/reports/review';
 import {
   BlockerStatus,
   MediaKind,
+  ReportType,
   VarianceReason,
 } from '~/features/reports/types';
 import type { MyBlocker } from '~/features/reports/types';
+import { PhotoRefusal } from '~/features/fotograma/rules';
+import type { TodayPhotoPoint } from '~/features/fotograma/types';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
 import { todayIn } from '~/utils/date';
@@ -47,6 +50,8 @@ import {
 } from '../report/capture-keeper';
 import type { PendingCapture } from '../report/capture-keeper';
 import { CAPTURE_TEXTS } from '../report/texts';
+import { PhotoCardState } from '../photo-day/photo-day';
+import type { PhotoCard } from '../photo-day/photo-day';
 
 export const SAMPLE_USER: User = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -55,6 +60,23 @@ export const SAMPLE_USER: User = {
   role: UserRole.RESIDENT,
   created_at: '2026-01-01T00:00:00.000Z',
   updated_at: '2026-01-01T00:00:00.000Z',
+};
+
+/** Whose home each sample home is: the role under the logo says it. */
+export const SAMPLE_USER_OF: Record<ReportType, User> = {
+  [ReportType.SITE]: SAMPLE_USER,
+  [ReportType.SAFETY]: {
+    ...SAMPLE_USER,
+    email: 'sst.prueba@example.com',
+    name: 'SST de prueba',
+    role: UserRole.SAFETY_OFFICER,
+  },
+  [ReportType.STORE]: {
+    ...SAMPLE_USER,
+    email: 'almacenista.prueba@example.com',
+    name: 'Almacenista de prueba',
+    role: UserRole.STOREKEEPER,
+  },
 };
 
 export const SAMPLE_PROJECT: HomeProject = {
@@ -460,3 +482,58 @@ export function reportWithPending(reason: PendingReason): ReportView {
     pendings: [samplePending(reason)],
   };
 }
+
+/** What the entry screens draw, with a made-up person and a made-up authorization: nothing here is read from the phone. */
+export const SAMPLE_CLAIM = {
+  profile: {
+    personaId: 0,
+    name: 'Persona de prueba',
+    cedulaLast4: '0000',
+    markedToday: true,
+  },
+  consent: {
+    version: '2026-01-01',
+    text: 'Texto de prueba de la autorización de datos: aquí va el texto que aprueba jurídica.',
+  },
+  filledLogin: { cedula: '', key: '', pin: '1357', pinRepeat: '', consent: false },
+  filledFirstTime: {
+    cedula: '',
+    key: '48291637',
+    pin: '2468',
+    pinRepeat: '2468',
+    consent: true,
+  },
+} as const;
+
+/** The point «Foto del día» asks about in the gallery. */
+export const SAMPLE_PHOTO_POINT: TodayPhotoPoint = {
+  id: '00000000-0000-4000-8000-0000000000a1',
+  name: 'Entrada',
+  hint: 'Desde el portón, mirando a la mesa 1',
+  covered: false,
+  referenceKey: 'ref-sample',
+};
+
+/** The card in each of its states, as the home shows it. */
+export const SAMPLE_PHOTO_CARDS: Record<
+  'create' | 'ask' | 'covered' | 'queued' | 'refused',
+  PhotoCard
+> = {
+  create: { state: PhotoCardState.CREATE, point: null, refusal: null },
+  ask: { state: PhotoCardState.ASK, point: SAMPLE_PHOTO_POINT, refusal: null },
+  covered: { state: PhotoCardState.COVERED, point: null, refusal: null },
+  queued: {
+    state: PhotoCardState.QUEUED,
+    point: SAMPLE_PHOTO_POINT,
+    refusal: null,
+  },
+  refused: {
+    state: PhotoCardState.REFUSED,
+    point: null,
+    refusal: PhotoRefusal.POINT_RETIRED,
+  },
+};
+
+/** One grey pixel: stands in for the reference and for the photo, which the gallery never takes. */
+export const SAMPLE_PHOTO_URI =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mO0trb+DwAEVgJkSbZHrwAAAABJRU5ErkJggg==';

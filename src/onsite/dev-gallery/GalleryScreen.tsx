@@ -12,6 +12,7 @@
  * (its arrow and the phone's back come home).
  */
 import React, { useEffect, useState } from 'react';
+import { activationKeyDigitsOf } from '~/features/auth/activation-key';
 import { BackHandler, ScrollView, StyleSheet, View } from 'react-native';
 import {
   SafeAreaInsetsContext,
@@ -37,6 +38,20 @@ import {
 import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
+import { ChangePinSheet } from '../account/ChangePinSheet';
+import { digitsOf, MAX_PIN_DIGITS } from '../account/pin-rules';
+import { DeleteAccountSheet } from '../account/DeleteAccountSheet';
+import { DeviceSignOutView } from '../account/DeviceSignOutSheet';
+import { DELETE_ACCOUNT_TEXTS } from '../account/texts';
+import { ClaimantLock } from '../account/claimant-lock';
+import { FirstTimeView, LoginView } from '../account/EntryView';
+import { EMPTY_ENTRY_FORM, endedLine, EntryStage } from '../account/entry-form';
+import { AccountEndReason } from '~/features/people/types';
+import { NoProjectScreen } from '../home/NoProjectScreen';
+import { CHANGE_PIN_TEXTS } from '../account/texts';
+import type { EntryForm, EntryNotice } from '../account/entry-form';
+import { LockedView } from '../account/LockedView';
+import { EntryFailure } from '../auth/entry-failure';
 import { recordLine } from '../day/jornada-lines';
 import { JornadaView } from '../day/JornadaScreen';
 import { AvisosView } from '../home/AvisosScreen';
@@ -49,7 +64,7 @@ import type { ReporterType } from '../home/homes';
 import { ReporterHomeView } from '../home/ReporterHomeView';
 import type { ReportView } from '../home/use-report';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
-import { menuItems } from '../menu/menu';
+import { MenuEntry, menuItems } from '../menu/menu';
 import { NATIVE_SCREENS } from '../navigation/native-screens';
 import { onTimeShown } from '../on-time/on-time';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
@@ -59,7 +74,14 @@ import {
 } from '../presence/presence-controller';
 import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
 import { PendingReason } from '../report/capture-keeper';
+import { EntryScreen } from '../../shell/EntryScreen';
 import { RenameNoticeSheet } from '../../shell/RenameNotice';
+import { FrameConfirmScreen } from '../photo-day/FrameConfirmScreen';
+import { CreatePointView } from '../photo-day/CreatePointView';
+import { PointCameraView } from '../photo-day/PointCameraView';
+import { ReferenceStep } from '../photo-day/photo-day';
+import type { PhotoCard } from '../photo-day/photo-day';
+import { PhotoFraming } from '~/features/fotograma/types';
 import { StoreHomeView } from '../store/StoreHomeView';
 import { StoreReportScreen } from '../store/StoreReportScreen';
 import {
@@ -67,22 +89,160 @@ import {
   REFUSED_OUTBOX,
   reportWithPending,
   SAMPLE_ATTENDANCE,
+  SAMPLE_CLAIM,
   SAMPLE_DAY,
   SAMPLE_JORNADAS,
   SAMPLE_ON_TIME,
   SAMPLE_REQUESTS,
   SAMPLE_RESOLVED,
+  SAMPLE_PHOTO_CARDS,
+  SAMPLE_PHOTO_POINT,
+  SAMPLE_PHOTO_URI,
   SAMPLE_PROJECT,
+  SAMPLE_USER_OF,
   SAMPLE_REPORTS,
   SAMPLE_STORE_ATTENDANCE,
   SAMPLE_USER,
   STUCK_OUTBOX,
   UNREAD_OUTBOX,
 } from './samples';
+import { PHOTO_TEXTS } from '../photo-day/texts';
 import { GALLERY_TEXTS } from './texts';
 
 const noop = () => undefined;
 const noopAsync = async () => undefined;
+
+const SAMPLE_ENTRY_CONTROLLER = {
+  stage: EntryStage.FORM,
+  profile: SAMPLE_CLAIM.profile,
+  cedulaEditable: false,
+  consentNeeded: false,
+  consent: SAMPLE_CLAIM.consent,
+  form: EMPTY_ENTRY_FORM,
+  problems: {},
+  notice: null,
+  busy: false,
+  waiting: false,
+  resetRequired: false,
+  setCedula: noop,
+  setKey: noop,
+  setPin: noop,
+  setPinRepeat: noop,
+  setConsent: noop,
+  submit: noopAsync,
+};
+
+/** The controller of a sample: the blocks follow from the notice, as the real one derives them. */
+function sampleController<T extends { notice?: EntryNotice | null }>(
+  patch: T,
+): typeof SAMPLE_ENTRY_CONTROLLER & T {
+  const failure = patch.notice?.failure;
+  return {
+    ...SAMPLE_ENTRY_CONTROLLER,
+    waiting:
+      failure === EntryFailure.LOCKED || failure === EntryFailure.DEVICE_BUSY,
+    resetRequired: failure === EntryFailure.RESET_REQUIRED,
+    ...patch,
+  };
+}
+
+type EntrySamplePatch = {
+  stage?: EntryStage;
+  cedulaEditable?: boolean;
+  consentNeeded?: boolean;
+  notice?: EntryNotice | null;
+  form?: EntryForm;
+};
+
+/** A sample whose fields take typing (digits only, as the real ones), so the keypad, the key's grouping and its limits can be reviewed. */
+function useTypedForm(initial: EntryForm | undefined) {
+  const [form, setForm] = useState<EntryForm>(initial ?? EMPTY_ENTRY_FORM);
+  return {
+    form,
+    setCedula: (value: string) =>
+      setForm(current => ({ ...current, cedula: digitsOf(value, 16) })),
+    setKey: (value: string) =>
+      setForm(current => ({ ...current, key: activationKeyDigitsOf(value) })),
+    setPin: (value: string) =>
+      setForm(current => ({
+        ...current,
+        pin: digitsOf(value, MAX_PIN_DIGITS),
+      })),
+    setPinRepeat: (value: string) =>
+      setForm(current => ({
+        ...current,
+        pinRepeat: digitsOf(value, MAX_PIN_DIGITS),
+      })),
+    setConsent: (accepted: boolean) =>
+      setForm(current => ({ ...current, consent: accepted })),
+  };
+}
+
+function LoginSample(props: {
+  patch: EntrySamplePatch;
+  ended: string | null;
+}): React.JSX.Element {
+  const typed = useTypedForm(props.patch.form);
+  return (
+    <LoginView
+      controller={sampleController({ ...props.patch, ...typed })}
+      ended={props.ended}
+      onFirstTime={noop}
+      onBack={noop}
+      onOpenAttendance={noop}
+      onOffice={noop}
+    />
+  );
+}
+
+function FirstTimeSample(props: {
+  patch: EntrySamplePatch;
+}): React.JSX.Element {
+  const typed = useTypedForm(props.patch.form);
+  return (
+    <FirstTimeView
+      controller={sampleController({
+        consentNeeded: true,
+        ...props.patch,
+        ...typed,
+      })}
+      onBack={noop}
+      onOpenAttendance={noop}
+      onOffice={noop}
+    />
+  );
+}
+
+function login(
+  patch: {
+    stage?: EntryStage;
+    cedulaEditable?: boolean;
+    consentNeeded?: boolean;
+    notice?: EntryNotice | null;
+    form?: EntryForm;
+    ended?: string | null;
+  } = {},
+): React.JSX.Element {
+  const { ended, ...controller } = patch;
+  return <LoginSample patch={controller} ended={ended ?? null} />;
+}
+
+function firstTime(patch: EntrySamplePatch = {}): React.JSX.Element {
+  return <FirstTimeSample patch={patch} />;
+}
+
+function locked(
+  lock: Exclude<ClaimantLock, ClaimantLock.OPEN | ClaimantLock.CHECKING>,
+): React.JSX.Element {
+  return (
+    <LockedView
+      lock={lock}
+      ownerName={SAMPLE_CLAIM.profile.name}
+      onOpenAttendance={noop}
+      onLeave={noop}
+    />
+  );
+}
 
 function presenceIntro(
   step: PresenceIntroStep.INTRO | PresenceIntroStep.BACKGROUND,
@@ -138,9 +298,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: SCREEN_GUTTER,
     paddingBottom: JORNADA_SPACE.xs,
     borderBottomWidth: JORNADA_BORDER.control,
-    borderBottomColor: JORNADA_COLORS.avisoTinta,
+    borderBottomColor: JORNADA_COLORS.avisoBorde,
   },
   fill: { flex: 1 },
+  cameraStandIn: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: JORNADA_COLORS.camaraFondo,
+  },
 });
 
 function home(
@@ -151,10 +315,12 @@ function home(
   jornada: Jornada | null = null,
   resolved: readonly MyBlocker[] = [],
   onTime: MonthOnTime | null = null,
+  photoCard: PhotoCard | null = null,
 ): React.JSX.Element {
   return (
     <ReporterHomeView
       type={type}
+      user={SAMPLE_USER_OF[type]}
       project={SAMPLE_PROJECT}
       attendance={SAMPLE_ATTENDANCE}
       jornada={jornada}
@@ -163,6 +329,7 @@ function home(
       resolved={resolved}
       report={report}
       signingOut={signingOut}
+      photoDay={photoCard ? { card: photoCard, onPress: noop } : null}
       onOpenCamera={noop}
       onSendNow={noop}
       onOpenJornada={noop}
@@ -193,6 +360,7 @@ function StoreHomeSample(props: {
   }
   return (
     <StoreHomeView
+      user={SAMPLE_USER_OF[ReportType.STORE]}
       project={SAMPLE_PROJECT}
       attendance={SAMPLE_STORE_ATTENDANCE}
       jornada={props.jornada}
@@ -267,6 +435,167 @@ function storeReport(
   );
 }
 
+/** The camera of «Foto del día» with a plain dark stand-in for the live preview: the gallery never opens the camera. */
+function photoCamera(
+  framing: PhotoFraming,
+  ghost: boolean,
+  ghostShown = true,
+): React.JSX.Element {
+  // Without the reference on the phone there is no silhouette to match: the screen says so.
+  const guidance = ghost ? PHOTO_TEXTS.matchGuide : PHOTO_TEXTS.noReference;
+  return (
+    <PointCameraView
+      preview={<View style={styles.cameraStandIn} />}
+      ghostUri={ghost ? SAMPLE_PHOTO_URI : null}
+      framing={framing}
+      ghostShown={ghostShown}
+      guidance={guidance}
+      hint={SAMPLE_PHOTO_POINT.hint}
+      blocked={null}
+      problem={null}
+      busy={false}
+      canShoot
+      showsPreview
+      onToggleGhost={noop}
+      onChangeFraming={noop}
+      onShoot={noop}
+      onCancel={noop}
+    />
+  );
+}
+
+function deleteSheet(
+  back: () => void,
+  patch: {
+    requestedOn?: string | null;
+    busy?: boolean;
+    message?: string | null;
+  } = {},
+): React.JSX.Element {
+  return (
+    <DeleteAccountSheet
+      open
+      onClose={back}
+      controller={{
+        requestedOn: null,
+        busy: false,
+        message: null,
+        request: noopAsync,
+        ...patch,
+      }}
+    />
+  );
+}
+
+function leaveSheet(
+  back: () => void,
+  state: { waiting: number | null; online: boolean },
+): React.JSX.Element {
+  return (
+    <DeviceSignOutView
+      {...state}
+      sendingNow={false}
+      busy={false}
+      onClose={back}
+      onConfirm={back}
+      onSendFirst={noop}
+    />
+  );
+}
+
+/** The confirmation of a photo for the resident, with her option to make it the reference in the step it is at. */
+function photoConfirm(step: ReferenceStep): React.JSX.Element {
+  return (
+    <FrameConfirmScreen
+      photoUri={SAMPLE_PHOTO_URI}
+      referenceUri={SAMPLE_PHOTO_URI}
+      framing={PhotoFraming.SAME}
+      busy={false}
+      problem={null}
+      reference={{ step, onAsk: noop, onConfirm: noop, onCancel: noop }}
+      onSend={noop}
+      onRetake={noop}
+    />
+  );
+}
+
+/** «Mi cuenta» as a cédula session (with its PIN row) or an email one; «Cerrar sesión» opens the real sheet, closable. */
+function AccountSample(props: {
+  withPin: boolean;
+  back: () => void;
+  /** The day the request to erase the account went out, when it did. */
+  requestedOn?: string;
+}): React.JSX.Element {
+  const [leaving, setLeaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [changing, setChanging] = useState(false);
+  return (
+    <>
+      <MyAccountView
+        user={SAMPLE_USER}
+        project={SAMPLE_PROJECT}
+        items={menuItems({
+          user: SAMPLE_USER,
+          nativeScreens: NATIVE_SCREENS,
+          attendance: SAMPLE_ATTENDANCE,
+        })}
+        signingOut={false}
+        webFailed={false}
+        onSelect={item => {
+          if (props.withPin && item.entry === MenuEntry.SIGN_OUT) {
+            setLeaving(true);
+          }
+        }}
+        onChangePin={props.withPin ? () => setChanging(true) : undefined}
+        deleteAccount={
+          props.withPin
+            ? {
+                requestedOn: props.requestedOn ?? null,
+                onOpen: () => setDeleting(true),
+              }
+            : undefined
+        }
+        onOpenDiagnostics={noop}
+        onBack={noop}
+      />
+      <ChangePinSheet
+        open={changing}
+        onClose={() => setChanging(false)}
+        controller={{
+          form: { current: '', next: '', repeat: '' },
+          problems: {},
+          message: null,
+          done: false,
+          busy: false,
+          set: noop,
+          submit: noopAsync,
+        }}
+      />
+      <DeleteAccountSheet
+        open={deleting}
+        onClose={() => setDeleting(false)}
+        controller={{
+          requestedOn: null,
+          busy: false,
+          message: null,
+          request: noopAsync,
+        }}
+      />
+      {leaving ? (
+        <DeviceSignOutView
+          waiting={2}
+          online
+          sendingNow={false}
+          busy={false}
+          onClose={() => setLeaving(false)}
+          onConfirm={props.back}
+          onSendFirst={noop}
+        />
+      ) : null}
+    </>
+  );
+}
+
 /** Every state the gallery shows, by name; `back` returns to the list (for a sheet that covers the banner). */
 const STATES: ReadonlyArray<{
   title: string;
@@ -301,6 +630,166 @@ const STATES: ReadonlyArray<{
   {
     title: 'Casa · cerrando sesión',
     render: () => home(SAMPLE_REPORTS.idle, QUIET_OUTBOX, true),
+  },
+  {
+    title: 'Foto del día · tarjeta · la obra no tiene puntos (residente)',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        [],
+        null,
+        SAMPLE_PHOTO_CARDS.create,
+      ),
+  },
+  {
+    title: 'Foto del día · tarjeta · pide la foto',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        [],
+        null,
+        SAMPLE_PHOTO_CARDS.ask,
+      ),
+  },
+  {
+    title: 'Foto del día · tarjeta · lista por hoy',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        [],
+        null,
+        SAMPLE_PHOTO_CARDS.covered,
+      ),
+  },
+  {
+    title: 'Foto del día · tarjeta · una foto no se pudo enviar',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        [],
+        null,
+        SAMPLE_PHOTO_CARDS.refused,
+      ),
+  },
+  {
+    title: 'Foto del día · tarjeta · guardada, sin señal',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        STUCK_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        [],
+        null,
+        SAMPLE_PHOTO_CARDS.queued,
+      ),
+  },
+  {
+    title: 'Foto del día · crear un punto',
+    render: () => (
+      <CreatePointView
+        name=""
+        hint=""
+        photoUri={null}
+        busy={false}
+        problem={null}
+        onName={noop}
+        onHint={noop}
+        onTakePhoto={noop}
+        onSave={noop}
+        onBack={noop}
+      />
+    ),
+  },
+  {
+    title: 'Foto del día · crear un punto · con la referencia, sin señal',
+    render: () => (
+      <CreatePointView
+        name="Entrada"
+        hint="Desde el portón, mirando a la mesa 1"
+        photoUri={SAMPLE_PHOTO_URI}
+        busy={false}
+        problem={PHOTO_TEXTS.needSignal}
+        onName={noop}
+        onHint={noop}
+        onTakePhoto={noop}
+        onSave={noop}
+        onBack={noop}
+      />
+    ),
+  },
+  {
+    title: 'Foto del día · cámara con la referencia en transparencia',
+    render: () => photoCamera(PhotoFraming.SAME, true),
+  },
+  {
+    title: 'Foto del día · cámara · guía oculta',
+    render: () => photoCamera(PhotoFraming.SAME, true, false),
+  },
+  {
+    title: 'Foto del día · cámara · otro encuadre',
+    render: () => photoCamera(PhotoFraming.DIFFERENT, true),
+  },
+  {
+    title: 'Foto del día · confirmar, junto a la referencia',
+    render: () => (
+      <FrameConfirmScreen
+        photoUri={SAMPLE_PHOTO_URI}
+        referenceUri={SAMPLE_PHOTO_URI}
+        framing={PhotoFraming.SAME}
+        busy={false}
+        problem={null}
+        onSend={noop}
+        onRetake={noop}
+      />
+    ),
+  },
+  {
+    title: 'Foto del día · cámara · sin la referencia en el teléfono',
+    render: () => photoCamera(PhotoFraming.SAME, false),
+  },
+  {
+    title: 'Foto del día · confirmar · la residente puede usarla de referencia',
+    render: () => photoConfirm(ReferenceStep.OFFERED),
+  },
+  {
+    title: 'Foto del día · confirmar · pide estar segura',
+    render: () => photoConfirm(ReferenceStep.ASKING),
+  },
+  {
+    title: 'Foto del día · confirmar · será la referencia',
+    render: () => photoConfirm(ReferenceStep.CHOSEN),
+  },
+  {
+    title: 'Foto del día · confirmar, otro encuadre',
+    render: () => (
+      <FrameConfirmScreen
+        photoUri={SAMPLE_PHOTO_URI}
+        referenceUri={SAMPLE_PHOTO_URI}
+        framing={PhotoFraming.DIFFERENT}
+        busy={false}
+        problem={null}
+        onSend={noop}
+        onRetake={noop}
+      />
+    ),
   },
   {
     title: 'Buscando tu obra (sin señal)',
@@ -411,6 +900,7 @@ const STATES: ReadonlyArray<{
     render: () => (
       <ReporterHomeView
         type={ReportType.SITE}
+        user={SAMPLE_USER_OF[ReportType.SITE]}
         project={SAMPLE_PROJECT}
         attendance={{ ...SAMPLE_ATTENDANCE, profiles: 2 }}
         jornada={SAMPLE_JORNADAS.running}
@@ -610,23 +1100,297 @@ const STATES: ReadonlyArray<{
     render: back => <RenameNoticeSheet open onClose={back} />,
   },
   {
-    title: 'Mi cuenta',
+    title:
+      'Inicio · invitación a entrar a reportar (ya hay perfil de asistencia)',
     render: () => (
-      <MyAccountView
-        user={SAMPLE_USER}
-        project={SAMPLE_PROJECT}
-        items={menuItems({
-          user: SAMPLE_USER,
-          nativeScreens: NATIVE_SCREENS,
-          attendance: SAMPLE_ATTENDANCE,
-        })}
-        signingOut={false}
-        webFailed={false}
-        onSelect={noop}
-        onOpenDiagnostics={noop}
-        onBack={noop}
+      <EntryScreen
+        onAttendance={noop}
+        onAccount={noop}
+        onOffice={noop}
+        invite={{ onActivate: noop, onDismiss: noop }}
       />
     ),
+  },
+  {
+    title: 'Entrar a reportar',
+    render: () => login(),
+  },
+  {
+    title: 'Entrar a reportar · con el PIN escrito',
+    render: () => login({ form: SAMPLE_CLAIM.filledLogin }),
+  },
+  {
+    title: 'Entrar a reportar · la cédula del perfil no se lee (se escribe)',
+    render: () => login({ cedulaEditable: true }),
+  },
+  {
+    title: 'Entrar a reportar · cédula o PIN incorrectos',
+    render: () =>
+      login({
+        form: SAMPLE_CLAIM.filledLogin,
+        notice: { failure: EntryFailure.CREDENTIALS, minutes: null },
+      }),
+  },
+  {
+    title: 'Entrar a reportar · bloqueado por intentos',
+    render: () =>
+      login({ notice: { failure: EntryFailure.LOCKED, minutes: 15 } }),
+  },
+  {
+    title: 'Entrar a reportar · todavía no disponible',
+    render: () =>
+      login({ notice: { failure: EntryFailure.UNAVAILABLE, minutes: null } }),
+  },
+  {
+    title: 'Entrar a reportar · sin señal',
+    render: () =>
+      login({ notice: { failure: EntryFailure.OFFLINE, minutes: null } }),
+  },
+  {
+    title: 'Entrar a reportar · la autorización cambió',
+    render: () =>
+      login({
+        consentNeeded: true,
+        notice: { failure: EntryFailure.CONSENT_REQUIRED, minutes: null },
+      }),
+  },
+  {
+    title: 'Entrar a reportar · acceso bloqueado, hay que restablecerlo',
+    render: () =>
+      login({
+        notice: { failure: EntryFailure.RESET_REQUIRED, minutes: null },
+      }),
+  },
+  {
+    title: 'Entrar a reportar · muchos teléfonos entrando',
+    render: () =>
+      login({ notice: { failure: EntryFailure.DEVICE_BUSY, minutes: 5 } }),
+  },
+  {
+    title: 'Entrar a reportar · la activación de cuentas no está disponible',
+    render: () =>
+      login({
+        notice: { failure: EntryFailure.DEVICE_UNAVAILABLE, minutes: null },
+      }),
+  },
+  {
+    title: 'Entrar a reportar · no pudimos conectar (señal o servicio)',
+    render: () =>
+      login({ notice: { failure: EntryFailure.UNREACHABLE, minutes: null } }),
+  },
+  {
+    title: 'Entrar a reportar · el servicio no responde',
+    render: () =>
+      login({ notice: { failure: EntryFailure.SERVER_DOWN, minutes: null } }),
+  },
+  {
+    title: 'Entrar a reportar · actualiza la app',
+    render: () =>
+      login({
+        consentNeeded: true,
+        notice: { failure: EntryFailure.UPDATE_REQUIRED, minutes: null },
+      }),
+  },
+  {
+    title: 'Entrar a reportar · entraste en otro teléfono',
+    render: () => login({ ended: endedLine(AccountEndReason.OTHER_PHONE) }),
+  },
+  {
+    title: 'Entrar a reportar · te restablecieron el acceso',
+    render: () => login({ ended: endedLine(AccountEndReason.ACCESS_RESTORED) }),
+  },
+  {
+    title: 'Entrar a reportar · tu acceso ya no está activo',
+    render: () =>
+      login({ ended: endedLine(AccountEndReason.NO_LONGER_ACTIVE) }),
+  },
+  {
+    title: 'Entrar a reportar · el motivo no se sabe',
+    render: () => login({ ended: endedLine(null) }),
+  },
+  {
+    title: 'Entrar a reportar · sin marca de hoy',
+    render: () => login({ stage: EntryStage.NEEDS_MARK }),
+  },
+  {
+    title: 'Entrar a reportar · sin perfil de asistencia',
+    render: () => login({ stage: EntryStage.NO_PROFILE }),
+  },
+  {
+    title: 'Primera vez',
+    render: () => firstTime(),
+  },
+  {
+    title: 'Primera vez · lleno, listo para ACTIVAR',
+    render: () => firstTime({ form: SAMPLE_CLAIM.filledFirstTime }),
+  },
+  {
+    title: 'Primera vez · PIN demasiado fácil',
+    render: () =>
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.WEAK_PIN, minutes: null },
+      }),
+  },
+  {
+    title: 'Primera vez · clave incorrecta o vencida',
+    render: () =>
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.CREDENTIALS, minutes: null },
+      }),
+  },
+  {
+    title: 'Primera vez · este teléfono bloqueado un rato',
+    render: () =>
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.LOCKED, minutes: 15 },
+      }),
+  },
+  {
+    title: 'Primera vez · actualiza la app',
+    render: () =>
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.UPDATE_REQUIRED, minutes: null },
+      }),
+  },
+  {
+    title: 'Primera vez · sin señal',
+    render: () =>
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.OFFLINE, minutes: null },
+      }),
+  },
+  {
+    title: 'Primera vez · todavía no disponible (autorización sin terminar)',
+    render: () => firstTime({ stage: EntryStage.UNAVAILABLE }),
+  },
+  {
+    title: 'Primera vez · acceso bloqueado, hay que restablecerlo',
+    render: () =>
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.RESET_REQUIRED, minutes: null },
+      }),
+  },
+  {
+    title: 'Cambiar mi PIN · acceso bloqueado, hay que restablecerlo',
+    render: back => (
+      <ChangePinSheet
+        open
+        onClose={back}
+        controller={{
+          form: { current: '', next: '', repeat: '' },
+          problems: {},
+          message: CHANGE_PIN_TEXTS.resetRequired,
+          done: false,
+          busy: false,
+          set: noop,
+          submit: noopAsync,
+        }}
+      />
+    ),
+  },
+  {
+    title: 'Todavía no tienes obra asignada',
+    render: () => (
+      <NoProjectScreen onAskAgain={noopAsync} onMarkAttendance={noop} />
+    ),
+  },
+  {
+    title: 'Cambiar mi PIN',
+    render: back => (
+      <ChangePinSheet
+        open
+        onClose={back}
+        controller={{
+          form: { current: '', next: '', repeat: '' },
+          problems: {},
+          message: null,
+          done: false,
+          busy: false,
+          set: noop,
+          submit: noopAsync,
+        }}
+      />
+    ),
+  },
+  {
+    title: 'Cuenta de otra persona (otro perfil tiene el teléfono)',
+    render: () => locked(ClaimantLock.OTHER),
+  },
+  {
+    title: 'Cuenta de otra persona · sin poder comprobar quién eres',
+    render: () => locked(ClaimantLock.UNREADABLE),
+  },
+  {
+    title: 'Cuenta de otra persona · no se sabe quién la activó',
+    render: () => locked(ClaimantLock.UNBOUND),
+  },
+  {
+    title: 'Cuenta de otra persona · su perfil ya no está en el teléfono',
+    render: () => locked(ClaimantLock.GONE),
+  },
+  {
+    title:
+      'Mi cuenta (cédula: con «Cambiar mi PIN»; Cerrar sesión abre la hoja)',
+    render: back => <AccountSample withPin back={back} />,
+  },
+  {
+    title: 'Mi cuenta · sesión de correo (sin «Cambiar mi PIN»)',
+    render: back => <AccountSample withPin={false} back={back} />,
+  },
+  {
+    title: 'Eliminar mi cuenta · lo que pasa, antes de confirmar',
+    render: back => deleteSheet(back),
+  },
+  {
+    title: 'Eliminar mi cuenta · enviando',
+    render: back => deleteSheet(back, { busy: true }),
+  },
+  {
+    title: 'Eliminar mi cuenta · solicitud enviada',
+    render: back => deleteSheet(back, { requestedOn: '2026-12-04' }),
+  },
+  {
+    title: 'Eliminar mi cuenta · sin señal',
+    render: back =>
+      deleteSheet(back, { message: DELETE_ACCOUNT_TEXTS.offline }),
+  },
+  {
+    title: 'Eliminar mi cuenta · la cuenta no está ligada a una persona',
+    render: back =>
+      deleteSheet(back, { message: DELETE_ACCOUNT_TEXTS.notBound }),
+  },
+  {
+    title: 'Eliminar mi cuenta · el servicio no responde',
+    render: back =>
+      deleteSheet(back, { message: DELETE_ACCOUNT_TEXTS.serverDown }),
+  },
+  {
+    title: 'Mi cuenta · con la solicitud de eliminar ya enviada',
+    render: back => (
+      <AccountSample withPin back={back} requestedOn="2026-12-04" />
+    ),
+  },
+  {
+    title: 'Salir de esta cuenta · con reportes sin enviar',
+    render: back => leaveSheet(back, { waiting: 2, online: true }),
+  },
+  {
+    title: 'Salir de esta cuenta · sin reportes sin enviar',
+    render: back => leaveSheet(back, { waiting: 0, online: true }),
+  },
+  {
+    title: 'Salir de esta cuenta · sin señal (no se puede enviar primero)',
+    render: back => leaveSheet(back, { waiting: 3, online: false }),
+  },
+  {
+    title: 'Salir de esta cuenta · no se pudieron contar',
+    render: back => leaveSheet(back, { waiting: null, online: true }),
   },
 ];
 

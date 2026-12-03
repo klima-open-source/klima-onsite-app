@@ -4,9 +4,11 @@ import {
   CalendarRangeIcon,
   ChartColumnIcon,
   ClipboardListIcon,
+  FilmIcon,
   LayoutGridIcon,
   MegaphoneIcon,
   TrophyIcon,
+  UserCheckIcon,
   UsersIcon,
 } from '@lucide/vue'
 
@@ -77,6 +79,20 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     to: '/asignaciones',
     group: NavigationGroup.Main,
     requiredPermission: 'assignments:manage',
+  },
+  {
+    title: 'Personas',
+    icon: UserCheckIcon,
+    to: '/personas',
+    group: NavigationGroup.Main,
+    requiredPermission: 'people:register',
+  },
+  {
+    title: 'Fotograma',
+    icon: FilmIcon,
+    to: '/fotograma',
+    group: NavigationGroup.Main,
+    requiredPermission: 'photos:watch',
   },
   {
     title: 'Ranking',

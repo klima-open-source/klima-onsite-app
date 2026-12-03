@@ -3,7 +3,7 @@
  */
 import { MarkKind } from '../../../src/day/types';
 import type { DayMark } from '../../../src/day/types';
-import { jornadaOf } from '../../../src/day/month-overtime';
+import { DayStatus, jornadaOf } from '../../../src/day/month-overtime';
 import {
   cardLine,
   dateTitle,
@@ -12,6 +12,7 @@ import {
   monthExtraTitle,
   recordLine,
   todayLines,
+  weekStripDays,
 } from '../../../src/onsite/day/jornada-lines';
 
 const WED = '2026-12-02';
@@ -77,7 +78,9 @@ describe('«Mi registro»: one real number, only when it exists, and always whos
 
   it('more than one profile on the phone, or nobody named: no number at all', () => {
     const complete = jornada([entry('07:00'), exit('17:30')], '18:00');
-    expect(recordLine(complete, { profiles: 2, ownerName: 'Juan Pérez' })).toBeNull();
+    expect(
+      recordLine(complete, { profiles: 2, ownerName: 'Juan Pérez' }),
+    ).toBeNull();
     expect(recordLine(complete, { profiles: 1, ownerName: null })).toBeNull();
     expect(recordLine(complete, null)).toBeNull();
   });
@@ -150,5 +153,41 @@ describe('the date under the title', () => {
     ['2026-12-06', 'Domingo 6 de diciembre'],
   ])('%s reads «%s»', (date, title) => {
     expect(dateTitle(date)).toBe(title);
+  });
+});
+
+describe('the week strip’s days', () => {
+  const week = [
+    { date: '2026-12-07', status: DayStatus.COMPLETE },
+    { date: '2026-12-08', status: DayStatus.PARTIAL },
+    { date: '2026-12-09', status: DayStatus.NONE },
+  ].map(day => ({
+    ...day,
+    entryAt: null,
+    exitAt: null,
+    minutes: null,
+    running: false,
+    extraMinutes: 0,
+  }));
+
+  it('carries the initial, the day of the month, today, and each state in words', () => {
+    const days = weekStripDays(week, '2026-12-08', false);
+    expect(days.map(day => [day.initial, day.number, day.today])).toEqual([
+      ['L', '7', false],
+      ['M', '8', true],
+      ['M', '9', false],
+    ]);
+    expect(days.map(day => day.label)).toEqual([
+      'lunes: entrada y salida',
+      'martes: sin completar',
+      'miércoles: sin marcas',
+    ]);
+    expect(days.every(day => day.glyph === undefined)).toBe(true);
+  });
+
+  it('adds the marks of the legend when asked', () => {
+    expect(
+      weekStripDays(week, '2026-12-08', true).map(day => day.glyph),
+    ).toEqual(['✓', '●', '○']);
   });
 });

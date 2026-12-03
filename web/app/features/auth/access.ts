@@ -20,6 +20,7 @@ import { AUTH_DEFAULT_REDIRECT_PATH, AUTH_LOGIN_PATH } from '~/config/app'
 import {
   AUTH_PUBLIC_ROUTE_PREFIXES,
   AUTH_ROUTE_PERMISSIONS,
+  AUTH_SESSION_ROUTES,
   ROLE_PERMISSIONS,
 } from '~/config/permissions'
 import { hasPermission, isPrefixOf, permissionForRoute } from '~/core/permissions'
@@ -33,6 +34,7 @@ import { encodeRedirect } from '~/features/auth/redirect'
 export type PageAccess = 'public' | 'allowed' | 'unauthenticated' | 'undeclared' | 'forbidden'
 
 export function isPublicRoute(pathname: string): boolean {
+  if (AUTH_SESSION_ROUTES.some((route) => isPrefixOf(route, pathname))) return false
   return AUTH_PUBLIC_ROUTE_PREFIXES.some((prefix) => isPrefixOf(prefix, pathname))
 }
 

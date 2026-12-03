@@ -1,5 +1,7 @@
 import { landingFor, LandingKind } from '../onsite/auth/access';
 import { SessionStatus } from '../onsite/auth/auth-service';
+import { isEndedDevice, isIdleDevice } from '../onsite/auth/session-kind';
+import { SessionKind, sessionKind } from '../onsite/auth/session-kind';
 import type { AuthState } from '../onsite/auth/auth-service';
 import { nativeHome } from '../onsite/navigation/native-screens';
 import type { KlimaStart } from '../onsite/navigation/types';
@@ -9,12 +11,18 @@ import { ShellRoute } from './types';
 /**
  * Where the app opens. A phone with face profiles and no account opens
  * straight on attendance, as 1.3.3 did. Any session — restoring, expired or
- * live — opens on Klima; otherwise Inicio.
+ * live — opens on Klima; otherwise Inicio. The one exception is the phone's own
+ * account (a field person's) that the server ended — her entry moved to another
+ * phone, or it was retired: there is nothing in Klima to open, so it opens
+ * «Entrar a reportar», which says so. Attendance is always one tap away from there.
  */
 export function firstRoute(state: {
   session: SessionStatus;
   hasFacialProfiles: boolean;
+  /** The expired session was the phone's own account's. */
+  endedAccount?: boolean;
 }): ShellRoute {
+  if (state.endedAccount) return ShellRoute.CEDULA;
   switch (state.session) {
     case SessionStatus.SIGNED_IN:
     case SessionStatus.EXPIRED:
@@ -25,6 +33,29 @@ export function firstRoute(state: {
         ? ShellRoute.ASISTENCIA
         : ShellRoute.INICIO;
   }
+}
+
+/**
+ * Whether the phone's own account no longer holds her person: the server ended its session, or it answered a renewal
+ * with an account that lost her (she entered on another phone, her access was restored, she was retired). The
+ * session itself is kept (nothing was revoked): entering again takes it over.
+ */
+export function endedAccountOf(auth: AuthState): boolean {
+  if (auth.profile === null) return false;
+  if (auth.status === SessionStatus.EXPIRED) {
+    return sessionKind(auth.profile) === SessionKind.DEVICE;
+  }
+  return auth.status === SessionStatus.SIGNED_IN && isEndedDevice(auth.profile);
+}
+
+/**
+ * The status the shell routes by. A phone's own account that no person has entered with is made only to count the
+ * attempts: for where the app opens, who may go where and the strip, it is no session.
+ */
+export function routingStatusOf(auth: AuthState): SessionStatus {
+  return auth.status === SessionStatus.SIGNED_IN && isIdleDevice(auth.profile)
+    ? SessionStatus.SIGNED_OUT
+    : auth.status;
 }
 
 export interface EntryDecision {
@@ -49,8 +80,9 @@ export function decideEntry(state: {
 }): EntryDecision {
   const { auth } = state;
   const route = firstRoute({
-    session: auth.status,
+    session: routingStatusOf(auth),
     hasFacialProfiles: (state.faceProfiles ?? 0) > 0,
+    endedAccount: endedAccountOf(auth),
   });
   const outdated =
     auth.profile !== null &&
@@ -96,10 +128,13 @@ export function routeAfterSessionChange(change: {
   ) {
     return null;
   }
-  // Signing in on «Entrar» (or on Inicio) opens Klima.
+  // Signing in on «Entrar» or an entry with a cédula (or on Inicio) opens Klima.
   if (
     to === SessionStatus.SIGNED_IN &&
-    (current === ShellRoute.ENTRAR || current === ShellRoute.INICIO)
+    (current === ShellRoute.ENTRAR ||
+      current === ShellRoute.CEDULA ||
+      current === ShellRoute.PRIMERA_VEZ ||
+      current === ShellRoute.INICIO)
   ) {
     return ShellRoute.KLIMA;
   }

@@ -1,7 +1,13 @@
 import type { H3Event } from 'h3'
 import { createFetch } from 'ofetch'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isMissingColumn, SupabaseApi, supabaseRequest } from '~~/server/utils/supabase'
+import {
+  databaseRefusal,
+  isMissingColumn,
+  isMissingFunction,
+  SupabaseApi,
+  supabaseRequest,
+} from '~~/server/utils/supabase'
 
 // A call to Supabase that never answers must end on its own, and end as "try
 // again later": the phone keeps the report queued, and the post is retried.
@@ -75,5 +81,48 @@ describe('isMissingColumn', () => {
     expect(isMissingColumn(await refusal(400, { code: '22P02', message: 'invalid input value for enum' }))).toBe(false)
     expect(isMissingColumn(await refusal(403, { code: '42501', message: 'permission denied' }))).toBe(false)
     expect(isMissingColumn(new Error('42703'))).toBe(false)
+  })
+})
+
+async function refusalOf(status: number, body: unknown): Promise<unknown> {
+  const answering = createFetch({
+    fetch: async () =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      }),
+  })
+  try {
+    await answering('https://supabase.test/rest/v1/rpc/my_role')
+  } catch (err) {
+    return err
+  }
+  return null
+}
+
+describe('isMissingFunction', () => {
+  it('tells a function the database does not have yet from any other refusal', async () => {
+    expect(isMissingFunction(await refusalOf(404, { code: 'PGRST202', message: 'Could not find the function' }))).toBe(true)
+    expect(isMissingFunction(await refusalOf(404, { code: '42883', message: 'function does not exist' }))).toBe(true)
+    expect(isMissingFunction(await refusalOf(403, { code: '42501', message: 'permission denied' }))).toBe(false)
+    expect(isMissingFunction(await refusalOf(500, { code: 'PGRST000', message: 'down' }))).toBe(false)
+    expect(isMissingFunction(new Error('PGRST202'))).toBe(false)
+  })
+})
+
+describe('databaseRefusal', () => {
+  it('reads the SQLSTATE and the message a function raised itself', async () => {
+    expect(
+      databaseRefusal(await refusalOf(400, { code: '22023', message: 'Esa solicitud ya se decidió.' })),
+    ).toEqual({ code: '22023', message: 'Esa solicitud ya se decidió.' })
+    expect(
+      databaseRefusal(await refusalOf(403, { code: '42501', message: 'No puedes decidir esa solicitud.' })),
+    ).toEqual({ code: '42501', message: 'No puedes decidir esa solicitud.' })
+  })
+
+  it('says nothing about what is not a refusal of the database', async () => {
+    expect(databaseRefusal(await refusalOf(500, { message: 'boom' }))).toBeNull()
+    expect(databaseRefusal(await refusalOf(400, { code: 22023, message: 'a number' }))).toBeNull()
+    expect(databaseRefusal(new Error('22023'))).toBeNull()
   })
 })

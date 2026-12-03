@@ -58,11 +58,11 @@ function row(renderer: TestRenderer.ReactTestRenderer): ReactTestInstance {
   );
 }
 
-const LONG = STRIP_TEXTS.signIn; // «¿Residente u oficina? Entra con tu cuenta»: two lines at 360 dp
+const LONG = STRIP_TEXTS.activate; // «¿Reportas en obra? Activa tu cuenta»: two lines at 360 dp
 
 describe('the strip under the attendance stack', () => {
   it.each([
-    [ShellStripKind.SIGN_IN, LONG],
+    [ShellStripKind.ACTIVATE, LONG],
     [ShellStripKind.BACK_TO_KLIMA, STRIP_TEXTS.backToHome],
     [ShellStripKind.BACK_TO_KLIMA, STRIP_TEXTS.backToBoard],
   ])(
@@ -91,14 +91,14 @@ describe('the strip under the attendance stack', () => {
 
   it('keeps the gutter on both sides, after any side inset (landscape, notch)', () => {
     const plain = flat(
-      row(renderStrip(ShellStripKind.SIGN_IN, LONG)).props.style,
+      row(renderStrip(ShellStripKind.ACTIVATE, LONG)).props.style,
     );
     expect(plain.paddingLeft).toBe(SCREEN_GUTTER);
     expect(plain.paddingRight).toBe(SCREEN_GUTTER);
 
     const sides = flat(
       row(
-        renderStrip(ShellStripKind.SIGN_IN, LONG, {
+        renderStrip(ShellStripKind.ACTIVATE, LONG, {
           top: 0,
           left: 44,
           right: 24,
@@ -111,7 +111,7 @@ describe('the strip under the attendance stack', () => {
   });
 
   it('the chevron points the way: forward to sign in, back to Klima', () => {
-    const forward = renderStrip(ShellStripKind.SIGN_IN, LONG);
+    const forward = renderStrip(ShellStripKind.ACTIVATE, LONG);
     expect(forward.root.findAllByType(Feather).map(n => n.props.name)).toEqual([
       'chevron-right',
     ]);

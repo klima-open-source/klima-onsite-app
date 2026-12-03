@@ -795,6 +795,36 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       return { phone, betoFile };
     }
 
+    it('adopting moves what an account kept under its own id to the person it holds, once and only that: the others’ stay theirs', async () => {
+      const { phone } = await sharedPhone();
+
+      // Ana's account (kept under its id «ana») is now known to hold the person «persona-ana».
+      expect(await phone.unbound.adoptOwner('ana', 'persona-ana')).toBe(1);
+      expect(await phone.unbound.adoptOwner('ana', 'persona-ana')).toBe(0);
+      expect(await phone.unbound.adoptOwner('persona-ana', 'persona-ana')).toBe(0);
+
+      expect((await phone.store.list()).map(i => i.submission.id)).toEqual([]);
+      const hers = await phone.unbound.forOwner('persona-ana').list();
+      expect(hers.map(i => i.submission.id)).toEqual(['ana-1']);
+      expect(hers[0]?.ownerId).toBe('persona-ana');
+      // Her recording went with her report, and Beto's are as they were.
+      expect(await phone.unbound.forOwner('persona-ana').pending()).toHaveLength(1);
+      expect((await phone.as('beto').list()).map(i => i.submission.id)).toEqual(['beto-1']);
+      expect(await phone.unbound.othersWaiting('persona-ana')).toBe(1);
+    });
+
+    it('a person on another account of hers, bound to the same person, sees them and nobody else does', async () => {
+      const { phone } = await sharedPhone();
+      await phone.unbound.adoptOwner('ana', 'persona-ana');
+      // A different person on the same phone, however she entered, reads none of them.
+      expect(await phone.unbound.forOwner('persona-beto').list()).toEqual([]);
+      await expect(
+        phone.unbound.forOwner('persona-beto').update('ana-1', item => {
+          item.lastError = 'x';
+        }),
+      ).rejects.toThrow();
+    });
+
     it('lists and queues only its own person’s reports', async () => {
       const { phone } = await sharedPhone();
 
@@ -903,6 +933,7 @@ describe('createSqliteOutboxStore: what onsite.db adds to the port', () => {
       const { phone } = await sharedPhone();
 
       expect(Object.keys(phone.unbound).sort()).toEqual([
+        'adoptOwner',
         'damagedCount',
         'forOwner',
         'othersWaiting',

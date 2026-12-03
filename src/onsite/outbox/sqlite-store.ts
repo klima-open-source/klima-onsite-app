@@ -129,6 +129,12 @@ export interface SqliteOutboxStore {
   othersWaiting(ownerId: string): Promise<number>;
   /** How many reports are waiting on this phone, whoever's they are. */
   waitingCount(): Promise<number>;
+  /**
+   * The ONE time an entry changes owner: reports kept under an account's own id belong to the person the server now says
+   * that account holds (she keys everything by the person, so a new phone or a new account is still hers). Only what
+   * `fromOwner` kept moves, to `toOwner`, in one transaction; the count says how many.
+   */
+  adoptOwner(fromOwner: string, toOwner: string): Promise<number>;
   /** Rows that could not be read. They stay on disk, untouched. */
   damagedCount(): Promise<number>;
 }
@@ -579,6 +585,27 @@ export function createSqliteOutboxStore(
       waitingEntries('WHERE owner_id <> ?', [ownerId]).length,
 
     waitingCount: async () => waitingEntries('', []).length,
+
+    adoptOwner: async (fromOwner, toOwner) => {
+      if (fromOwner === toOwner) return 0;
+      let moved = 0;
+      db.transaction(() => {
+        for (const entry of readEntries('WHERE owner_id = ?', [fromOwner])) {
+          const adopted = { ...entry, ownerId: toOwner };
+          db.execute(
+            'UPDATE outbox_entries SET owner_id = ?, entry_json = ?, updated_at = ? WHERE report_id = ?',
+            [
+              toOwner,
+              JSON.stringify(adopted),
+              now().toISOString(),
+              entry.submission.id,
+            ],
+          );
+          moved += 1;
+        }
+      });
+      return moved;
+    },
 
     damagedCount: async () =>
       db

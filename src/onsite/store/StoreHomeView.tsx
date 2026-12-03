@@ -1,5 +1,7 @@
 /**
- * How the storekeeper's home looks (H5 of the approved prototype), with only
+ * How the storekeeper's home looks (H5 of the approved prototype, in the
+ * attendance's light look: avatar, logo and role; the place pill; the soft
+ * cards), with only
  * what has a real source today: «REPORTE DE AUDIO», the store's report by
  * voice one tap away, as the one filled action, with a capture the phone could
  * not keep right under it («Reintentar», «Descartar»); after ENVIAR, how that
@@ -19,26 +21,30 @@
 import React from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { REPORT_TYPE_LABELS } from '~/features/reports/labels';
 import { savedLine } from '~/features/reports/report-screen';
-import { ReportType } from '~/features/reports/types';
+import type { User } from '~/types/user';
 import {
   BigActionButton,
   ButtonSize,
   ButtonVariant,
 } from '../../ui/BigActionButton';
-import { ScreenHeader } from '../../ui/ScreenHeader';
 import { JORNADA_COLORS, JORNADA_SPACE, SCREEN_GUTTER } from '../../ui/tokens';
 import { projectLabel } from '../home/casa';
 import type { AttendanceSummary } from '../home/casa';
 import { HomeCards } from '../home/HomeCards';
+import { HomeTop } from '../home/HomeTop';
 import type { HomeProject } from '../home/my-project';
-import { PendingCards, ReportBands, SentCards } from '../home/ReportPanel';
+import {
+  PendingCards,
+  ReportBands,
+  SentCards,
+} from '../home/ReportPanel';
 import type { ReportView } from '../home/use-report';
 import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
+import type { PhotoDayView } from '../photo-day/PhotoDayCard';
 import { STORE_TEXTS } from './texts';
 
 const styles = StyleSheet.create({
@@ -61,6 +67,8 @@ function reportLine(report: ReportView): string {
 }
 
 interface StoreHomeViewProps {
+  /** Whose home it is: the avatar's letters and the role under the logo. */
+  user: User;
   project: HomeProject;
   attendance: AttendanceSummary | null;
   /** The hours of this phone's marks, for the Jornada and «Mi registro» cards. */
@@ -75,6 +83,8 @@ interface StoreHomeViewProps {
   signingOut: boolean;
   /** A band of the room around it (a newer version), under the header. */
   notice?: React.ReactNode;
+  /** «Foto del día», the last card; null or absent where the person is not asked for it. */
+  photoDay?: PhotoDayView | null;
   onOpenReport: () => void;
   onSendNow: () => void;
   onOpenJornada: () => void;
@@ -87,9 +97,10 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
   const insets = useSafeAreaInsets();
   return (
     <View style={styles.screen}>
-      <ScreenHeader
-        title={`${REPORT_TYPE_LABELS[ReportType.STORE]} · ${project.code}`}
-        subtitle={project.name}
+      <HomeTop
+        user={props.user}
+        project={project}
+        caption={STORE_TEXTS.reportTitle}
       />
       <ReportBands
         snapshot={props.snapshot}
@@ -118,6 +129,7 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
           icon="mic"
           variant={ButtonVariant.FILLED}
           size={ButtonSize.DOOR}
+          soft
           disabled={signingOut}
           onPress={props.onOpenReport}
         />
@@ -134,6 +146,7 @@ export function StoreHomeView(props: StoreHomeViewProps): React.JSX.Element {
           snapshot={props.snapshot}
           resolved={props.resolved}
           disabled={signingOut}
+          photoDay={props.photoDay}
           onOpenJornada={props.onOpenJornada}
           onOpenAvisos={props.onOpenAvisos}
           onOpenRecord={props.onOpenRecord}

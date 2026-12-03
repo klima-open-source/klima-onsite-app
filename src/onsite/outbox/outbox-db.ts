@@ -7,6 +7,7 @@
  */
 import { openOnsiteDb } from './db';
 import { createOnsiteFiles } from './files';
+import { createFramesQueue } from '../photo-day/frames-queue';
 import { createSqliteLease } from './lease';
 import type { OutboxDb } from './runner';
 import { createSqliteOutboxStore } from './sqlite-store';
@@ -18,5 +19,6 @@ export function openOutboxDb(): OutboxDb {
     store: createSqliteOutboxStore(db, files),
     lease: createSqliteLease(db),
     files,
+    frames: createFramesQueue(db),
   };
 }

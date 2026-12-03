@@ -266,6 +266,20 @@ export function SentCards(props: {
   );
 }
 
+function bandOf(snapshot: OutboxSnapshot): ScreenBand | null {
+  return screenBand({
+    sessionExpired: false,
+    reportFailed:
+      snapshot.lastError?.kind === OutboxProblemKind.NEEDS_ATTENTION,
+    fileSkipped: false,
+    stuck:
+      snapshot.pendingMine > 0 &&
+      !snapshot.sendingNow &&
+      snapshot.lastError?.kind === OutboxProblemKind.RETRY_LATER,
+    offline: false,
+  });
+}
+
 /**
  * Under the header: «Cerrando sesión…» or the room's own band (a newer
  * version), then a report the server refused («Ver» opens Avisos) or reports
@@ -280,17 +294,7 @@ export function ReportBands(props: {
   onSendNow: () => void;
 }): React.JSX.Element {
   const { snapshot, signingOut } = props;
-  const band = screenBand({
-    sessionExpired: false,
-    reportFailed:
-      snapshot.lastError?.kind === OutboxProblemKind.NEEDS_ATTENTION,
-    fileSkipped: false,
-    stuck:
-      snapshot.pendingMine > 0 &&
-      !snapshot.sendingNow &&
-      snapshot.lastError?.kind === OutboxProblemKind.RETRY_LATER,
-    offline: false,
-  });
+  const band = bandOf(snapshot);
   return (
     <>
       {signingOut ? (
@@ -413,6 +417,7 @@ export function ReportPanel(props: {
                 }
                 accessibilityHint={photosSavedLine(photos)}
                 singleLine
+                soft
                 icon="camera"
                 variant={ButtonVariant.OUTLINE}
                 size={ButtonSize.XL}
@@ -425,6 +430,7 @@ export function ReportPanel(props: {
               <BigActionButton
                 label={CASA_COPIED_TEXTS.send}
                 singleLine
+                soft
                 icon="send"
                 variant={
                   report.canSend && primary === PrimaryAction.SEND

@@ -1,6 +1,7 @@
 /**
  * @jest-environment node
  */
+import { AccountStatus } from '~/features/people/types';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
 import { canOpen, LandingKind } from '../../src/onsite/auth/access';
@@ -407,5 +408,152 @@ describe('routeAfterSessionChange', () => {
     expect(
       change(SessionStatus.SIGNED_IN, SessionStatus.EXPIRED, ShellRoute.KLIMA),
     ).toBeNull();
+  });
+});
+
+describe('the phone’s own account in the entry decision', () => {
+  function deviceProfile(
+    role: UserRole | '' = UserRole.STOREKEEPER,
+    account: AccountStatus | null = AccountStatus.ACTIVE,
+  ): CachedProfile {
+    return {
+      user: { ...userWith(role), email: '' },
+      client: { reportScreen: true, minVersion: null, account },
+      savedAt: '2026-12-04T12:00:00.000Z',
+      claimantPersonaId: 1,
+    };
+  }
+  const signedIn = (profile: CachedProfile): AuthState => ({
+    status: SessionStatus.SIGNED_IN,
+    profile,
+  });
+  const decide = (auth: AuthState, faceProfiles: number | null = null) =>
+    decideEntry({
+      auth,
+      faceProfiles,
+      hasProject: false,
+      appVersion: APP_VERSION,
+    });
+
+  it('an account with a role opens the home of its role, as any session does', () => {
+    const decision = decide(signedIn(deviceProfile()));
+    expect(decision.route).toBe(ShellRoute.KLIMA);
+    expect(decision.klima).toMatchObject({ kind: LandingKind.SCREEN });
+  });
+
+  it('an account the server ended (her entry moved to another phone, or it was retired) opens «Entrar a reportar», with or without attendance profiles', () => {
+    for (const faceProfiles of [null, 0, 3]) {
+      expect(
+        decide(
+          { status: SessionStatus.EXPIRED, profile: deviceProfile() },
+          faceProfiles,
+        ),
+      ).toMatchObject({ route: ShellRoute.CEDULA, klima: null });
+    }
+  });
+
+  it('an account with no role has nothing to open: «No tienes acceso», never a home', () => {
+    const decision = decide(signedIn(deviceProfile('', null)));
+    expect(decision.route).toBe(ShellRoute.KLIMA);
+    expect(decision.klima).toMatchObject({ kind: LandingKind.NO_ACCESS });
+  });
+
+  it('with no session the phone opens as it always did, and an expired email session still opens Klima to re-enter', () => {
+    expect(
+      decide({ status: SessionStatus.SIGNED_OUT, profile: null }, 0).route,
+    ).toBe(ShellRoute.INICIO);
+    expect(
+      decide({ status: SessionStatus.SIGNED_OUT, profile: null }, 2).route,
+    ).toBe(ShellRoute.ASISTENCIA);
+    expect(
+      decide({
+        status: SessionStatus.EXPIRED,
+        profile: profileFor(UserRole.RESIDENT, true, null),
+      }).route,
+    ).toBe(ShellRoute.KLIMA);
+    expect(decide({ status: SessionStatus.EXPIRED, profile: null }).route).toBe(
+      ShellRoute.KLIMA,
+    );
+  });
+
+  it('an email session decides exactly as before, whatever account state a profile carries', () => {
+    for (const role of ROLES) {
+      const email = profileFor(role, true, null);
+      const withAccount: CachedProfile = {
+        ...email,
+        client: { ...email.client, account: AccountStatus.DEACTIVATED },
+      };
+      expect(decide(signedIn(withAccount), 1)).toEqual(
+        decide(signedIn(email), 1),
+      );
+    }
+  });
+
+  it('entering with a cédula (or the first time) opens Klima by itself once the session is live', () => {
+    for (const current of [ShellRoute.CEDULA, ShellRoute.PRIMERA_VEZ]) {
+      expect(
+        routeAfterSessionChange({
+          from: SessionStatus.EXPIRED,
+          to: SessionStatus.SIGNED_IN,
+          current,
+          hasFacialProfiles: true,
+        }),
+      ).toBe(ShellRoute.KLIMA);
+      expect(
+        routeAfterSessionChange({
+          from: SessionStatus.SIGNED_OUT,
+          to: SessionStatus.SIGNED_IN,
+          current,
+          hasFacialProfiles: true,
+        }),
+      ).toBe(ShellRoute.KLIMA);
+    }
+  });
+});
+
+describe('the home of an approved account that reports', () => {
+  function approved(
+    account: AccountStatus,
+    role: UserRole | '',
+    reportScreen: boolean,
+  ): AuthState {
+    return {
+      status: SessionStatus.SIGNED_IN,
+      profile: {
+        user: { ...userWith(role), email: '' },
+        client: { reportScreen, minVersion: null, account },
+        savedAt: '2026-12-04T12:00:00.000Z',
+        claimantPersonaId: 1,
+      },
+    };
+  }
+  const decide = (auth: AuthState) =>
+    decideEntry({
+      auth,
+      faceProfiles: 1,
+      hasProject: true,
+      appVersion: APP_VERSION,
+    });
+
+  it('an active account with a reporting role (the server now says reportScreen) lands on its report, not on «Usa la web»', () => {
+    for (const role of [
+      UserRole.RESIDENT,
+      UserRole.SAFETY_OFFICER,
+      UserRole.STOREKEEPER,
+    ]) {
+      const decision = decide(approved(AccountStatus.ACTIVE, role, true));
+      expect(decision.route).toBe(ShellRoute.KLIMA);
+      expect(decision.klima).toMatchObject({ kind: LandingKind.SCREEN });
+      expect(JSON.stringify(decision.klima)).not.toContain(
+        OnsiteScreen.USA_LA_WEB,
+      );
+    }
+  });
+
+  it('without the server’s switch the same account is sent to the web: the phone follows what the server says', () => {
+    const decision = decide(
+      approved(AccountStatus.ACTIVE, UserRole.STOREKEEPER, false),
+    );
+    expect(JSON.stringify(decision.klima)).toContain(OnsiteScreen.USA_LA_WEB);
   });
 });

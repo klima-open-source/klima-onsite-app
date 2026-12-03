@@ -55,7 +55,7 @@ function targetOf(file: string, specifier: string): string | null {
   return null;
 }
 
-/** What `src/ui` may import (amendments §2.2): React, React Native, vector icons, safe area, itself. */
+/** What `src/ui` may import (amendments §2.2): React, React Native, vector icons, safe area, the design system's tokens, itself. */
 function isAllowedForUi(file: string, specifier: string): boolean {
   if (specifier.startsWith('.')) {
     const target = path.resolve(path.dirname(file), specifier);
@@ -65,12 +65,13 @@ function isAllowedForUi(file: string, specifier: string): boolean {
     specifier === 'react' ||
     specifier === 'react-native' ||
     specifier.startsWith('react-native-vector-icons/') ||
-    specifier === 'react-native-safe-area-context'
+    specifier === 'react-native-safe-area-context' ||
+    specifier === '@klima-ds/tokens'
   );
 }
 
 describe('module boundaries', () => {
-  it('src/ui imports only react, react-native, vector icons, safe area and itself', () => {
+  it('src/ui imports only react, react-native, vector icons, safe area, the design-system tokens and itself', () => {
     const files = sourceFiles(path.join(root, 'src', 'ui'));
     expect(files.length).toBeGreaterThan(0);
     const offenders = files.flatMap(file =>
@@ -135,6 +136,18 @@ const FACIAL_DOORS = [
   path.join(FACIAL, 'bridge'),
 ];
 const FACIAL_TYPES_DOOR = path.join(FACIAL, 'navigation', 'types');
+/** The attendance's pictures (logo, icons) may be drawn by the Klima screens: only images, never code. */
+const FACIAL_ASSETS = path.join(FACIAL, 'assets');
+
+/**
+ * The one file outside `src/facial` that may read the attendance profile's cédula, and the only two services it
+ * may import for it (`docs/klima-onsite/2026-12-03-acceso-por-cedula.md` §C.3). Read-only; nothing broader.
+ */
+const IDENTITY_DOOR_FILE = path.join(SRC, 'shell', 'attendance-identity.ts');
+const IDENTITY_SERVICES = [
+  path.join(FACIAL, 'services', 'DatabaseService'),
+  path.join(FACIAL, 'services', 'SessionService'),
+];
 
 function reachesFacialThroughADoor(
   file: string,
@@ -144,6 +157,10 @@ function reachesFacialThroughADoor(
   const target = targetOf(file, specifier);
   if (target === null || !inside(target, FACIAL)) return true;
   if (FACIAL_DOORS.includes(target)) return true;
+  if (file === IDENTITY_DOOR_FILE && IDENTITY_SERVICES.includes(target)) {
+    return true;
+  }
+  if (inside(target, FACIAL_ASSETS) && /\.png$/.test(specifier)) return true;
   return target === FACIAL_TYPES_DOOR && typeOnly;
 }
 
@@ -255,6 +272,8 @@ describe('module boundaries: src/day, src/facial and the Klima code', () => {
       '../facial/constants/theme',
       '../facial/gate-texts',
       '@/facial/services/MLService',
+      '../facial/assets/model.onnx',
+      '../facial/assets/../services/SessionService',
     ]) {
       expect([bad, reachesFacialThroughADoor(file, bad, false)]).toEqual([
         bad,
@@ -262,6 +281,7 @@ describe('module boundaries: src/day, src/facial and the Klima code', () => {
       ]);
     }
     for (const good of [
+      '../facial/assets/sole_logo.png',
       '../facial/FacialGate',
       '../facial/navigation/FacialNavigator',
       '../facial/bridge',
@@ -276,6 +296,75 @@ describe('module boundaries: src/day, src/facial and the Klima code', () => {
     const types = '../facial/navigation/types';
     expect(reachesFacialThroughADoor(file, types, true)).toBe(true);
     expect(reachesFacialThroughADoor(file, types, false)).toBe(false);
+  });
+
+  it('exactly one file, src/shell/attendance-identity.ts, may import the attendance database and session services, and nothing else of the module', () => {
+    for (const service of [
+      '../facial/services/DatabaseService',
+      '../facial/services/SessionService',
+    ]) {
+      expect([
+        service,
+        reachesFacialThroughADoor(IDENTITY_DOOR_FILE, service, false),
+      ]).toEqual([service, true]);
+      // Any other file, in the same folder or not, is still refused.
+      for (const other of ['RootNavigator.tsx', 'entry.ts']) {
+        expect([
+          other,
+          service,
+          reachesFacialThroughADoor(
+            path.join(SRC, 'shell', other),
+            service,
+            false,
+          ),
+        ]).toEqual([other, service, false]);
+      }
+      expect(
+        reachesFacialThroughADoor(
+          path.join(SRC, 'onsite', 'account', 'use-claim.ts'),
+          '../../facial/services/' + path.basename(service),
+          false,
+        ),
+      ).toBe(false);
+    }
+    // Even that file reaches no other part of the module: not the backend, the models, the screens or the config.
+    for (const bad of [
+      '../facial/services/BackendService',
+      '../facial/services/MLService',
+      '../facial/services/LocationService',
+      '../facial/services/DemoService',
+      '../facial/screens/home/DashboardScreen',
+      '../facial/constants/app',
+    ]) {
+      expect([
+        bad,
+        reachesFacialThroughADoor(IDENTITY_DOOR_FILE, bad, false),
+      ]).toEqual([bad, false]);
+    }
+  });
+
+  it('the identity door exports one function, and only the navigator imports it', () => {
+    const surface = exportSurface(fs.readFileSync(IDENTITY_DOOR_FILE, 'utf8'));
+    expect(surface.values).toEqual(['readLinkIdentity']);
+    expect(surface.reexports).toBe(false);
+    const doorWithoutExtension = IDENTITY_DOOR_FILE.replace(/\.ts$/, '');
+    const importers = [
+      ...sourceFiles(SRC),
+      path.join(root, 'App.tsx'),
+      path.join(root, 'index.js'),
+    ].filter(file =>
+      specifiersOf(file).some(
+        specifier => targetOf(file, specifier) === doorWithoutExtension,
+      ),
+    );
+    // Only the navigator, which hands it to the screens: they never import the attendance module themselves.
+    expect(
+      importers
+        .map(file => path.relative(root, file))
+        .filter(
+          file => file !== path.join('src', 'shell', 'RootNavigator.tsx'),
+        ),
+    ).toEqual([]);
   });
 
   it('the type-only reader tells `import type` from a value import', () => {

@@ -166,6 +166,7 @@ jest.mock('../../src/shell/DiagnosticsScreen', () => {
 });
 
 import RootNavigator from '../../src/shell/RootNavigator';
+import { HOME_HEADER_TEST_ID, HomeHeader } from '../../src/ui/HomeHeader';
 import { SCREEN_HEADER_TEST_ID, ScreenHeader } from '../../src/ui/ScreenHeader';
 import { AttendanceProvider } from '../../src/shell/use-attendance-snapshot';
 
@@ -233,12 +234,18 @@ function front(
   const headers = renderer.root.findAll(
     node =>
       typeof node.type === 'string' &&
-      node.props.testID === SCREEN_HEADER_TEST_ID,
+      (node.props.testID === SCREEN_HEADER_TEST_ID ||
+        node.props.testID === HOME_HEADER_TEST_ID),
   );
-  // Up from the header's view to its ScreenHeader: the screen is what holds it.
+  // Up from the header's view to its component: the screen is what holds it
+  // (a home's header sits inside `HomeTop`, which the screen holds).
   let at: TestRenderer.ReactTestInstance | null = headers[headers.length - 1];
-  while (at && at.type !== ScreenHeader) at = at.parent;
-  return at?.parent as TestRenderer.ReactTestInstance;
+  while (at && at.type !== ScreenHeader && at.type !== HomeHeader) {
+    at = at.parent;
+  }
+  return (
+    at?.type === HomeHeader ? at.parent?.parent : at?.parent
+  ) as TestRenderer.ReactTestInstance;
 }
 
 function frontTexts(renderer: TestRenderer.ReactTestRenderer): string[] {
@@ -341,6 +348,41 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
       '/api/projects',
       expect.objectContaining({ sentAs: 'ana' }),
     );
+  });
+
+  it('a cédula session asks its project, its month and its requests as the PERSON, never as the account', async () => {
+    const base = resident().profile as NonNullable<AuthState['profile']>;
+    mockAuth = {
+      status: SessionStatus.SIGNED_IN,
+      profile: {
+        ...base,
+        user: {
+          ...base.user,
+          id: 'cuenta-ana',
+          email: '',
+          personId: 'persona-ana',
+        },
+        claimantPersonaId: 1,
+      },
+    } as AuthState;
+    mockOnTime = { month: '2026-12', onTime: 3, expected: 4 };
+    await openHome();
+    await settle();
+    for (const path of [
+      '/api/projects',
+      '/api/reports/on-time/mine',
+      '/api/blockers/mine',
+    ]) {
+      expect([
+        path,
+        mockRequest.mock.calls.some(
+          ([called, init]) => called === path && init?.sentAs === 'persona-ana',
+        ),
+        mockRequest.mock.calls.some(
+          ([called, init]) => called === path && init?.sentAs === 'cuenta-ana',
+        ),
+      ]).toEqual([path, true, false]);
+    }
   });
 
   it.each([
@@ -828,6 +870,17 @@ describe('Klima navigation: the reporter home and the screens it opens', () => {
 });
 
 describe('Klima navigation: the SST’s and the storekeeper’s homes', () => {
+  // The safety report is named for the moment of the day: the test says it at noon, whatever hour it runs.
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: new Date('2026-12-02T12:30:00-05:00'),
+      advanceTimers: true,
+    });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   function signedInAs(role: UserRole): AuthState {
     const base = resident();
     const profile = base.profile as NonNullable<AuthState['profile']>;
@@ -856,7 +909,7 @@ describe('Klima navigation: the SST’s and the storekeeper’s homes', () => {
   it('an SST opens on the SST home, and «Qué contar» shows the five safety points', async () => {
     const renderer = await openAs(
       UserRole.SAFETY_OFFICER,
-      'SST · 0054 · Magangué Occidente',
+      'Reporte de seguridad del mediodía',
     );
     tap(renderer, 'Qué contar');
     await flush();
@@ -871,11 +924,11 @@ describe('Klima navigation: the SST’s and the storekeeper’s homes', () => {
     );
     expect(pressBack()).toBe(true);
     await flush();
-    expect(frontTexts(renderer)).toContain('SST · 0054 · Magangué Occidente');
+    expect(frontTexts(renderer)).toContain('0054 · Magangué Occidente');
   });
 
   it('the storekeeper: the report one tap away; its «Qué contar», and back walks to the report, then home', async () => {
-    const renderer = await openAs(UserRole.STOREKEEPER, 'Almacén · 0054');
+    const renderer = await openAs(UserRole.STOREKEEPER, 'Reporte del almacén');
     tap(renderer, 'REPORTE DE AUDIO');
     await flush();
     expect(frontTexts(renderer)).toContain('Reporte del almacén');
@@ -897,7 +950,7 @@ describe('Klima navigation: the SST’s and the storekeeper’s homes', () => {
     // …and from the report, home.
     expect(pressBack()).toBe(true);
     await flush();
-    expect(frontTexts(renderer)).toContain('Almacén · 0054');
+    expect(frontTexts(renderer)).toContain('0054 · Magangué Occidente');
     expect(frontLabels(renderer)).toContain(
       'REPORTE DE AUDIO. Cómo va el almacén',
     );

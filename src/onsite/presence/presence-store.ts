@@ -91,6 +91,8 @@ export interface PresenceOwnerStore {
   /** When the record was paused because the server said the terms are not accepted; null when it is not. */
   pausedAt(): number | null;
   pause(at: number): void;
+  /** Ends the pause: the next cold start tries the record again (once). */
+  resume(): void;
 }
 
 export interface PresenceStore {
@@ -472,6 +474,10 @@ export function createPresenceStore(db: SqlDb): PresenceStore {
 
       pause(at) {
         writeKv(pausedKey, String(at));
+      },
+
+      resume() {
+        db.execute('DELETE FROM onsite_kv WHERE key = ?', [pausedKey]);
       },
     };
   }

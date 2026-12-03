@@ -10,7 +10,12 @@ import { HomeCards } from '../../../src/onsite/home/HomeCards';
 import type { AttendanceSummary } from '../../../src/onsite/home/casa';
 import type { OutboxSnapshot } from '../../../src/onsite/outbox/outbox-controller';
 import type { MonthOnTime } from '~/features/ranking/types';
-import { buttonLabels, render, rerender } from '../../../test-support/screen';
+import {
+  buttonLabels,
+  render,
+  rerender,
+  textsOf,
+} from '../../../test-support/screen';
 
 jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
 
@@ -62,7 +67,11 @@ function labels(
 }
 
 function jornada(marks: DayMark[], now = '15:10'): Jornada {
-  return jornadaOf({ marks, today: WED, now: new Date(`${WED}T${now}:00-05:00`) });
+  return jornadaOf({
+    marks,
+    today: WED,
+    now: new Date(`${WED}T${now}:00-05:00`),
+  });
 }
 
 const COMPLETE = [
@@ -87,6 +96,24 @@ describe('the home cards, with the hours of this phone — always whose', () => 
         ownerName: 'Juan Pérez',
       }),
     ).toContain('Jornada de Juan Pérez. Entrada 7:02 a. m. · lleva 8 h 08 min');
+  });
+
+  it('draws the sun with the entry and the moon with the exit inside the one card, which stays one button', () => {
+    const renderer = render(
+      cards(jornada([mark(MarkKind.ENTRADA, WED, '07:02')])),
+    );
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining([
+        'Jornada de Ana',
+        'Entrada',
+        '7:02 a. m.',
+        'Salida',
+        'Pendiente',
+      ]),
+    );
+    expect(
+      buttonLabels(renderer).filter(label => /Entrada|Salida/.test(label)),
+    ).toHaveLength(1);
   });
 
   it('hours nobody can be named for are not shown', () => {
@@ -114,9 +141,11 @@ describe('the home cards, with the hours of this phone — always whose', () => 
   it('two profiles on the phone: no number on «Mi registro»', () => {
     const shown = labels(jornada(COMPLETE), { ...ANA, profiles: 2 });
     expect(shown).toContain(PLAIN_RECORD);
-    expect(shown.some(label => /\d+ (h|min)/.test(label) && label.startsWith('Mi registro'))).toBe(
-      false,
-    );
+    expect(
+      shown.some(
+        label => /\d+ (h|min)/.test(label) && label.startsWith('Mi registro'),
+      ),
+    ).toBe(false);
   });
 
   it('after enrolling a second person, the home stops showing the number', () => {

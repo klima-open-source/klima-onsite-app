@@ -8,7 +8,8 @@
  * something was expected of her, then the month's estimated overtime, named,
  * only once a day of the month has an entry and an exit and the phone has a
  * single attendance profile; «Avisos» counts only the requests resolved since
- * the person last looked.
+ * the person last looked. «Foto del día» is one small card after all of them,
+ * where the person is asked for it.
  */
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -23,8 +24,12 @@ import { recordLine } from '../day/jornada-lines';
 import { avisosCardLine } from '../notices/requests';
 import { REQUESTS_TEXTS } from '../notices/texts';
 import { onTimeLine } from '../on-time/on-time';
+import { PhotoDayCard } from '../photo-day/PhotoDayCard';
+import type { PhotoDayView } from '../photo-day/PhotoDayCard';
+import { PhotoCardState } from '../photo-day/photo-day';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import type { AttendanceSummary } from './casa';
+import { LOOK_ICONS } from '../look/icons';
 import { CASA_TEXTS } from './texts';
 
 /** The coordinator's ruling: at least this much between the last action and the first card, against a gloved mis-tap. */
@@ -51,6 +56,8 @@ export function HomeCards(props: {
   disabled: boolean;
   /** «Qué contar», on a home whose report is recorded right there: its line and where it leads. */
   guide?: { line: string; onPress: () => void };
+  /** «Foto del día»: one small card after the others, only where the person is asked for it. */
+  photoDay?: PhotoDayView | null;
   onOpenJornada: () => void;
   onOpenAvisos: () => void;
   onOpenRecord: () => void;
@@ -69,6 +76,7 @@ export function HomeCards(props: {
             variant={CardVariant.PLAIN}
             title={CASA_TEXTS.guideTitle}
             line={guide.line}
+            icon="list"
             disabled={disabled}
             onPress={guide.onPress}
           />
@@ -85,6 +93,7 @@ export function HomeCards(props: {
       <StatusCard
         variant={CardVariant.PLAIN}
         title={CASA_TEXTS.avisosTitle}
+        image={LOOK_ICONS.bell}
         line={avisosCardLine(props.snapshot, props.resolved)}
         badge={
           props.resolved.length > 0
@@ -99,8 +108,10 @@ export function HomeCards(props: {
       />
       <View style={styles.gap} />
       <StatusCard
-        variant={CardVariant.NAVY}
+        // The one card with its own colour (the lime of a done day): «Mi registro» is what the person has earned, not another row.
+        variant={CardVariant.LIME}
         title={CASA_TEXTS.recordTitle}
+        image={LOOK_ICONS.person}
         line={
           record.length > 0
             ? record.join(RECORD_LINE_BREAK)
@@ -109,6 +120,16 @@ export function HomeCards(props: {
         disabled={disabled}
         onPress={props.onOpenRecord}
       />
+      {props.photoDay && props.photoDay.card.state !== PhotoCardState.HIDDEN ? (
+        <>
+          <View style={styles.gap} />
+          <PhotoDayCard
+            card={props.photoDay.card}
+            disabled={disabled}
+            onPress={props.photoDay.onPress}
+          />
+        </>
+      ) : null}
     </View>
   );
 }

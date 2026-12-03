@@ -98,9 +98,14 @@ describe('hasPermission', () => {
 })
 
 describe('the O&M permissions', () => {
-  // `presence:write` is every role's, and has its own block below.
+  // `presence:write` is every role's, the `people:` ones the approvers' and the `photos:` ones the obra's: each has its own block.
   const granted = (role: UserRole) =>
-    [...ROLE_PERMISSIONS[role]].filter((permission) => permission !== 'presence:write').toSorted()
+    [...ROLE_PERMISSIONS[role]]
+      .filter(
+        (permission) =>
+          permission !== 'presence:write' && !permission.startsWith('people:') && !permission.startsWith('photos:'),
+      )
+      .toSorted()
 
   it('an O&M technician holds exactly terms:accept, visits:create, visitors:report and usage:write', () => {
     expect(granted(UserRole.OM_TECHNICIAN)).toEqual(['terms:accept', 'usage:write', 'visitors:report', 'visits:create'])
@@ -192,7 +197,13 @@ describe('the visitors permissions', () => {
   it('everything else every role could do before is exactly as it was', () => {
     const withoutVisitors = (role: UserRole) =>
       [...ROLE_PERMISSIONS[role]]
-        .filter((permission) => !permission.startsWith('visitors:') && !permission.startsWith('presence:'))
+        .filter(
+          (permission) =>
+            !permission.startsWith('visitors:') &&
+            !permission.startsWith('presence:') &&
+            !permission.startsWith('photos:') &&
+            !permission.startsWith('people:'),
+        )
         .toSorted()
     const office = [
       'projects:read', 'board:read', 'ranking:read', 'notices:send', 'notices:read', 'usage:write', 'usage:read',
@@ -265,6 +276,9 @@ describe('the SST and the storekeeper', () => {
     'usage:write',
     'terms:accept',
     'presence:write',
+    // The photo of the day: both are asked for it, neither creates a point.
+    'photos:read',
+    'photos:capture',
   ].toSorted()
 
   it.each([UserRole.SAFETY_OFFICER, UserRole.STOREKEEPER])('%s holds exactly what reporting on a project needs', (role) => {
@@ -360,6 +374,95 @@ describe('the sidebar never offers a link the guard would refuse', () => {
         hasPermission(ROLE_PERMISSIONS, role, required!),
         `${role} sees "${item.title}" but would be refused at ${item.to}`,
       ).toBe(true)
+    }
+  })
+})
+
+describe('the people permissions', () => {
+  const PEOPLE_PERMISSIONS = [
+    'people:register',
+    'people:reset',
+    'people:retire',
+    'people:reinstate',
+    'people:move',
+    'people:link',
+    'people:erase',
+    'people:settings',
+  ] as const satisfies readonly Permission[]
+  const held = (role: string) =>
+    PEOPLE_PERMISSIONS.filter((permission) => hasPermission(ROLE_PERMISSIONS, role, permission))
+
+  it('the office holds all of them: registering, resetting, retiring, reinstating, moving and the switch', () => {
+    expect(held(UserRole.ADMIN)).toEqual([...PEOPLE_PERMISSIONS])
+  })
+
+  it('a resident registers, resets and retires, and never reinstates, moves or opens the way in', () => {
+    expect(held(UserRole.RESIDENT)).toEqual(['people:register', 'people:reset', 'people:retire'])
+  })
+
+  it('nobody else holds any of them, a regional leader included', () => {
+    for (const role of [
+      UserRole.COORDINATOR,
+      UserRole.QUALITY,
+      UserRole.REGIONAL_LEADER,
+      UserRole.OM_TECHNICIAN,
+      UserRole.SAFETY_OFFICER,
+      UserRole.STOREKEEPER,
+    ]) {
+      expect(held(role)).toEqual([])
+    }
+  })
+
+  it('an account with no role, a null one and an unknown one hold none', () => {
+    for (const role of ['', null, undefined, 'jefe_de_algo']) {
+      expect(held(role as string)).toEqual([])
+    }
+  })
+})
+
+describe('the photo of the day permissions', () => {
+  const matrix: Array<[UserRole, Permission, boolean]> = [
+    // The three reporting roles are asked for the photo; nobody else is.
+    [UserRole.RESIDENT, 'photos:capture', true],
+    [UserRole.SAFETY_OFFICER, 'photos:capture', true],
+    [UserRole.STOREKEEPER, 'photos:capture', true],
+    [UserRole.ADMIN, 'photos:capture', false],
+    [UserRole.COORDINATOR, 'photos:capture', false],
+    [UserRole.QUALITY, 'photos:capture', false],
+    [UserRole.REGIONAL_LEADER, 'photos:capture', false],
+    [UserRole.OM_TECHNICIAN, 'photos:capture', false],
+    // A point is created by the obra's resident (and an admin); a storekeeper and an SST cannot.
+    [UserRole.RESIDENT, 'photos:create', true],
+    [UserRole.ADMIN, 'photos:create', true],
+    [UserRole.STOREKEEPER, 'photos:create', false],
+    [UserRole.SAFETY_OFFICER, 'photos:create', false],
+    [UserRole.COORDINATOR, 'photos:create', false],
+    // Renaming and retiring: the admin alone.
+    [UserRole.ADMIN, 'photos:manage', true],
+    [UserRole.RESIDENT, 'photos:manage', false],
+    [UserRole.COORDINATOR, 'photos:manage', false],
+    // The fotograma: the office and the resident.
+    [UserRole.ADMIN, 'photos:watch', true],
+    [UserRole.COORDINATOR, 'photos:watch', true],
+    [UserRole.QUALITY, 'photos:watch', true],
+    [UserRole.RESIDENT, 'photos:watch', true],
+    [UserRole.STOREKEEPER, 'photos:watch', false],
+    [UserRole.SAFETY_OFFICER, 'photos:watch', false],
+    [UserRole.OM_TECHNICIAN, 'photos:watch', false],
+    // Reading a point and its reference: whoever sees an obra, never an O&M technician.
+    [UserRole.STOREKEEPER, 'photos:read', true],
+    [UserRole.COORDINATOR, 'photos:read', true],
+    [UserRole.OM_TECHNICIAN, 'photos:read', false],
+    [UserRole.REGIONAL_LEADER, 'photos:read', false],
+  ]
+
+  it.each(matrix)('%s %s the permission %s', (role, permission, expected) => {
+    expect(hasPermission(ROLE_PERMISSIONS, role, permission)).toBe(expected)
+  })
+
+  it('an unknown role holds none of them', () => {
+    for (const permission of ['photos:read', 'photos:capture', 'photos:create', 'photos:manage', 'photos:watch'] as const) {
+      expect(hasPermission(ROLE_PERMISSIONS, 'jefe_de_algo', permission)).toBe(false)
     }
   })
 })

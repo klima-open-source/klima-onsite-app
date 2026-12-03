@@ -18,6 +18,10 @@
     "web/app/utils/holidays.ts",
     "web/app/features/auth/schemas.ts",
     "web/app/features/auth/types.ts",
+    "web/app/features/auth/cedula.ts",
+    "web/app/features/auth/pin.ts",
+    "web/app/features/auth/activation-key.ts",
+    "web/app/features/people/types.ts",
     "web/app/features/assignments/home.ts",
     "web/app/features/assignments/types.ts",
     "web/app/features/assignments/labels.ts",
@@ -60,6 +64,9 @@
     "web/app/features/visits/rules.ts",
     "web/app/features/visits/types.ts",
     "web/app/features/visits/points.ts",
-    "web/app/features/visits/review.ts"
+    "web/app/features/visits/review.ts",
+    "web/app/features/fotograma/rules.ts",
+    "web/app/features/fotograma/schemas.ts",
+    "web/app/features/fotograma/types.ts"
   ]
 }
