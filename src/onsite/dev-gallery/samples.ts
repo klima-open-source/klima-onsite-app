@@ -498,7 +498,7 @@ export const SAMPLE_CLAIM = {
   filledLogin: { cedula: '', key: '', pin: '1357', pinRepeat: '', consent: false },
   filledFirstTime: {
     cedula: '',
-    key: '482916',
+    key: '48291637',
     pin: '2468',
     pinRepeat: '2468',
     consent: true,

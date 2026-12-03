@@ -12,6 +12,7 @@
  * (its arrow and the phone's back come home).
  */
 import React, { useEffect, useState } from 'react';
+import { activationKeyDigitsOf } from '~/features/auth/activation-key';
 import { BackHandler, ScrollView, StyleSheet, View } from 'react-native';
 import {
   SafeAreaInsetsContext,
@@ -38,6 +39,7 @@ import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import { ChangePinSheet } from '../account/ChangePinSheet';
+import { digitsOf, MAX_PIN_DIGITS } from '../account/pin-rules';
 import { DeleteAccountSheet } from '../account/DeleteAccountSheet';
 import { DeviceSignOutView } from '../account/DeviceSignOutSheet';
 import { DELETE_ACCOUNT_TEXTS } from '../account/texts';
@@ -144,6 +146,73 @@ function sampleController<T extends { notice?: EntryNotice | null }>(
   };
 }
 
+type EntrySamplePatch = {
+  stage?: EntryStage;
+  cedulaEditable?: boolean;
+  consentNeeded?: boolean;
+  notice?: EntryNotice | null;
+  form?: EntryForm;
+};
+
+/** A sample whose fields take typing (digits only, as the real ones), so the keypad, the key's grouping and its limits can be reviewed. */
+function useTypedForm(initial: EntryForm | undefined) {
+  const [form, setForm] = useState<EntryForm>(initial ?? EMPTY_ENTRY_FORM);
+  return {
+    form,
+    setCedula: (value: string) =>
+      setForm(current => ({ ...current, cedula: digitsOf(value, 16) })),
+    setKey: (value: string) =>
+      setForm(current => ({ ...current, key: activationKeyDigitsOf(value) })),
+    setPin: (value: string) =>
+      setForm(current => ({
+        ...current,
+        pin: digitsOf(value, MAX_PIN_DIGITS),
+      })),
+    setPinRepeat: (value: string) =>
+      setForm(current => ({
+        ...current,
+        pinRepeat: digitsOf(value, MAX_PIN_DIGITS),
+      })),
+    setConsent: (accepted: boolean) =>
+      setForm(current => ({ ...current, consent: accepted })),
+  };
+}
+
+function LoginSample(props: {
+  patch: EntrySamplePatch;
+  ended: string | null;
+}): React.JSX.Element {
+  const typed = useTypedForm(props.patch.form);
+  return (
+    <LoginView
+      controller={sampleController({ ...props.patch, ...typed })}
+      ended={props.ended}
+      onFirstTime={noop}
+      onBack={noop}
+      onOpenAttendance={noop}
+      onOffice={noop}
+    />
+  );
+}
+
+function FirstTimeSample(props: {
+  patch: EntrySamplePatch;
+}): React.JSX.Element {
+  const typed = useTypedForm(props.patch.form);
+  return (
+    <FirstTimeView
+      controller={sampleController({
+        consentNeeded: true,
+        ...props.patch,
+        ...typed,
+      })}
+      onBack={noop}
+      onOpenAttendance={noop}
+      onOffice={noop}
+    />
+  );
+}
+
 function login(
   patch: {
     stage?: EntryStage;
@@ -155,34 +224,11 @@ function login(
   } = {},
 ): React.JSX.Element {
   const { ended, ...controller } = patch;
-  return (
-    <LoginView
-      controller={sampleController(controller)}
-      ended={ended ?? null}
-      onFirstTime={noop}
-      onBack={noop}
-      onOpenAttendance={noop}
-      onOffice={noop}
-    />
-  );
+  return <LoginSample patch={controller} ended={ended ?? null} />;
 }
 
-function firstTime(
-  patch: {
-    stage?: EntryStage;
-    cedulaEditable?: boolean;
-    notice?: EntryNotice | null;
-    form?: EntryForm;
-  } = {},
-): React.JSX.Element {
-  return (
-    <FirstTimeView
-      controller={sampleController({ consentNeeded: true, ...patch })}
-      onBack={noop}
-      onOpenAttendance={noop}
-      onOffice={noop}
-    />
-  );
+function firstTime(patch: EntrySamplePatch = {}): React.JSX.Element {
+  return <FirstTimeSample patch={patch} />;
 }
 
 function locked(

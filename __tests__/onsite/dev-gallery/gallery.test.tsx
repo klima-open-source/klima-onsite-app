@@ -148,6 +148,24 @@ describe('the development gallery', () => {
     expect(buttonLabels(renderer)).not.toContain('Cambiar mi PIN');
   });
 
+  it('the filled «Primera vez» has the 8-digit key in two groups of four, and its fields take typing (digits only)', () => {
+    const renderer = render(<GalleryScreen onBack={jest.fn()} />);
+    const title = buttonLabels(renderer).find(label =>
+      label.startsWith('Primera vez · lleno'),
+    ) as string;
+    expect(title).toBeDefined();
+    press(renderer, title);
+    const key = () =>
+      renderer.root.find(
+        n =>
+          n.props.accessibilityLabel === 'Clave temporal (8 números)' &&
+          typeof n.props.onChangeText === 'function',
+      );
+    expect(key().props.value).toBe('4829 1637');
+    act(() => key().props.onChangeText('12a3 4567 89'));
+    expect(key().props.value).toBe('1234 5678');
+  });
+
   it('shows every state of «Entrar a reportar», «Primera vez» and «Cambiar mi PIN», with made-up people only', () => {
     const renderer = render(<GalleryScreen onBack={jest.fn()} />);
     const shown = (state: string) => {
