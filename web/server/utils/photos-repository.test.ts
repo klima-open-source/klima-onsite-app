@@ -2,7 +2,7 @@ import type { H3Event } from 'h3'
 import type * as Supabase from '~~/server/utils/supabase'
 import { FetchError } from 'ofetch'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { PhotoFraming } from '~/features/photos/types'
+import { PhotoFraming } from '~/features/fotograma/types'
 import {
   addFrame,
   createPoint,

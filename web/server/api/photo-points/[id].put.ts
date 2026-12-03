@@ -1,4 +1,4 @@
-import { PhotoPointEditSchema } from '~/features/photos/schemas'
+import { PhotoPointEditSchema } from '~/features/fotograma/schemas'
 import { editPoint } from '~~/server/utils/photos-repository'
 import { parseOrRefuse, requireIdParam } from '~~/server/utils/request'
 

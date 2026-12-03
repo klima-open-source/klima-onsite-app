@@ -1,11 +1,11 @@
 /** The shape of what travels to the server for «Foto del día», validated on both sides. */
 import { z } from 'zod'
-import { PhotoFraming } from '~/features/photos/types'
+import { PhotoFraming } from '~/features/fotograma/types'
 import {
   PHOTO_POINT_HINT_MAX,
   PHOTO_POINT_NAME_MAX,
   PHOTOS_PAGE_SIZE,
-} from '~/features/photos/rules'
+} from '~/features/fotograma/rules'
 
 const name = z
   .string()

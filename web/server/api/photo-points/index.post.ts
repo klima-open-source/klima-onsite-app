@@ -1,5 +1,5 @@
-import { NewPhotoPointSchema } from '~/features/photos/schemas'
-import { PhotoPointField } from '~/features/photos/rules'
+import { NewPhotoPointSchema } from '~/features/fotograma/schemas'
+import { PhotoPointField } from '~/features/fotograma/rules'
 import { createPoint } from '~~/server/utils/photos-repository'
 import { readPhotoUpload } from '~~/server/utils/photo-upload'
 import { parseOrRefuse } from '~~/server/utils/request'

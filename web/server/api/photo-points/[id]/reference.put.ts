@@ -1,4 +1,4 @@
-import { PhotoReferenceChangeSchema } from '~/features/photos/schemas'
+import { PhotoReferenceChangeSchema } from '~/features/fotograma/schemas'
 import { setReference } from '~~/server/utils/photos-repository'
 import { parseOrRefuse, requireIdParam } from '~~/server/utils/request'
 

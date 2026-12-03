@@ -1,4 +1,4 @@
-import { PhotosPageQuerySchema } from '~/features/photos/schemas'
+import { PhotosPageQuerySchema } from '~/features/fotograma/schemas'
 import { listPoints } from '~~/server/utils/photos-repository'
 import { parseOrRefuse } from '~~/server/utils/request'
 

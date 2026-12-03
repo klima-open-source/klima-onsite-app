@@ -9,11 +9,11 @@
  */
 import type { H3Event } from 'h3'
 import type { Page } from '~/features/assignments/types'
-import type { NewPhotoPoint, PhotoPointEdit } from '~/features/photos/schemas'
-import type { PhotoPoint, TodayPhotoPoints } from '~/features/photos/types'
+import type { NewPhotoPoint, PhotoPointEdit } from '~/features/fotograma/schemas'
+import type { PhotoPoint, TodayPhotoPoints } from '~/features/fotograma/types'
 import { FetchError } from 'ofetch'
 import { z } from 'zod'
-import { PhotoFraming } from '~/features/photos/types'
+import { PhotoFraming } from '~/features/fotograma/types'
 import { apiError } from '~~/server/utils/api-error'
 import { downloadReportMedia } from '~~/server/utils/reports-repository'
 import {

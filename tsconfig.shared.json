@@ -63,6 +63,9 @@
     "web/app/features/visits/rules.ts",
     "web/app/features/visits/types.ts",
     "web/app/features/visits/points.ts",
-    "web/app/features/visits/review.ts"
+    "web/app/features/visits/review.ts",
+    "web/app/features/fotograma/rules.ts",
+    "web/app/features/fotograma/schemas.ts",
+    "web/app/features/fotograma/types.ts"
   ]
 }

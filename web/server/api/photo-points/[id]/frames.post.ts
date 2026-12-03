@@ -1,6 +1,6 @@
 import { logger } from '~/core/logger'
-import { PhotoFrameField } from '~/features/photos/rules'
-import { NewPhotoFrameSchema } from '~/features/photos/schemas'
+import { PhotoFrameField } from '~/features/fotograma/rules'
+import { NewPhotoFrameSchema } from '~/features/fotograma/schemas'
 import { correctedCapturedAt } from '~/features/reports/moments'
 import { afterResponse } from '~~/server/utils/after-response'
 import { readPhotoUpload } from '~~/server/utils/photo-upload'
