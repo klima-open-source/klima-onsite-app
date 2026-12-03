@@ -1,12 +1,13 @@
 import type { ReportMoment, ReportType } from '~/features/reports/types';
 import type { Landing, LandingKind } from '../auth/access';
+import type { PhotoFlowMode } from '../photo-day/photo-day';
 
 /**
  * Klima's own stack. `CASA` shows whatever the session decides (the role's
  * home, the restoring skeleton, «No tienes acceso.» or the expired-session
  * door). The reporter's home (and the store's) opens the others over it,
  * never more than two levels deep: Casa → Jornada · Qué contar · Avisos · Mi
- * registro → Qué registra la app · Mi cuenta. Back (the header's arrow or the
+ * registro → Qué registra la app · Mi cuenta; «Foto del día» opens from its card over the Casa. Back (the header's arrow or the
  * phone's) returns one level; MARCAR, on «Jornada», leaves for attendance,
  * whose way back lands on the Casa.
  */
@@ -18,6 +19,7 @@ export enum OnsiteRoute {
   REGISTRO = 'Registro',
   QUE_REGISTRA = 'QueRegistra',
   CUENTA = 'Cuenta',
+  FOTO = 'Foto',
 }
 
 export type OnsiteStackParams = {
@@ -29,6 +31,8 @@ export type OnsiteStackParams = {
   [OnsiteRoute.REGISTRO]: undefined;
   [OnsiteRoute.QUE_REGISTRA]: undefined;
   [OnsiteRoute.CUENTA]: undefined;
+  /** «Foto del día»: taking the photo of the point the card asked about, or creating a point. */
+  [OnsiteRoute.FOTO]: { mode: PhotoFlowMode };
 };
 
 /** What Klima's first room shows: a screen that exists natively, or one of the session's own states. */

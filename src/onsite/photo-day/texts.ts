@@ -36,6 +36,7 @@ export const PHOTO_TEXTS = {
 
   /** Over the camera, with the reference as a ghost. */
   matchGuide: 'Párate donde se tomó la primera foto y haz coincidir la silueta.',
+  referenceGuide: 'Párate donde se va a tomar la foto cada día y toma la referencia.',
   hideGhost: 'Ocultar guía',
   showGhost: 'Mostrar guía',
   otherFraming: 'Otro encuadre',
@@ -50,5 +51,6 @@ export const PHOTO_TEXTS = {
   send: 'Enviar foto',
   retake: 'Repetir',
   sentQueued: 'Guardada. Se envía cuando haya señal.',
+  savingPhoto: 'Guardando la foto…',
   notSaved: 'No se pudo guardar la foto. Toma otra.',
 } as const;

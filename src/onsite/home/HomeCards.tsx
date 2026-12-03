@@ -8,7 +8,8 @@
  * something was expected of her, then the month's estimated overtime, named,
  * only once a day of the month has an entry and an exit and the phone has a
  * single attendance profile; «Avisos» counts only the requests resolved since
- * the person last looked.
+ * the person last looked. «Foto del día» is one small card after all of them,
+ * where the person is asked for it.
  */
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -23,6 +24,9 @@ import { recordLine } from '../day/jornada-lines';
 import { avisosCardLine } from '../notices/requests';
 import { REQUESTS_TEXTS } from '../notices/texts';
 import { onTimeLine } from '../on-time/on-time';
+import { PhotoDayCard } from '../photo-day/PhotoDayCard';
+import type { PhotoDayView } from '../photo-day/PhotoDayCard';
+import { PhotoCardState } from '../photo-day/photo-day';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
 import type { AttendanceSummary } from './casa';
 import { LOOK_ICONS } from '../look/icons';
@@ -52,6 +56,8 @@ export function HomeCards(props: {
   disabled: boolean;
   /** «Qué contar», on a home whose report is recorded right there: its line and where it leads. */
   guide?: { line: string; onPress: () => void };
+  /** «Foto del día»: one small card after the others, only where the person is asked for it. */
+  photoDay?: PhotoDayView | null;
   onOpenJornada: () => void;
   onOpenAvisos: () => void;
   onOpenRecord: () => void;
@@ -114,6 +120,16 @@ export function HomeCards(props: {
         disabled={disabled}
         onPress={props.onOpenRecord}
       />
+      {props.photoDay && props.photoDay.card.state !== PhotoCardState.HIDDEN ? (
+        <>
+          <View style={styles.gap} />
+          <PhotoDayCard
+            card={props.photoDay.card}
+            disabled={disabled}
+            onPress={props.photoDay.onPress}
+          />
+        </>
+      ) : null}
     </View>
   );
 }

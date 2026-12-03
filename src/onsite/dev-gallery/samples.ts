@@ -25,6 +25,7 @@ import {
   VarianceReason,
 } from '~/features/reports/types';
 import type { MyBlocker } from '~/features/reports/types';
+import type { TodayPhotoPoint } from '~/features/fotograma/types';
 import { UserRole } from '~/types/user';
 import type { User } from '~/types/user';
 import { todayIn } from '~/utils/date';
@@ -48,6 +49,8 @@ import {
 } from '../report/capture-keeper';
 import type { PendingCapture } from '../report/capture-keeper';
 import { CAPTURE_TEXTS } from '../report/texts';
+import { PhotoCardState } from '../photo-day/photo-day';
+import type { PhotoCard } from '../photo-day/photo-day';
 
 export const SAMPLE_USER: User = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -500,3 +503,26 @@ export const SAMPLE_CLAIM = {
     consent: true,
   },
 } as const;
+
+/** The point «Foto del día» asks about in the gallery. */
+export const SAMPLE_PHOTO_POINT: TodayPhotoPoint = {
+  id: '00000000-0000-4000-8000-0000000000a1',
+  name: 'Entrada',
+  hint: 'Desde el portón, mirando a la mesa 1',
+  covered: false,
+};
+
+/** The card in each of its states, as the home shows it. */
+export const SAMPLE_PHOTO_CARDS: Record<
+  'create' | 'ask' | 'covered' | 'queued',
+  PhotoCard
+> = {
+  create: { state: PhotoCardState.CREATE, point: null },
+  ask: { state: PhotoCardState.ASK, point: SAMPLE_PHOTO_POINT },
+  covered: { state: PhotoCardState.COVERED, point: null },
+  queued: { state: PhotoCardState.QUEUED, point: SAMPLE_PHOTO_POINT },
+};
+
+/** One grey pixel: stands in for the reference and for the photo, which the gallery never takes. */
+export const SAMPLE_PHOTO_URI =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mO0trb+DwAEVgJkSbZHrwAAAABJRU5ErkJggg==';

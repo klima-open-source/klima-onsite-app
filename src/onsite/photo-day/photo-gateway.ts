@@ -39,7 +39,8 @@ export interface FrameGateway {
   uploadFrame(frame: QueuedFrame, file: FrameFile): Promise<void>;
 }
 
-const TodaySchema = z.object({
+/** What the server answers to «today»: shared with the copy kept on the phone. */
+export const TodaySchema = z.object({
   today: z.string(),
   projectId: z.string().nullable(),
   points: z.array(

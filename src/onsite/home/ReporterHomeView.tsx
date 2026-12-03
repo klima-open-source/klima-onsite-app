@@ -31,6 +31,7 @@ import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
 import type { User } from '~/types/user';
 import type { OutboxSnapshot } from '../outbox/outbox-controller';
+import type { PhotoDayView } from '../photo-day/PhotoDayCard';
 import {
   guideLine,
   momentOnScreen,
@@ -77,6 +78,8 @@ export interface ReporterHomeViewProps {
   signingOut: boolean;
   /** A band of the room around it (a newer version), under the header. */
   notice?: React.ReactNode;
+  /** «Foto del día», the last card; null or absent where the person is not asked for it. */
+  photoDay?: PhotoDayView | null;
   onOpenCamera: () => void;
   onSendNow: () => void;
   onOpenJornada: () => void;
@@ -154,6 +157,7 @@ export function ReporterHomeView(
             snapshot={props.snapshot}
             resolved={props.resolved}
             disabled={signingOut}
+            photoDay={props.photoDay}
             guide={{
               line: guideLine(type),
               onPress: () => props.onOpenGuide(moment, type),

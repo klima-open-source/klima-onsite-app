@@ -68,6 +68,11 @@ import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
 import { PendingReason } from '../report/capture-keeper';
 import { EntryScreen } from '../../shell/EntryScreen';
 import { RenameNoticeSheet } from '../../shell/RenameNotice';
+import { FrameConfirmScreen } from '../photo-day/FrameConfirmScreen';
+import { CreatePointView } from '../photo-day/CreatePointView';
+import { PointCameraView } from '../photo-day/PointCameraView';
+import type { PhotoCard } from '../photo-day/photo-day';
+import { PhotoFraming } from '~/features/fotograma/types';
 import { StoreHomeView } from '../store/StoreHomeView';
 import { StoreReportScreen } from '../store/StoreReportScreen';
 import {
@@ -81,6 +86,9 @@ import {
   SAMPLE_ON_TIME,
   SAMPLE_REQUESTS,
   SAMPLE_RESOLVED,
+  SAMPLE_PHOTO_CARDS,
+  SAMPLE_PHOTO_POINT,
+  SAMPLE_PHOTO_URI,
   SAMPLE_PROJECT,
   SAMPLE_USER_OF,
   SAMPLE_REPORTS,
@@ -89,6 +97,7 @@ import {
   STUCK_OUTBOX,
   UNREAD_OUTBOX,
 } from './samples';
+import { PHOTO_TEXTS } from '../photo-day/texts';
 import { GALLERY_TEXTS } from './texts';
 
 const noop = () => undefined;
@@ -227,6 +236,10 @@ const styles = StyleSheet.create({
     borderBottomColor: JORNADA_COLORS.avisoBorde,
   },
   fill: { flex: 1 },
+  cameraStandIn: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: JORNADA_COLORS.camaraFondo,
+  },
 });
 
 function home(
@@ -237,6 +250,7 @@ function home(
   jornada: Jornada | null = null,
   resolved: readonly MyBlocker[] = [],
   onTime: MonthOnTime | null = null,
+  photoCard: PhotoCard | null = null,
 ): React.JSX.Element {
   return (
     <ReporterHomeView
@@ -250,6 +264,7 @@ function home(
       resolved={resolved}
       report={report}
       signingOut={signingOut}
+      photoDay={photoCard ? { card: photoCard, onPress: noop } : null}
       onOpenCamera={noop}
       onSendNow={noop}
       onOpenJornada={noop}
@@ -355,6 +370,33 @@ function storeReport(
   );
 }
 
+/** The camera of «Foto del día» with a plain dark stand-in for the live preview: the gallery never opens the camera. */
+function photoCamera(
+  framing: PhotoFraming,
+  ghost: boolean,
+  ghostShown = true,
+): React.JSX.Element {
+  return (
+    <PointCameraView
+      preview={<View style={styles.cameraStandIn} />}
+      ghostUri={ghost ? SAMPLE_PHOTO_URI : null}
+      framing={framing}
+      ghostShown={ghostShown}
+      guidance={PHOTO_TEXTS.matchGuide}
+      hint={SAMPLE_PHOTO_POINT.hint}
+      blocked={null}
+      problem={null}
+      busy={false}
+      canShoot
+      showsPreview
+      onToggleGhost={noop}
+      onChangeFraming={noop}
+      onShoot={noop}
+      onCancel={noop}
+    />
+  );
+}
+
 /** Every state the gallery shows, by name; `back` returns to the list (for a sheet that covers the banner). */
 const STATES: ReadonlyArray<{
   title: string;
@@ -389,6 +431,136 @@ const STATES: ReadonlyArray<{
   {
     title: 'Casa · cerrando sesión',
     render: () => home(SAMPLE_REPORTS.idle, QUIET_OUTBOX, true),
+  },
+  {
+    title: 'Foto del día · tarjeta · la obra no tiene puntos (residente)',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        [],
+        null,
+        SAMPLE_PHOTO_CARDS.create,
+      ),
+  },
+  {
+    title: 'Foto del día · tarjeta · pide la foto',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        [],
+        null,
+        SAMPLE_PHOTO_CARDS.ask,
+      ),
+  },
+  {
+    title: 'Foto del día · tarjeta · lista por hoy',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        QUIET_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        [],
+        null,
+        SAMPLE_PHOTO_CARDS.covered,
+      ),
+  },
+  {
+    title: 'Foto del día · tarjeta · guardada, sin señal',
+    render: () =>
+      home(
+        SAMPLE_REPORTS.idle,
+        STUCK_OUTBOX,
+        false,
+        ReportType.SITE,
+        null,
+        [],
+        null,
+        SAMPLE_PHOTO_CARDS.queued,
+      ),
+  },
+  {
+    title: 'Foto del día · crear un punto',
+    render: () => (
+      <CreatePointView
+        name=""
+        hint=""
+        photoUri={null}
+        busy={false}
+        problem={null}
+        onName={noop}
+        onHint={noop}
+        onTakePhoto={noop}
+        onSave={noop}
+        onBack={noop}
+      />
+    ),
+  },
+  {
+    title: 'Foto del día · crear un punto · con la referencia, sin señal',
+    render: () => (
+      <CreatePointView
+        name="Entrada"
+        hint="Desde el portón, mirando a la mesa 1"
+        photoUri={SAMPLE_PHOTO_URI}
+        busy={false}
+        problem={PHOTO_TEXTS.needSignal}
+        onName={noop}
+        onHint={noop}
+        onTakePhoto={noop}
+        onSave={noop}
+        onBack={noop}
+      />
+    ),
+  },
+  {
+    title: 'Foto del día · cámara con la referencia en transparencia',
+    render: () => photoCamera(PhotoFraming.SAME, true),
+  },
+  {
+    title: 'Foto del día · cámara · guía oculta',
+    render: () => photoCamera(PhotoFraming.SAME, true, false),
+  },
+  {
+    title: 'Foto del día · cámara · otro encuadre',
+    render: () => photoCamera(PhotoFraming.DIFFERENT, true),
+  },
+  {
+    title: 'Foto del día · confirmar, junto a la referencia',
+    render: () => (
+      <FrameConfirmScreen
+        photoUri={SAMPLE_PHOTO_URI}
+        referenceUri={SAMPLE_PHOTO_URI}
+        framing={PhotoFraming.SAME}
+        busy={false}
+        problem={null}
+        onSend={noop}
+        onRetake={noop}
+      />
+    ),
+  },
+  {
+    title: 'Foto del día · confirmar, otro encuadre',
+    render: () => (
+      <FrameConfirmScreen
+        photoUri={SAMPLE_PHOTO_URI}
+        referenceUri={SAMPLE_PHOTO_URI}
+        framing={PhotoFraming.DIFFERENT}
+        busy={false}
+        problem={null}
+        onSend={noop}
+        onRetake={noop}
+      />
+    ),
   },
   {
     title: 'Buscando tu obra (sin señal)',

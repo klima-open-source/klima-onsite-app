@@ -19,6 +19,8 @@ import { RequestsProvider } from '../notices/use-my-requests';
 import { onTimeShown } from '../on-time/on-time';
 import { OnTimeProvider, useMyOnTime } from '../on-time/use-my-on-time';
 import { WhatWeRecordScreen } from '../home/WhatWeRecordScreen';
+import { PhotoDayFlow } from '../photo-day/PhotoDayFlow';
+import { isAskedForPhoto, PhotoDayProvider } from '../photo-day/use-photo-day';
 import { PresenceIntroStep } from '../presence/presence-controller';
 import { PresenceIntroScreen } from '../presence/PresenceIntroScreen';
 import { usePresenceChoice, usePresenceIntro } from '../presence/usePresence';
@@ -64,7 +66,9 @@ export default function OnsiteNavigator(
         <HoursReadOnReturn />
         <RequestsProvider userId={homeUser?.id ?? null}>
           <OnTimeProvider userId={homeUser?.id ?? null}>
-            <Screens {...props} />
+            <PhotoDayProvider user={isAskedForPhoto(homeUser) ? homeUser : null}>
+              <Screens {...props} />
+            </PhotoDayProvider>
           </OnTimeProvider>
         </RequestsProvider>
       </JornadaProvider>
@@ -107,6 +111,7 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
                 navigation.navigate(OnsiteRoute.GUIA, { moment, type }),
               onOpenAvisos: () => navigation.navigate(OnsiteRoute.AVISOS),
               onOpenRecord: () => navigation.navigate(OnsiteRoute.REGISTRO),
+              onOpenPhoto: mode => navigation.navigate(OnsiteRoute.FOTO, { mode }),
             }}
           />
         )}
@@ -150,6 +155,18 @@ function Screens(props: OnsiteNavigatorProps): React.JSX.Element {
         {({ navigation }) => (
           <WhatWeRecordRoute onBack={() => navigation.goBack()} />
         )}
+      </Stack.Screen>
+      <Stack.Screen name={OnsiteRoute.FOTO}>
+        {({ navigation, route }) =>
+          props.user && props.project ? (
+            <PhotoDayFlow
+              mode={route.params.mode}
+              user={props.user}
+              project={props.project}
+              onDone={() => navigation.goBack()}
+            />
+          ) : null
+        }
       </Stack.Screen>
       <Stack.Screen name={OnsiteRoute.CUENTA}>
         {({ navigation }) =>

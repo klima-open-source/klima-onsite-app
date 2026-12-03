@@ -27,6 +27,12 @@ export enum PhotoCardState {
   COVERED = 'covered',
 }
 
+/** What the card opens: taking the photo of a point, or creating the first point. */
+export enum PhotoFlowMode {
+  CAPTURE = 'capture',
+  CREATE = 'create',
+}
+
 export interface PhotoCard {
   state: PhotoCardState;
   /** The point the card is about; null for `HIDDEN`, `CREATE` and `COVERED`. */
