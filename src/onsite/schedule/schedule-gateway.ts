@@ -53,7 +53,13 @@ export const ProjectScheduleSchema = z.object({
     .default([]),
   plannedOperationDate: z.string().nullable().default(null),
   supplies: z
-    .array(z.object({ name: z.string(), text: z.string() }))
+    .array(
+      z.object({
+        name: z.string().max(NAME_MAX),
+        text: z.string().max(SUPPLY_TEXT_MAX),
+      }),
+    )
+    .max(MAX_SUPPLIES)
     .default([]),
   syncedAt: z.string().nullable(),
 });

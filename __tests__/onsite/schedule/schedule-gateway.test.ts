@@ -106,6 +106,20 @@ describe('the schedule on the wire', () => {
       { ...ANSWER, activities: [{ name: 'X', edt: '1', progress: 130 }] },
     ],
     ['a supply with no text', { ...ANSWER, supplies: [{ name: 'Paneles' }] }],
+    [
+      'a supply text past what the server keeps',
+      { ...ANSWER, supplies: [{ name: 'Paneles', text: 'x'.repeat(241) }] },
+    ],
+    [
+      'more supplies than the server keeps',
+      {
+        ...ANSWER,
+        supplies: Array.from({ length: 61 }, (_, i) => ({
+          name: `S${i}`,
+          text: 'x',
+        })),
+      },
+    ],
   ])('refuses %s whole', async (_name, answer) => {
     const { api } = apiAnswering(answer);
     await expect(fetchMySchedule(api, 'p', PROJECT)).rejects.toBeInstanceOf(
