@@ -202,6 +202,23 @@ export function createOnsiteApi(deps: {
     });
   }
 
+  /**
+   * The ONE rule for «only as whom»: read from the token itself, right before it is put on the wire, translated to the
+   * owner key by the session (a phone's own account is its person), and compared with the key the caller was given.
+   * A token whose person cannot be read is not someone else's: it is its own failure (UNAUTHORIZED all the same, so the
+   * run stops and retries later). Requests and downloads both go through here, so they cannot diverge.
+   */
+  function checkSentAs(token: string, sentAs: string | undefined): void {
+    if (sentAs === undefined) return;
+    const sub = jwtClaims(token)?.sub;
+    if (typeof sub !== 'string') {
+      throw new AppError('UNAUTHORIZED', MESSAGE_TOKEN_UNREADABLE);
+    }
+    if ((tokens.ownerOf?.(sub) ?? sub) !== sentAs) {
+      throw new AppError('UNAUTHORIZED', MESSAGE_NOT_THEIR_SESSION);
+    }
+  }
+
   async function attempt<T>(
     path: string,
     init: OnsiteRequest,
@@ -212,19 +229,7 @@ export function createOnsiteApi(deps: {
     const sameEpoch = () => {
       if (tokens.epoch() !== epoch) throw new AppError('UNAUTHORIZED');
     };
-    // Read from the token itself, right before it is put on the wire. A token
-    // whose person cannot be read is not someone else's: it is its own failure
-    // (UNAUTHORIZED all the same, so the run stops and retries later).
-    const sentAsAsked = (token: string) => {
-      if (init.sentAs === undefined) return;
-      const sub = jwtClaims(token)?.sub;
-      if (typeof sub !== 'string') {
-        throw new AppError('UNAUTHORIZED', MESSAGE_TOKEN_UNREADABLE);
-      }
-      if ((tokens.ownerOf?.(sub) ?? sub) !== init.sentAs) {
-        throw new AppError('UNAUTHORIZED', MESSAGE_NOT_THEIR_SESSION);
-      }
-    };
+    const sentAsAsked = (token: string) => checkSentAs(token, init.sentAs);
     const used = await tokens.accessToken();
     sameEpoch();
     if (!used) throw new AppError('UNAUTHORIZED');
@@ -297,16 +302,7 @@ export function createOnsiteApi(deps: {
     const sameEpoch = () => {
       if (tokens.epoch() !== epoch) throw new AppError('UNAUTHORIZED');
     };
-    const sentAsAsked = (token: string) => {
-      if (init.sentAs === undefined) return;
-      const sub = jwtClaims(token)?.sub;
-      if (typeof sub !== 'string') {
-        throw new AppError('UNAUTHORIZED', MESSAGE_TOKEN_UNREADABLE);
-      }
-      if (sub !== init.sentAs) {
-        throw new AppError('UNAUTHORIZED', MESSAGE_NOT_THEIR_SESSION);
-      }
-    };
+    const sentAsAsked = (token: string) => checkSentAs(token, init.sentAs);
     const used = await tokens.accessToken();
     sameEpoch();
     if (!used) throw new AppError('UNAUTHORIZED');

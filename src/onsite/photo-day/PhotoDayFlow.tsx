@@ -26,11 +26,11 @@ import { createFramesQueue } from './frames-queue';
 import { PhotoFlowMode, ReferenceStep } from './photo-day';
 import { createPhotoDayApi } from './photo-gateway';
 import { openReferenceCache } from './reference-cache-db';
+import { sentAsOf } from '../auth/session-kind';
 import { PointCameraScreen } from './PointCameraScreen';
 import { PHOTO_TEXTS } from './texts';
 import {
   mayCreatePoint,
-  photoOwnerOf,
   usePhotoDay,
   usePhotoDayRefresh,
 } from './use-photo-day';
@@ -80,7 +80,7 @@ function CaptureFlow(props: {
 }): React.JSX.Element {
   const { user, project, point, onDone } = props;
   // The person's key, as the rest of her data on the phone.
-  const owner = photoOwnerOf(user) ?? user.id;
+  const owner = sentAsOf(user);
   const refresh = usePhotoDayRefresh();
   const { afterCapture } = useOutbox();
   const cached = useCachedReference(owner, point);
@@ -135,7 +135,9 @@ function CaptureFlow(props: {
     setShot(null);
     setProblem(null);
     if (photo) {
-      files.discardTemp(photo.tmpPath).catch(err => logger.error(LOG_SCOPE, err));
+      files
+        .discardTemp(photo.tmpPath)
+        .catch(err => logger.error(LOG_SCOPE, err));
     }
   }
 
@@ -185,7 +187,7 @@ function CreateFlow(props: {
   onDone: () => void;
 }): React.JSX.Element {
   const { user, project, onDone } = props;
-  const owner = photoOwnerOf(user) ?? user.id;
+  const owner = sentAsOf(user);
   const { api } = useSession();
   const refresh = usePhotoDayRefresh();
   const [files] = useState(() => createOnsiteFiles());
@@ -215,7 +217,9 @@ function CreateFlow(props: {
         hint: hint.trim(),
         photo: { uri, mime: photo.mime, size },
       });
-      files.discardTemp(photo.tmpPath).catch(err => logger.error(LOG_SCOPE, err));
+      files
+        .discardTemp(photo.tmpPath)
+        .catch(err => logger.error(LOG_SCOPE, err));
       refresh();
       onDone();
     } catch (err) {

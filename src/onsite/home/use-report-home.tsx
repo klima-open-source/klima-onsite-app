@@ -12,7 +12,7 @@
  * a photo being kept) is the strongest hold: the farm-entry record shows no
  * system dialog until it is over.
  */
-import { ownerKeyOf } from '../auth/session-kind';
+import { sentAsOf } from '../auth/session-kind';
 import React, { useEffect, useState } from 'react';
 import { BackHandler, StatusBar } from 'react-native';
 import { logger } from '~/core/logger';
@@ -76,7 +76,7 @@ export function useReportHome(input: {
   const outbox = useOutbox();
   const [sentAt, setSentAt] = useState<number | null>(null);
   const report = useReport({
-    ownerId: ownerKeyOf({ user: input.user }) ?? input.user.id,
+    ownerId: sentAsOf(input.user),
     projectId: input.project.id,
     outbox,
     deps: input.deps,
