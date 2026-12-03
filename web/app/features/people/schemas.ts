@@ -3,7 +3,8 @@
  * before anything reaches the database, which then decides what each caller may do with it.
  */
 import { z } from 'zod'
-import { ClaimableRole } from '~/features/people/types'
+import { PageQuerySchema } from '~/features/assignments/schemas'
+import { ClaimableRole, PersonStatus } from '~/features/people/types'
 
 /** A person's name and her company as the database holds them (`register_person` checks the same ranges). */
 const MIN_NAME_LENGTH = 3
@@ -30,6 +31,17 @@ export const RegisterSchema = z.object({
     .max(MAX_COMPANY_LENGTH, 'El nombre de la empresa es demasiado largo.'),
   role: z.enum(ClaimableRole, 'Elige el cargo.'),
 })
+
+/** `?page=` and the filters of the people list: all optional, and a blank one is none. */
+export const PeopleQuerySchema = PageQuerySchema.extend({
+  q: z.string().trim().max(80, 'La búsqueda es demasiado larga.').optional(),
+  status: z.enum(PersonStatus, 'Estado inválido.').optional(),
+  role: z.enum(ClaimableRole, 'Cargo inválido.').optional(),
+  projectId: z.guid('Obra inválida.').optional(),
+})
+
+/** Correcting the role of a person who has not activated yet. */
+export const ChangeRoleSchema = z.object({ role: z.enum(ClaimableRole, 'Elige el cargo.') })
 
 /** Moving a person: the project she goes to. */
 export const MoveSchema = z.object({ projectId: z.guid('Obra inválida.') })

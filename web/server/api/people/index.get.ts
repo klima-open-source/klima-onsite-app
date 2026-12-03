@@ -1,6 +1,6 @@
 import type { Page } from '~/features/assignments/types'
 import type { RegisteredPerson } from '~/features/people/types'
-import { PageQuerySchema } from '~/features/assignments/schemas'
+import { PeopleQuerySchema } from '~/features/people/schemas'
 import { listPeople } from '~~/server/utils/people-repository'
 import { parseOrRefuse } from '~~/server/utils/request'
 
@@ -12,7 +12,7 @@ import { parseOrRefuse } from '~~/server/utils/request'
 export default defineEventHandler(async (event): Promise<Page<RegisteredPerson>> => {
   event.context.requirePermission('people:retire')
 
-  const { page } = parseOrRefuse(PageQuerySchema, getQuery(event))
+  const { page, ...filter } = parseOrRefuse(PeopleQuerySchema, getQuery(event))
 
-  return listPeople(event, page)
+  return listPeople(event, page, filter)
 })

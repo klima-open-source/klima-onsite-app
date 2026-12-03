@@ -24,8 +24,14 @@ onMounted(() => void choices.load())
   <section class="flex flex-col gap-4">
     <p class="text-sm text-muted-foreground">{{ PEOPLE_TEXTS.importDescription }}</p>
 
-    <p v-if="choices.projects.error" role="alert" class="text-sm text-destructive">
-      {{ PEOPLE_TEXTS.importProjectLoadError }} {{ choices.projects.error.message }}
+    <div v-if="choices.projects.error" role="alert" class="flex flex-col gap-2 text-sm text-destructive">
+      <p>{{ PEOPLE_TEXTS.importProjectLoadError }} {{ choices.projects.error.message }}</p>
+      <Button type="button" variant="outline" class="h-12 self-start text-base" @click="flow.retryProjects">
+        {{ PEOPLE_TEXTS.importProjectRetry }}
+      </Button>
+    </div>
+    <p v-else-if="choices.projects.data === null" role="status" class="text-sm text-muted-foreground">
+      {{ PEOPLE_TEXTS.importProjectsLoading }}
     </p>
 
     <div class="flex flex-col gap-1">
@@ -66,7 +72,7 @@ onMounted(() => void choices.load())
                 <NativeSelect
                   :aria-label="PEOPLE_TEXTS.importRoleFor(row.name)"
                   :model-value="row.role ?? ''"
-                  @update:model-value="flow.chooseRole(row.number, role($event))"
+                  @update:model-value="flow.chooseRole(row.key, role($event))"
                 >
                   <NativeSelectOption value="">
                     {{ row.mappedRole ? ROLE_OPTION_LABELS[row.mappedRole] : PEOPLE_TEXTS.importRoleNone }}
@@ -90,10 +96,15 @@ onMounted(() => void choices.load())
       {{ PEOPLE_TEXTS.importInterrupted }} {{ flow.error.message }}
     </p>
 
+    <label v-if="flow.unresolved > 0 && flow.projectsReady" class="flex items-start gap-2 rounded-lg border-2 border-warning p-3 text-sm">
+      <input v-model="flow.withoutProject" type="checkbox" class="mt-1 size-5 shrink-0" />
+      <span class="font-medium">{{ PEOPLE_TEXTS.importWithoutProject(flow.unresolved) }}</span>
+    </label>
+
     <Button
       type="button"
       class="h-12 text-base"
-      :disabled="flow.busy || flow.sendable.length === 0"
+      :disabled="!flow.canSubmit"
       @click="flow.submit"
     >
       {{ flow.busy ? PEOPLE_TEXTS.importBusy : PEOPLE_TEXTS.importSubmit }}

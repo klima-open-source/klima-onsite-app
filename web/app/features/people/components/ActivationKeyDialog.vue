@@ -8,7 +8,8 @@ import { PEOPLE_TEXTS } from '~/features/people/labels'
 
 /**
  * Shows a one-time key, once. The key is a prop of the parent's local state: this dialog keeps no copy, and
- * `dismiss` — the button, Esc or a click outside — is how the parent wipes it.
+ * `dismiss` — the button «Ya la entregué», and only it — is how the parent wipes it: a click outside or Esc does nothing,
+ * because the key is never shown again.
  */
 const props = defineProps<{
   /** The key; null keeps the dialog closed. */
@@ -33,8 +34,13 @@ async function copyKey() {
 </script>
 
 <template>
-  <Dialog :open="activationKey !== null" @update:open="(open) => !open && emit('dismiss')">
-    <DialogContent>
+  <Dialog :open="activationKey !== null">
+    <DialogContent
+      :show-close-button="false"
+      @interact-outside.prevent
+      @escape-key-down.prevent
+      @pointer-down-outside.prevent
+    >
       <DialogHeader>
         <DialogTitle>{{ personName ? PEOPLE_TEXTS.keyFor(personName) : PEOPLE_TEXTS.keyTitle }}</DialogTitle>
         <DialogDescription>{{ PEOPLE_TEXTS.keyInstruction }}</DialogDescription>

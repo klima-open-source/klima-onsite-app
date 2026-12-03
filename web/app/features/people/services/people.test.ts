@@ -65,6 +65,27 @@ describe('PeopleService', () => {
     ])
   })
 
+  it('reads the list narrowed by what was asked, leaving out what was not', async () => {
+    await new PeopleService().listPeople(2, { q: 'gómez', status: 'registrada' as never, projectId: PROJECT })
+    await new PeopleService().listPeople(1, {})
+    expect(request.mock.calls).toEqual([
+      ['/api/people', { query: { page: 2, q: 'gómez', status: 'registrada', projectId: PROJECT } }],
+      ['/api/people', { query: { page: 1 } }],
+    ])
+  })
+
+  it('erases, changes a role and reads the keys of the day by the routes that do it', async () => {
+    const service = new PeopleService()
+    await service.erase(ID)
+    await service.changeRole(ID, 'sst')
+    await service.loadKeyQuota()
+    expect(request.mock.calls).toEqual([
+      [`/api/people/${ID}/erase`, { method: 'POST', body: {} }],
+      [`/api/people/${ID}/change-role`, { method: 'POST', body: { role: 'sst' } }],
+      ['/api/people/key-quota'],
+    ])
+  })
+
   it('imports the office’s rows in one call, as they are', async () => {
     const rows = [
       { cedula: '1000000001', name: 'Persona Prueba', company: 'Empresa Falsa', role: ClaimableRole.RESIDENT },

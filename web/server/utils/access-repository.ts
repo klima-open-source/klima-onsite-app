@@ -10,7 +10,7 @@
 import type { H3Event } from 'h3'
 import { z } from 'zod'
 import { AccessOutcome } from '~/features/people/types'
-import { apiError } from '~~/server/utils/api-error'
+import { apiError, forbiddenError } from '~~/server/utils/api-error'
 import {
   databaseRefusal,
   isMissingFunction,
@@ -24,6 +24,7 @@ enum Rpc {
   CHANGE_PIN = '/rpc/change_pin',
   ACCESS_OPEN = '/rpc/cedula_access_open',
   CHECK_PEPPER = '/rpc/access_check_pepper',
+  REQUEST_MY_DELETION = '/rpc/request_my_deletion',
 }
 
 /** What every entry answers: an outcome, how long to wait when it is a lock, and the consent text to accept. */
@@ -148,4 +149,24 @@ export async function checkPepper(event: H3Event, canary: string): Promise<'ok' 
     tolerate: isMissingFunction,
   })
   return answer === 'mismatch' ? 'mismatch' : 'ok'
+}
+
+const MESSAGE_NOT_BOUND = 'Esta cuenta no está ligada a una persona activa.'
+
+/**
+ * The person asks, from her own bound account, for her account to be deleted: the first time stamped and the same on
+ * every repeat. Nothing is deleted by this. An account that is no active person's is a 403 with its own reason.
+ */
+export async function requestMyDeletion(event: H3Event): Promise<string> {
+  const refusal = { raised: false }
+  const answer = await supabaseRequest(event, SupabaseApi.REST, Rpc.REQUEST_MY_DELETION, {
+    method: 'POST',
+    body: {},
+    tolerate: (err) => {
+      refusal.raised = databaseRefusal(err)?.code === '42501'
+      return refusal.raised
+    },
+  })
+  if (refusal.raised) throw forbiddenError(MESSAGE_NOT_BOUND, { reason: 'not_bound' })
+  return new Date(z.string().parse(answer)).toISOString()
 }

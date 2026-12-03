@@ -122,6 +122,7 @@ describe('«Personas»', () => {
     expect(holders('people:retire')).toEqual([UserRole.ADMIN, UserRole.RESIDENT])
     expect(holders('people:move')).toEqual([UserRole.ADMIN])
     expect(holders('people:link')).toEqual([UserRole.ADMIN])
+    expect(holders('people:erase')).toEqual([UserRole.ADMIN])
     expect(holders('people:reinstate')).toEqual([UserRole.ADMIN])
     expect(holders('people:settings')).toEqual([UserRole.ADMIN])
   })

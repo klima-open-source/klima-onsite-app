@@ -116,8 +116,54 @@ describe('the email column', () => {
   })
 })
 
+describe('what the office chose belongs to the person, not to the line', () => {
+  it('a role chosen for a person stays with her when the lines above change', () => {
+    const chosen = new Map([['1000000002', ClaimableRole.SAFETY_OFFICER]])
+    const before = previewRows(
+      parsePastedRows('Uno Prueba\tEmpresa Falsa\t1000000001\tOperario\nDos Prueba\tEmpresa Falsa\t1.000.000.002\tOperario'),
+      [SOLE],
+      chosen,
+    )
+    const after = previewRows(
+      parsePastedRows('Dos Prueba\tEmpresa Falsa\t1000000002\tOperario\nUno Prueba\tEmpresa Falsa\t1000000001\tOperario'),
+      [SOLE],
+      chosen,
+    )
+
+    expect(before.map((row) => row.role)).toEqual([null, ClaimableRole.SAFETY_OFFICER])
+    expect(after.map((row) => [row.name, row.role])).toEqual([
+      ['Dos Prueba', ClaimableRole.SAFETY_OFFICER],
+      ['Uno Prueba', null],
+    ])
+    expect(before[1]?.key).toBe('1000000002')
+  })
+
+  it('a cédula that is none is keyed by what was typed', () => {
+    const [row] = previewRows(parsePastedRows('Uno Prueba\tEmpresa Falsa\tabc\tOperario'), [SOLE])
+    expect(row?.key).toBe('texto:abc')
+  })
+})
+
+describe('pasted cells in quotes', () => {
+  it('a cell a spreadsheet wrapped in quotes keeps its tab, its line break and its quotes', () => {
+    const rows = parsePastedRows('"Persona\tPrueba"\t"Empresa ""Falsa"""\t1000000001\tAlmacenista\n"Otra\nPrueba"\tEmpresa Falsa\t1000000002\tResidente')
+
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ name: 'Persona\tPrueba', company: 'Empresa "Falsa"', cedula: '1000000001', jobTitle: 'Almacenista' })
+    expect(rows[1]).toMatchObject({ name: 'Otra\nPrueba', cedula: '1000000002' })
+  })
+
+  it('a quote in the middle of a cell is only a quote', () => {
+    expect(parsePastedRows('Persona "Prueba"\tEmpresa Falsa\t1000000001\tAlmacenista')[0]?.name).toBe('Persona "Prueba"')
+  })
+
+  it('a corrected name is not a failure', () => {
+    expect(failedOutcomes([{ number: 1, outcome: ImportOutcome.UPDATED }])).toEqual([])
+  })
+})
+
 describe('previewRows', () => {
-  const preview = (text: string, overrides?: Map<number, ClaimableRole>) =>
+  const preview = (text: string, overrides?: Map<string, ClaimableRole>) =>
     previewRows(parsePastedRows(text), [SOLE], overrides)
 
   it('maps the role and finds the project by its code, whatever its case', () => {
@@ -134,7 +180,7 @@ describe('previewRows', () => {
   it('the office may choose the role of a row', () => {
     const [row] = preview(
       'Persona Prueba\tEmpresa Falsa\t1000000001\tOperario',
-      new Map([[1, ClaimableRole.RESIDENT]]),
+      new Map([['1000000001', ClaimableRole.RESIDENT]]),
     )
     expect(row).toMatchObject({ mappedRole: null, role: ClaimableRole.RESIDENT, problem: null })
   })

@@ -99,6 +99,22 @@ export interface RegisteredPerson {
   /** The office joined an email account to her; and it no longer matches (not confirmed, or no longer her field role). */
   hasLinkedEmail: boolean
   linkedEmailMismatch: boolean
+  /** When she asked, from the app, for her account to be deleted (ISO), or null. */
+  deletionRequestedAt: string | null
+}
+
+/** How the list is narrowed: by name or the last four digits, by status, role or project. All optional. */
+export interface PeopleFilter {
+  q?: string
+  status?: PersonStatus
+  role?: ClaimableRole
+  projectId?: string
+}
+
+/** Keys the caller handed out today and the daily cap. */
+export interface KeyQuota {
+  used: number
+  cap: number
 }
 
 /** What taking an email account away answers: how many projects it took back with it. */
@@ -118,6 +134,8 @@ export interface RegisteredAccess extends ActivationKey {
 /** What the office's bulk import answers for a row (`import_outcome`): only its place and this, never the row. */
 export enum ImportOutcome {
   CREATED = 'creada',
+  /** A person not yet activated whose name the list corrected. */
+  UPDATED = 'actualizada',
   ALREADY_REGISTERED = 'ya_registrada',
   DUPLICATE_IN_FILE = 'duplicada_en_el_archivo',
   INVALID_CEDULA = 'cedula_invalida',

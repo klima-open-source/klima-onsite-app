@@ -55,6 +55,7 @@ import { UserRole } from '~/types/user'
  * - `people:reinstate` — give a retired person her role back: the office.
  * - `people:move` — move a person to another project: the office.
  * - `people:link` — join a person to the email account she already has, so her history follows her: the office.
+ * - `people:erase` — erase a person's record (her name, cédula, PIN and key; what she wrote stays): the office.
  * - `people:settings` — open and close the way in with cédula and PIN for everyone: the office.
  * - `photos:read` — read the photo points of one's obra and their reference photo: every role that sees an obra.
  * - `photos:capture` — be asked for the photo of the day and send a frame of a point: the three reporting roles
@@ -89,6 +90,7 @@ export type Permission =
   | 'people:reinstate'
   | 'people:move'
   | 'people:link'
+  | 'people:erase'
   | 'people:settings'
   | 'photos:read'
   | 'photos:capture'
@@ -185,6 +187,7 @@ export const ROLE_PERMISSIONS = {
     'people:reinstate',
     'people:move',
     'people:link',
+    'people:erase',
     'people:settings',
     'photos:read',
     'photos:create',
@@ -270,6 +273,7 @@ export const AUTH_SESSION_ROUTES = [
   '/api/auth/native/pin',
   '/api/auth/native/activate',
   '/api/auth/native/cedula-login',
+  '/api/auth/native/delete-request',
 ] as const
 
 /**

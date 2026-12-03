@@ -17,7 +17,6 @@ const MAX_COMPANY_LENGTH = 80
 
 /** The columns of a pasted row, in order; the fifth (project code) and the sixth (email account) are optional. */
 const COLUMN_SEPARATOR = '\t'
-const LINE_BREAK = /\r\n|\r|\n/
 
 const DIACRITICS = /\p{Diacritic}/gu
 
@@ -46,17 +45,55 @@ export interface PastedRow {
   email: string
 }
 
+/** The cells of every line of pasted text, tabs between cells; a cell in quotes (as a spreadsheet wraps one with a tab, a quote or a line break in it) keeps them. */
+function pastedCells(text: string): string[][] {
+  const lines: string[][] = []
+  let cells: string[] = []
+  let cell = ''
+  let quoted = false
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i]!
+    if (quoted) {
+      if (char === '"' && text[i + 1] === '"') {
+        cell += '"'
+        i += 1
+      } else if (char === '"') quoted = false
+      else cell += char
+    } else if (char === '"' && cell === '') quoted = true
+    else if (char === COLUMN_SEPARATOR) {
+      cells.push(cell)
+      cell = ''
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && text[i + 1] === '\n') i += 1
+      cells.push(cell)
+      lines.push(cells)
+      cells = []
+      cell = ''
+    } else cell += char
+  }
+  cells.push(cell)
+  lines.push(cells)
+  return lines
+}
+
 /** Rows of pasted text: blank lines are skipped, every cell trimmed, a missing cell is empty. */
 export function parsePastedRows(text: string): PastedRow[] {
   const rows: PastedRow[] = []
-  for (const line of text.split(LINE_BREAK)) {
-    if (line.trim() === '') continue
-    const [name = '', company = '', cedula = '', jobTitle = '', projectCode = '', email = ''] = line
-      .split(COLUMN_SEPARATOR)
-      .map((cell) => cell.trim())
+  for (const line of pastedCells(text)) {
+    if (line.every((cell) => cell.trim() === '')) continue
+    const [name = '', company = '', cedula = '', jobTitle = '', projectCode = '', email = ''] = line.map((cell) => cell.trim())
     rows.push({ number: rows.length + 1, name, company, cedula, jobTitle, projectCode, email })
   }
   return rows
+}
+
+/**
+ * What identifies a pasted row across edits of the text: her cédula, normalised (the one thing that is unique in a list)
+ * or, when it is no cédula, what was typed. A choice made for a row is kept under this, so editing the text above it can
+ * never hand the choice to another person.
+ */
+export function rowKey(row: Pick<PastedRow, 'cedula'>): string {
+  return normalizeCedula(row.cedula) ?? `texto:${row.cedula}`
 }
 
 export enum ImportProblem {
@@ -71,6 +108,8 @@ export enum ImportProblem {
 
 /** A pasted row after the page has read it: what would be sent, and what is wrong with it. */
 export interface PreviewRow extends PastedRow {
+  /** What the choices made for this row hang on (`rowKey`). */
+  key: string
   /** The role the job title maps to; null when it maps to none. */
   mappedRole: ClaimableRole | null
   /** The role that will be sent: the office's choice for this row, or the mapped one. */
@@ -85,20 +124,21 @@ export function blocksImport(problem: ImportProblem | null): boolean {
 }
 
 /**
- * Reads the pasted rows: maps each job title to a role (unless the office chose one for that row, by its number),
+ * Reads the pasted rows: maps each job title to a role (unless the office chose one for that row, by its key),
  * looks up the project by its code, and names the first problem of each row.
  */
 export function previewRows(
   pasted: PastedRow[],
   projects: ProjectOption[],
-  overrides: ReadonlyMap<number, ClaimableRole> = new Map(),
+  overrides: ReadonlyMap<string, ClaimableRole> = new Map(),
 ): PreviewRow[] {
   const byCode = new Map(projects.map((project) => [plain(project.code), project]))
   return pasted.map((row) => {
     const mappedRole = roleOfJobTitle(row.jobTitle)
-    const role = overrides.get(row.number) ?? mappedRole
+    const key = rowKey(row)
+    const role = overrides.get(key) ?? mappedRole
     const project = row.projectCode === '' ? null : (byCode.get(plain(row.projectCode)) ?? null)
-    return { ...row, mappedRole, role, project, problem: problemOf(row, role, project) }
+    return { ...row, key, mappedRole, role, project, problem: problemOf(row, role, project) }
   })
 }
 
@@ -171,7 +211,10 @@ export function countOutcomes(outcomes: RowOutcome[]): { outcome: ImportOutcome;
 /** The rows that did not end in a person: the ones that are neither new nor already there. */
 export function failedOutcomes(outcomes: RowOutcome[]): RowOutcome[] {
   return outcomes.filter(
-    ({ outcome }) => outcome !== ImportOutcome.CREATED && outcome !== ImportOutcome.ALREADY_REGISTERED,
+    ({ outcome }) =>
+      outcome !== ImportOutcome.CREATED &&
+      outcome !== ImportOutcome.UPDATED &&
+      outcome !== ImportOutcome.ALREADY_REGISTERED,
   )
 }
 

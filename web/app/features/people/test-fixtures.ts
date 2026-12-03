@@ -18,6 +18,7 @@ export function person(overrides: Partial<RegisteredPerson> = {}): RegisteredPer
     canMove: false,
     hasLinkedEmail: false,
     linkedEmailMismatch: false,
+    deletionRequestedAt: null,
     ...overrides,
   }
 }

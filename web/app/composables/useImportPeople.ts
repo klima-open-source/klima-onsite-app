@@ -5,6 +5,7 @@ import { normalizeError } from '~/core/errors'
 import {
   chunkRows,
   countOutcomes,
+  ImportProblem,
   emailFailures,
   failedOutcomes,
   outcomesOfChunk,
@@ -26,8 +27,10 @@ export function useImportPeople(
   service: PeopleService = new PeopleService(),
 ) {
   const text = ref('')
-  /** The role the office chose for a row, by its number: it wins over the one the job title maps to. */
-  const overrides = ref(new Map<number, ClaimableRole>())
+  /** The role the office chose for a person, by her `rowKey` (never the line, which moves when the text is edited): it wins over the job title's. */
+  const overrides = ref(new Map<string, ClaimableRole>())
+  /** The office said, for this very list, that people whose project code did not resolve are imported with no project. */
+  const withoutProject = ref(false)
   const busy = ref(false)
   const error = shallowRef<AppError | null>(null)
   /** What the server answered for every row sent, by row number; null before any import. */
@@ -39,6 +42,14 @@ export function useImportPeople(
     previewRows(parsePastedRows(text.value), choices.projects.data ?? [], overrides.value),
   )
   const sendable = computed(() => sendableRows(rows.value))
+  /** Rows that name a project code the database did not resolve (or could not, while the projects were not loaded). */
+  const unresolved = computed(() => rows.value.filter((row) => row.problem === ImportProblem.UNKNOWN_PROJECT).length)
+  const needsProjects = computed(() => rows.value.some((row) => row.projectCode !== ''))
+  /** The projects are there, or no row asks for one: an import never goes out blind to what a code means. */
+  const projectsReady = computed(() => !needsProjects.value || (choices.projects.data !== null && !choices.projects.error))
+  const canSubmit = computed(
+    () => !busy.value && sendable.value.length > 0 && projectsReady.value && (unresolved.value === 0 || withoutProject.value),
+  )
   const summary = computed(() =>
     outcomes.value === null
       ? null
@@ -50,15 +61,20 @@ export function useImportPeople(
         },
   )
 
-  function chooseRole(number: number, role: ClaimableRole | null) {
+  function chooseRole(key: string, role: ClaimableRole | null) {
     const next = new Map(overrides.value)
-    if (role === null) next.delete(number)
-    else next.set(number, role)
+    if (role === null) next.delete(key)
+    else next.set(key, role)
     overrides.value = next
   }
 
+  /** Reads the projects again after a failure. */
+  function retryProjects() {
+    return choices.load()
+  }
+
   async function submit() {
-    if (busy.value || sendable.value.length === 0) return
+    if (!canSubmit.value) return
     busy.value = true
     error.value = null
     outcomes.value = null
@@ -67,10 +83,13 @@ export function useImportPeople(
     try {
       for (const chunk of chunkRows(sendable.value)) {
         const report = await service.importPeople(chunk.map(({ row }) => row))
+        // An answer for fewer rows than were sent would make the count look complete.
+        if (report.results.length !== chunk.length) throw new Error('El servidor respondió de menos: repite la importación, no duplica a nadie.')
         answered.push(...outcomesOfChunk(chunk, report.results))
       }
       text.value = ''
       overrides.value = new Map()
+      withoutProject.value = false
     } catch (err) {
       error.value = normalizeError(err)
     } finally {
@@ -79,5 +98,19 @@ export function useImportPeople(
     }
   }
 
-  return reactive({ text, rows, sendable, busy, error, summary, chooseRole, submit })
+  return reactive({
+    text,
+    rows,
+    sendable,
+    unresolved,
+    withoutProject,
+    projectsReady,
+    canSubmit,
+    busy,
+    error,
+    summary,
+    chooseRole,
+    retryProjects,
+    submit,
+  })
 }

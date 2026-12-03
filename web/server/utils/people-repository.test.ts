@@ -122,6 +122,7 @@ describe('registerPerson', () => {
           canMove: false,
           hasLinkedEmail: false,
           linkedEmailMismatch: false,
+          deletionRequestedAt: null,
         },
       },
     })
@@ -313,6 +314,7 @@ const PERSON_ROW = {
   can_move: false,
   has_linked_email: true,
   linked_email_mismatch: false,
+  deletion_requested_at: '2026-12-05T10:00:00.000Z',
 }
 
 describe('listPeople', () => {
@@ -340,6 +342,7 @@ describe('listPeople', () => {
           canMove: false,
           hasLinkedEmail: true,
           linkedEmailMismatch: false,
+          deletionRequestedAt: '2026-12-05T10:00:00.000Z',
         },
       ],
     })
@@ -521,5 +524,29 @@ describe('taking an email account away', () => {
   it('refuses an outcome it does not know', async () => {
     fetcher.mockResolvedValue([{ outcome: 'quien sabe', ended_assignments: 0 }])
     await expect(unlinkPersonAccount(event, PROJECT_ID, 'persona@prueba.test', undefined)).rejects.toThrow()
+  })
+})
+
+describe('erasing, changing a role, the filters and the keys of the day', () => {
+  it('sends the filters of the list in the names the database knows, null when not asked', async () => {
+    fetcher.mockResolvedValue([])
+    await listPeople(event, 1, { q: 'gómez', status: 'registrada' as never })
+    await listPeople(event, 1)
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
+      body: { p_search: 'gómez', p_status: 'registrada', p_role: null, p_project: null },
+    })
+    expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ body: { p_search: null, p_status: null } })
+  })
+
+  it('erases and changes a role by the functions that do it, and reads the count of keys', async () => {
+    const { erasePerson, changePersonRole, loadKeyQuota } = await import('./people-repository')
+    fetcher.mockResolvedValue(null)
+    await erasePerson(event, PROJECT_ID)
+    await changePersonRole(event, PROJECT_ID, 'sst')
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/erase_person')
+    expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ body: { p_person_id: PROJECT_ID, p_role: 'sst' } })
+
+    fetcher.mockResolvedValue([{ used: 85, cap: 100 }])
+    expect(await loadKeyQuota(event)).toEqual({ used: 85, cap: 100 })
   })
 })

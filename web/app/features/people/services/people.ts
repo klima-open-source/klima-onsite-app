@@ -4,6 +4,8 @@ import type {
   ActivationKey,
   ImportReport,
   ImportRow,
+  KeyQuota,
+  PeopleFilter,
   NewPerson,
   RegisteredAccess,
   RegisteredPerson,
@@ -15,6 +17,7 @@ enum PeopleEndpoint {
   PEOPLE = '/api/people',
   IMPORT = '/api/people/import',
   ACCESS_SWITCH = '/api/people/access-switch',
+  KEY_QUOTA = '/api/people/key-quota',
 }
 
 /**
@@ -28,8 +31,28 @@ export class PeopleService extends BaseService {
     super('', '')
   }
 
-  listPeople(page: number) {
-    return this.api<Page<RegisteredPerson>>(PeopleEndpoint.PEOPLE, { query: { page } })
+  listPeople(page: number, filter: PeopleFilter = {}) {
+    const query: Record<string, string | number> = { page }
+    if (filter.q) query.q = filter.q
+    if (filter.status) query.status = filter.status
+    if (filter.role) query.role = filter.role
+    if (filter.projectId) query.projectId = filter.projectId
+    return this.api<Page<RegisteredPerson>>(PeopleEndpoint.PEOPLE, { query })
+  }
+
+  /** How many one-time keys the caller handed out today, and the daily cap. */
+  loadKeyQuota() {
+    return this.api<KeyQuota>(PeopleEndpoint.KEY_QUOTA)
+  }
+
+  /** Erases a person's record (the office): see `erase_person`. */
+  erase(personId: string) {
+    return this.api<null>(this.personPath(personId, 'erase'), { method: 'POST', body: {} })
+  }
+
+  /** Corrects the role of a person who has not activated yet (the office). */
+  changeRole(personId: string, role: string) {
+    return this.api<null>(this.personPath(personId, 'change-role'), { method: 'POST', body: { role } })
   }
 
   register(person: NewPerson) {

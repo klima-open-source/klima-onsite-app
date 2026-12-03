@@ -15,6 +15,9 @@ import { UserRole } from '~/types/user'
 import { apiError } from '~~/server/utils/api-error'
 import { createPermissionGuard } from '~~/server/utils/guard'
 import reinstate from './[id]/reinstate.post'
+import changeRole from './[id]/change-role.post'
+import erase from './[id]/erase.post'
+import keyQuota from './key-quota.get'
 import linkAccount from './[id]/link-account.post'
 import unlinkAccount from './[id]/unlink-account.post'
 import move from './[id]/move.post'
@@ -40,6 +43,9 @@ const repository = vi.hoisted(() => ({
   movePerson: vi.fn<typeof PeopleRepository.movePerson>(),
   linkPersonAccount: vi.fn<typeof PeopleRepository.linkPersonAccount>(),
   unlinkPersonAccount: vi.fn<typeof PeopleRepository.unlinkPersonAccount>(),
+  erasePerson: vi.fn<typeof PeopleRepository.erasePerson>(),
+  changePersonRole: vi.fn<typeof PeopleRepository.changePersonRole>(),
+  loadKeyQuota: vi.fn<typeof PeopleRepository.loadKeyQuota>(),
   loadAccessSwitch: vi.fn<typeof PeopleRepository.loadAccessSwitch>(),
   setAccessEnabled: vi.fn<typeof PeopleRepository.setAccessEnabled>(),
 }))
@@ -117,6 +123,7 @@ const REGISTERED_PERSON = {
     canMove: false,
     hasLinkedEmail: false,
     linkedEmailMismatch: false,
+    deletionRequestedAt: null,
   },
 }
 
@@ -205,6 +212,24 @@ describe('who is let through each door', () => {
         body = { email: 'persona@prueba.test' }
         repository.unlinkPersonAccount.mockResolvedValue({ outcome: UnlinkOutcome.UNLINKED, endedAssignments: 2 })
       },
+    ],
+    ['POST erase', erase, PERSON, OFFICE, () => repository.erasePerson.mockResolvedValue(undefined)],
+    [
+      'POST change-role',
+      changeRole,
+      PERSON,
+      OFFICE,
+      () => {
+        body = { role: 'sst' }
+        repository.changePersonRole.mockResolvedValue(undefined)
+      },
+    ],
+    [
+      'GET key-quota',
+      keyQuota,
+      undefined,
+      RESIDENT_AND_OFFICE,
+      () => repository.loadKeyQuota.mockResolvedValue({ used: 3, cap: 100 }),
     ],
     ['GET access', getAccess, undefined, OFFICE, () => undefined],
     ['PUT access', putAccess, undefined, OFFICE, () => (body = { enabled: true })],
@@ -479,10 +504,10 @@ describe('GET /api/people', () => {
     const event = eventFor(UserRole.RESIDENT)
 
     await people(event)
-    expect(repository.listPeople).toHaveBeenLastCalledWith(event, 1)
+    expect(repository.listPeople).toHaveBeenLastCalledWith(event, 1, {})
     query = { page: '2' }
     await people(event)
-    expect(repository.listPeople).toHaveBeenLastCalledWith(event, 2)
+    expect(repository.listPeople).toHaveBeenLastCalledWith(event, 2, {})
   })
 
   it.each(['0', 'x'])('refuses the page %s', async (page) => {
@@ -678,6 +703,51 @@ describe('a server whose pepper is not the database\'s', () => {
     expect(repository.registerPeopleBulk).not.toHaveBeenCalled()
     expect(repository.resetAccess).not.toHaveBeenCalled()
     canary.requirePepperCanary.mockReset()
+  })
+})
+
+describe('erasing, changing a role and the filters of the list', () => {
+  it('erase and change-role take the person named, answer with nothing, and a resident does neither', async () => {
+    const erasing = eventFor(UserRole.ADMIN, PERSON)
+    await expect(erase(erasing)).resolves.toBeNull()
+    expect(repository.erasePerson).toHaveBeenCalledExactlyOnceWith(erasing, PERSON)
+
+    body = { role: 'sst' }
+    const changing = eventFor(UserRole.ADMIN, PERSON)
+    await expect(changeRole(changing)).resolves.toBeNull()
+    expect(repository.changePersonRole).toHaveBeenCalledExactlyOnceWith(changing, PERSON, 'sst')
+
+    expect(await statusOf(() => erase(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
+    expect(await statusOf(() => changeRole(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
+    for (const bad of [{ role: 'admin' }, {}, null]) {
+      body = bad
+      expect(await statusOf(() => changeRole(eventFor(UserRole.ADMIN, PERSON)))).toBe(400)
+    }
+    expect(await statusOf(() => erase(eventFor(UserRole.ADMIN, 'no es un id')))).toBe(400)
+  })
+
+  it('the list passes the search and the filters on, and refuses what is not one', async () => {
+    repository.listPeople.mockResolvedValue({ items: [], hasMore: false })
+    query = { page: '2', q: ' Gómez ', status: 'registrada', role: 'sst', projectId: PROJECT }
+    const event = eventFor(UserRole.ADMIN)
+    await people(event)
+    expect(repository.listPeople).toHaveBeenCalledExactlyOnceWith(event, 2, {
+      q: 'Gómez',
+      status: 'registrada',
+      role: 'sst',
+      projectId: PROJECT,
+    })
+
+    for (const bad of [{ status: 'borrada' }, { role: 'admin' }, { projectId: 'x' }, { q: 'x'.repeat(81) }]) {
+      query = bad
+      expect(await statusOf(() => people(eventFor(UserRole.ADMIN)))).toBe(400)
+    }
+    query = {}
+  })
+
+  it('the keys of the day are the caller’s own count', async () => {
+    repository.loadKeyQuota.mockResolvedValue({ used: 85, cap: 100 })
+    await expect(keyQuota(eventFor(UserRole.RESIDENT))).resolves.toEqual({ used: 85, cap: 100 })
   })
 })
 

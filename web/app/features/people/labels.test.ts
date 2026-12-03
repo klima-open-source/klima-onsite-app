@@ -24,13 +24,13 @@ describe('the texts of «Personas»', () => {
   })
 
   it('says what restoring access does, and says PIN', () => {
-    expect(resetSummary(person())).toContain('Su PIN actual deja de servir y este teléfono pierde el acceso.')
+    expect(resetSummary(person())).toContain('Su PIN actual deja de servir y el teléfono de Luis Gómez pierde el acceso.')
     expect(moveSummary(person(), 'Otra')).toContain('a Otra')
   })
 
   it('hands the key over in person, once, with seven days and the PIN', () => {
     expect(PEOPLE_TEXTS.keyInstruction).toBe(
-      'Entrégale esta clave en persona. Sirve una sola vez y vence en 7 días. Con ella entra por primera vez y elige su PIN.',
+      'Entrégale esta clave temporal en persona. Sirve una sola vez y vence en 7 días. Con ella entra por primera vez y elige su PIN.',
     )
   })
 

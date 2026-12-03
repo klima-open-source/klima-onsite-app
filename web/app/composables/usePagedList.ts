@@ -40,12 +40,39 @@ export function usePagedList<T>(
     }
   }
 
+  /**
+   * After a change to one item: asks again for every page already on screen and swaps the list in one go, so the page the
+   * person had reached, her scroll and her filters stay where they were (a reload would send her back to the first page).
+   */
+  async function refresh() {
+    const mine = ++generation
+    const upto = Math.max(page, 1)
+    error.value = null
+    try {
+      const all: T[] = []
+      let more = false
+      for (let from = 1; from <= upto; from++) {
+        const next = await fetchPage(from)
+        if (mine !== generation) return
+        const seen = new Set(all.map(keyOf))
+        all.push(...next.items.filter((item) => !seen.has(keyOf(item))))
+        more = next.hasMore
+        if (!next.hasMore) break
+      }
+      items.value = all
+      hasMore.value = more
+    } catch (err) {
+      if (mine === generation) error.value = normalizeError(err)
+    }
+  }
+
   return reactive({
     items,
     hasMore,
     error,
     isLoading,
     reload: () => load(1),
+    refresh,
     more: async () => {
       if (!isLoading.value) await load(page + 1)
     },

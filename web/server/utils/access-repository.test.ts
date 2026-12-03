@@ -183,3 +183,16 @@ describe('the pepper canary', () => {
     expect(await checkPepper(event, 'd'.repeat(64))).toBe('ok')
   })
 })
+
+describe('the request to delete an account', () => {
+  it('sends nothing, reads the time as an ISO string, and tells an unbound account in its own words', async () => {
+    const { requestMyDeletion } = await import('./access-repository')
+    fetcher.mockResolvedValue('2026-12-05T10:00:00+00:00')
+    expect(await requestMyDeletion(event)).toBe('2026-12-05T10:00:00.000Z')
+    expect(fetcher.mock.calls[0]?.[0]).toBe('/rest/v1/rpc/request_my_deletion')
+    expect(fetcher.mock.calls[0]?.[1]).toMatchObject({ body: {}, headers: expect.objectContaining({ Authorization: 'Bearer device-token' }) })
+
+    fetcher.mockRejectedValue(failure(403, { code: '42501', message: 'x' }))
+    await expect(requestMyDeletion(event)).rejects.toMatchObject({ statusCode: 403, data: { payload: { reason: 'not_bound' } } })
+  })
+})

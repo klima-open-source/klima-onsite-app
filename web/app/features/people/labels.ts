@@ -25,6 +25,7 @@ const ACCESS_EVENT_LABELS: Record<AccessEventKind, string> = {
 
 export const IMPORT_OUTCOME_LABELS: Record<ImportOutcome, string> = {
   [ImportOutcome.CREATED]: 'Registradas',
+  [ImportOutcome.UPDATED]: 'Nombre corregido (aún no activaban)',
   [ImportOutcome.ALREADY_REGISTERED]: 'Ya estaban registradas',
   [ImportOutcome.DUPLICATE_IN_FILE]: 'Repetidas en el listado',
   [ImportOutcome.INVALID_CEDULA]: 'Cédula no válida',
@@ -73,12 +74,12 @@ export const PEOPLE_TEXTS = {
 
   keyTitle: 'Clave temporal',
   keyInstruction:
-    'Entrégale esta clave en persona. Sirve una sola vez y vence en 7 días. Con ella entra por primera vez y elige su PIN.',
-  keyOnlyOnce: 'No se vuelve a mostrar: al cerrar esta ventana ya no podrás verla.',
-  keyFor: (name: string) => `Clave para ${name}`,
-  keyCopy: 'Copiar clave',
+    'Entrégale esta clave temporal en persona. Sirve una sola vez y vence en 7 días. Con ella entra por primera vez y elige su PIN.',
+  keyOnlyOnce: 'No se vuelve a mostrar: al cerrar esta ventana ya no podrás verla. Solo se cierra con «Ya la entregué».',
+  keyFor: (name: string) => `Clave temporal para ${name}`,
+  keyCopy: 'Copiar la clave temporal',
   keyCopied: 'Copiado',
-  keyClose: 'Listo, ya se la entregué',
+  keyClose: 'Ya la entregué',
 
   peopleEmptyTitle: 'Aún no hay personas',
   peopleEmptyDescription: 'Quien registres aparece aquí.',
@@ -90,7 +91,7 @@ export const PEOPLE_TEXTS = {
   cedulaEndsIn: 'Cédula terminada en',
   noEvent: 'Sin novedades.',
   attentionBadge: 'Mira esta persona',
-  blockedHint: 'Su PIN o su clave se cerró tras 10 intentos fallidos. Solo se abre restableciendo su acceso.',
+  blockedHint: 'Su PIN se cerró tras 10 intentos fallidos (o su clave temporal tras 30). Solo se abre restableciendo su acceso.',
   attentionHint: 'Hubo un cambio reciente en su acceso. Si no lo esperabas, restablece su acceso.',
 
   reset: 'Restablecer acceso',
@@ -119,6 +120,23 @@ export const PEOPLE_TEXTS = {
   unlinkReason: 'Motivo (obligatorio si la persona ya activó su acceso)',
   unlinkedNotice: (name: string, ended: number) =>
     `Cuenta de correo quitada: ${name}.${ended > 0 ? ` Terminaron ${ended} obra(s) que había heredado de esa cuenta.` : ''}`,
+  erase: 'Borrar a esta persona',
+  eraseTitle: 'Borrar a esta persona',
+  eraseConfirm: 'SÍ, BORRAR',
+  erasedNotice: (name: string) => `Borrada: ${name}.`,
+  deletionRequested: (date: string) => `Pidió eliminar su cuenta el ${date}.`,
+  changeRole: 'Cambiar cargo',
+  changeRoleTitle: 'Cambiar cargo',
+  changeRoleConfirm: 'SÍ, CAMBIAR',
+  roleChangedNotice: (name: string) => `Cargo corregido: ${name}.`,
+  searchSubmit: 'Buscar',
+  searchLabel: 'Buscar por nombre o últimos 4 de la cédula',
+  filterStatus: 'Estado',
+  filterRole: 'Cargo',
+  filterAll: 'Todos',
+  filterNoActivated: 'Registradas, sin activar',
+  keyQuotaNear: (used: number, cap: number) =>
+    `Has entregado ${used} de ${cap} claves temporales hoy. Al llegar al tope hay que esperar a mañana o pedirle a otra persona que las entregue.`,
   linkedEmail: 'Tiene una cuenta de correo unida.',
   linkedEmailMismatch: 'La cuenta de correo unida ya no coincide (sin confirmar o de otro cargo): no se lee ni se hereda de ella.',
   linkedNotice: (name: string) => `Unida con su cuenta de correo: ${name}.`,
@@ -138,7 +156,7 @@ export const PEOPLE_TEXTS = {
   switchSaved: 'Ajuste guardado.',
 
   importDescription:
-    'Pega las filas copiadas de la hoja de cálculo, con las columnas en este orden: nombre, empresa, cédula, cargo y, si lo tiene, código de la obra y el correo de la cuenta que ya tiene (para unirla a la persona). Nadie recibe clave: se entrega una por una, con «Restablecer acceso».',
+    'Pega las filas copiadas de la hoja de cálculo, con las columnas en este orden: nombre, empresa, cédula, cargo y, si lo tiene, código de la obra y el correo de la cuenta que ya tiene (para unirla a la persona). Nadie recibe clave temporal: se entrega una por una, con «Restablecer acceso».',
   importPlaceholder: 'Persona Prueba\tEmpresa Falsa\t1000000001\tAlmacenista\tSOLE\tcorreo@ejemplo.test',
   importTextLabel: 'Filas del listado',
   importPreview: 'Vista previa',
@@ -149,7 +167,11 @@ export const PEOPLE_TEXTS = {
   importRoleNone: 'Según el cargo del listado',
   importRoleFor: (name: string) => `Cargo de ${name}`,
   importNoProject: 'sin obra',
-  importProjectLoadError: 'No pudimos cargar las obras: las filas con código de obra se importarían sin ella.',
+  importProjectRetry: 'Reintentar cargar las obras',
+  importProjectsLoading: 'Cargando las obras…',
+  importWithoutProject: (count: number) =>
+    `Importar ${count} persona(s) sin obra: su código de obra no existe. Después solo se les da obra una por una, con «Mover de obra».`,
+  importProjectLoadError: 'No pudimos cargar las obras: no se puede importar un listado con códigos de obra hasta que carguen.',
   importCount: (sendable: number, total: number) => `Se importarán ${sendable} de ${total} filas.`,
   importSubmit: 'IMPORTAR',
   importBusy: 'Importando…',
@@ -167,7 +189,7 @@ export function registerSummary(person: NewPerson, projectName: string): string 
 }
 
 export function resetSummary(person: RegisteredPerson): string {
-  return `Vas a restablecer el acceso de ${person.name}. Su PIN actual deja de servir y este teléfono pierde el acceso. Recibirás una clave nueva para entregársela en persona.`
+  return `Vas a restablecer el acceso de ${person.name}. Su PIN actual deja de servir y el teléfono de ${person.name} pierde el acceso. Recibirás una clave temporal nueva para entregársela en persona.`
 }
 
 export function retireSummary(person: RegisteredPerson): string {
@@ -175,7 +197,7 @@ export function retireSummary(person: RegisteredPerson): string {
 }
 
 export function reinstateSummary(person: RegisteredPerson): string {
-  return `Vas a reintegrar a ${person.name} como ${ROLE_OPTION_LABELS[person.role].toLowerCase()}. Recupera su obra y, si nunca activó, necesita una clave nueva.`
+  return `Vas a reintegrar a ${person.name} como ${ROLE_OPTION_LABELS[person.role].toLowerCase()}. Recupera su obra y, si nunca activó, necesita una clave temporal nueva.`
 }
 
 /** What the office is told before joining a person to the account she has with an email. */
@@ -194,6 +216,11 @@ export const LINK_OUTCOME_LABELS: Record<LinkOutcome, string> = {
   [LinkOutcome.UNKNOWN_ACCOUNT]: 'No hay una cuenta con ese correo.',
   [LinkOutcome.ACCOUNT_TAKEN]: 'Esa cuenta ya está unida a otra persona.',
   [LinkOutcome.NOT_ALLOWED]: 'La cuenta no tiene el correo confirmado o no es del mismo cargo.',
+}
+
+/** What the office is told before erasing a person: what goes and what stays, as `erase_person` does it. */
+export function eraseSummary(person: RegisteredPerson): string {
+  return `Vas a borrar a ${person.name}: su nombre, su empresa, su cédula, su PIN y su clave se borran, queda retirada y su teléfono se queda sin acceso. Lo que escribió (reportes, fotos y registros de visita) se conserva con el nombre con que se firmó, como dicen los términos, y también el registro de lo que se hizo con su ficha. No se puede deshacer.`
 }
 
 export function moveSummary(person: RegisteredPerson, projectName: string): string {

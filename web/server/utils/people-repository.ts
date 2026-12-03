@@ -8,7 +8,7 @@
  */
 import type { H3Event } from 'h3'
 import type { Page } from '~/features/assignments/types'
-import type { AccessSwitch, ImportResult, RegisteredPerson } from '~/features/people/types'
+import type { AccessSwitch, ImportResult, KeyQuota, PeopleFilter, RegisteredPerson } from '~/features/people/types'
 import type { ApiError } from '~~/server/utils/api-error'
 import { z } from 'zod'
 import {
@@ -33,6 +33,9 @@ enum Rpc {
   REINSTATE_PERSON = '/rpc/reinstate_person',
   MOVE_PERSON = '/rpc/move_person',
   LINK_PERSON_ACCOUNT = '/rpc/link_person_account',
+  ERASE_PERSON = '/rpc/erase_person',
+  CHANGE_PERSON_ROLE = '/rpc/change_person_role',
+  KEYS_GIVEN_TODAY = '/rpc/keys_given_today',
   UNLINK_PERSON_ACCOUNT = '/rpc/unlink_person_account',
   SET_CEDULA_ACCESS = '/rpc/set_cedula_access',
 }
@@ -167,6 +170,7 @@ export async function registerPerson(event: H3Event, input: RegisterInput): Prom
         canMove: input.callerIsOffice,
         hasLinkedEmail: false,
         linkedEmailMismatch: false,
+        deletionRequestedAt: null,
       },
     },
   }
@@ -260,6 +264,7 @@ const PersonRowSchema = z.object({
   can_move: z.boolean(),
   has_linked_email: z.boolean(),
   linked_email_mismatch: z.boolean(),
+  deletion_requested_at: z.string().nullable(),
 })
 
 /** A retired person is retired; one locked out by failed attempts is «bloqueada» until it ends or she is reset. */
@@ -275,12 +280,20 @@ function accessStatusOf(status: PersonStatus, blocked: boolean): AccessStatus {
  * phone, a lock by failed attempts), and what the caller may do with her (the database computes it). The fields are
  * the row's: no digest, only the last four digits of the cédula.
  */
-export async function listPeople(event: H3Event, page: number): Promise<Page<RegisteredPerson>> {
+export async function listPeople(
+  event: H3Event,
+  page: number,
+  filter: PeopleFilter = {},
+): Promise<Page<RegisteredPerson>> {
   const rows = z.array(PersonRowSchema).parse(
     await call(event, Rpc.PEOPLE_OF_MY_PROJECT, {
       // One row more than a page: that row says whether another follows.
       p_limit: PEOPLE_PAGE_SIZE + 1,
       p_offset: (page - 1) * PEOPLE_PAGE_SIZE,
+      p_search: filter.q || null,
+      p_status: filter.status ?? null,
+      p_role: filter.role ?? null,
+      p_project: filter.projectId ?? null,
     }),
   )
 
@@ -308,6 +321,7 @@ export async function listPeople(event: H3Event, page: number): Promise<Page<Reg
       canMove: row.can_move,
       hasLinkedEmail: row.has_linked_email,
       linkedEmailMismatch: row.linked_email_mismatch,
+      deletionRequestedAt: row.deletion_requested_at,
     })),
   }
 }
@@ -365,6 +379,24 @@ export async function unlinkPersonAccount(
     }),
   )
   return { outcome: row.outcome, endedAssignments: row.ended_assignments }
+}
+
+/** Erases a person's record (the office): see `erase_person`. */
+export async function erasePerson(event: H3Event, personId: string): Promise<void> {
+  await call(event, Rpc.ERASE_PERSON, { p_person_id: personId })
+}
+
+/** Corrects the role of a person who has not activated yet (the office). */
+export async function changePersonRole(event: H3Event, personId: string, role: string): Promise<void> {
+  await call(event, Rpc.CHANGE_PERSON_ROLE, { p_person_id: personId, p_role: role })
+}
+
+const KeyQuotaSchema = z.object({ used: z.number().int(), cap: z.number().int() })
+
+/** How many keys the caller handed out today, and the cap. */
+export async function loadKeyQuota(event: H3Event): Promise<KeyQuota> {
+  const [row] = z.tuple([KeyQuotaSchema]).parse(await call(event, Rpc.KEYS_GIVEN_TODAY, {}))
+  return row
 }
 
 // ─── The kill switch ─────────────────────────────────────────────────────────

@@ -4,6 +4,7 @@ import { useNow } from '@vueuse/core'
 import ActivationKeyDialog from '~/features/people/components/ActivationKeyDialog.vue'
 import {
   ACCESS_STATUS_LABELS,
+  eraseSummary,
   eventLine,
   linkSummary,
   moveSummary,
@@ -15,7 +16,7 @@ import {
   retireSummary,
   ROLE_OPTION_LABELS,
 } from '~/features/people/labels'
-import { AccessStatus } from '~/features/people/types'
+import { AccessStatus, ClaimableRole, PersonStatus } from '~/features/people/types'
 
 /** The office sees every person; a resident the storekeepers of her own project. */
 const props = defineProps<{ isOffice: boolean }>()
@@ -28,8 +29,29 @@ const moveName = computed(
   () => choices.projects.data?.find(({ id }) => id === flow.moveProjectId)?.name ?? '',
 )
 
+const search = ref('')
+const status = ref<PersonStatus | ''>('')
+const role = ref<ClaimableRole | ''>('')
+const projectId = ref('')
+
+function narrow() {
+  void flow.applyFilter({
+    q: search.value,
+    status: status.value || undefined,
+    role: role.value || undefined,
+    projectId: projectId.value || undefined,
+  })
+}
+
+const quotaNear = computed(() => flow.quota !== null && flow.quota.used >= flow.quota.cap * 0.8)
+
+function dateOf(iso: string): string {
+  return new Date(iso).toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric' })
+}
+
 onMounted(() => {
   void flow.people.reload()
+  void flow.loadQuota()
   if (props.isOffice) void choices.load()
 })
 </script>
@@ -52,6 +74,45 @@ onMounted(() => {
         isOffice ? PEOPLE_TEXTS.peopleEmptyDescription : PEOPLE_TEXTS.storekeepersEmptyDescription
       "
     />
+
+    <p v-if="quotaNear && flow.quota" role="status" class="rounded-lg border-2 border-warning p-3 text-sm font-medium">
+      {{ PEOPLE_TEXTS.keyQuotaNear(flow.quota.used, flow.quota.cap) }}
+    </p>
+
+    <form class="grid grid-cols-1 gap-2 sm:grid-cols-4" role="search" @submit.prevent="narrow">
+      <label class="flex flex-col gap-1 text-sm font-medium sm:col-span-4">
+        {{ PEOPLE_TEXTS.searchLabel }}
+        <Input v-model="search" type="search" autocomplete="off" class="h-12" />
+      </label>
+      <label class="flex flex-col gap-1 text-sm font-medium">
+        {{ PEOPLE_TEXTS.filterStatus }}
+        <NativeSelect v-model="status" class="h-12" @update:model-value="narrow">
+          <NativeSelectOption value="">{{ PEOPLE_TEXTS.filterAll }}</NativeSelectOption>
+          <NativeSelectOption :value="PersonStatus.REGISTERED">{{ PEOPLE_TEXTS.filterNoActivated }}</NativeSelectOption>
+          <NativeSelectOption :value="PersonStatus.ACTIVE">{{ ACCESS_STATUS_LABELS[AccessStatus.ACTIVE] }}</NativeSelectOption>
+          <NativeSelectOption :value="PersonStatus.RETIRED">{{ ACCESS_STATUS_LABELS[AccessStatus.RETIRED] }}</NativeSelectOption>
+        </NativeSelect>
+      </label>
+      <label class="flex flex-col gap-1 text-sm font-medium">
+        {{ PEOPLE_TEXTS.filterRole }}
+        <NativeSelect v-model="role" class="h-12" @update:model-value="narrow">
+          <NativeSelectOption value="">{{ PEOPLE_TEXTS.filterAll }}</NativeSelectOption>
+          <NativeSelectOption v-for="choice in Object.values(ClaimableRole)" :key="choice" :value="choice">
+            {{ ROLE_OPTION_LABELS[choice] }}
+          </NativeSelectOption>
+        </NativeSelect>
+      </label>
+      <label v-if="isOffice" class="flex flex-col gap-1 text-sm font-medium">
+        {{ PEOPLE_TEXTS.chooseProject }}
+        <NativeSelect v-model="projectId" class="h-12" @update:model-value="narrow">
+          <NativeSelectOption value="">{{ PEOPLE_TEXTS.filterAll }}</NativeSelectOption>
+          <NativeSelectOption v-for="project in choices.projects.data ?? []" :key="project.id" :value="project.id">
+            {{ project.name }}
+          </NativeSelectOption>
+        </NativeSelect>
+      </label>
+      <Button type="submit" variant="outline" class="h-12 self-end text-base">{{ PEOPLE_TEXTS.searchSubmit }}</Button>
+    </form>
 
     <ul class="flex flex-col gap-3">
       <li
@@ -77,6 +138,9 @@ onMounted(() => {
             {{ person.project?.name ?? PEOPLE_TEXTS.noProject }}
           </p>
           <p class="text-sm">{{ eventLine(person) }}</p>
+          <p v-if="person.deletionRequestedAt" class="text-sm font-bold">
+            {{ PEOPLE_TEXTS.deletionRequested(dateOf(person.deletionRequestedAt)) }}
+          </p>
           <p v-if="person.hasLinkedEmail" class="text-sm" :class="person.linkedEmailMismatch ? 'font-bold text-destructive' : ''">
             {{ person.linkedEmailMismatch ? PEOPLE_TEXTS.linkedEmailMismatch : PEOPLE_TEXTS.linkedEmail }}
           </p>
@@ -137,7 +201,7 @@ onMounted(() => {
             {{ PEOPLE_TEXTS.move }}
           </Button>
           <Button
-            v-if="isOffice"
+            v-if="isOffice && person.status !== AccessStatus.RETIRED"
             type="button"
             variant="outline"
             class="h-12 text-base"
@@ -146,13 +210,31 @@ onMounted(() => {
             {{ PEOPLE_TEXTS.link }}
           </Button>
           <Button
-            v-if="isOffice"
+            v-if="isOffice && person.hasLinkedEmail"
             type="button"
             variant="outline"
             class="h-12 text-base"
             @click="flow.askUnlink(person)"
           >
             {{ PEOPLE_TEXTS.unlink }}
+          </Button>
+          <Button
+            v-if="isOffice && person.status === AccessStatus.REGISTERED"
+            type="button"
+            variant="outline"
+            class="h-12 text-base"
+            @click="flow.askRoleChange(person)"
+          >
+            {{ PEOPLE_TEXTS.changeRole }}
+          </Button>
+          <Button
+            v-if="isOffice && person.deletionRequestedAt"
+            type="button"
+            variant="destructive"
+            class="h-12 text-base"
+            @click="flow.askErase(person)"
+          >
+            {{ PEOPLE_TEXTS.erase }}
           </Button>
         </div>
       </li>
@@ -271,6 +353,42 @@ onMounted(() => {
       <label class="flex flex-col gap-1 text-sm font-medium">
         {{ PEOPLE_TEXTS.unlinkReason }}
         <Input v-model="flow.unlinkReason" autocomplete="off" maxlength="200" class="h-12" :disabled="flow.unlink.busy" />
+      </label>
+    </ConfirmDialog>
+
+    <ConfirmDialog
+      :open="flow.eraser.target !== null"
+      :title="PEOPLE_TEXTS.eraseTitle"
+      :description="flow.eraser.target ? eraseSummary(flow.eraser.target) : ''"
+      :confirm-label="PEOPLE_TEXTS.eraseConfirm"
+      :busy="flow.eraser.busy"
+      :error="flow.eraser.error?.message"
+      @confirm="flow.erase"
+      @cancel="flow.eraser.cancel"
+    />
+    <ConfirmDialog
+      :open="flow.roleChange.target !== null"
+      :title="PEOPLE_TEXTS.changeRoleTitle"
+      :description="flow.roleChange.target?.name ?? ''"
+      :confirm-label="PEOPLE_TEXTS.changeRoleConfirm"
+      :busy="flow.roleChange.busy"
+      :confirm-disabled="flow.newRole === null || flow.newRole === flow.roleChange.target?.role"
+      :error="flow.roleChange.error?.message"
+      @confirm="flow.changeRole"
+      @cancel="flow.roleChange.cancel"
+    >
+      <label class="flex flex-col gap-1 text-sm font-medium">
+        {{ PEOPLE_TEXTS.filterRole }}
+        <NativeSelect
+          :model-value="flow.newRole ?? ''"
+          class="h-12"
+          :disabled="flow.roleChange.busy"
+          @update:model-value="flow.newRole = Object.values(ClaimableRole).find((r) => r === $event) ?? null"
+        >
+          <NativeSelectOption v-for="choice in Object.values(ClaimableRole)" :key="choice" :value="choice">
+            {{ ROLE_OPTION_LABELS[choice] }}
+          </NativeSelectOption>
+        </NativeSelect>
       </label>
     </ConfirmDialog>
 

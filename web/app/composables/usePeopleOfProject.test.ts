@@ -11,6 +11,9 @@ function serviceWith(overrides: Record<string, unknown> = {}) {
     move: vi.fn().mockResolvedValue(null),
     linkAccount: vi.fn().mockResolvedValue(null),
     unlinkAccount: vi.fn().mockResolvedValue({ endedAssignments: 1 }),
+    erase: vi.fn().mockResolvedValue(null),
+    changeRole: vi.fn().mockResolvedValue(null),
+    loadKeyQuota: vi.fn().mockResolvedValue({ used: 85, cap: 100 }),
     resetAccess: vi.fn().mockResolvedValue({ activationKey: '48291637' }),
     ...overrides,
   }
@@ -183,5 +186,59 @@ describe('taking an email account away', () => {
     expect(service.unlinkAccount).toHaveBeenCalledExactlyOnceWith(person().id, 'persona@prueba.test', undefined)
     expect(flow.unlink.error?.message).toBe('La persona ya activó su acceso: escribe el motivo.')
     expect(flow.unlink.target).not.toBeNull()
+  })
+})
+
+describe('erasing, changing a role, the filters and the count of keys', () => {
+  it('erases only after the confirmation, says so and keeps the page it was on', async () => {
+    const { service, typed } = serviceWith()
+    const flow = usePeopleOfProject(undefined, typed)
+    await flow.people.reload()
+
+    flow.askErase(person())
+    expect(service.erase).not.toHaveBeenCalled()
+    await flow.erase()
+
+    expect(service.erase).toHaveBeenCalledExactlyOnceWith(person().id)
+    expect(flow.notice).toContain('Luis Gómez')
+    expect(service.listPeople).toHaveBeenLastCalledWith(1, {})
+  })
+
+  it('changes a role only after the confirmation, and not to nothing', async () => {
+    const { service, typed } = serviceWith()
+    const flow = usePeopleOfProject(undefined, typed)
+
+    flow.askRoleChange(person())
+    flow.newRole = null
+    await flow.changeRole()
+    expect(service.changeRole).not.toHaveBeenCalled()
+
+    flow.newRole = 'sst' as never
+    await flow.changeRole()
+    expect(service.changeRole).toHaveBeenCalledExactlyOnceWith(person().id, 'sst')
+    expect(flow.roleChange.target).toBeNull()
+  })
+
+  it('a filter starts from the first page and travels with every page asked for after it', async () => {
+    const { service, typed } = serviceWith()
+    const flow = usePeopleOfProject(undefined, typed)
+
+    await flow.applyFilter({ q: '  gómez ', status: 'registrada' as never })
+    expect(service.listPeople).toHaveBeenLastCalledWith(1, { q: 'gómez', status: 'registrada' })
+    await flow.people.more()
+    await flow.people.refresh()
+    for (const call of service.listPeople.mock.calls) expect(call[1]).toMatchObject({ q: 'gómez', status: 'registrada' })
+  })
+
+  it('reads the keys handed out today, and does without when it cannot', async () => {
+    const { typed } = serviceWith()
+    const flow = usePeopleOfProject(undefined, typed)
+    await flow.loadQuota()
+    expect(flow.quota).toEqual({ used: 85, cap: 100 })
+
+    const failing = serviceWith({ loadKeyQuota: vi.fn().mockRejectedValue(new Error('x')) })
+    const without = usePeopleOfProject(undefined, failing.typed)
+    await without.loadQuota()
+    expect(without.quota).toBeNull()
   })
 })

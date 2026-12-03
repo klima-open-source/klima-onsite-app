@@ -4,7 +4,7 @@ import { useImportPeople } from '~/composables/useImportPeople'
 import { ClaimableRole, ImportOutcome } from '~/features/people/types'
 
 const SOLE = { id: '2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091', code: 'SOLE', name: 'Solé' }
-const choices = { projects: { data: [SOLE] } } as unknown as Parameters<typeof useImportPeople>[0]
+const choices = { projects: { data: [SOLE], error: null }, load: vi.fn() } as unknown as Parameters<typeof useImportPeople>[0]
 
 function line(index: number, jobTitle = 'Almacenista') {
   return `Persona Prueba ${index}\tEmpresa Falsa\t${1000000000 + index}\t${jobTitle}\tSOLE`
@@ -32,10 +32,10 @@ describe('useImportPeople', () => {
     const flow = useImportPeople(choices, serviceAnswering().typed)
     flow.text = line(1, 'Operario')
 
-    flow.chooseRole(1, ClaimableRole.RESIDENT)
+    flow.chooseRole('1000000001', ClaimableRole.RESIDENT)
     expect(flow.sendable.map(({ row }) => row.role)).toEqual([ClaimableRole.RESIDENT])
 
-    flow.chooseRole(1, null)
+    flow.chooseRole('1000000001', null)
     expect(flow.sendable).toEqual([])
   })
 
@@ -98,5 +98,70 @@ describe('useImportPeople', () => {
     await flow.submit()
 
     expect(importPeople).not.toHaveBeenCalled()
+  })
+
+  it('a role chosen for a person stays with her when a line above is deleted', () => {
+    const flow = useImportPeople(choices, serviceAnswering().typed)
+    flow.text = `${line(1, 'Operario')}\n${line(2, 'Operario')}`
+    flow.chooseRole(String(1000000002), ClaimableRole.SAFETY_OFFICER)
+
+    flow.text = line(2, 'Operario')
+
+    expect(flow.sendable.map(({ row }) => row.role)).toEqual([ClaimableRole.SAFETY_OFFICER])
+  })
+
+  it('never imports blind: with the projects not loaded, or failed, a row that names one cannot go', async () => {
+    const { importPeople, typed } = serviceAnswering()
+    const loading = { projects: { data: null, error: null }, load: vi.fn() } as unknown as Parameters<typeof useImportPeople>[0]
+    const flow = useImportPeople(loading, typed)
+    flow.text = line(1)
+
+    expect(flow.projectsReady).toBe(false)
+    expect(flow.canSubmit).toBe(false)
+    await flow.submit()
+    expect(importPeople).not.toHaveBeenCalled()
+
+    const failed = { projects: { data: null, error: new Error('Sin conexión.') }, load: vi.fn() } as unknown as Parameters<typeof useImportPeople>[0]
+    const retrying = useImportPeople(failed, typed)
+    retrying.text = line(1)
+    expect(retrying.canSubmit).toBe(false)
+    retrying.retryProjects()
+    expect(failed.load).toHaveBeenCalledTimes(1)
+  })
+
+  it('a list with no project codes does not wait for the projects', () => {
+    const loading = { projects: { data: null, error: null }, load: vi.fn() } as unknown as Parameters<typeof useImportPeople>[0]
+    const flow = useImportPeople(loading, serviceAnswering().typed)
+    flow.text = 'Persona Prueba\tEmpresa Falsa\t1000000001\tAlmacenista'
+
+    expect(flow.canSubmit).toBe(true)
+  })
+
+  it('people whose project code did not resolve need an explicit confirmation for the whole list', async () => {
+    const { importPeople, typed } = serviceAnswering()
+    const flow = useImportPeople(choices, typed)
+    flow.text = `${line(1)}\nPersona Prueba 2\tEmpresa Falsa\t1000000002\tAlmacenista\tNOEXISTE`
+
+    expect(flow.unresolved).toBe(1)
+    expect(flow.canSubmit).toBe(false)
+    await flow.submit()
+    expect(importPeople).not.toHaveBeenCalled()
+
+    flow.withoutProject = true
+    expect(flow.canSubmit).toBe(true)
+    await flow.submit()
+    expect(importPeople).toHaveBeenCalledTimes(1)
+    expect(flow.withoutProject).toBe(false)
+  })
+
+  it('an answer for fewer rows than were sent is an interruption, never a complete count', async () => {
+    const importPeople = vi.fn(async () => ({ results: [{ index: 0, outcome: ImportOutcome.CREATED }] }))
+    const flow = useImportPeople(choices, { importPeople } as unknown as PeopleService)
+    flow.text = `${line(1)}\n${line(2)}`
+
+    await flow.submit()
+
+    expect(flow.error?.message).toContain('respondió de menos')
+    expect(flow.text).not.toBe('')
   })
 })

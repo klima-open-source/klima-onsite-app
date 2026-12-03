@@ -386,6 +386,7 @@ describe('the people permissions', () => {
     'people:reinstate',
     'people:move',
     'people:link',
+    'people:erase',
     'people:settings',
   ] as const satisfies readonly Permission[]
   const held = (role: string) =>
