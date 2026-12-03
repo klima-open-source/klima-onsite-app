@@ -2,6 +2,7 @@ import { createFetch } from 'ofetch';
 import { AppError } from '~/core/errors';
 import { logger } from '~/core/logger';
 import type { NativeClientConfig } from '~/features/auth/types';
+import { AccountStatus } from '~/features/people/types';
 import { SUBMIT_REQUEST_TIMEOUT_MS } from '~/features/reports/outbox-timeouts';
 import type { User } from '~/types/user';
 import { scrubError, withDeadline } from '../net/api';
@@ -566,8 +567,16 @@ export function createAuthService(deps: {
       const before = state.profile;
       const ownAccount =
         before !== null && sessionKind(before) === SessionKind.DEVICE;
+      // A renewal whose `my_person()` failed on the server comes back without a person id: that is «unchanged», not «none».
+      // The key everything personal is kept under must not flip from the person to the account on a silence; it only
+      // lets go when the server says the binding ended (the account is `desactivada`, with its reason).
+      const keepsPerson =
+        ownAccount &&
+        !user.personId &&
+        Boolean(before.user.personId) &&
+        config.account !== AccountStatus.DEACTIVATED;
       const profile: CachedProfile = {
-        user,
+        user: keepsPerson ? { ...user, personId: before.user.personId } : user,
         // The server answers `null` when the database cannot say: only an explicit state changes what a
         // phone's own account is known to be, so the flow never steps back to «sin reclamar» on a silence.
         client: {

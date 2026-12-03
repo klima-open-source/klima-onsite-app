@@ -369,7 +369,8 @@ describe('entering with a cédula: the phone’s own account first, then the per
       DEVICE(),
       json(403, {
         status: 'FORBIDDEN',
-        message: 'Este teléfono quedó bloqueado por demasiados intentos. Vuelve a abrir la app.',
+        message:
+          'Este teléfono quedó bloqueado por demasiados intentos. Vuelve a abrir la app.',
         payload: { reason: 'device_closed' },
       }),
       json(
@@ -392,7 +393,8 @@ describe('entering with a cédula: the phone’s own account first, then the per
     const closed = () =>
       json(403, {
         status: 'FORBIDDEN',
-        message: 'Este teléfono quedó bloqueado por demasiados intentos. Vuelve a abrir la app.',
+        message:
+          'Este teléfono quedó bloqueado por demasiados intentos. Vuelve a abrir la app.',
         payload: { reason: 'device_closed' },
       });
     const t = setup([
@@ -607,6 +609,60 @@ describe('what a renewal does to a phone’s own session', () => {
     await t.service.refresh();
     expect(accountOf(t.changes.at(-1)!.profile!)).toBeNull();
     expect(t.changes.at(-1)!.profile!.claimantPersonaId).toBeUndefined();
+  });
+});
+
+describe('a renewal that comes back without a person id', () => {
+  it('is «unchanged», not «none»: the owner key stays the person’s, and what is queued for her still goes out as her', async () => {
+    const t = setup([
+      DEVICE(),
+      json(200, entryOf(REPORTER, AccountStatus.ACTIVE)),
+      // `my_person()` failed on the server for this one renewal: no person id, and no word on the account.
+      json(200, sessionOf({ ...REPORTER, personId: undefined }, null, 2)),
+    ]);
+    await t.service.enterWithCedula(LOGIN);
+    await t.service.refresh();
+    const renewed = t.changes.at(-1)!.profile!;
+    expect(renewed.user.personId).toBe('person-1');
+    expect(ownerKeyOf(renewed)).toBe('person-1');
+    expect((await t.profiles.read())!.user.personId).toBe('person-1');
+    // The key a queued report is checked against is still the person, so it is not orphaned under the account.
+    expect(t.service.ownerOf?.('d1')).toBe('person-1');
+  });
+
+  it('lets go only when the server says the binding ended, with its typed reason', async () => {
+    const t = setup([
+      DEVICE(),
+      json(200, entryOf(REPORTER, AccountStatus.ACTIVE)),
+      json(200, {
+        ...sessionOf(
+          { ...REPORTER, role: '' as UserRole, personId: undefined },
+          AccountStatus.DEACTIVATED,
+          2,
+        ),
+        client: {
+          reportScreen: false,
+          minVersion: null,
+          account: AccountStatus.DEACTIVATED,
+          endReason: 'other_phone',
+        },
+      }),
+    ]);
+    await t.service.enterWithCedula(LOGIN);
+    await t.service.refresh();
+    const ended = t.changes.at(-1)!.profile!;
+    expect(ended.user.personId).toBeUndefined();
+    expect(endReasonOf(ended)).toBe('other_phone');
+  });
+
+  it('an email session is never given a person it did not have', async () => {
+    const t = setup([
+      json(200, sessionOf(EMAIL_USER, null)),
+      json(200, sessionOf(EMAIL_USER, null, 2)),
+    ]);
+    await t.service.signIn('ana@example.com', 'secreto-1');
+    await t.service.refresh();
+    expect(t.changes.at(-1)!.profile!.user.personId).toBeUndefined();
   });
 });
 
