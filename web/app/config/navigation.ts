@@ -4,6 +4,7 @@ import {
   CalendarRangeIcon,
   ChartColumnIcon,
   ClipboardListIcon,
+  FilmIcon,
   LayoutGridIcon,
   MegaphoneIcon,
   TrophyIcon,
@@ -85,6 +86,13 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     to: '/personas',
     group: NavigationGroup.Main,
     requiredPermission: 'people:register',
+  },
+  {
+    title: 'Fotograma',
+    icon: FilmIcon,
+    to: '/fotograma',
+    group: NavigationGroup.Main,
+    requiredPermission: 'photos:watch',
   },
   {
     title: 'Ranking',

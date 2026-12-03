@@ -55,6 +55,14 @@ import { UserRole } from '~/types/user'
  * - `people:reinstate` — give a retired person her role back: the office.
  * - `people:move` — move a person to another project: the office.
  * - `people:settings` — open and close the way in with cédula and PIN for everyone: the office.
+ * - `photos:read` — read the photo points of one's obra and their reference photo: every role that sees an obra.
+ * - `photos:capture` — be asked for the photo of the day and send a frame of a point: the three reporting roles
+ *   (resident, SST, storekeeper). The database decides WHICH obra: the one they are assigned to.
+ * - `photos:create` — create a photo point of an obra, and change its reference photo: the obra's resident and the
+ *   office's admin. The database checks it again.
+ * - `photos:manage` — rename or retire a photo point: the admin.
+ * - `photos:watch` — the fotograma: the frames of every point of the obras one follows, in order: the office and
+ *   the resident of the obra.
  */
 export type Permission =
   | 'projects:read'
@@ -80,6 +88,11 @@ export type Permission =
   | 'people:reinstate'
   | 'people:move'
   | 'people:settings'
+  | 'photos:read'
+  | 'photos:capture'
+  | 'photos:create'
+  | 'photos:manage'
+  | 'photos:watch'
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.ADMIN]: 'Ingeniero de proyectos',
@@ -105,6 +118,8 @@ const SITE_REPORTER_PERMISSIONS = [
   'usage:write',
   'terms:accept',
   'presence:write',
+  'photos:read',
+  'photos:capture',
 ] as const satisfies readonly Permission[]
 
 /**
@@ -124,6 +139,8 @@ const OFFICE_READER_PERMISSIONS = [
   'visits:audit',
   'visitors:read',
   'presence:write',
+  'photos:read',
+  'photos:watch',
 ] as const satisfies readonly Permission[]
 
 /**
@@ -166,6 +183,10 @@ export const ROLE_PERMISSIONS = {
     'people:reinstate',
     'people:move',
     'people:settings',
+    'photos:read',
+    'photos:create',
+    'photos:manage',
+    'photos:watch',
   ],
   [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,
   [UserRole.QUALITY]: OFFICE_READER_PERMISSIONS,
@@ -195,6 +216,10 @@ export const ROLE_PERMISSIONS = {
     'people:register',
     'people:reset',
     'people:retire',
+    'photos:read',
+    'photos:capture',
+    'photos:create',
+    'photos:watch',
   ],
   // Never sees a project, a report or the board: only the visits it makes, the visitors it
   // reports at a farm, its own farm entries, and the terms those rest on.
@@ -265,4 +290,6 @@ export const AUTH_ROUTE_PERMISSIONS = {
   // Whoever registers people: register a person, see the people of the project and (the office) the settings.
   // Its sections hide by their own permission (retire, settings, import); the endpoints ask again.
   '/personas': 'people:register',
+  // The fotograma: the photo of the day of each point of an obra, in order.
+  '/fotograma': 'photos:watch',
 } as const satisfies Record<string, Permission>
