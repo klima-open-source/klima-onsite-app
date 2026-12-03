@@ -51,8 +51,14 @@ const PinField = z
 
 const ConsentField = z.string('Falta aceptar la autorización.').trim().min(1, 'Falta aceptar la autorización.').max(64)
 
-/** The answer to a CAPTCHA, when the phone solved one: only passed through, never required unless the server says so. */
-const CaptchaField = z.string().min(1, 'Falta la verificación de seguridad.').max(4096).optional()
+
+/**
+ * What the phone sends to get the account of its device: nothing, or the answer to a CAPTCHA it solved (only passed
+ * through, never required unless the server says so). Unknown fields are dropped.
+ */
+export const DeviceSchema = z.object({
+  captchaToken: z.string().min(1, 'Falta la verificación de seguridad.').max(4096).optional(),
+})
 
 /**
  * The first entry of a registered person: her cédula, the one-time key she was handed and a PIN of her own, with the
@@ -63,7 +69,6 @@ export const ActivateSchema = z.object({
   key: z.string('Escribe tu clave.').trim().min(1, 'Escribe tu clave.').max(32, 'La clave no es válida.'),
   pin: PinField,
   consentVersion: ConsentField,
-  captchaToken: CaptchaField,
 })
 
 /**
@@ -74,7 +79,6 @@ export const CedulaLoginSchema = z.object({
   cedula: CedulaField,
   pin: PinField,
   consentVersion: ConsentField.optional(),
-  captchaToken: CaptchaField,
 })
 
 /** The signed-in person changes her PIN: the current one, and a new one. */

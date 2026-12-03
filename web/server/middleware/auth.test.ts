@@ -402,11 +402,11 @@ describe('auth middleware and the role the database gives', () => {
     expect(cleared).toBe(false)
   })
 
-  it('the change of PIN is resolved from its bearer token, though it sits under /api/auth', async () => {
+  it('the doors of a device account are resolved from its bearer token, though they sit under /api/auth', async () => {
     getBearerToken.mockReturnValue(BEARER)
     fetchMe.mockResolvedValue(userWith(''))
 
-    for (const path of ['/api/auth/native/pin']) {
+    for (const path of ['/api/auth/native/pin', '/api/auth/native/activate', '/api/auth/native/cedula-login']) {
       const { outcome, context } = await callAuth(path)
 
       expect(outcome).toEqual({ kind: 'resolved' })
@@ -415,14 +415,14 @@ describe('auth middleware and the role the database gives', () => {
     }
   })
 
-  it('the change of PIN without a session answers 401', async () => {
-    expect((await callAuth('/api/auth/native/pin')).outcome).toEqual({ kind: 'error', status: 401 })
+  it('the doors of a device account without a session answer 401', async () => {
+    expect((await callAuth('/api/auth/native/activate')).outcome).toEqual({ kind: 'error', status: 401 })
   })
 
-  it('the way in stays open: login, refresh, activate and cedula-login need no session and ask nobody', async () => {
+  it('the way to get a device account stays open: login, refresh and device need no session and ask nobody', async () => {
     getBearerToken.mockReturnValue(BEARER)
 
-    for (const path of ['/api/auth/native/login', '/api/auth/native/refresh', '/api/auth/native/activate', '/api/auth/native/cedula-login']) {
+    for (const path of ['/api/auth/native/login', '/api/auth/native/refresh', '/api/auth/native/device']) {
       expect((await callAuth(path)).outcome).toEqual({ kind: 'resolved' })
     }
     expect(fetchMe).not.toHaveBeenCalled()

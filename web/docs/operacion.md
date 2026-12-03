@@ -640,11 +640,15 @@ tanda), sola, en su propia transacción, como las demás y **fuera de hora pico*
 1. **Necesita `pgcrypto` en el esquema `extensions`** (Supabase lo instala ahí; `crypt` y `gen_salt` son las únicas
    funciones de hash que usa, nunca una casera). La migración **se detiene al principio con un mensaje claro** si no están.
    Comprobar antes: `select to_regprocedure('extensions.crypt(text, text)');` no debe dar nulo.
-2. **Nada se guarda en claro:** ni la cédula (solo el HMAC que calcula el servidor con `NUXT_CEDULA_PEPPER`), ni la clave ni el
-   PIN (solo `crypt(…, gen_salt('bf', 12))`). La tabla de credenciales y la de intentos **no tienen permiso para ningún rol de
-   la API, ni siquiera `admin`**; ninguna función que un usuario pueda llamar compara un PIN o una clave sin contar el intento.
-   **Honestidad sobre el PIN:** cuatro números son 10.000 combinaciones; si alguien se llevara una copia de la tabla, el hash
-   se adivinaría fuera de línea. La protección es el bloqueo en línea (3 fallos) y que nadie pueda leer la columna.
+2. **Nada se guarda en claro, y la base nunca ve la clave ni el PIN tal como se escriben:** la ruta calcula
+   `HMAC-SHA256(pimienta, …)` de cada uno y la base guarda solo `crypt(…, gen_salt('bf', 10))` de ese resultado; la cédula
+   también es solo su HMAC. **Una copia de la base por sí sola no se puede adivinar** (hace falta la pimienta, que vive en
+   Vercel y no en la base), y quien llame a la base saltándose el servidor ni siquiera puede probar un PIN: no puede calcular una
+   entrada válida. La tabla de credenciales y las de intentos **no tienen permiso para ningún rol de la API, ni siquiera `admin`**;
+   ninguna función que un usuario pueda llamar compara un PIN o una clave sin contar el intento y sin haber pasado antes los
+   controles baratos. **Honestidad sobre el PIN:** cuatro números son 10.000 combinaciones; la protección es la pimienta, el
+   bloqueo (abajo) y que nadie pueda leer la columna. `cedula_last4` (los últimos cuatro números) sí se guarda en claro: la
+   página lo pide para distinguir a dos personas del mismo nombre.
 3. **El interruptor vive en la base** (`access_settings.cedula_access_enabled`, nace en **falso**, solo la oficina lo cambia
    con `select public.set_cedula_access(true)`, cada cambio queda en `access_settings_log`). Mientras esté en falso, activar y
    entrar responden «todavía no está disponible». Registrar personas no lo necesita.
@@ -653,17 +657,27 @@ tanda), sola, en su propia transacción, como las demás y **fuera de hora pico*
 5. **Sin texto de consentimiento publicado no se puede activar** (falla cerrado): hace falta una fila en
    `account_consent_versions` (`insert into public.account_consent_versions (version, text_sha256) values ('<versión>', '<sha256>');`).
    Quien ya activó y entra en un teléfono nuevo solo ve el texto otra vez si cambió la versión publicada.
-6. **Los números:** clave de 8 caracteres (sin 0, O, 1, I), de un solo uso, vence a los **7 días**; **3 fallos seguidos** de una
-   cédula (conocida o no) la bloquean **15 minutos**, y cada bloqueo nuevo dobla la espera hasta un tope de **24 horas**; el
-   conteo es de la cédula, no de la cuenta del teléfono, así que muchas cuentas no sirven para adivinar; se borra con un acierto o
-   con `reset_access`. Cada persona que registra o restablece puede pedir **100 claves al día**. El PIN no puede ser fácil:
-   todo igual, secuencias (1234, 4321), pares repetidos (1212, 6969, 1122), años 1940–2030, los más comunes (2580, 1004, 2000,
-   1010, 0852, 1313…) ni, en el servidor, los primeros o últimos cuatro números de su propia cédula.
+6. **Los números del bloqueo** (todo cuenta por **dispositivo** — la cuenta anónima del teléfono — y por **cédula**, conocida o
+   no, y por separado para la clave y para el PIN): **3 fallos seguidos desde un dispositivo lo bloquean 15 minutos**, y cada
+   bloqueo nuevo dobla la espera hasta **24 horas**; **la escalera no se olvida sola mientras haya un bloqueo vigente o reciente**
+   (solo tras un día entero de calma contado desde el FIN del último bloqueo, un acierto o un restablecimiento), así que el tope
+   de 24 horas no se reinicia. Además **10 fallos en total contra una misma cédula, desde cualquier dispositivo y sin un acierto
+   en medio, cierran esa credencial**: el PIN hasta que el residente o la oficina restablezca a la persona, y la clave se invalida
+   hasta que se emita una nueva (respuesta 403 «Acceso bloqueado. Pide que te lo restablezcan.»). Por eso un desconocido que
+   sabe una cédula **se bloquea a sí mismo**, no a la persona, y un atacante dirigido tiene **10 intentos en total**, no por día.
+   **Lo que queda:** quien conozca una cédula puede forzar un restablecimiento gastando esos 10 intentos desde varios dispositivos
+   (cuentas anónimas); la oficina lo ve como el estado «bloqueada» y el evento «bloqueada por intentos fallidos» en la lista,
+   y lo arregla con un toque (restablecer: sale una clave nueva y todo se limpia). Clave de 8 caracteres (sin 0, O, 1, I), de un
+   solo uso, vence a los **7 días**; cada persona que registra o restablece puede pedir **100 claves al día**. El PIN (4 a 8
+   números) no puede ser fácil —todo igual, secuencias, pares o bloques repetidos, años 1940–2030, los más comunes, los primeros o
+   últimos cuatro de su cédula—: lo valida la **ruta** (el módulo compartido con el teléfono) antes de calcular su HMAC, porque la
+   base ya no lo ve; no se prohíben cumpleaños (el servidor no los conoce).
 7. **Registrar, restablecer, retirar, mover, reintegrar:** `register_person` (devuelve la clave **una sola vez**),
    `reset_access` (invalida el PIN y la clave, el teléfono ligado pierde el rol **al instante**, y trae una clave nueva),
    `retire_person` (la oficina a cualquiera; el residente a un almacenista de su obra), `reinstate_person` y `move_person`
    (solo la oficina), `erase_person` (solo la oficina, para quien nunca activó; Ley 1581). Todo deja un evento con el nombre de
-   quien lo hizo en `people_events` (solo se agrega).
+   quien lo hizo en `people_events` (solo se agrega). **Autoridad delegada:** quien puede restablecer a un almacenista (el
+   residente de su obra) podría, con una clave nueva, activar su cuenta desde otro teléfono; queda en `people_events` con su nombre.
 8. **Entrar en otro teléfono mueve el vínculo:** el teléfono anterior pierde el rol y su asignación en la misma sentencia y su
    `my_account_status()` dice `desactivada`. Cada entrada así y cada bloqueo dejan un evento que la lista de personas del
    residente muestra («entró en otro teléfono el …», «bloqueada por intentos fallidos»), con el botón de restablecer.
@@ -687,23 +701,27 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
      Si falta o es más corta, registrar y entrar responden 500 y lo dejan en el registro (`[cedula] NUXT_CEDULA_PEPPER is missing
      or shorter than 32 characters.`, sin su valor). Perderla obliga a registrar a todos de nuevo; cambiarla deja de reconocer a
      quien ya está activo. **La regla con que se normaliza la cédula tampoco se cambia después** (ver «Para el dueño»).
-   - `NUXT_DEVICE_CAPTCHA_REQUIRED`: se deja **vacía**. Ya **no hace falta** el CAPTCHA en estas rutas: no se crea ninguna cuenta
-     sin una clave de un solo uso o un PIN válidos, y cada intento fallido cuenta contra la cédula. Solo el valor `true` lo exige.
-     Si el teléfono manda un token se pasa a Supabase.
+   - `NUXT_DEVICE_CAPTCHA_REQUIRED`: se deja **vacía** (no se exige). El CAPTCHA protege `POST /api/auth/native/device`, que es lo único
+     que crea cuentas anónimas por este servidor: se puede encender (`true`) si hay abuso, y solo entonces el teléfono necesita la
+     vista web que lo resuelve. Si el teléfono manda un token se pasa a Supabase.
 2. **Texto de autorización de datos publicado por jurídica** (paso 10, punto 5). Sin él, activar responde «todavía no está disponible».
 3. **«Allow anonymous sign-ins»** en Supabase (Authentication › Sign In / Providers): **hay que encenderlo**, porque cada
-   teléfono tiene una cuenta anónima sin rol que no puede nada. **Qué deja expuesto:** el punto de registro anónimo de GoTrue
-   se puede llamar **directo** con la llave pública, sin pasar por este servidor; cualquiera puede crear cuentas anónimas sin rol,
-   que no leen ni escriben nada (las pruebas de la base lo demuestran) y que GoTrue limita por IP. Es basura sin permisos, no un
-   hueco. **La cuota de GoTrue para cuentas anónimas se cuenta por la IP de quien llama a Supabase, y quien llama es este
-   servidor** (las IP de Vercel): es una sola cuota para todos los teléfonos. **El servidor no reenvía ninguna cabecera de IP del
-   cliente** (se podría falsear): evaluar con Supabase, **antes de salir en vivo**, si el límite anónimo alcanza para el uso
-   esperado (no subir «Rate limit for anonymous users» a 300 por hora sin pensarlo). Si se agota, entrar responde 429 con
-   `Retry-After` y el teléfono espera; si Supabase tiene el registro anónimo apagado, responde 503 y deja en el registro la línea
-   «Supabase refused an anonymous sign-up because anonymous sign-ins are off».
-   **Limpieza (las cuentas anónimas sin dueño se acumulan en `auth.users`):** no hay limpieza automática; manual, como operador,
-   en el editor SQL, fuera de hora pico y cada cierto tiempo (primero contar, luego borrar; nunca toca una cuenta con rol,
-   persona, obra o reportes):
+   teléfono tiene una cuenta anónima sin rol que no puede nada y **la crea ANTES de intentar entrar** (`POST /api/auth/native/device`),
+   para que cada intento fallido se cuente contra ese dispositivo. **Lo que acota la creación de cuentas es el límite de Supabase
+   para usuarios anónimos («Rate limit for anonymous users», por IP de quien llama) y el CAPTCHA de Supabase si se enciende; lo
+   tiene que fijar el dueño** (no subirlo a 300 por hora sin pensarlo): sin ese límite, cada cuenta nueva da 3 intentos más contra
+   una cédula antes de bloquearse (los 10 en total siguen valiendo). **La cuota de GoTrue se cuenta por la IP de quien llama a
+   Supabase, y quien llama es este servidor** (las IP de Vercel): es una sola cuota para todos los teléfonos y se aplica antes de
+   verificar el CAPTCHA; el servidor **no reenvía ninguna cabecera de IP del cliente** (se podría falsear). Evaluar con Supabase,
+   **antes de salir en vivo**, si el límite anónimo alcanza para el uso esperado. Si se agota, `/device` responde 429 con
+   `Retry-After`; si el registro anónimo está apagado, 503 con la línea «Supabase refused an anonymous sign-up because anonymous
+   sign-ins are off» en el registro. **Nada de lo del camino de entrada es llamable sin sesión:** `activate_account`,
+   `sign_in_with_cedula` y `change_pin` exigen una cuenta de dispositivo, y los controles baratos (interruptor, bloqueo del
+   dispositivo, credencial cerrada) responden **sin gastar un `crypt`** (cost 10, ≈ 60 ms); el punto de registro anónimo de GoTrue
+   se puede llamar directo con la llave pública y solo da cuentas sin rol, que no leen ni escriben nada.
+   **Limpieza (las cuentas anónimas sin dueño se acumulan en `auth.users`; también las de teléfonos reemplazados):** no hay
+   limpieza automática; manual, como operador, en el editor SQL, fuera de hora pico y cada cierto tiempo (primero contar, luego
+   borrar). Una cuenta con historial de obra (`project_assignments`) no se puede borrar y se deja:
 
    ```sql
    select count(*) from auth.users u
@@ -713,26 +731,25 @@ migración del paso 10 solo agrega. Se enciende **en este orden**; cada punto es
      and not exists (select 1 from public.project_assignments a where a.user_id = u.id);
    -- el mismo `where` en un `delete from auth.users u where …` cuando el conteo sea el esperado.
    ```
-4. **Regla del WAF de Vercel:** 20 llamadas por 10 minutos por IP a `/api/auth/native/activate` y a `/api/auth/native/cedula-login`
-   (una cuadrilla en la misma antena comparte IP; si estorba, se sube sin publicar versión). El servidor **no tiene limitador
-   propio** (la aplicación no tiene ninguno que reutilizar): lo acotan el WAF, los límites de Supabase y, en la base, el bloqueo
-   por cédula. **Cada intento fallido cuesta un `crypt` de la base** (así es como el tiempo no dice si la cédula existe): una
-   ráfaga de intentos es carga de CPU, y de ahí la regla del WAF.
-5. **Pruebas con `curl` antes de abrir:**
-   - con el interruptor cerrado, `POST /api/auth/native/cedula-login` responde 503 «Todavía no está disponible» y **no crea
-     ninguna cuenta** (comprobar en `auth.users`);
-   - **con un token de CAPTCHA falso o inventado no cambia nada** (ya no se usa): una cédula o clave falsa responde siempre el
-     mismo 401, sin crear cuenta; **añadir esta prueba negativa a la lista**;
-   - tras 3 intentos fallidos de una misma cédula (incluso inexistente) responde 429 con `Retry-After`;
+4. **Regla del WAF de Vercel:** 20 llamadas por 10 minutos por IP a `/api/auth/native/device`, `/activate` y `/cedula-login` (una
+   cuadrilla en la misma antena comparte IP; si estorba, se sube sin publicar versión). El servidor **no tiene limitador propio**
+   (la aplicación no tiene ninguno que reutilizar): lo acotan el WAF, los límites de Supabase y, en la base, el bloqueo por
+   dispositivo y por cédula.
+5. **Pruebas con `curl` antes de abrir** (cada una con la sesión de una cuenta de dispositivo recién creada con `/device`):
+   - con el interruptor cerrado, `POST /api/auth/native/cedula-login` responde 503 «Todavía no está disponible»;
+   - una cédula o clave falsa responde siempre el mismo 401, sea cual sea el motivo; **tras 3 intentos desde el mismo dispositivo
+     responde 429 con `Retry-After`, y desde otro dispositivo sigue respondiendo 401 (no se bloqueó a la persona)**; tras 10
+     en total contra una misma cédula responde 403 «Acceso bloqueado. Pide que te lo restablezcan.»;
+   - **con un token de CAPTCHA falso** `/device` debe fallar solo si el CAPTCHA de Supabase está encendido (si lo crea, no se aplica);
    - con una persona de prueba registrada: activar con su clave, y luego `GET <URL de Supabase>/auth/v1/user` con ese token
      (cabeceras `Authorization: Bearer <token>` **y `apikey: <llave pública>`**) dice `is_anonymous: true`, `GET /api/projects` da
-     200 con su rol y, **sin activar**, una cuenta anónima nueva da 403.
+     200 con su rol y, **sin activar**, una cuenta de dispositivo nueva da 403.
 6. **Registrar a las personas:** el residente de cada obra registra a sus almacenistas (nombre, cédula, empresa) con
    `POST /api/people` o, hasta que exista la pantalla `/personas`, el operador con `register_person` en el editor SQL; la
    **clave aparece una sola vez**: se **entrega en persona** (ni por mensaje ni por chat) y no se guarda. La oficina registra
    residentes y SST. La **empresa es texto libre** que escribe quien registra: no está verificada contra nada.
 7. **El dueño confirma el fin de la gracia de 15 días** de `can_report_in` para cuentas sin ningún rol.
-8. **Abrir el acceso:** `select public.set_cedula_access(true);` (o `PUT /api/people/access` con `{"enabled": true}`). Para
+8. **Abrir el acceso:** `select public.set_cedula_access(true);` (o `PUT /api/people/access-switch` con `{"enabled": true}`). Para
    apagarlo de golpe: `select public.set_cedula_access(false);` (lo ya activado sigue valiendo; nadie nuevo entra).
 9. **Prueba de punta a punta con una persona de verdad:** registrar a un almacenista, que active con su clave, que reporte, y
    al cierre de esa semana comprobar que le llegan los recordatorios y aparece en la tabla. Que entre en otro teléfono con su

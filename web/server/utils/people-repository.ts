@@ -8,12 +8,7 @@
  */
 import type { H3Event } from 'h3'
 import type { Page } from '~/features/assignments/types'
-import type {
-  AccessSwitch,
-  ImportResult,
-  RegisteredAccess,
-  RegisteredPerson,
-} from '~/features/people/types'
+import type { AccessSwitch, ImportResult, RegisteredPerson } from '~/features/people/types'
 import type { ApiError } from '~~/server/utils/api-error'
 import { z } from 'zod'
 import {
@@ -93,7 +88,6 @@ async function call(event: H3Event, rpc: Rpc, body: Record<string, unknown>): Pr
 const RegisteredRowSchema = z.object({
   outcome: z.enum(RegisterOutcome),
   person_id: z.string().nullable(),
-  activation_key: z.string().nullable(),
   existing_project_code: z.string().nullable(),
   existing_project_name: z.string().nullable(),
   existing_status: z.enum(PersonStatus).nullable(),
@@ -109,20 +103,22 @@ interface RegisterInput {
   name: string
   company: string
   role: ClaimableRole
+  /** The digest of the one-time key the server made (`credentialMac`): the database never sees the key. */
+  keyMac: string
   /** Whether the caller is the office: the only one who moves people. */
   callerIsOffice: boolean
 }
 
 /** What registering a person answered: the new person with her key, or where a cédula already is (for who may know). */
 export type Registration =
-  | { registered: RegisteredAccess }
+  | { registered: { person: RegisteredPerson } }
   | {
       already: { personId: string | null; projectName: string | null; status: PersonStatus | null }
     }
 
 /**
- * Registers a worker and gives back her one-time key, once, with her row as the list will show it. A cédula that
- * already is a person is not registered again: the answer says so, with where she is for the office (and for a
+ * Registers a worker, with the digest of her one-time key, and gives back her row as the list will show it (the key
+ * itself is the route's: it made it and shows it once). A cédula that already is a person is not registered again: the answer says so, with where she is for the office (and for a
  * resident only when it is her own project).
  */
 export async function registerPerson(event: H3Event, input: RegisterInput): Promise<Registration> {
@@ -134,9 +130,10 @@ export async function registerPerson(event: H3Event, input: RegisterInput): Prom
       p_name: input.name,
       p_company: input.company,
       p_role: input.role,
+      p_key_mac: input.keyMac,
     }),
   )
-  if (row.outcome === RegisterOutcome.ALREADY_REGISTERED || row.activation_key === null) {
+  if (row.outcome === RegisterOutcome.ALREADY_REGISTERED) {
     return {
       already: {
         personId: row.person_id,
@@ -150,7 +147,6 @@ export async function registerPerson(event: H3Event, input: RegisterInput): Prom
   }
   return {
     registered: {
-      activationKey: row.activation_key,
       person: {
         id: row.person_id,
         name: input.name,
@@ -210,10 +206,11 @@ export async function registerPeopleBulk(
 
 /**
  * Gives a person back her way in: her PIN and any key outstanding stop working, the phone she was bound to loses its
- * role at once, and a new one-time key comes back, once.
+ * role at once, every count of failures against her is cleared, and the digest of a new one-time key (the route made
+ * it and shows it once) is the only way in. It also gives the first key to a registered person who never activated.
  */
-export async function resetAccess(event: H3Event, personId: string): Promise<string> {
-  return z.string().parse(await call(event, Rpc.RESET_ACCESS, { p_person_id: personId }))
+export async function resetAccess(event: H3Event, personId: string, keyMac: string): Promise<void> {
+  await call(event, Rpc.RESET_ACCESS, { p_person_id: personId, p_key_mac: keyMac })
 }
 
 // ─── The people of a project ─────────────────────────────────────────────────

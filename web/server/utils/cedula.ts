@@ -83,3 +83,19 @@ export function tryCedulaDigest(
     last4: digits.slice(-LAST_DIGITS_SHOWN),
   }
 }
+
+/** What a secret is the digest OF: the one-time key a person is handed, or the PIN she chooses. */
+export enum SecretKind {
+  KEY = 'key',
+  PIN = 'pin',
+}
+
+/**
+ * What reaches the database in place of a key or a PIN: `HMAC-SHA256(pepper, kind:secret)` in hex. The database bcrypts
+ * that, so a copy of it cannot be brute-forced without the pepper, and a caller who goes around this server cannot
+ * even try a PIN — he cannot compute a valid input. The same key or PIN always gives the same digest (the person's own
+ * salt in the stored hash does the rest), which is what lets the server make it for the database to compare.
+ */
+export function credentialMac(event: H3Event, kind: SecretKind, secret: string): string {
+  return createHmac('sha256', pepperOf(event)).update(`${kind}:${secret}`).digest('hex')
+}

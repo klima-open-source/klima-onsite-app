@@ -3,6 +3,7 @@ import { isEasyPin } from '~/features/auth/pin'
 import { apiError } from '~~/server/utils/api-error'
 import { Door, refuseUnlessOk } from '~~/server/utils/access-outcome'
 import { changePin } from '~~/server/utils/access-repository'
+import { credentialMac, SecretKind } from '~~/server/utils/cedula'
 import { noStore } from '~~/server/utils/native-client'
 import { parseOrRefuse, requireJson, requireUser } from '~~/server/utils/request'
 
@@ -18,7 +19,13 @@ export default defineEventHandler(async (event) => {
   const { currentPin, newPin } = parseOrRefuse(ChangePinSchema, await readBody(event))
   if (isEasyPin(newPin)) throw apiError('BAD_REQUEST', 'Elige un PIN menos fácil de adivinar.')
 
-  refuseUnlessOk(Door.PIN, await changePin(event, currentPin, newPin))
+  refuseUnlessOk(
+    Door.PIN,
+    await changePin(event, {
+      currentMac: credentialMac(event, SecretKind.PIN, currentPin),
+      newMac: credentialMac(event, SecretKind.PIN, newPin),
+    }),
+  )
 
   noStore(event)
   setResponseStatus(event, 204)

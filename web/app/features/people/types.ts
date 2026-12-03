@@ -38,7 +38,8 @@ export enum AccessOutcome {
   LOCKED = 'bloqueada',
   UNAVAILABLE = 'no_disponible',
   CONSENT_REQUIRED = 'consentimiento_requerido',
-  PIN_REFUSED = 'pin_no_valido',
+  /** The PIN (or the key) was closed by ten failed attempts: only a reset by the resident or the office opens it. */
+  RESET_REQUIRED = 'reinicio_necesario',
 }
 
 export enum RegisterOutcome {

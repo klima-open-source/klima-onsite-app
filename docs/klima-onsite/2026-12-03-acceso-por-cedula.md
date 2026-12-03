@@ -11,7 +11,7 @@
 > | Antes (este documento, §A, §B, §D, S1–S5) | Ahora |
 > | --- | --- |
 > | El teléfono **reclama** una cédula y espera que un aprobador la apruebe (`claim_account`, `approve_claim`, `reject_claim`, cola, ventana de 25, topes por obra y día, vencimiento, códigos de obra) | Una persona de confianza **registra** al trabajador (`register_person`) y le **entrega en persona una clave de un solo uso** (8 caracteres, vence a los 7 días). No hay cola |
-> | `POST /api/auth/native/device` (cuenta anónima al abrir la app) + `claim` + `claim-status` + `claim/cancel` + `config` | La cuenta anónima se crea **solo después** de comprobar la credencial: `POST /api/auth/native/activate` (cédula + clave + PIN nuevo + versión del texto) y `POST /api/auth/native/cedula-login` (cédula + PIN, teléfono nuevo o tras reinstalar). Un intento errado **no crea ninguna cuenta**. `POST /api/auth/native/pin` cambia el PIN |
+> | `POST /api/auth/native/device` (cuenta anónima al abrir la app) + `claim` + `claim-status` + `claim/cancel` + `config` | La cuenta anónima del dispositivo se pide **antes** de intentar entrar (`POST /api/auth/native/device`, opcionalmente con CAPTCHA) y con **su sesión** se llama `POST /api/auth/native/activate` (cédula + clave + PIN nuevo + versión del texto) o `POST /api/auth/native/cedula-login` (cédula + PIN, teléfono nuevo o tras reinstalar); la respuesta trae `user` y `client` (el rol ya puesto), sin sesión nueva. `POST /api/auth/native/pin` cambia el PIN. La clave y el PIN llegan a la base solo como HMAC con la pimienta del servidor |
 > | Quién aprueba: oficina (los tres roles) y residente (almacenistas de su obra) | Quien **registra** y **restablece**: la oficina (los tres cargos, cualquier obra) y el residente (**solo almacenistas de su obra**). Retirar: igual; reintegrar, mover y borrar a quien nunca activó: solo la oficina |
 > | Interruptores `claims_open`, `claim_requires_code`, topes en `claim_settings` | **Un solo interruptor** en la base, `access_settings.cedula_access_enabled` (nace en falso, solo la oficina, con registro de cambios) |
 > | CAPTCHA en el registro anónimo como defensa | **Ya no hace falta** (no se crea cuenta sin clave o PIN válidos); el servidor lo deja opcional (`NUXT_DEVICE_CAPTCHA_REQUIRED`, por defecto no) |
@@ -22,9 +22,11 @@
 > `jwt_role()`/`account_role()` (no se escribe `auth.users` ni se usa `service_role`); la cédula solo llega a la base como HMAC
 > con pimienta del servidor (`normalizeCedula`); retirar/reintegrar; sin texto de consentimiento publicado no se activa.
 >
-> **El PIN y el bloqueo:** 4 números son 10.000 combinaciones, así que se rechazan los fáciles (todo igual, secuencias, pares
-> repetidos, años 1940–2030, los más comunes, los primeros o últimos cuatro de su cédula) y **3 fallos seguidos por cédula
-> bloquean 15 minutos, doblando hasta 24 h**, contados entre activar y entrar; el hash no lo puede leer ningún rol.
+> **El PIN y el bloqueo:** 4 números son 10.000 combinaciones, así que la ruta rechaza los fáciles (todo igual, secuencias, bloques
+> repetidos, años 1940–2030, los más comunes, los primeros o últimos cuatro de su cédula) y **3 fallos seguidos desde un
+> dispositivo lo bloquean 15 minutos, doblando hasta 24 h** (la escalera no se olvida mientras haya bloqueo); **10 en total contra una
+> cédula cierran el PIN (o la clave) hasta que un residente o la oficina restablezca a la persona**. Un desconocido que sabe una cédula
+> se bloquea a sí mismo, no a ella. El hash no lo puede leer ningún rol y se calcula sobre un HMAC con pimienta.
 >
 > Operación y orden de encendido: `web/docs/operacion.md`, «Acceso por cédula y PIN: encendido». Diseño de la base:
 > `web/supabase/migrations/20261203000000_cedula_accounts.sql`.

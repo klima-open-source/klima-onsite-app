@@ -91,8 +91,7 @@ async function statusOf(run: () => unknown): Promise<number> {
   }
 }
 
-const REGISTERED_ACCESS = {
-  activationKey: 'K7M2QX9A',
+const REGISTERED_PERSON = {
   person: {
     id: PERSON,
     name: 'Ana Pérez',
@@ -148,7 +147,7 @@ describe('who is let through each door', () => {
       RESIDENT_AND_OFFICE,
       () => {
         body = REGISTER_BODY
-        repository.registerPerson.mockResolvedValue({ registered: REGISTERED_ACCESS })
+        repository.registerPerson.mockResolvedValue({ registered: REGISTERED_PERSON })
       },
     ],
     [
@@ -170,7 +169,7 @@ describe('who is let through each door', () => {
       resetAccess,
       PERSON,
       RESIDENT_AND_OFFICE,
-      () => repository.resetAccess.mockResolvedValue('K7M2QX9A'),
+      () => repository.resetAccess.mockResolvedValue(undefined),
     ],
     ['POST retire', retire, PERSON, RESIDENT_AND_OFFICE, () => undefined],
     ['POST reinstate', reinstate, PERSON, OFFICE, () => undefined],
@@ -212,13 +211,18 @@ describe('who is let through each door', () => {
 
 describe('POST /api/people', () => {
   it('registers with the digest of the cédula, never the cédula, and answers her row and the key once, to be kept by no cache', async () => {
-    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_ACCESS })
+    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_PERSON })
     body = REGISTER_BODY
     const event = eventFor(UserRole.RESIDENT)
 
     const answer = await register(event)
 
-    expect(answer).toEqual(REGISTERED_ACCESS)
+    expect(answer).toEqual({ activationKey: expect.stringMatching(/^[2-9A-HJ-NP-Z]{8}$/), person: REGISTERED_PERSON.person })
+    // The key is the route's: the database was given only its digest, and the key is nowhere else.
+    expect(repository.registerPerson.mock.calls[0]?.[1].keyMac).toBe(
+      createHmac('sha256', PEPPER).update(`key:${answer.activationKey}`).digest('hex'),
+    )
+    expect(JSON.stringify(repository.registerPerson.mock.calls)).not.toContain(answer.activationKey)
     expect(repository.registerPerson).toHaveBeenCalledExactlyOnceWith(event, {
       projectId: PROJECT,
       cedulaDigest: createHmac('sha256', PEPPER).update('52123456').digest('hex'),
@@ -226,6 +230,7 @@ describe('POST /api/people', () => {
       name: 'Ana Pérez',
       company: 'Solé',
       role: ClaimableRole.STOREKEEPER,
+      keyMac: expect.stringMatching(/^[0-9a-f]{64}$/),
       callerIsOffice: false,
     })
     expect(JSON.stringify(repository.registerPerson.mock.calls)).not.toContain('52.123.456')
@@ -235,7 +240,7 @@ describe('POST /api/people', () => {
   })
 
   it('tells the repository whether the caller is the office, which is the one who moves people', async () => {
-    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_ACCESS })
+    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_PERSON })
     body = REGISTER_BODY
 
     await register(eventFor(UserRole.ADMIN))
@@ -280,7 +285,7 @@ describe('POST /api/people', () => {
   })
 
   it('reads a cédula typed with a leading zero as the same person', async () => {
-    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_ACCESS })
+    repository.registerPerson.mockResolvedValue({ registered: REGISTERED_PERSON })
     body = REGISTER_BODY
     await register(eventFor(UserRole.ADMIN))
     body = { ...REGISTER_BODY, cedula: '052123456' }
@@ -458,11 +463,19 @@ describe('GET /api/people', () => {
 
 describe('POST /api/people/[id]/reset-access', () => {
   it('answers the new key once, to be kept by no cache, and logs nothing', async () => {
-    repository.resetAccess.mockResolvedValue('Z3N8MP4Q')
+    repository.resetAccess.mockResolvedValue(undefined)
     const event = eventFor(UserRole.RESIDENT, PERSON)
 
-    await expect(resetAccess(event)).resolves.toEqual({ activationKey: 'Z3N8MP4Q' })
-    expect(repository.resetAccess).toHaveBeenCalledExactlyOnceWith(event, PERSON)
+    const answer = await resetAccess(event)
+
+    // The server makes the key, shows it once, and the database is given only its digest.
+    expect(answer.activationKey).toMatch(/^[2-9A-HJ-NP-Z]{8}$/)
+    expect(repository.resetAccess).toHaveBeenCalledExactlyOnceWith(
+      event,
+      PERSON,
+      createHmac('sha256', PEPPER).update(`key:${answer.activationKey}`).digest('hex'),
+    )
+    expect(JSON.stringify(repository.resetAccess.mock.calls)).not.toContain(answer.activationKey)
     expect(responseHeaders['cache-control']).toBe('no-store')
     expect(logged.error).not.toHaveBeenCalled()
   })

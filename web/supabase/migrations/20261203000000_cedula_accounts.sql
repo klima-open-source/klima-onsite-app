@@ -66,7 +66,7 @@ create type public.person_event as enum (
 );
 -- What the entry functions answer instead of raising, so that a failed attempt is counted and kept.
 create type public.access_outcome as enum (
-  'ok', 'credenciales_invalidas', 'bloqueada', 'no_disponible', 'consentimiento_requerido', 'pin_no_valido'
+  'ok', 'credenciales_invalidas', 'bloqueada', 'reinicio_necesario', 'no_disponible', 'consentimiento_requerido'
 );
 -- What a person is checked against: her one-time key, or her PIN.
 create type public.access_credential as enum ('clave', 'pin');
@@ -148,16 +148,38 @@ create table public.person_credentials (
   constraint person_credentials_key_check check ((key_hash is null) = (key_expires_at is null))
 );
 
--- Failed attempts per cédula digest, known or not: three in a row lock it, the lock doubling. Nobody reads it.
+-- Failed attempts, counted FIRST per (device account, cédula digest, credential): three in a row lock THAT device on a
+-- ladder of 15 minutes doubling up to 24 hours, so a stranger who knows a cédula locks his own device and not the
+-- person. Known cédula or not, so the count tells nothing. Nobody reads it.
 create table public.access_attempts (
-  cedula_hmac text primary key check (cedula_hmac ~ '^[0-9a-f]{64}$'),
+  device uuid not null references auth.users (id) on delete cascade,
+  cedula_hmac text not null check (cedula_hmac ~ '^[0-9a-f]{64}$'),
+  credential public.access_credential not null,
   failures integer not null default 0,
-  -- How many times it has been locked since the last success: the lock lasts 15 minutes × 2^(level-1), up to a day.
+  -- How many times it has been locked since the last success or reset: the lock lasts 15 minutes × 2^(level-1), up to
+  -- a day. The ladder never forgets while a lock is or was recently active: it is forgotten only after a day of quiet
+  -- counted from the END of the last lock, a success or a reset.
   lock_level integer not null default 0,
   locked_until timestamptz,
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default clock_timestamp(),
+  primary key (device, cedula_hmac, credential)
 );
 create index access_attempts_updated_idx on public.access_attempts (updated_at);
+create index access_attempts_digest_idx on public.access_attempts (cedula_hmac);
+
+-- The same failures, added up per cédula digest across ALL devices, per credential: ten without a success in between
+-- close that credential for good — the PIN until a resident or the office resets the person, the key until a new one is
+-- issued. It bounds a targeted guesser to ten tries in total, not per day. Known cédula or not, so it tells nothing;
+-- registering a person or resetting her clears it. Nobody reads it.
+create table public.access_digest_failures (
+  cedula_hmac text not null check (cedula_hmac ~ '^[0-9a-f]{64}$'),
+  credential public.access_credential not null,
+  failures integer not null default 0,
+  hard_locked_at timestamptz,
+  updated_at timestamptz not null default clock_timestamp(),
+  primary key (cedula_hmac, credential)
+);
+create index access_digest_failures_updated_idx on public.access_digest_failures (updated_at);
 
 -- What happened to a person, as it happened.
 create table public.people_events (
@@ -199,11 +221,12 @@ alter table public.access_settings_log enable row level security;
 alter table public.people enable row level security;
 alter table public.person_credentials enable row level security;
 alter table public.access_attempts enable row level security;
+alter table public.access_digest_failures enable row level security;
 alter table public.people_events enable row level security;
 alter table public.account_consent_versions enable row level security;
 
 revoke all on public.access_settings, public.access_settings_log, public.people, public.person_credentials,
-  public.access_attempts, public.people_events, public.account_consent_versions from anon, authenticated;
+  public.access_attempts, public.access_digest_failures, public.people_events, public.account_consent_versions from anon, authenticated;
 
 grant select on public.access_settings, public.access_settings_log, public.people_events, public.account_consent_versions
   to authenticated;
@@ -477,70 +500,21 @@ end $$;
 
 -- ─── Inner helpers ───────────────────────────────────────────────────────────
 -- None of these is for an API role: they are called by the functions below, which run with the owner's rights.
-
--- A one-time key: 8 characters from the 32 that cannot be mistaken (no 0, O, 1 or I), from pgcrypto's strong random:
--- 32 divides 256, so every character is equally likely.
-create function public.new_activation_key() returns text
-language sql volatile
-security definer
-set search_path = ''
-as $$
-  select string_agg(substr('23456789ABCDEFGHJKLMNPQRSTUVWXYZ', 1 + (get_byte(b.bytes, i) % 32), 1), '' order by i)
-  from (select extensions.gen_random_bytes(8) as bytes) b, generate_series(0, 7) as i
-$$;
-
-revoke execute on function public.new_activation_key() from public, anon, authenticated;
-
--- A key as the person typed it: upper case, with no spaces or hyphens (its alphabet has none).
-create function public.access_normalise_key(p_key text) returns text
-language sql immutable
-set search_path = ''
-as $$
-  select upper(regexp_replace(coalesce(p_key, ''), '[\s-]', '', 'g'))
-$$;
-
-revoke execute on function public.access_normalise_key(text) from public, anon, authenticated;
-
--- The PIN policy the database holds: 4 to 8 digits and nothing else (a PIN is typed on a number pad, in the field), and not
--- one that is easy to guess: all one digit, a run up or down (1234, 4321, 7890), a block repeated (1212, 6969, 123123, 12341234), two
--- pairs (1122), a year from 1940 to 2030, or one of the few PINs people choose most. 4 digits are only 10,000
--- combinations, so the protection is the lockout (3 failures) and that nobody can read the hash; the server adds what the
--- database cannot know — the digits of the person's own cédula — and mirrors these rules in `pin.ts`.
-create function public.access_common_pins() returns text[]
-language sql immutable
-set search_path = ''
-as $$
-  select array['2580', '1004', '2000', '1010', '0852', '1313', '2222', '1357', '2468', '1379', '1590', '1478', '1236',
-               '6174', '1020', '1030', '0007', '0001', '1007', '1024', '1230', '1580', '5683', '1717', '2323', '3030',
-               '1515', '2020', '1414', '8520', '0258', '1596', '7410', '3698']::text[]
-$$;
-
-revoke execute on function public.access_common_pins() from public, anon, authenticated;
-
-create function public.access_pin_ok(p_pin text) returns boolean
-language sql immutable
-set search_path = ''
-as $$
-  select p_pin is not null
-     and p_pin ~ '^[0-9]{4,8}$'
-     and p_pin !~ '^(.)\1*$'
-     and strpos('0123456789012345', p_pin) = 0
-     and strpos('9876543210987654', p_pin) = 0
-     and p_pin !~ '^(.{2,4})\1+$'
-     and p_pin !~ '^(.)\1(.)\2$'
-     and not (p_pin ~ '^[0-9]{4}$' and p_pin::integer between 1940 and 2030)
-     and p_pin <> all (public.access_common_pins())
-$$;
-
-revoke execute on function public.access_pin_ok(text) from public, anon, authenticated;
+--
+-- WHAT REACHES THE DATABASE. A one-time key and a PIN never arrive as typed: the server's route sends
+-- `HMAC-SHA256(pepper, secret)` in hex (64 characters) and the database bcrypts THAT. A copy of the database alone
+-- cannot be brute-forced (it takes the pepper), and a caller who goes around the server cannot even try a PIN: he cannot
+-- compute a valid input. So the rules of what a PIN may be (4 to 8 digits, nothing easy) are the route's, in a module
+-- the phone shares; what the database can still see — that the input is a 64-character digest — it checks.
 
 -- The hash every check compares against when there is nothing real to compare (an unknown cédula, a retired person, a
 -- key already used): `crypt` runs once, at the same cost, whatever the answer, so timing says nothing about who exists.
+-- Only after the cheap gates (the switch, the lock of the device, the hard lock of the person) have said yes.
 create function public.access_dummy_hash() returns text
 language sql immutable
 set search_path = ''
 as $$
-  select '$2a$12$2i/5clezjoF/nhsIz5Nk3ezF38h1zwaFet082HPA11qX21mPA4A8e'::text
+  select '$2a$10$oR00WQbfzvU43I3xr2vt2O9ITu6NErOW2H.JfyxyaLHvtrK5tqZhS'::text
 $$;
 
 revoke execute on function public.access_dummy_hash() from public, anon, authenticated;
@@ -566,47 +540,107 @@ $$;
 
 revoke execute on function public.current_consent() from public, anon, authenticated;
 
--- Counts a failed attempt against a cédula digest, known or not (so the count tells nothing): three in a row lock it for
--- 15 minutes, and each new lock doubles, up to a day. The counter of a digest nobody touched for a day is forgotten, a
--- few at a time.
-create function public.access_record_failure(p_digest text) returns void
+-- Whether an input is what the server sends: a hex digest of 64 characters.
+create function public.access_mac_ok(p_mac text) returns boolean
+language sql immutable
+set search_path = ''
+as $$
+  select p_mac is not null and p_mac ~ '^[0-9a-f]{64}$'
+$$;
+
+revoke execute on function public.access_mac_ok(text) from public, anon, authenticated;
+
+-- Takes the lock of a person's access: the SAME advisory lock, in the same order, as every entry (`access_verify`).
+-- Every function that changes a person — retire, reinstate, reset, move, erase, register — calls this first and uses the
+-- row it gives back, read AFTER the lock: an entry that started before the change has finished, or will find the person
+-- as the change left her. Null when there is no such person.
+create function public.access_lock_person(p_person_id uuid) returns public.people
 language plpgsql
 security definer
 set search_path = ''
 as $$
 declare
-  c_threshold constant integer := 3;
+  v_digest text;
+  v_person public.people;
+begin
+  select p.cedula_hmac into v_digest from public.people p where p.id = p_person_id;
+  if v_digest is null then
+    return null;
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('access:' || v_digest, 0));
+  select * into v_person from public.people p where p.id = p_person_id for update;
+  return v_person;
+end;
+$$;
+
+revoke execute on function public.access_lock_person(uuid) from public, anon, authenticated;
+
+-- Counts a failed attempt: first against the device (three in a row lock it, on a ladder of 15 minutes doubling up to
+-- 24 hours), and then against the cédula across all devices (ten without a success in between close that credential
+-- until a reset; a closed key is gone). A device lock and a hard lock of a known person leave an event her approvers can
+-- read. Old counters are forgotten a few at a time, the ladder only after a day of quiet counted from the END of its
+-- last lock — so the top step of 24 hours does not reset itself.
+create function public.access_record_failure(p_device uuid, p_digest text, p_credential public.access_credential) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  c_device_threshold constant integer := 3;
+  c_person_threshold constant integer := 10;
   c_first_lock constant interval := interval '15 minutes';
   c_longest_lock constant interval := interval '24 hours';
-  v_row public.access_attempts;
+  v_device public.access_attempts;
+  v_total public.access_digest_failures;
 begin
   delete from public.access_attempts a
-  where a.cedula_hmac in (select x.cedula_hmac from public.access_attempts x
-                          where x.updated_at < now() - interval '1 day' and (x.locked_until is null or x.locked_until < now())
-                          limit 100);
-  insert into public.access_attempts (cedula_hmac, failures) values (p_digest, 1)
-  on conflict (cedula_hmac) do update set failures = public.access_attempts.failures + 1, updated_at = now()
-  returning * into v_row;
-  if v_row.failures >= c_threshold then
+  where (a.device, a.cedula_hmac, a.credential) in (
+    select x.device, x.cedula_hmac, x.credential from public.access_attempts x
+    where greatest(x.updated_at, coalesce(x.locked_until, x.updated_at)) < now() - interval '1 day' limit 100);
+  delete from public.access_digest_failures d
+  where (d.cedula_hmac, d.credential) in (
+    select x.cedula_hmac, x.credential from public.access_digest_failures x
+    where x.hard_locked_at is null and x.updated_at < now() - interval '7 days' limit 100);
+
+  insert into public.access_attempts (device, cedula_hmac, credential, failures) values (p_device, p_digest, p_credential, 1)
+  on conflict (device, cedula_hmac, credential)
+    do update set failures = public.access_attempts.failures + 1, updated_at = clock_timestamp()
+  returning * into v_device;
+  if v_device.failures >= c_device_threshold then
     update public.access_attempts
-    set failures = 0, lock_level = v_row.lock_level + 1, updated_at = now(),
-        locked_until = now() + least(c_first_lock * power(2, least(v_row.lock_level, 10)), c_longest_lock)
-    where cedula_hmac = p_digest;
-    -- A person who is locked out leaves a trace her approvers can read: someone may be guessing her PIN.
+    set failures = 0, lock_level = v_device.lock_level + 1, updated_at = clock_timestamp(),
+        locked_until = now() + least(c_first_lock * power(2, least(v_device.lock_level, 10)), c_longest_lock)
+    where device = p_device and cedula_hmac = p_digest and credential = p_credential;
+    insert into public.people_events (person_id, event)
+    select p.id, 'bloqueada' from public.people p where p.cedula_hmac = p_digest;
+  end if;
+
+  insert into public.access_digest_failures (cedula_hmac, credential, failures) values (p_digest, p_credential, 1)
+  on conflict (cedula_hmac, credential)
+    do update set failures = public.access_digest_failures.failures + 1, updated_at = clock_timestamp()
+  returning * into v_total;
+  if v_total.failures >= c_person_threshold and v_total.hard_locked_at is null then
+    update public.access_digest_failures set hard_locked_at = clock_timestamp()
+    where cedula_hmac = p_digest and credential = p_credential;
+    if p_credential = 'clave' then
+      update public.person_credentials set key_hash = null, key_expires_at = null
+      where person_id in (select p.id from public.people p where p.cedula_hmac = p_digest);
+    end if;
     insert into public.people_events (person_id, event)
     select p.id, 'bloqueada' from public.people p where p.cedula_hmac = p_digest;
   end if;
 end;
 $$;
 
-revoke execute on function public.access_record_failure(text) from public, anon, authenticated;
+revoke execute on function public.access_record_failure(uuid, text, public.access_credential) from public, anon, authenticated;
 
--- THE ONE CHECK of a credential, for every entry point. Serialized per digest, so a flood in parallel cannot step over the
--- count. A locked digest answers `bloqueada` with the seconds left and checks nothing. Otherwise `crypt` runs ONCE
+-- THE ONE CHECK of a credential, for every entry point, called with the session of a device account. Serialized per
+-- digest (the lock every change of a person takes too). The cheap gates come first and cost no `crypt`: a locked device
+-- answers `bloqueada` with the seconds left; a closed credential answers `reinicio_necesario`. Then `crypt` runs ONCE
 -- against the person's hash — the key (status `registrada`, not used, not expired) or the PIN (status `activo`) — or
--- against the dummy hash when there is none; a wrong answer is counted and always the same `credenciales_invalidas`;
--- a right one clears the count. It answers a value and never raises, so the count it just made is kept.
-create function public.access_verify(p_digest text, p_credential public.access_credential, p_secret text)
+-- against the dummy hash when there is none; a wrong answer is counted and always the same `credenciales_invalidas`; a
+-- right one clears both counters. It answers a value and never raises, so the count it just made is kept.
+create function public.access_verify(p_digest text, p_credential public.access_credential, p_secret_mac text)
 returns table (outcome public.access_outcome, retry integer, person uuid)
 language plpgsql
 security definer
@@ -614,16 +648,27 @@ set search_path = ''
 as $$
 #variable_conflict use_column
 declare
+  v_device uuid := auth.uid();
   v_row public.access_attempts;
   v_person public.people;
   v_credentials public.person_credentials;
   v_hash text;
   v_ok boolean;
 begin
+  if v_device is null then
+    raise exception 'Inicia sesión.' using errcode = '42501';
+  end if;
   perform pg_advisory_xact_lock(hashtextextended('access:' || p_digest, 0));
-  select * into v_row from public.access_attempts a where a.cedula_hmac = p_digest;
+
+  select * into v_row from public.access_attempts a
+  where a.device = v_device and a.cedula_hmac = p_digest and a.credential = p_credential;
   if found and v_row.locked_until is not null and v_row.locked_until > now() then
     return query select 'bloqueada'::public.access_outcome, ceil(extract(epoch from v_row.locked_until - now()))::integer, null::uuid;
+    return;
+  end if;
+  if exists (select 1 from public.access_digest_failures d
+             where d.cedula_hmac = p_digest and d.credential = p_credential and d.hard_locked_at is not null) then
+    return query select 'reinicio_necesario'::public.access_outcome, null::integer, null::uuid;
     return;
   end if;
 
@@ -639,18 +684,18 @@ begin
     else
       case when v_person.status = 'activo' then v_credentials.pin_hash end
   end;
-  v_ok := v_hash is not null
-          and extensions.crypt(coalesce(p_secret, ''), v_hash) = v_hash;
+  v_ok := v_hash is not null and extensions.crypt(coalesce(p_secret_mac, ''), v_hash) = v_hash;
   if v_hash is null then
     -- The same work for nothing: the answer is already known, the time must not say so.
-    perform extensions.crypt(coalesce(p_secret, ''), public.access_dummy_hash());
+    perform extensions.crypt(coalesce(p_secret_mac, ''), public.access_dummy_hash());
   end if;
 
   if v_ok then
-    delete from public.access_attempts a where a.cedula_hmac = p_digest;
+    delete from public.access_attempts a where a.device = v_device and a.cedula_hmac = p_digest and a.credential = p_credential;
+    delete from public.access_digest_failures d where d.cedula_hmac = p_digest and d.credential = p_credential;
     return query select 'ok'::public.access_outcome, null::integer, v_person.id;
   else
-    perform public.access_record_failure(p_digest);
+    perform public.access_record_failure(v_device, p_digest, p_credential);
     return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::uuid;
   end if;
 end;
@@ -658,109 +703,43 @@ $$;
 
 revoke execute on function public.access_verify(text, public.access_credential, text) from public, anon, authenticated;
 
--- Binds an account to a person: her assignment to her project, on this account. Called with the account locked out of
--- any other person (the unique key of `people.user_id` says one account, one person).
-create function public.access_assign(p_person public.people, p_user uuid) returns void
+-- Binds an account to a person: her assignment to her project, on this account. Reads the person again, under the lock
+-- the caller holds, and refuses anyone who is not active and bound to exactly this account: a call that began before a
+-- retirement can never put an assignment on a retired person.
+create function public.access_assign(p_person_id uuid, p_user uuid) returns void
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  v_person public.people;
 begin
+  select * into v_person from public.people p where p.id = p_person_id;
   -- A person imported with no project has no place to assign her to until the office gives her one.
-  if p_person.project_id is null then
+  if not found or v_person.status <> 'activo' or v_person.user_id is distinct from p_user or v_person.project_id is null then
     return;
   end if;
   perform pg_advisory_xact_lock(hashtextextended('project_assignments:' || p_user::text, 0));
   if not exists (select 1 from public.project_assignments a
-                 where a.user_id = p_user and a.ended_at is null and a.project_id = p_person.project_id) then
+                 where a.user_id = p_user and a.ended_at is null and a.project_id = v_person.project_id) then
     update public.project_assignments set ended_at = now(), ended_by = auth.uid() where user_id = p_user and ended_at is null;
     insert into public.project_assignments (user_id, user_name, project_id, assigned_by)
-    values (p_user, left(p_person.full_name, 120), p_person.project_id, p_person.created_by);
+    values (p_user, left(v_person.full_name, 120), v_person.project_id, v_person.created_by);
   end if;
 end;
 $$;
 
-revoke execute on function public.access_assign(public.people, uuid) from public, anon, authenticated;
+revoke execute on function public.access_assign(uuid, uuid) from public, anon, authenticated;
 
 -- ─── Entering ────────────────────────────────────────────────────────────────
 
--- Checks a cédula and a key WITHOUT binding anything: the same verification and the same counting as `activate_account`,
--- for the server to call before it creates the account of a phone, so a wrong attempt makes no account at all. It is
--- open to a visitor (the server asks with the public key), and the server does not trust it: `activate_account` checks
--- again with the new account's session.
-create function public.precheck_activation(p_cedula_hmac text, p_key text, p_consent_version text)
-returns table (outcome public.access_outcome, retry_after_seconds integer, required_consent text)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-#variable_conflict use_column
-declare
-  v_current text := public.current_consent();
-  v_check record;
-begin
-  if p_cedula_hmac is null or p_cedula_hmac !~ '^[0-9a-f]{64}$' then
-    raise exception 'La solicitud está incompleta.' using errcode = '22023';
-  end if;
-  if not public.access_enabled() or v_current is null then
-    return query select 'no_disponible'::public.access_outcome, null::integer, null::text;
-    return;
-  end if;
-  select * into v_check from public.access_verify(p_cedula_hmac, 'clave', public.access_normalise_key(p_key));
-  if v_check.outcome <> 'ok' then
-    return query select v_check.outcome, v_check.retry, null::text;
-  elsif p_consent_version is distinct from v_current then
-    return query select 'consentimiento_requerido'::public.access_outcome, null::integer, v_current;
-  else
-    return query select 'ok'::public.access_outcome, null::integer, null::text;
-  end if;
-end;
-$$;
-
-revoke execute on function public.precheck_activation(text, text, text) from public;
-grant execute on function public.precheck_activation(text, text, text) to anon, authenticated;
-
-create function public.precheck_sign_in(p_cedula_hmac text, p_pin text, p_consent_version text)
-returns table (outcome public.access_outcome, retry_after_seconds integer, required_consent text)
-language plpgsql
-security definer
-set search_path = ''
-as $$
-#variable_conflict use_column
-declare
-  v_current text := public.current_consent();
-  v_check record;
-  v_accepted text;
-begin
-  if p_cedula_hmac is null or p_cedula_hmac !~ '^[0-9a-f]{64}$' then
-    raise exception 'La solicitud está incompleta.' using errcode = '22023';
-  end if;
-  if not public.access_enabled() or v_current is null then
-    return query select 'no_disponible'::public.access_outcome, null::integer, null::text;
-    return;
-  end if;
-  select * into v_check from public.access_verify(p_cedula_hmac, 'pin', p_pin);
-  if v_check.outcome <> 'ok' then
-    return query select v_check.outcome, v_check.retry, null::text;
-    return;
-  end if;
-  select c.consent_version into v_accepted from public.person_credentials c where c.person_id = v_check.person;
-  if v_accepted is distinct from v_current and p_consent_version is distinct from v_current then
-    return query select 'consentimiento_requerido'::public.access_outcome, null::integer, v_current;
-  else
-    return query select 'ok'::public.access_outcome, null::integer, null::text;
-  end if;
-end;
-$$;
-
-revoke execute on function public.precheck_sign_in(text, text, text) from public;
-grant execute on function public.precheck_sign_in(text, text, text) to anon, authenticated;
-
--- The first entry of a registered person: her cédula, the one-time key and a PIN of her own. Called with the
--- session of the (anonymous) account of her phone. A wrong key, an expired or used one and an unknown cédula answer the
--- same, and are counted against the cédula, not against the account. It needs the CURRENT consent text, recorded with
--- its time. Binds this account to her, activates her and puts the account on her project: the role applies from now on.
-create function public.activate_account(p_cedula_hmac text, p_key text, p_pin text, p_consent_version text)
+-- The first entry of a registered person: her cédula, the one-time key and a PIN of her own (both as the server's
+-- digests), from the session of the device account that is going to be hers. A wrong key, an expired or used one, a retired
+-- person and an unknown cédula answer the same, and are counted against the device and against the cédula. It needs the
+-- CURRENT consent text, recorded with its time. Binds this account to her, activates her and puts the account on her
+-- project: the role applies from now on. Everything about her is read AGAIN after the lock, so a key superseded by a
+-- reset, or a retirement that committed first, can never activate her.
+create function public.activate_account(p_cedula_hmac text, p_key_mac text, p_pin_mac text, p_consent_version text)
 returns table (outcome public.access_outcome, retry_after_seconds integer, required_consent text)
 language plpgsql
 security definer
@@ -780,19 +759,15 @@ begin
   if nullif(auth.jwt() -> 'app_metadata' ->> 'role', '') is not null then
     raise exception 'Esta cuenta ya tiene un rol.' using errcode = '42501';
   end if;
-  if p_cedula_hmac is null or p_cedula_hmac !~ '^[0-9a-f]{64}$' then
+  if not public.access_mac_ok(p_cedula_hmac) or not public.access_mac_ok(p_key_mac) or not public.access_mac_ok(p_pin_mac) then
     raise exception 'La solicitud está incompleta.' using errcode = '22023';
   end if;
   if not public.access_enabled() or v_current is null then
     return query select 'no_disponible'::public.access_outcome, null::integer, null::text;
     return;
   end if;
-  if not public.access_pin_ok(p_pin) then
-    return query select 'pin_no_valido'::public.access_outcome, null::integer, null::text;
-    return;
-  end if;
 
-  select * into v_check from public.access_verify(p_cedula_hmac, 'clave', public.access_normalise_key(p_key));
+  select * into v_check from public.access_verify(p_cedula_hmac, 'clave', p_key_mac);
   if v_check.outcome <> 'ok' then
     return query select v_check.outcome, v_check.retry, null::text;
     return;
@@ -801,17 +776,24 @@ begin
     return query select 'consentimiento_requerido'::public.access_outcome, null::integer, v_current;
     return;
   end if;
+  -- An account that is already someone else's is a failure like any other: counted, and the same answer.
   if exists (select 1 from public.people x where x.user_id = v_uid) then
-    raise exception 'Esta cuenta ya es de otra persona.' using errcode = '42501';
+    perform public.access_record_failure(v_uid, p_cedula_hmac, 'clave');
+    return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::text;
+    return;
   end if;
 
   select * into v_person from public.people p where p.id = v_check.person for update;
+  if v_person.status <> 'registrada' then
+    return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
   update public.person_credentials
-  set pin_hash = extensions.crypt(p_pin, extensions.gen_salt('bf', 12)), pin_set_at = now(),
+  set pin_hash = extensions.crypt(p_pin_mac, extensions.gen_salt('bf', 10)), pin_set_at = now(),
       key_hash = null, key_expires_at = null, consent_version = v_current, consented_at = now()
   where person_id = v_person.id;
   update public.people set user_id = v_uid, status = 'activo', activated_at = now() where id = v_person.id;
-  perform public.access_assign(v_person, v_uid);
+  perform public.access_assign(v_person.id, v_uid);
   insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
   values (v_person.id, 'activada', v_uid, left(v_person.full_name, 120), v_uid, v_person.project_id);
   return query select 'ok'::public.access_outcome, null::integer, null::text;
@@ -821,12 +803,12 @@ $$;
 revoke execute on function public.activate_account(text, text, text, text) from public, anon;
 grant execute on function public.activate_account(text, text, text, text) to authenticated;
 
--- A person who already has a PIN enters on a new phone (or after a reinstall): cédula and PIN, from the
--- session of the new account. The same counting and the same answers as the key; a retired person, or one with no
--- PIN, answers like a wrong one. The binding MOVES to this account: the old phone loses its role at once, its
--- assignment ends in the same statement and its `my_account_status()` says it was replaced. When the consent text
--- changed since she accepted, nothing moves until the new version is named.
-create function public.sign_in_with_cedula(p_cedula_hmac text, p_pin text, p_consent_version text default null)
+-- A person who has a PIN enters on a new phone (or after a reinstall): cédula and PIN, from the session of the new
+-- device account. The same gates, counting and answers as the key; a retired person, or one with no PIN, answers like
+-- a wrong one. The binding MOVES to this account: the old phone loses its role at once, its assignment ends in the same
+-- statement and its `my_account_status()` says it was replaced. When the consent text changed since she accepted, nothing
+-- moves until the new version is named.
+create function public.sign_in_with_cedula(p_cedula_hmac text, p_pin_mac text, p_consent_version text default null)
 returns table (outcome public.access_outcome, retry_after_seconds integer, required_consent text)
 language plpgsql
 security definer
@@ -847,7 +829,7 @@ begin
   if nullif(auth.jwt() -> 'app_metadata' ->> 'role', '') is not null then
     raise exception 'Esta cuenta ya tiene un rol.' using errcode = '42501';
   end if;
-  if p_cedula_hmac is null or p_cedula_hmac !~ '^[0-9a-f]{64}$' then
+  if not public.access_mac_ok(p_cedula_hmac) or not public.access_mac_ok(p_pin_mac) then
     raise exception 'La solicitud está incompleta.' using errcode = '22023';
   end if;
   if not public.access_enabled() or v_current is null then
@@ -855,7 +837,7 @@ begin
     return;
   end if;
 
-  select * into v_check from public.access_verify(p_cedula_hmac, 'pin', p_pin);
+  select * into v_check from public.access_verify(p_cedula_hmac, 'pin', p_pin_mac);
   if v_check.outcome <> 'ok' then
     return query select v_check.outcome, v_check.retry, null::text;
     return;
@@ -866,17 +848,23 @@ begin
     return;
   end if;
   if exists (select 1 from public.people x where x.user_id = v_uid and x.id <> v_check.person) then
-    raise exception 'Esta cuenta ya es de otra persona.' using errcode = '42501';
+    perform public.access_record_failure(v_uid, p_cedula_hmac, 'pin');
+    return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::text;
+    return;
   end if;
 
   select * into v_person from public.people p where p.id = v_check.person for update;
+  if v_person.status <> 'activo' then
+    return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
   if v_accepted is distinct from v_current then
     update public.person_credentials set consent_version = v_current, consented_at = now() where person_id = v_person.id;
   end if;
   if v_person.user_id is distinct from v_uid then
     v_previous := v_person.user_id;
     update public.people set user_id = v_uid where id = v_person.id;
-    perform public.access_assign(v_person, v_uid);
+    perform public.access_assign(v_person.id, v_uid);
     insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
     values (v_person.id, 'entro_en_otro_telefono', v_uid, left(v_person.full_name, 120), v_previous, v_person.project_id);
   end if;
@@ -887,8 +875,9 @@ $$;
 revoke execute on function public.sign_in_with_cedula(text, text, text) from public, anon;
 grant execute on function public.sign_in_with_cedula(text, text, text) to authenticated;
 
--- The bound account changes its PIN: the current one is checked as at the door (same counting, same lock).
-create function public.change_pin(p_current text, p_new text)
+-- The bound account changes its PIN: the current one is checked as at the door (same gates, same counting, same lock),
+-- and the person is read again after it, so a reset or a retirement that committed first leaves nothing written.
+create function public.change_pin(p_current_mac text, p_new_mac text)
 returns table (outcome public.access_outcome, retry_after_seconds integer, required_consent text)
 language plpgsql
 security definer
@@ -897,31 +886,36 @@ as $$
 #variable_conflict use_column
 declare
   v_uid uuid := auth.uid();
-  v_person public.people;
+  v_digest text;
   v_check record;
+  v_person public.people;
 begin
   if v_uid is null then
     raise exception 'Inicia sesión.' using errcode = '42501';
   end if;
-  select * into v_person from public.people p where p.user_id = v_uid and p.status = 'activo';
-  if not found then
+  select p.cedula_hmac into v_digest from public.people p where p.user_id = v_uid and p.status = 'activo';
+  if v_digest is null then
     raise exception 'Esta cuenta no tiene un PIN que cambiar.' using errcode = '42501';
+  end if;
+  if not public.access_mac_ok(p_current_mac) or not public.access_mac_ok(p_new_mac) then
+    raise exception 'La solicitud está incompleta.' using errcode = '22023';
   end if;
   if not public.access_enabled() then
     return query select 'no_disponible'::public.access_outcome, null::integer, null::text;
     return;
   end if;
-  if not public.access_pin_ok(p_new) then
-    return query select 'pin_no_valido'::public.access_outcome, null::integer, null::text;
-    return;
-  end if;
-  select * into v_check from public.access_verify(v_person.cedula_hmac, 'pin', p_current);
+  select * into v_check from public.access_verify(v_digest, 'pin', p_current_mac);
   if v_check.outcome <> 'ok' then
     return query select v_check.outcome, v_check.retry, null::text;
     return;
   end if;
+  select * into v_person from public.people p where p.id = v_check.person for update;
+  if v_person.status <> 'activo' or v_person.user_id is distinct from v_uid then
+    return query select 'credenciales_invalidas'::public.access_outcome, null::integer, null::text;
+    return;
+  end if;
   update public.person_credentials
-  set pin_hash = extensions.crypt(p_new, extensions.gen_salt('bf', 12)), pin_set_at = now()
+  set pin_hash = extensions.crypt(p_new_mac, extensions.gen_salt('bf', 10)), pin_set_at = now()
   where person_id = v_person.id;
   insert into public.people_events (person_id, event, actor, actor_name, account_id)
   values (v_person.id, 'pin_cambiado', v_uid, left(v_person.full_name, 120), v_uid);
@@ -1013,8 +1007,8 @@ $$;
 
 revoke execute on function public.access_count_issue() from public, anon, authenticated;
 
--- Registers a person for a project and hands back her ONE-TIME KEY, once: 8 characters, kept only as a salted bcrypt
--- hash, valid 7 days, single use. A cédula that is already a person is NOT registered again: it answers
+-- Registers a person for a project with the digest of her ONE-TIME KEY (8 characters the server made, shown once to the
+-- one who registers her and never seen here), kept only as a salted bcrypt hash of that digest, valid 7 days, single use. A cédula that is already a person is NOT registered again: it answers
 -- `ya_registrada`, with the project and status only for the office (a resident sees them only when it is her own
 -- project). The audit event keeps who registered her, by the name she had.
 create function public.register_person(
@@ -1023,11 +1017,11 @@ create function public.register_person(
   p_last4 text,
   p_name text,
   p_company text,
-  p_role public.claimable_role
+  p_role public.claimable_role,
+  p_key_mac text
 ) returns table (
   outcome public.register_outcome,
   person_id uuid,
-  activation_key text,
   existing_project_code text,
   existing_project_name text,
   existing_status public.person_status,
@@ -1048,12 +1042,12 @@ declare
   v_existing public.people;
   v_own_project boolean;
   v_id uuid;
-  v_key text;
 begin
   if v_uid is null or p_role is null or p_project_id is null or not public.access_may_manage(p_role, p_project_id) then
     raise exception 'No puedes registrar a esa persona.' using errcode = '42501';
   end if;
   if p_cedula_hmac is null or p_cedula_hmac !~ '^[0-9a-f]{64}$' or p_last4 is null or p_last4 !~ '^[0-9]{4}$'
+     or not public.access_mac_ok(p_key_mac)
      or char_length(v_name) not between 3 and 120 or char_length(v_company) not between 1 and 80 then
     raise exception 'La solicitud está incompleta.' using errcode = '22023';
   end if;
@@ -1061,7 +1055,7 @@ begin
     raise exception 'La obra no existe o ya no está activa.' using errcode = '22023';
   end if;
   perform public.access_count_issue();
-  perform pg_advisory_xact_lock(hashtextextended('people:' || p_cedula_hmac, 0));
+  perform pg_advisory_xact_lock(hashtextextended('access:' || p_cedula_hmac, 0));
 
   select * into v_existing from public.people x where x.cedula_hmac = p_cedula_hmac;
   if found then
@@ -1069,7 +1063,6 @@ begin
     return query
     select 'ya_registrada'::public.register_outcome,
            case when v_own_project then v_existing.id end,
-           null::text,
            (select p.code from public.projects p where p.id = v_existing.project_id and v_own_project),
            (select p.name from public.projects p where p.id = v_existing.project_id and v_own_project),
            case when v_own_project then v_existing.status end,
@@ -1077,29 +1070,33 @@ begin
     return;
   end if;
 
-  v_key := public.new_activation_key();
   insert into public.people (full_name, cedula_hmac, cedula_last4, company, role, project_id, created_by)
   values (v_name, p_cedula_hmac, p_last4, v_company, p_role, p_project_id, v_uid)
   returning id into v_id;
   insert into public.person_credentials (person_id, key_hash, key_issued_at, key_expires_at)
-  values (v_id, extensions.crypt(v_key, extensions.gen_salt('bf', 12)), now(), now() + make_interval(days => c_key_days));
+  values (v_id, extensions.crypt(p_key_mac, extensions.gen_salt('bf', 10)), now(), now() + make_interval(days => c_key_days));
+  -- Whatever was tried against this cédula before she was registered does not count against her.
+  delete from public.access_digest_failures d where d.cedula_hmac = p_cedula_hmac;
+  delete from public.access_attempts a where a.cedula_hmac = p_cedula_hmac;
   insert into public.people_events (person_id, event, actor, actor_name, project_id)
   values (v_id, 'registrada', v_uid, left(public.author_display_name(), 120), p_project_id);
 
   return query
-  select 'registrada'::public.register_outcome, v_id, v_key, null::text, null::text, null::public.person_status, p.code, p.name
+  select 'registrada'::public.register_outcome, v_id, null::text, null::text, null::public.person_status, p.code, p.name
   from public.projects p where p.id = p_project_id;
 end;
 $$;
 
-revoke execute on function public.register_person(uuid, text, text, text, text, public.claimable_role) from public, anon;
-grant execute on function public.register_person(uuid, text, text, text, text, public.claimable_role) to authenticated;
+revoke execute on function public.register_person(uuid, text, text, text, text, public.claimable_role, text) from public, anon;
+grant execute on function public.register_person(uuid, text, text, text, text, public.claimable_role, text) to authenticated;
 
--- Gives a person back her way in: the PIN and any key outstanding stop working, the account she was bound to
--- loses its role AT ONCE (and its assignment, through the trigger), the count of failed attempts is cleared (a locked
--- person can be reset), and a new one-time key comes back, once. The same authority as retiring: the office anyone, a
--- resident her own project's storekeepers. A retired person is reinstated first.
-create function public.reset_access(p_person_id uuid) returns text
+-- Gives a person back her way in: the PIN and any key outstanding stop working, the account she was bound to loses
+-- its role AT ONCE (and its assignment, through the trigger), every count of failed attempts against her is cleared (a
+-- locked person, or one whose PIN or key was closed by ten failures, can be reset) and a new one-time key — whose digest
+-- the server sends — is the only way in. The same authority as retiring: the office anyone, a resident her own project's
+-- storekeepers. It works for a registered person who never activated: it gives her the first key. A retired person is
+-- reinstated first. The lock of her access is taken first, so no entry in flight can use the old key or PIN afterwards.
+create function public.reset_access(p_person_id uuid, p_key_mac text) returns void
 language plpgsql
 security definer
 set search_path = ''
@@ -1108,36 +1105,37 @@ declare
   c_key_days constant integer := 7;
   v_uid uuid := auth.uid();
   v_person public.people;
-  v_key text;
 begin
   if v_uid is null or public.jwt_role() not in ('admin', 'residente') then
     raise exception 'No puedes restablecer a esa persona.' using errcode = '42501';
   end if;
-  select * into v_person from public.people p where p.id = p_person_id for update;
-  if not found or not public.access_may_manage(v_person.role, v_person.project_id) then
+  v_person := public.access_lock_person(p_person_id);
+  if v_person.id is null or not public.access_may_manage(v_person.role, v_person.project_id) then
     raise exception 'No puedes restablecer a esa persona.' using errcode = '42501';
+  end if;
+  if not public.access_mac_ok(p_key_mac) then
+    raise exception 'La solicitud está incompleta.' using errcode = '22023';
   end if;
   if v_person.status = 'retirado' then
     raise exception 'Esa persona está retirada.' using errcode = '22023';
   end if;
   perform public.access_count_issue();
 
-  v_key := public.new_activation_key();
   update public.people set status = 'registrada', user_id = null where id = v_person.id;
   update public.person_credentials
   set pin_hash = null, pin_set_at = null,
-      key_hash = extensions.crypt(v_key, extensions.gen_salt('bf', 12)), key_issued_at = now(),
+      key_hash = extensions.crypt(p_key_mac, extensions.gen_salt('bf', 10)), key_issued_at = now(),
       key_expires_at = now() + make_interval(days => c_key_days)
   where person_id = v_person.id;
+  delete from public.access_digest_failures d where d.cedula_hmac = v_person.cedula_hmac;
   delete from public.access_attempts a where a.cedula_hmac = v_person.cedula_hmac;
   insert into public.people_events (person_id, event, actor, actor_name, account_id)
   values (v_person.id, 'clave_restablecida', v_uid, left(public.author_display_name(), 120), v_person.user_id);
-  return v_key;
 end;
 $$;
 
-revoke execute on function public.reset_access(uuid) from public, anon;
-grant execute on function public.reset_access(uuid) to authenticated;
+revoke execute on function public.reset_access(uuid, text) from public, anon;
+grant execute on function public.reset_access(uuid, text) to authenticated;
 
 -- ─── The people an approver can manage ───────────────────────────────────────
 
@@ -1158,7 +1156,7 @@ returns table (
   project_name text,
   since timestamptz,
   can_retire boolean,
-  -- Locked out by failed attempts right now.
+  -- Her PIN or her key was closed by ten failed attempts: only a reset opens it.
   blocked boolean,
   -- The latest thing worth reading on her row: registered, activated, entered on another phone (14 days), locked
   -- by failed attempts (14 days), or her access reset. A reset after a warning takes its place.
@@ -1184,7 +1182,7 @@ begin
     x.id, x.full_name, x.cedula_last4, x.company, x.role, x.status, x.project_id, pr.code, pr.name,
     coalesce(x.activated_at, x.created_at),
     x.status <> 'retirado',
-    coalesce(att.locked_until > now(), false),
+    exists (select 1 from public.access_digest_failures d where d.cedula_hmac = x.cedula_hmac and d.hard_locked_at is not null),
     ev.event,
     ev.created_at,
     x.status <> 'retirado',
@@ -1192,7 +1190,6 @@ begin
     public.jwt_role() = 'admin' and x.status <> 'retirado'
   from public.people x
   left join public.projects pr on pr.id = x.project_id
-  left join public.access_attempts att on att.cedula_hmac = x.cedula_hmac
   left join lateral (
     select e.event, e.created_at from public.people_events e
     where e.person_id = x.id
@@ -1231,8 +1228,8 @@ begin
   if v_uid is null or public.jwt_role() not in ('admin', 'residente') then
     raise exception 'No puedes retirar a esa persona.' using errcode = '42501';
   end if;
-  select * into v_person from public.people p where p.id = p_person_id for update;
-  if not found or not public.access_may_manage(v_person.role, v_person.project_id) then
+  v_person := public.access_lock_person(p_person_id);
+  if v_person.id is null or not public.access_may_manage(v_person.role, v_person.project_id) then
     raise exception 'No puedes retirar a esa persona.' using errcode = '42501';
   end if;
   if v_person.status = 'retirado' then
@@ -1264,8 +1261,8 @@ begin
   if not public.is_admin() then
     raise exception 'Solo la oficina reintegra a una persona.' using errcode = '42501';
   end if;
-  select * into v_person from public.people p where p.id = p_person_id for update;
-  if not found or v_person.status <> 'retirado' or v_person.erased_at is not null then
+  v_person := public.access_lock_person(p_person_id);
+  if v_person.id is null or v_person.status <> 'retirado' or v_person.erased_at is not null then
     raise exception 'Esa persona no está retirada.' using errcode = '22023';
   end if;
   select c.pin_hash is not null into v_active from public.person_credentials c where c.person_id = v_person.id;
@@ -1274,7 +1271,7 @@ begin
       retired_at = null, retired_by = null
   where id = v_person.id;
   if v_active and v_person.user_id is not null then
-    perform public.access_assign(v_person, v_person.user_id);
+    perform public.access_assign(v_person.id, v_person.user_id);
   end if;
   insert into public.people_events (person_id, event, actor, actor_name, account_id)
   values (v_person.id, 'reinstalada', auth.uid(), left(public.author_display_name(), 120), v_person.user_id);
@@ -1298,8 +1295,8 @@ begin
   if not public.is_admin() then
     raise exception 'Solo la oficina cambia a una persona de obra.' using errcode = '42501';
   end if;
-  select * into v_person from public.people p where p.id = p_person_id for update;
-  if not found or v_person.status = 'retirado' then
+  v_person := public.access_lock_person(p_person_id);
+  if v_person.id is null or v_person.status = 'retirado' then
     raise exception 'Esa persona no está registrada o está retirada.' using errcode = '22023';
   end if;
   if p_project_id is null or p_project_id = v_person.project_id
@@ -1307,9 +1304,8 @@ begin
     raise exception 'La obra no existe, no está activa o ya es la de la persona.' using errcode = '22023';
   end if;
   update public.people set project_id = p_project_id where id = v_person.id;
-  v_person.project_id := p_project_id;
   if v_person.status = 'activo' and v_person.user_id is not null then
-    perform public.access_assign(v_person, v_person.user_id);
+    perform public.access_assign(v_person.id, v_person.user_id);
   end if;
   insert into public.people_events (person_id, event, actor, actor_name, account_id, project_id)
   values (v_person.id, 'movida', auth.uid(), left(public.author_display_name(), 120), v_person.user_id, p_project_id);
@@ -1333,9 +1329,9 @@ begin
   if not public.is_admin() then
     raise exception 'Solo la oficina borra a una persona.' using errcode = '42501';
   end if;
-  select * into v_person from public.people p where p.id = p_person_id for update;
+  v_person := public.access_lock_person(p_person_id);
   select c.pin_set_at is not null into v_used from public.person_credentials c where c.person_id = p_person_id;
-  if not found or v_person.erased_at is not null or v_used then
+  if v_person.id is null or v_person.erased_at is not null or v_used then
     raise exception 'Solo se borra a una persona que nunca activó su cuenta.' using errcode = '22023';
   end if;
   update public.people
@@ -1434,7 +1430,7 @@ begin
     end if;
     v_seen := v_seen || v_hmac;
 
-    perform pg_advisory_xact_lock(hashtextextended('people:' || v_hmac, 0));
+    perform pg_advisory_xact_lock(hashtextextended('access:' || v_hmac, 0));
     if exists (select 1 from public.people x where x.cedula_hmac = v_hmac) then
       outcome := 'ya_registrada';
       return next;

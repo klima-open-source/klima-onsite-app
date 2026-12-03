@@ -34,17 +34,22 @@ describe('pageAccess', () => {
     expect(pageAccess(null, '/cronograma')).toBe('unauthenticated')
   })
 
-  it('keeps the change of PIN closed, though it sits under /api/auth, and the way in open', () => {
-    // The change of PIN is asked by a signed-in person: the session is resolved for it, while the rest of /api/auth
-    // stays the way in.
-    expect(isPublicRoute('/api/auth/native/pin')).toBe(false)
-    expect(pageAccess(null, '/api/auth/native/pin')).toBe('unauthenticated')
+  it('keeps the doors of a device account closed, though they sit under /api/auth, and the way to get one open', () => {
+    // Entering and changing a PIN are done by a device account with its own session, which is resolved for them (the
+    // database counts every failure against that device); the rest of /api/auth stays the way in.
+    for (const path of [
+      '/api/auth/native/pin',
+      '/api/auth/native/activate',
+      '/api/auth/native/cedula-login',
+    ]) {
+      expect(isPublicRoute(path)).toBe(false)
+      expect(pageAccess(null, path)).toBe('unauthenticated')
+    }
     for (const path of [
       '/api/auth/native/login',
       '/api/auth/native/refresh',
       '/api/auth/native/logout',
-      '/api/auth/native/activate',
-      '/api/auth/native/cedula-login',
+      '/api/auth/native/device',
       '/api/auth/native/pins',
       '/api/auth/login',
     ]) {
