@@ -18,7 +18,7 @@ sin tocar) y envía los reportes diarios por audio. Entra con cédula y PIN. La 
 | Reportes, casas por rol, jornada, avisos, mi registro | `src/onsite/**`, `src/shell/**`, `src/ui/**` | Construido y revisado; unido en `main` desde el 2 de diciembre |
 | Aspecto visual (tokens de `@klima-ds/tokens`) | `src/ui/**` | Construido; revisión visual solo en emulador |
 | Entrar con cédula y PIN (app) | `src/onsite/auth/**` (leer su `README.md`) | Construido esta noche; **sin revisión independiente** |
-| Entrar con cédula y PIN (servidor) | `web/supabase/migrations/20261203000000_cedula_accounts.sql`, `web/server/utils/people-repository.ts`, `web/server/api/people/**`, `web/server/api/auth/native/**` | Construido esta noche; una revisión de seguridad con cinco hallazgos importantes **aún abiertos en esta rama** — ver «Revisión» |
+| Entrar con cédula y PIN (servidor) | `web/supabase/migrations/20261203000000_cedula_accounts.sql`, `web/server/utils/people-repository.ts`, `web/server/api/people/**`, `web/server/api/auth/native/**` | Construido esta noche; los cinco hallazgos de seguridad están arreglados en el código y su relectura está en curso — ver «Revisión» y «Límites conocidos» |
 | Página «Personas» e «Importar listado» | `web/app/features/people/**` | Construido esta noche; lógica probada, la página no se ha abierto en un navegador |
 | Registro de llegada a la minigranja | `src/onsite/presence/**`, servidor `site_presence` | Construido y revisado. La parte con la app cerrada va apagada en release |
 | Servidor de O&M, SST y almacenista, cinco puntos del audio | `web/**` | Construido y revisado |
@@ -61,21 +61,37 @@ un solo uso; la persona entra con cédula y clave y elige un PIN de 4 a 8 númer
 PIN solo se pide en un teléfono nuevo. Todo está detrás del interruptor `cedula_access_enabled`, apagado por defecto.
 
 **Revisión.** Una revisión de seguridad (hecha por un modelo, no por una persona) encontró cinco problemas importantes y
-ninguno crítico. **Esta rama todavía los tiene.** Los arreglos se están haciendo en la rama `cedula` y llegan aquí en un
-commit posterior; si no ven un commit «ronda 1» de identidad en el historial, siguen abiertos:
+ninguno crítico. **Ya están arreglados en el código de esta rama** (el commit «ronda 1» de identidad y los que le siguen),
+y una segunda lectura de ese arreglo está en curso: **no se afirma que haya pasado**. Qué se hizo:
 
-1. El bloqueo por intentos se reinicia solo después del bloqueo de 24 horas (unos 11 intentos diarios en vez de 3).
-2. Carreras: retirar o restablecer a una persona mientras entra o activa en paralelo puede dejarla con obra, o dejar
-   viva una clave temporal vieja.
-3. Quien sepa una cédula puede bloquear a esa persona fallando a propósito; la clave temporal y el PIN comparten contador.
-4. Las funciones `precheck_*` las puede llamar `anon` y hacen un bcrypt por llamada: se puede saturar la base.
-5. Un PIN de 4 números con la cédula conocida no tiene un tope total de intentos, y `pin_hash` no mezcla la clave
-   secreta del servidor.
+1. El bloqueo por teléfono escala (15 min, doblando hasta 24 h) y la escalera no se olvida mientras haya un bloqueo vigente.
+2. Retirar o restablecer a una persona toma el mismo candado que entrar o activar, así que no quedan carreras que dejen obra
+   o una clave vieja viva.
+3. Contadores separados para la clave y para el PIN; el PIN se cierra tras 10 fallos contra una misma cédula (403
+   `reset_required`) hasta que el residente o la oficina restablezca el acceso.
+4. Las funciones `precheck_*` ya no las llama `anon`; los controles baratos responden sin gastar un bcrypt.
+5. La ruta calcula un HMAC con la clave secreta del servidor antes del bcrypt, para la clave y para el PIN.
 
-La decisión para arreglarlos: bloquear primero al teléfono que falla (3 intentos), un tope total de 10 fallos por
-persona hasta que le restablezcan el acceso, contadores separados para clave y PIN, quitar `anon`, y calcular en la ruta
-un HMAC con la clave secreta antes del bcrypt. Límite que queda: quien sepa una cédula puede obligar a esa persona a
-pedir que le restablezcan el acceso.
+Contrato con el teléfono, tal como queda: el teléfono pide primero su cuenta (`/api/auth/native/device`); `activate` y
+`cedula-login` exigen esa sesión y responden `{ user, client }` sin sesión nueva; un fallo de credenciales es 403
+`invalid_credentials` (nunca 401), un 429 es ese teléfono bloqueado, una credencial cerrada es 403 `reset_required`, y la
+clave temporal son 8 números.
+
+**Límites conocidos** (verificados leyendo el código, no resueltos):
+
+- **El servidor guarda lo de una persona por cuenta, no por persona.** Los reportes (`reports.author_id = auth.uid()`), el
+  conteo de reportes a tiempo y «Mi mes» (`listMyMonthReports`, que filtra por la cuenta de la sesión) y las asignaciones
+  a obra (`project_assignments.user_id`) cuelgan de la cuenta anónima del teléfono. Si la persona entra en otro teléfono, el
+  servidor le crea una asignación nueva a la cuenta nueva y cierra la de la vieja: **en el teléfono nuevo no ve los reportes
+  ya enviados desde el anterior ni sus conteos, y los reportes sin enviar que queden en el teléfono viejo no salen de ahí
+  mientras su cuenta esté sin rol**. En un mismo teléfono, lo que no se había enviado sí sigue a la persona (la cola local se
+  guarda por persona), y lo que se sube desde una cuenta nueva queda a nombre de esa cuenta. Arreglarlo es cambiar la clave de esas
+  consultas y políticas de cuenta a persona; no se hizo.
+- **Términos de presencia.** Quien entra con cédula no tiene dónde aceptar los términos del registro de llegada (solo se
+  aceptan en la web con correo). El servidor responde `sin_terminos` y el teléfono pausa ese registro hasta el próximo
+  arranque en frío, sin error y sin reintentos. Decidir con jurídica dónde se aceptan es del dueño.
+- **Lo que no se pudo arreglar sin decisión:** quien conozca una cédula puede forzar un restablecimiento gastando sus 10
+  intentos; los residentes que solo tienen cédula (sin correo) no pueden usar «Personas»; la empresa es texto libre.
 
 La app de identidad (`src/onsite/auth/**`) no tuvo revisión independiente.
 
@@ -101,7 +117,7 @@ con su cuenta actual, para que conserven obra e historial. La importación crea 
   inferior. Lo que se puede pulir es el aspecto, no el flujo.
 - Los datos biométricos nunca salen del teléfono. El servidor nunca recibe coordenadas de una persona: solo el hecho de
   la llegada o la salida.
-- Ningún texto visible habla de vigilancia, alertas ni de qué dispara una revisión.
+- Los textos visibles no hablan de vigilancia, alertas ni de qué dispara una revisión; una prueba (`__tests__/repo/forbidden-words.test.ts`) lo vigila, con una lista corta de excepciones justificadas.
 - Trabajador de obra, conductor y vigilante no reportan: solo asistencia.
 
 ## Lo que falta, en orden sugerido
@@ -123,6 +139,7 @@ con su cuenta actual, para que conserven obra e historial. La importación crea 
 - Agregar al listado de personal el código de obra de cada persona, y decidir si los ingenieros de proyectos reportan.
 - Confirmar el festivo del 9 de julio en el conteo de reportes a tiempo y los 15 días de gracia de `can_report_in`.
 - Las condiciones previas de los cinco puntos del audio (instructivo, paso 1.1).
+- Dónde acepta los términos del registro de llegada quien entra solo con cédula (jurídica), y si los reportes y conteos deben pasar a seguir a la persona y no a la cuenta (ver «Límites conocidos»).
 
 ## Dónde está cada cosa
 
