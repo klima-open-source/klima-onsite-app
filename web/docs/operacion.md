@@ -697,15 +697,14 @@ existente (el depósito de los reportes queda como estaba).
    en el futuro ni a más de 15 días, y cuenta para su día. El primero de cada punto y día (`first_of_day`) es el que lo cubre
    (índice único parcial); un cuadro tardío **nunca** se lo quita a uno que ya está, y uno de un día sin cuadro pasa a ser el de
    ese día, pero **no se publica en Discord si su día tiene más de 2 días**.
-5. **Sin posición:** ni la tabla ni los cuadros la guardan. El teléfono no la pide ni la deja en la foto, y el servidor reescribe
-   cada foto sin metadatos antes de guardarla **y de nuevo antes de servirla o publicarla**. Límite honesto: la base no puede leer
-   bytes; quien tenga sesión y se salte el servidor puede subir un archivo propio con metadatos a la carpeta de su obra (solo
-   su obra lo ve en el depósito); lo que sale por la API o por Discord siempre va reescrito, y el reproductor web lee la
-   dirección firmada del depósito tal como quedó guardado.
+5. **Sin posición:** ni la tabla ni los cuadros la guardan. El teléfono no la pide ni la deja en la foto, y **todo lo que sale
+   del servidor —la API, el reproductor web y Discord— sale reescrito sin metadatos** (además se reescribe al guardar). Límite
+   honesto: la base no puede leer bytes; quien tenga sesión y se salte el servidor puede dejar un archivo propio crudo en la
+   carpeta de su obra, que solo su obra ve en el depósito y que nunca sale crudo del servidor.
 6. **Discord, a lo sumo una vez:** el primer cuadro del día se publica después de responder (`afterResponse`). Antes se
    **reclama** (`claim_photo_frame_publication`: un solo llamador lo gana); se publica y se marca. Una reclamación de más de
    5 minutos (quien la tenía murió) puede tomarse de nuevo: **ese es el único hueco** (el `messageNonce` de Discord solo cubre unos
-   minutos). Tras 5 reclamaciones el cuadro se aparta (`publish_gave_up_at`) y ya no se reintenta. El reintento es el cuadro
+   minutos). Tras 5 reclamaciones el cuadro se aparta (`publish_gave_up_at`) y ya no se reintenta; un administrador lo reabre con «Publicar de nuevo» (`reopen_photo_frame_publication`; queda quién y cuándo). El reintento es el cuadro
    siguiente de la obra, que prueba hasta 3 pendientes, los menos intentados primero. **No hay ruta programada:** los reportes
    tampoco la tienen para reintentarse (los reintenta el teléfono). Sin hilo en la obra no se publica.
 7. **Prueba:** `./scripts/test-db.sh` (bloque 172) y, en el proyecto de pruebas, que una persona de otra obra no lea ni mande, y

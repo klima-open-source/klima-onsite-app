@@ -26,11 +26,13 @@ const props = defineProps<{
   days: DayFrame[]
   cells: ScrubberCell[]
   canSetReference: boolean
+  /** The admin may reopen a frame that was set aside. */
+  canRepublish: boolean
   /** More pages of frames are still to come. */
   hasMore: boolean
   loadingMore: boolean
 }>()
-const emit = defineEmits<{ 'use-as-reference': [frameId: string]; 'need-more': [] }>()
+const emit = defineEmits<{ 'use-as-reference': [frameId: string]; republish: [frameId: string]; 'need-more': [] }>()
 
 const index = ref(0)
 const playing = ref(false)
@@ -122,6 +124,13 @@ function seek(cellIndex: number) {
     </figure>
 
     <FrameScrubber :cells="cells" :model-value="cell" @update:model-value="seek" />
+
+    <p v-if="canRepublish && current.frame.gaveUp && current.frame.firstOfDay" class="text-sm text-muted-foreground">
+      {{ FOTOGRAMA_TEXTS.republishNote }}
+      <Button type="button" variant="outline" class="ml-2 h-9" @click="emit('republish', current.frame.id)">
+        {{ FOTOGRAMA_TEXTS.republish }}
+      </Button>
+    </p>
 
     <p v-if="loadingMore" role="status" class="text-sm text-muted-foreground">{{ FOTOGRAMA_TEXTS.loadingMore }}</p>
 

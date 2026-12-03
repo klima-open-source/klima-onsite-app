@@ -1,8 +1,9 @@
 import type { Page } from '~/features/assignments/types'
 import type { PhotoPointEdit } from '~/features/fotograma/schemas'
-import type { PhotoFrame, PhotoPoint } from '~/features/fotograma/types'
+import type { FramePage, PhotoPoint } from '~/features/fotograma/types'
 import { BaseService } from '~/core/service'
 import {
+  photoFrameRepublishPath,
   photoPointFramesPath,
   photoPointPath,
   photoPointReferencePath,
@@ -24,11 +25,16 @@ export class FotogramaService extends BaseService {
     })
   }
 
-  /** One page of a point's frames, oldest first. */
-  listFrames(pointId: string, offset: number) {
-    return this.api<Page<PhotoFrame>>(photoPointFramesPath(pointId), {
-      query: { limit: PHOTOS_PAGE_SIZE, offset },
+  /** One page of a point's frames, oldest first, after the cursor the page before gave (none for the first). */
+  listFrames(pointId: string, after: string | null) {
+    return this.api<FramePage>(photoPointFramesPath(pointId), {
+      query: after === null ? { limit: PHOTOS_PAGE_SIZE } : { limit: PHOTOS_PAGE_SIZE, after },
     })
+  }
+
+  /** «Publicar de nuevo»: the admin reopens a frame that was set aside, and it is posted now. */
+  republish(frameId: string) {
+    return this.api<unknown>(photoFrameRepublishPath(frameId), { method: 'POST' })
   }
 
   /** «Usar esta como referencia»: the resident of the obra or an admin. */

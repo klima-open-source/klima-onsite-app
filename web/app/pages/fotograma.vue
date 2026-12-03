@@ -24,6 +24,8 @@ const failure = ref<string | null>(null)
 // The frames come a page at a time, as the player nears the end of what it has.
 const frames = ref<PhotoFrame[]>([])
 const hasMore = ref(false)
+// Where the next page begins: the server's cursor, never a count of what is shown.
+const next = ref<string | null>(null)
 const loadingFirst = ref(false)
 const loadingMore = ref(false)
 const framesError = ref<string | null>(null)
@@ -39,10 +41,11 @@ function loadPoints() {
 onMounted(loadPoints)
 
 async function loadPage(id: string) {
-  const page = await service.listFrames(id, frames.value.length)
+  const page = await service.listFrames(id, next.value)
   if (framesFor !== id) return
   frames.value = [...frames.value, ...page.items]
-  hasMore.value = page.hasMore
+  hasMore.value = page.hasMore && page.next !== null
+  next.value = page.next
 }
 
 watch(pointId, async (id) => {
@@ -51,6 +54,7 @@ watch(pointId, async (id) => {
   framesFor = id
   frames.value = []
   hasMore.value = false
+  next.value = null
   framesError.value = null
   if (!id) return
   loadingFirst.value = true
@@ -90,6 +94,25 @@ async function useAsReference(frameId: string) {
     notice.value = FOTOGRAMA_TEXTS.referenceChanged
   } catch {
     failure.value = FOTOGRAMA_TEXTS.referenceError
+  }
+}
+
+async function republish(frameId: string) {
+  notice.value = null
+  failure.value = null
+  try {
+    await service.republish(frameId)
+    notice.value = FOTOGRAMA_TEXTS.republished
+    // The frame is no longer set aside: the list is read again from its start, so the page shows it as it is.
+    const id = pointId.value
+    if (id) {
+      frames.value = []
+      next.value = null
+      hasMore.value = false
+      await loadPage(id)
+    }
+  } catch {
+    failure.value = FOTOGRAMA_TEXTS.republishError
   }
 }
 
@@ -164,9 +187,11 @@ async function editPoint(edit: PhotoPointEdit) {
           :days="days"
           :cells="cells"
           :can-set-reference="can('photos:create')"
+          :can-republish="can('photos:manage')"
           :has-more="hasMore"
           :loading-more="loadingMore"
           @use-as-reference="useAsReference"
+          @republish="republish"
           @need-more="loadMore"
         />
         <p v-if="days.length === 0" class="text-sm text-muted-foreground">{{ FOTOGRAMA_TEXTS.noFrames }}</p>

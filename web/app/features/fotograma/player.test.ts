@@ -28,7 +28,8 @@ function frame(id: string, takenAt: string, changes: Partial<PhotoFrame> = {}): 
     firstOfDay: true,
     publishedAt: null,
     late: false,
-    imageUrl: `https://storage.test/${id}.jpg`,
+    imageUrl: `/api/photo-frames/${id}/image`,
+    gaveUp: false,
     ...changes,
   }
 }

@@ -632,7 +632,7 @@ fotograma de la construcción. No frena ni retrasa ningún reporte ni la asisten
 - **El día** lo decide la base: un cuadro mandado con señal cuenta a la hora del servidor; uno que esperó en la cola del
   teléfono, a la hora de su captura (nunca en el futuro ni a más de 15 días), sin quitarle el «primero del día» a otro.
 - **Servidor:** rutas delgadas bajo `server/api/photo-points/`; las consultas viven en `server/utils/photos-repository.ts`; la
-  foto se reescribe sin metadatos al guardarla y al servirla; las páginas de cuadros traen direcciones firmadas del depósito; el
+  foto se reescribe sin metadatos al guardarla y siempre que sale (API, reproductor y Discord); las páginas de cuadros van por cursor y cada foto se sirve desde el servidor, que el navegador guarda; el
   primer cuadro del día se publica en el hilo de Discord de la obra (`publish-photo-frame.ts`), reclamándolo antes.
 - **Teléfono** (`src/onsite/photo-day/`): una tarjeta pequeña al final de la casa; cámara con la referencia en transparencia
   (la referencia se baja una vez al disco, en segundo plano, y se lee de ahí: sin señal también); los fotogramas esperan en la
