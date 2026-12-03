@@ -31,23 +31,18 @@ describe('pageAccess', () => {
     expect(pageAccess(null, '/cronograma')).toBe('unauthenticated')
   })
 
-  it('keeps the two doors of a phone\'s account closed, though they sit under /api/auth', () => {
-    // The claim and its status are asked by a phone's account, which has a session and no role: the session is
-    // resolved for them (the handler needs to know whose it is), while the rest of /api/auth stays the way in.
-    for (const path of [
-      '/api/auth/native/claim',
-      '/api/auth/native/claim-status',
-      '/api/auth/native/claim/cancel',
-    ]) {
-      expect(isPublicRoute(path)).toBe(false)
-      expect(pageAccess(null, path)).toBe('unauthenticated')
-    }
+  it('keeps the change of PIN closed, though it sits under /api/auth, and the way in open', () => {
+    // The change of PIN is asked by a signed-in person: the session is resolved for it, while the rest of /api/auth
+    // stays the way in.
+    expect(isPublicRoute('/api/auth/native/pin')).toBe(false)
+    expect(pageAccess(null, '/api/auth/native/pin')).toBe('unauthenticated')
     for (const path of [
       '/api/auth/native/login',
       '/api/auth/native/refresh',
       '/api/auth/native/logout',
-      '/api/auth/native/device',
-      '/api/auth/native/claims',
+      '/api/auth/native/activate',
+      '/api/auth/native/cedula-login',
+      '/api/auth/native/pins',
       '/api/auth/login',
     ]) {
       expect(isPublicRoute(path)).toBe(true)

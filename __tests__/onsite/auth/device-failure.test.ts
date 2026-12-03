@@ -83,7 +83,9 @@ describe('why the phone’s own account was not created', () => {
     );
   });
 
-  it('the typed 503 «Todavía no se reciben solicitudes» is «closed», and the phrase is still the server’s', () => {
+  // TEMPORARY (cédula y PIN): the device route whose phrase this reads is gone from the server; the phone is reworked
+  // for the new way in and this test goes with it.
+  it.skip('the typed 503 «Todavía no se reciben solicitudes» is «closed», and the phrase is still the server’s', () => {
     const closed = new AppError(
       'SERVER_ERROR',
       'Todavía no se reciben solicitudes. Intenta más adelante.',

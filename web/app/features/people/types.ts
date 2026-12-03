@@ -51,8 +51,48 @@ export enum RejectReason {
 }
 
 export enum PersonStatus {
+  /** Registered, with a one-time key and no account yet (or after a reset). */
+  REGISTERED = 'registrada',
   ACTIVE = 'activo',
   RETIRED = 'retirado',
+}
+
+/** What an approver is told about a person worth a second look: someone entered on another phone, or she was locked out. */
+export enum SecurityEvent {
+  ENTERED_OTHER_PHONE = 'entro_en_otro_telefono',
+  LOCKED = 'bloqueada',
+}
+
+/** What activating and entering answer, as the database says it (`access_outcome`). Only the first is a success. */
+export enum AccessOutcome {
+  OK = 'ok',
+  INVALID_CREDENTIALS = 'credenciales_invalidas',
+  LOCKED = 'bloqueada',
+  UNAVAILABLE = 'no_disponible',
+  CONSENT_REQUIRED = 'consentimiento_requerido',
+  PIN_REFUSED = 'pin_no_valido',
+}
+
+export enum RegisterOutcome {
+  REGISTERED = 'registrada',
+  ALREADY_REGISTERED = 'ya_registrada',
+}
+
+/** What registering a person answers: the one-time key, once, or where she already is (the office only). */
+export interface RegisteredPerson {
+  outcome: RegisterOutcome
+  personId: string | null
+  /** The key to hand over, shown once and never kept: null when she was already registered. */
+  activationKey: string | null
+  /** Where she already is, for the office (a resident sees it only for her own project). */
+  existing: { projectCode: string; projectName: string; status: PersonStatus } | null
+}
+
+/** The kill switch of the way in, with who changed it last. */
+export interface AccessSwitch {
+  enabled: boolean
+  updatedBy: string | null
+  updatedAt: string | null
 }
 
 /** A person of a project as the one who may retire her sees her: no cédula, only its last four digits. */
@@ -69,6 +109,9 @@ export interface PersonOfProject {
   since: string
   /** Whether the caller may retire her: a resident only a storekeeper. The database decides again when she does. */
   canRetire: boolean
+  /** The last thing worth noticing in the last 14 days, since her last reset; null when there is none. */
+  lastSecurityEvent?: SecurityEvent | null
+  lastSecurityEventAt?: string | null
 }
 
 /**

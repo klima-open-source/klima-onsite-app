@@ -58,3 +58,12 @@ export function tooManyRequestsError(message: string, retryAfterSeconds?: number
     },
   })
 }
+
+/** 409 with something the caller needs to act on (the consent version to accept, say) in `payload`. */
+export function conflictError(message: string, payload: Record<string, unknown>) {
+  return createError({
+    statusCode: 409,
+    statusMessage: 'CONFLICT',
+    data: { status: 'CONFLICT', message, payload },
+  })
+}

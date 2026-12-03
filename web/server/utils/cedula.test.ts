@@ -2,7 +2,7 @@ import type { H3Event } from 'h3'
 import { createHmac } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { isError } from 'h3'
-import { cedulaDigest } from './cedula'
+import { cedulaDigest, refuseEasyPin } from './cedula'
 
 // The only place a cédula is seen. What leaves it is a digest and the last four digits; what is asserted is that
 // the digest is the HMAC the documentation says, that typing a cédula differently does not change it, that another
@@ -122,5 +122,30 @@ describe('the pepper', () => {
 
     expect(logged.error).not.toHaveBeenCalled()
     expect(digest).toBeTruthy()
+  })
+})
+
+describe('refuseEasyPin', () => {
+  it('refuses the easy ones, the first and last four digits of her own cédula included, and never echoes the PIN', async () => {
+    for (const [cedula, pin] of [
+      ['58.291.746', '5829'],
+      ['58291746', '1746'],
+      ['58291746', '1234'],
+      ['58291746', '0000'],
+      ['58291746', '1985'],
+      ['58291746', '2580'],
+      ['0058291746', '1746'],
+    ] as const) {
+      const { status, data } = await refusal(() => refuseEasyPin(cedula, pin))
+      expect(status).toBe(400)
+      expect(data).toEqual({ status: 'BAD_REQUEST', message: 'Elige un PIN menos fácil de adivinar.' })
+      expect(JSON.stringify(data)).not.toContain(pin)
+    }
+  })
+
+  it('lets a PIN that is hers to choose through', () => {
+    expect(() => refuseEasyPin('58291746', '7351')).not.toThrow()
+    expect(() => refuseEasyPin('58291746', '2917')).not.toThrow()
+    expect(() => refuseEasyPin('no es una cédula', '7351')).not.toThrow()
   })
 })

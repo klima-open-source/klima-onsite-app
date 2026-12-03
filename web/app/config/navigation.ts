@@ -87,7 +87,7 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     icon: UserCheckIcon,
     to: PEOPLE_PATH,
     group: NavigationGroup.Main,
-    requiredPermission: 'people:approve',
+    requiredPermission: 'people:register',
   },
   {
     title: 'Ranking',

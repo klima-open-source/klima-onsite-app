@@ -10,6 +10,7 @@ import type { H3Event } from 'h3'
 import { createHmac } from 'node:crypto'
 import { logger } from '~/core/logger'
 import { normalizeCedula } from '~/features/auth/cedula'
+import { isEasyPin } from '~/features/auth/pin'
 import { apiError } from '~~/server/utils/api-error'
 
 /** Shorter than this a pepper is a password, not a secret: the route refuses to work with it. */
@@ -49,5 +50,18 @@ export function cedulaDigest(event: H3Event, typed: string): { digest: string; l
   return {
     digest: createHmac('sha256', pepper).update(digits).digest('hex'),
     last4: digits.slice(-LAST_DIGITS_SHOWN),
+  }
+}
+
+const MESSAGE_EASY_PIN = 'Elige un PIN menos fácil de adivinar.'
+
+/**
+ * Refuses a PIN that is easy to guess, with the person's own cédula at hand (the first and the last four digits are
+ * what people reach for; the database only has the digest, so only here can they be checked). The message names no
+ * digit of what was sent. A cédula that is no cédula says nothing here: `cedulaDigest` refuses it.
+ */
+export function refuseEasyPin(typedCedula: string, pin: string): void {
+  if (isEasyPin(pin, normalizeCedula(typedCedula) ?? undefined)) {
+    throw apiError('BAD_REQUEST', MESSAGE_EASY_PIN)
   }
 }

@@ -145,7 +145,9 @@ describe('the claim gateway', () => {
     });
   });
 
-  it('every sentence it tells refusals apart by is still the server’s (the table of the claim route)', () => {
+  // TEMPORARY (cédula y PIN): the claim route this reads (`claim-outcome.ts`) is gone from the server; the phone is
+  // reworked for the new way in and this test goes with the claim gateway.
+  it.skip('every sentence it tells refusals apart by is still the server’s (the table of the claim route)', () => {
     const server = fs.readFileSync(
       path.resolve(
         __dirname,

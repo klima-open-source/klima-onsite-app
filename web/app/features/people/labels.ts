@@ -15,6 +15,7 @@ export const REJECT_REASON_LABELS: Record<RejectReason, string> = {
 }
 
 export const PERSON_STATUS_LABELS: Record<PersonStatus, string> = {
+  [PersonStatus.REGISTERED]: 'Registrada',
   [PersonStatus.ACTIVE]: 'Activa',
   [PersonStatus.RETIRED]: 'Retirada',
 }

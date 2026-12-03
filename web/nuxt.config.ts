@@ -69,13 +69,12 @@ export default defineNuxtConfig({
     // not asked to update — below it the app still sends what it has.
     nativeReportEnabled: true,
     nativeMinVersion: '',
-    // The account of a phone that has not said who it is (`POST /api/auth/native/device`, an anonymous Supabase
-    // account that can do nothing). OFF until the owner turns it on, after the CAPTCHA of Supabase's anonymous
-    // sign-ups is on (docs/operacion.md, «Acceso por cédula: encendido»). Only a literal `true` turns it on.
-    deviceAccountsEnabled: false,
-    // The route asks the phone for the answer to that CAPTCHA and refuses a request without one. It only passes the
-    // token through: the project's CAPTCHA is what checks it. Anything but a literal `false` keeps it required.
-    deviceCaptchaRequired: true,
+    // The way in with cédula and PIN has ONE kill switch, and it is in the database (`access_settings`, closed until the
+    // office opens it): GoTrue and PostgREST answer to the public key directly, so no flag here could be enforced.
+    // The routes ask for the answer to a CAPTCHA only when this is a literal `true`. It is `false`: no account is made
+    // without a valid one-time key or PIN, so a CAPTCHA no longer protects the routes. The answer is passed through to
+    // Supabase when the phone has one.
+    deviceCaptchaRequired: false,
     // Secret that makes the digest of a cédula (`HMAC-SHA256`) unguessable from the cédula alone: at least 32
     // characters, kept in the secrets manager. Lost, every person claims again; changed, the digests no longer match.
     cedulaPepper: '',

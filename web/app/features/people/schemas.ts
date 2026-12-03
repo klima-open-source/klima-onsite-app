@@ -1,34 +1,38 @@
 /**
- * What the approvers' screens send, as it travels to the server. The endpoint checks it again before anything
- * reaches the database, which then decides what each caller may do with it.
+ * What the screens of whoever registers people send, as it travels to the server. The endpoint checks it again
+ * before anything reaches the database, which then decides what each caller may do with it.
  */
 import { z } from 'zod'
-import { ClaimableRole, RejectReason } from '~/features/people/types'
+import { ClaimableRole } from '~/features/people/types'
 
-/** «APROBAR»: the role the person ends up with, which the approver may change within what she may give. */
-export const ApproveSchema = z.object({ role: z.enum(ClaimableRole, 'Elige el cargo.') })
+/** A person's name and her company as the database holds them (`register_person` checks the same ranges). */
+const MIN_NAME_LENGTH = 3
+const MAX_NAME_LENGTH = 120
+const MAX_COMPANY_LENGTH = 80
 
-/** «No es de aquí»: why. */
-export const RejectSchema = z.object({ reason: z.enum(RejectReason, 'Elige el motivo.') })
-
-/** Rotating a project's code: the office names the project, a resident rotates her own and sends none. */
-export const RotateCodeSchema = z.object({ projectId: z.guid('Obra inválida.').optional() })
-
-/** The two switches of the claims. */
-export const ClaimSwitchesSchema = z.object({
-  claimsOpen: z.boolean('Falta si se reciben solicitudes.'),
-  claimRequiresCode: z.boolean('Falta si se exige el código.'),
+/**
+ * Registering a worker: where she works, her cédula as the one who registers her reads it off the document (the
+ * server reduces it to digits and hashes it), her name, her company (free text typed by the person who registers her)
+ * and the role she will have.
+ */
+export const RegisterSchema = z.object({
+  projectId: z.guid('Obra inválida.'),
+  cedula: z.string('Escribe la cédula.').trim().min(1, 'Escribe la cédula.').max(32, 'La cédula no es válida.'),
+  name: z
+    .string('Escribe el nombre.')
+    .trim()
+    .min(MIN_NAME_LENGTH, 'Escribe el nombre completo.')
+    .max(MAX_NAME_LENGTH, 'El nombre es demasiado largo.'),
+  company: z
+    .string('Escribe la empresa.')
+    .trim()
+    .min(1, 'Escribe la empresa.')
+    .max(MAX_COMPANY_LENGTH, 'El nombre de la empresa es demasiado largo.'),
+  role: z.enum(ClaimableRole, 'Elige el cargo.'),
 })
 
-const limit = z.number('Límite inválido.').int('Límite inválido.')
+/** Moving a person: the project she goes to. */
+export const MoveSchema = z.object({ projectId: z.guid('Obra inválida.') })
 
-/** The named limits of the queue; the database holds the bounds of each and refuses what is out of them. */
-export const ClaimLimitsSchema = z.object({
-  approverWindow: limit,
-  maxPendingPerProject: limit,
-  maxClaimsPerProjectDay: limit,
-  maxClaimsPerAccountDay: limit,
-  maxClaimsPerDigestAccountDay: limit,
-  pendingDays: limit,
-  retentionDays: limit,
-})
+/** The kill switch of the way in. */
+export const AccessSwitchSchema = z.object({ enabled: z.boolean('Falta si se abre el acceso.') })

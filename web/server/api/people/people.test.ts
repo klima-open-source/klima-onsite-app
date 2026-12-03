@@ -1,50 +1,48 @@
 import type { H3Event } from 'h3'
 import type * as PeopleRepository from '~~/server/utils/people-repository'
 import { isError } from 'h3'
+import { createHmac } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ClaimableRole } from '~/features/people/types'
+import { ClaimableRole, RegisterOutcome } from '~/features/people/types'
 import { UserRole } from '~/types/user'
 import { createPermissionGuard } from '~~/server/utils/guard'
-import claims from './claims.get'
-import people from './index.get'
-import approve from './claims/[id]/approve.post'
-import reject from './claims/[id]/reject.post'
 import reinstate from './[id]/reinstate.post'
+import move from './[id]/move.post'
+import resetAccess from './[id]/reset-access.post'
 import retire from './[id]/retire.post'
-import getJoinCode from './join-code.get'
-import rotateJoinCode from './join-code.post'
-import limits from './limits.put'
-import getSettings from './settings.get'
-import putSettings from './settings.put'
+import getAccess from './access.get'
+import putAccess from './access.put'
+import people from './index.get'
+import register from './index.post'
 
-// The approvers' doors, from the request to the repository. The database is a stand-in; what each handler asks
-// permission for, what it refuses and what it passes on are the real ones. Who the database lets decide what is
-// `access.sql`; that a handler asks at all is `endpoints.guard.test.ts`.
+// The doors of whoever registers people, from the request to the repository. The database is a stand-in; what each
+// handler asks permission for, what it refuses and what it passes on are the real ones. Who the database lets do
+// what is `access.sql`; that a handler asks at all is `endpoints.guard.test.ts`.
 
 const repository = vi.hoisted(() => ({
-  listPendingClaims: vi.fn<typeof PeopleRepository.listPendingClaims>(),
-  approveClaim: vi.fn<typeof PeopleRepository.approveClaim>(),
-  rejectClaim: vi.fn<typeof PeopleRepository.rejectClaim>(),
+  registerPerson: vi.fn<typeof PeopleRepository.registerPerson>(),
+  resetAccess: vi.fn<typeof PeopleRepository.resetAccess>(),
   listPeople: vi.fn<typeof PeopleRepository.listPeople>(),
   retirePerson: vi.fn<typeof PeopleRepository.retirePerson>(),
   reinstatePerson: vi.fn<typeof PeopleRepository.reinstatePerson>(),
-  rotateJoinCode: vi.fn<typeof PeopleRepository.rotateJoinCode>(),
-  joinCodeStatus: vi.fn<typeof PeopleRepository.joinCodeStatus>(),
-  loadClaimSettings: vi.fn<typeof PeopleRepository.loadClaimSettings>(),
-  setClaimSwitches: vi.fn<typeof PeopleRepository.setClaimSwitches>(),
-  setClaimLimits: vi.fn<typeof PeopleRepository.setClaimLimits>(),
+  movePerson: vi.fn<typeof PeopleRepository.movePerson>(),
+  loadAccessSwitch: vi.fn<typeof PeopleRepository.loadAccessSwitch>(),
+  setAccessEnabled: vi.fn<typeof PeopleRepository.setAccessEnabled>(),
 }))
 vi.mock('~~/server/utils/people-repository', () => repository)
 
-const CLAIM = '4f9f1d0e-5a6b-4c7d-8e9f-0a1b2c3d4e5f'
+const logged = vi.hoisted(() => ({ error: vi.fn(() => 'logged') }))
+vi.mock('~/core/logger', () => ({ logger: logged }))
+
 const PERSON = '00000000-0000-4000-8000-00000000000a'
 const PROJECT = '2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091'
+const PEPPER = 'pimienta-de-prueba-de-al-menos-treinta-y-dos-caracteres'
 
 let body: unknown = null
 let query: Record<string, unknown> = {}
 let headers: Record<string, string> = {}
-const setResponseStatus = vi.fn()
 let responseHeaders: Record<string, string> = {}
+const setResponseStatus = vi.fn()
 vi.stubGlobal('readBody', async () => body)
 vi.stubGlobal('getQuery', () => query)
 vi.stubGlobal('getRequestHeader', (_event: unknown, name: string) => headers[name.toLowerCase()])
@@ -52,6 +50,7 @@ vi.stubGlobal('setResponseStatus', setResponseStatus)
 vi.stubGlobal('setResponseHeader', (_event: unknown, name: string, value: string) => {
   responseHeaders[name.toLowerCase()] = value
 })
+vi.stubGlobal('useRuntimeConfig', () => ({ cedulaPepper: PEPPER }))
 
 function eventFor(role: string, id?: string) {
   const user = { id: 'caller-id', role }
@@ -75,8 +74,17 @@ async function statusOf(run: () => unknown): Promise<number> {
   }
 }
 
+const REGISTER_BODY = {
+  projectId: PROJECT,
+  cedula: '52.123.456',
+  name: '  Ana Pérez ',
+  company: ' Solé ',
+  role: 'almacenista',
+}
+
 beforeEach(() => {
   for (const mock of Object.values(repository)) mock.mockReset()
+  logged.error.mockClear()
   setResponseStatus.mockReset()
   body = null
   query = {}
@@ -85,49 +93,21 @@ beforeEach(() => {
 })
 
 describe('who is let through each door', () => {
-  // The matrix at the handlers: the permission each asks for, and the roles that hold it. Anything else is 403
-  // before the repository is touched. A claim's decider and a person's retirer are the same two roles; the rest
-  // of the office has none of these.
   const RESIDENT_AND_OFFICE = [UserRole.ADMIN, UserRole.RESIDENT]
   const OFFICE = [UserRole.ADMIN]
-  const DOORS: Array<
-    [string, (event: H3Event) => unknown, string | undefined, UserRole[], () => void]
-  > = [
-    [
-      'GET claims',
-      claims,
-      undefined,
-      RESIDENT_AND_OFFICE,
-      () => repository.listPendingClaims.mockResolvedValue({ items: [], hasMore: false, total: 0 }),
-    ],
-    ['POST approve', approve, CLAIM, RESIDENT_AND_OFFICE, () => (body = { role: 'almacenista' })],
-    ['POST reject', reject, CLAIM, RESIDENT_AND_OFFICE, () => (body = { reason: 'no_es_de_aqui' })],
-    ['GET people', people, undefined, RESIDENT_AND_OFFICE, () => repository.listPeople.mockResolvedValue({ items: [], hasMore: false })],
+  const PAGE = { items: [], hasMore: false }
+  const DOORS: Array<[string, (event: H3Event) => unknown, string | undefined, UserRole[], () => void]> = [
+    ['GET people', people, undefined, RESIDENT_AND_OFFICE, () => repository.listPeople.mockResolvedValue(PAGE)],
+    ['POST people', register, undefined, RESIDENT_AND_OFFICE, () => {
+      body = REGISTER_BODY
+      repository.registerPerson.mockResolvedValue({ outcome: RegisterOutcome.REGISTERED, personId: PERSON, activationKey: 'K7M2QX9A', existing: null })
+    }],
+    ['POST reset-access', resetAccess, PERSON, RESIDENT_AND_OFFICE, () => repository.resetAccess.mockResolvedValue('K7M2QX9A')],
     ['POST retire', retire, PERSON, RESIDENT_AND_OFFICE, () => undefined],
     ['POST reinstate', reinstate, PERSON, OFFICE, () => undefined],
-    [
-      'GET join-code',
-      getJoinCode,
-      undefined,
-      RESIDENT_AND_OFFICE,
-      () => repository.joinCodeStatus.mockResolvedValue(null),
-    ],
-    [
-      'POST join-code',
-      rotateJoinCode,
-      undefined,
-      RESIDENT_AND_OFFICE,
-      () => repository.rotateJoinCode.mockResolvedValue('K7M2QX'),
-    ],
-    ['GET settings', getSettings, undefined, OFFICE, () => undefined],
-    [
-      'PUT settings',
-      putSettings,
-      undefined,
-      OFFICE,
-      () => (body = { claimsOpen: true, claimRequiresCode: true }),
-    ],
-    ['PUT limits', limits, undefined, OFFICE, () => (body = LIMITS)],
+    ['POST move', move, PERSON, OFFICE, () => (body = { projectId: PROJECT })],
+    ['GET access', getAccess, undefined, OFFICE, () => undefined],
+    ['PUT access', putAccess, undefined, OFFICE, () => (body = { enabled: true })],
   ]
   const EVERY_ROLE: string[] = [...Object.values(UserRole), '', 'jefe_de_algo']
 
@@ -150,10 +130,7 @@ describe('who is let through each door', () => {
   it('every door answers 401 to a request with no session at all', async () => {
     for (const [, handler, id] of DOORS) {
       const event = {
-        context: {
-          requirePermission: createPermissionGuard(() => null),
-          params: id === undefined ? {} : { id },
-        },
+        context: { requirePermission: createPermissionGuard(() => null), params: id === undefined ? {} : { id } },
       } as unknown as H3Event
 
       expect(await statusOf(() => handler(event))).toBe(401)
@@ -161,42 +138,93 @@ describe('who is let through each door', () => {
   })
 })
 
-const LIMITS = {
-  approverWindow: 25,
-  maxPendingPerProject: 100,
-  maxClaimsPerProjectDay: 40,
-  maxClaimsPerAccountDay: 5,
-  maxClaimsPerDigestAccountDay: 3,
-  pendingDays: 14,
-  retentionDays: 30,
-}
-
-describe('GET /api/people/claims', () => {
-  it('reads the first page when none is named, and the page asked for', async () => {
-    repository.listPendingClaims.mockResolvedValue({ items: [], hasMore: false, total: 0 })
+describe('POST /api/people', () => {
+  it('registers with the digest of the cédula, never the cédula, and answers the key once, to be kept by no cache', async () => {
+    repository.registerPerson.mockResolvedValue({
+      outcome: RegisterOutcome.REGISTERED,
+      personId: PERSON,
+      activationKey: 'K7M2QX9A',
+      existing: null,
+    })
+    body = REGISTER_BODY
     const event = eventFor(UserRole.RESIDENT)
 
-    await expect(claims(event)).resolves.toEqual({ items: [], hasMore: false, total: 0 })
-    expect(repository.listPendingClaims).toHaveBeenLastCalledWith(event, 1)
-    query = { page: '3' }
-    await claims(event)
-    expect(repository.listPendingClaims).toHaveBeenLastCalledWith(event, 3)
+    const answer = await register(event)
+
+    expect(answer).toEqual({ outcome: 'registrada', personId: PERSON, activationKey: 'K7M2QX9A', existing: null })
+    expect(repository.registerPerson).toHaveBeenCalledExactlyOnceWith(event, {
+      projectId: PROJECT,
+      cedulaDigest: createHmac('sha256', PEPPER).update('52123456').digest('hex'),
+      cedulaLast4: '3456',
+      name: 'Ana Pérez',
+      company: 'Solé',
+      role: ClaimableRole.STOREKEEPER,
+    })
+    expect(JSON.stringify(repository.registerPerson.mock.calls)).not.toContain('52.123.456')
+    expect(JSON.stringify(repository.registerPerson.mock.calls)).not.toContain('52123456')
+    expect(responseHeaders['cache-control']).toBe('no-store')
+    expect(logged.error).not.toHaveBeenCalled()
   })
 
-  it.each(['0', '-1', '1.5', 'dos'])('refuses the page %s', async (page) => {
-    query = { page }
+  it('answers where a cédula already is, with no key', async () => {
+    const existing = { outcome: RegisterOutcome.ALREADY_REGISTERED, personId: PERSON, activationKey: null, existing: null }
+    repository.registerPerson.mockResolvedValue(existing)
+    body = REGISTER_BODY
 
-    expect(await statusOf(() => claims(eventFor(UserRole.ADMIN)))).toBe(400)
-    expect(repository.listPendingClaims).not.toHaveBeenCalled()
+    expect(await register(eventFor(UserRole.ADMIN))).toEqual(existing)
+  })
+
+  it('reads a cédula typed with a leading zero as the same person', async () => {
+    repository.registerPerson.mockResolvedValue({ outcome: RegisterOutcome.REGISTERED, personId: PERSON, activationKey: 'K7M2QX9A', existing: null })
+    body = REGISTER_BODY
+    await register(eventFor(UserRole.ADMIN))
+    body = { ...REGISTER_BODY, cedula: '052123456' }
+    await register(eventFor(UserRole.ADMIN))
+
+    const digests = repository.registerPerson.mock.calls.map(([, input]) => input.cedulaDigest)
+    expect(digests[1]).toBe(digests[0])
+  })
+
+  it('refuses what is not a registration, before the database sees it', async () => {
+    for (const bad of [
+      null,
+      {},
+      { ...REGISTER_BODY, role: 'admin' },
+      { ...REGISTER_BODY, role: 'coordinador' },
+      { ...REGISTER_BODY, projectId: 'magangue' },
+      { ...REGISTER_BODY, name: 'A' },
+      { ...REGISTER_BODY, name: 'x'.repeat(121) },
+      { ...REGISTER_BODY, company: '   ' },
+      { ...REGISTER_BODY, company: 'x'.repeat(81) },
+      { ...REGISTER_BODY, cedula: '1234' },
+      { ...REGISTER_BODY, cedula: 'E1234567' },
+      { ...REGISTER_BODY, cedula: '00000' },
+    ]) {
+      body = bad
+      expect(await statusOf(() => register(eventFor(UserRole.ADMIN))), JSON.stringify(bad)).toBe(400)
+    }
+    headers = {}
+    body = REGISTER_BODY
+    expect(await statusOf(() => register(eventFor(UserRole.ADMIN)))).toBe(400)
+    expect(repository.registerPerson).not.toHaveBeenCalled()
+  })
+
+  it('without a pepper it answers 500 and registers no one', async () => {
+    vi.stubGlobal('useRuntimeConfig', () => ({ cedulaPepper: '' }))
+    body = REGISTER_BODY
+
+    expect(await statusOf(() => register(eventFor(UserRole.ADMIN)))).toBe(500)
+    expect(repository.registerPerson).not.toHaveBeenCalled()
+    vi.stubGlobal('useRuntimeConfig', () => ({ cedulaPepper: PEPPER }))
   })
 })
 
 describe('GET /api/people', () => {
-  it('lists the people the caller may retire, a page at a time, asking for retiring', async () => {
+  it('reads the first page when none is named, and the page asked for', async () => {
     repository.listPeople.mockResolvedValue({ items: [], hasMore: false })
     const event = eventFor(UserRole.RESIDENT)
 
-    await expect(people(event)).resolves.toEqual({ items: [], hasMore: false })
+    await people(event)
     expect(repository.listPeople).toHaveBeenLastCalledWith(event, 1)
     query = { page: '2' }
     await people(event)
@@ -211,78 +239,25 @@ describe('GET /api/people', () => {
   })
 })
 
-describe('POST /api/people/claims/[id]/approve', () => {
-  it('approves with the role given and answers with nothing', async () => {
-    body = { role: 'sst' }
-    const event = eventFor(UserRole.ADMIN, CLAIM)
+describe('POST /api/people/[id]/reset-access', () => {
+  it('answers the new key once, to be kept by no cache, and logs nothing', async () => {
+    repository.resetAccess.mockResolvedValue('Z3N8MP4Q')
+    const event = eventFor(UserRole.RESIDENT, PERSON)
 
-    await expect(approve(event)).resolves.toBeNull()
-    expect(repository.approveClaim).toHaveBeenCalledExactlyOnceWith(
-      event,
-      CLAIM,
-      ClaimableRole.SAFETY_OFFICER,
-    )
-    expect(setResponseStatus).toHaveBeenCalledWith(event, 204)
+    await expect(resetAccess(event)).resolves.toEqual({ activationKey: 'Z3N8MP4Q' })
+    expect(repository.resetAccess).toHaveBeenCalledExactlyOnceWith(event, PERSON)
+    expect(responseHeaders['cache-control']).toBe('no-store')
+    expect(logged.error).not.toHaveBeenCalled()
   })
 
-  it('approve refuses a role outside claimable_role with a 400, before the database', async () => {
-    for (const role of [
-      'admin',
-      'coordinador',
-      'calidad',
-      'lider_regional',
-      'tecnico_oym',
-      '',
-      null,
-      7,
-    ]) {
-      body = { role }
-
-      expect(await statusOf(() => approve(eventFor(UserRole.ADMIN, CLAIM)))).toBe(400)
-    }
-    body = {}
-    expect(await statusOf(() => approve(eventFor(UserRole.ADMIN, CLAIM)))).toBe(400)
-    expect(repository.approveClaim).not.toHaveBeenCalled()
-  })
-
-  it('refuses a claim that is not an id, and a body that is not JSON', async () => {
-    body = { role: 'sst' }
-    expect(await statusOf(() => approve(eventFor(UserRole.ADMIN, 'no-es-un-id')))).toBe(400)
-    headers = {}
-    expect(await statusOf(() => approve(eventFor(UserRole.ADMIN, CLAIM)))).toBe(400)
-    expect(repository.approveClaim).not.toHaveBeenCalled()
-  })
-
-  it('approve answers 403 to a role-less session before anything else', async () => {
-    body = { role: 'almacenista' }
-
-    expect(await statusOf(() => approve(eventFor('', CLAIM)))).toBe(403)
-    expect(repository.approveClaim).not.toHaveBeenCalled()
+  it('refuses what is not a person\'s id', async () => {
+    expect(await statusOf(() => resetAccess(eventFor(UserRole.ADMIN, '1; drop table people')))).toBe(400)
+    expect(repository.resetAccess).not.toHaveBeenCalled()
   })
 })
 
-describe('POST /api/people/claims/[id]/reject', () => {
-  it('rejects with the reason, which is one of the list, for the database to keep', async () => {
-    body = { reason: 'no_lo_conozco' }
-    const event = eventFor(UserRole.RESIDENT, CLAIM)
-
-    await expect(reject(event)).resolves.toBeNull()
-    expect(repository.rejectClaim).toHaveBeenCalledExactlyOnceWith(event, CLAIM, 'no_lo_conozco')
-    expect(setResponseStatus).toHaveBeenCalledWith(event, 204)
-  })
-
-  it('refuses a reason that is not on the list, or none', async () => {
-    for (const sent of [{ reason: 'porque sí' }, { reason: '' }, {}, null]) {
-      body = sent
-
-      expect(await statusOf(() => reject(eventFor(UserRole.ADMIN, CLAIM)))).toBe(400)
-    }
-    expect(repository.rejectClaim).not.toHaveBeenCalled()
-  })
-})
-
-describe('retiring and reinstating', () => {
-  it('retires the person named and reinstates her, answering with nothing', async () => {
+describe('retiring, reinstating and moving', () => {
+  it('retire and reinstate the person named and answer with nothing', async () => {
     const retiring = eventFor(UserRole.RESIDENT, PERSON)
     await expect(retire(retiring)).resolves.toBeNull()
     expect(repository.retirePerson).toHaveBeenCalledExactlyOnceWith(retiring, PERSON)
@@ -293,114 +268,50 @@ describe('retiring and reinstating', () => {
     expect(setResponseStatus).toHaveBeenCalledTimes(2)
   })
 
-  it("refuses what is not a person's id", async () => {
+  it('move takes the project, and refuses what is not one', async () => {
+    body = { projectId: PROJECT }
+    const event = eventFor(UserRole.ADMIN, PERSON)
+
+    await expect(move(event)).resolves.toBeNull()
+    expect(repository.movePerson).toHaveBeenCalledExactlyOnceWith(event, PERSON, PROJECT)
+
+    for (const bad of [{ projectId: 'la de magangué' }, {}, null]) {
+      body = bad
+      expect(await statusOf(() => move(eventFor(UserRole.ADMIN, PERSON)))).toBe(400)
+    }
+    expect(repository.movePerson).toHaveBeenCalledOnce()
+  })
+
+  it('refuses what is not a person\'s id', async () => {
     expect(await statusOf(() => retire(eventFor(UserRole.ADMIN, '1; drop table people')))).toBe(400)
     expect(await statusOf(() => reinstate(eventFor(UserRole.ADMIN, 'x')))).toBe(400)
     expect(repository.retirePerson).not.toHaveBeenCalled()
     expect(repository.reinstatePerson).not.toHaveBeenCalled()
   })
 
-  it('a resident never reinstates', async () => {
-    expect(await statusOf(() => reinstate(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
-    expect(repository.reinstatePerson).not.toHaveBeenCalled()
-  })
-})
-
-describe('the join code', () => {
-  it('says when the project got its code', async () => {
-    repository.joinCodeStatus.mockResolvedValue('2026-12-03T10:00:00.000Z')
-
-    await expect(getJoinCode(eventFor(UserRole.RESIDENT))).resolves.toEqual({
-      rotatedAt: '2026-12-03T10:00:00.000Z',
-    })
-  })
-
-  it("rotates the caller's own project with no body, and answers the code once, to be kept by no cache", async () => {
-    repository.rotateJoinCode.mockResolvedValue('K7M2QX')
-    body = undefined
-    const event = eventFor(UserRole.RESIDENT)
-
-    await expect(rotateJoinCode(event)).resolves.toEqual({ code: 'K7M2QX' })
-    expect(repository.rotateJoinCode).toHaveBeenCalledExactlyOnceWith(event, undefined)
-    expect(responseHeaders['cache-control']).toBe('no-store')
-  })
-
-  it('rotates the project the office names, and refuses what is not a project id', async () => {
-    repository.rotateJoinCode.mockResolvedValue('K7M2QX')
+  it('a resident never reinstates or moves', async () => {
     body = { projectId: PROJECT }
-    const event = eventFor(UserRole.ADMIN)
 
-    await rotateJoinCode(event)
-    expect(repository.rotateJoinCode).toHaveBeenCalledExactlyOnceWith(event, PROJECT)
-
-    body = { projectId: 'la de magangué' }
-    expect(await statusOf(() => rotateJoinCode(eventFor(UserRole.ADMIN)))).toBe(400)
-  })
-
-  it('never lets the code reach a log: the handler logs nothing and keeps nothing', async () => {
-    repository.rotateJoinCode.mockResolvedValue('K7M2QX')
-    const spy = vi.spyOn(console, 'error')
-
-    await rotateJoinCode(eventFor(UserRole.ADMIN))
-
-    expect(spy).not.toHaveBeenCalled()
-    spy.mockRestore()
+    expect(await statusOf(() => reinstate(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
+    expect(await statusOf(() => move(eventFor(UserRole.RESIDENT, PERSON)))).toBe(403)
   })
 })
 
-describe('the settings and the limits', () => {
-  it('reads them for the office', async () => {
-    const settings = {
-      claimsOpen: false,
-      claimRequiresCode: true,
-      limits: LIMITS,
-      ranges: Object.fromEntries(Object.keys(LIMITS).map((name) => [name, { min: 1, max: 9 }])) as never,
-      updatedBy: 'Darío Admin',
-      updatedAt: '2026-12-04T09:00:00.000Z',
-    }
-    repository.loadClaimSettings.mockResolvedValue(settings)
+describe('the kill switch', () => {
+  it('reads it for the office, and sets it by one boolean', async () => {
+    const state = { enabled: false, updatedBy: 'Darío Admin', updatedAt: '2026-12-04T09:00:00.000Z' }
+    repository.loadAccessSwitch.mockResolvedValue(state)
+    await expect(getAccess(eventFor(UserRole.ADMIN))).resolves.toEqual(state)
 
-    await expect(getSettings(eventFor(UserRole.ADMIN))).resolves.toEqual(settings)
-  })
-
-  it('sets the switches, and refuses anything but two booleans', async () => {
-    body = { claimsOpen: true, claimRequiresCode: false }
+    body = { enabled: true }
     const event = eventFor(UserRole.ADMIN)
+    await expect(putAccess(event)).resolves.toBeNull()
+    expect(repository.setAccessEnabled).toHaveBeenCalledExactlyOnceWith(event, true)
 
-    await expect(putSettings(event)).resolves.toBeNull()
-    expect(repository.setClaimSwitches).toHaveBeenCalledExactlyOnceWith(event, {
-      claimsOpen: true,
-      claimRequiresCode: false,
-    })
-
-    for (const sent of [
-      { claimsOpen: 'yes', claimRequiresCode: true },
-      { claimsOpen: true },
-      {},
-      null,
-    ]) {
-      body = sent
-      expect(await statusOf(() => putSettings(eventFor(UserRole.ADMIN)))).toBe(400)
+    for (const bad of [{ enabled: 'sí' }, {}, null]) {
+      body = bad
+      expect(await statusOf(() => putAccess(eventFor(UserRole.ADMIN)))).toBe(400)
     }
-    expect(repository.setClaimSwitches).toHaveBeenCalledOnce()
-  })
-
-  it('sets the limits, and refuses what is not a whole number or is missing', async () => {
-    body = LIMITS
-    const event = eventFor(UserRole.ADMIN)
-
-    await expect(limits(event)).resolves.toBeNull()
-    expect(repository.setClaimLimits).toHaveBeenCalledExactlyOnceWith(event, LIMITS)
-
-    for (const sent of [
-      { ...LIMITS, pendingDays: 1.5 },
-      { ...LIMITS, pendingDays: '14' },
-      { ...LIMITS, approverWindow: undefined },
-      null,
-    ]) {
-      body = sent
-      expect(await statusOf(() => limits(eventFor(UserRole.ADMIN)))).toBe(400)
-    }
-    expect(repository.setClaimLimits).toHaveBeenCalledOnce()
+    expect(repository.setAccessEnabled).toHaveBeenCalledOnce()
   })
 })

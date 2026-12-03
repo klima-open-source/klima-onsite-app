@@ -47,13 +47,16 @@ import { UserRole } from '~/types/user'
  *   farms the phone watches for that. Every role holds it, as `usage:write`: whoever enters a farm
  *   leaves the record. The database stores it only for a moment the person had accepted the terms,
  *   and never a position. Nobody reads anyone's entries through the app.
- * - `people:approve` — see the claims of the people who ask for an account and decide them. The
- *   database decides WHICH: a resident only a storekeeper of her own project, the office the three roles.
+ * - `people:register` — register a worker (name, cédula, company, role, project) and hand her a one-time key. The
+ *   database decides WHICH: a resident only a storekeeper of her own project, the office the three field roles.
+ * - `people:reset` — give a person back her way in (a new one-time key; the PIN and the bound phone stop at once).
+ *   The same reach as retiring.
  * - `people:retire` — end a person's role. The database allows a resident only her own storekeepers.
  * - `people:reinstate` — give a retired person her role back: the office.
- * - `people:code` — put a project's join code and see when it was put: the office any project, a resident
- *   her own. The code is shown once, when it is put.
- * - `people:settings` — open and close the claims and change their limits: the office.
+ * - `people:move` — move a person to another project: the office.
+ * - `people:settings` — open and close the way in with cédula and PIN for everyone: the office.
+ * - `people:approve`, `people:code` — TEMPORARY. The claim queue they guarded is gone; the web page and the field menu
+ *   still ask for them until they are reworked for registering people. No handler asks for them. Remove with that rework.
  */
 export type Permission =
   | 'projects:read'
@@ -73,11 +76,14 @@ export type Permission =
   | 'visitors:report'
   | 'visitors:read'
   | 'presence:write'
-  | 'people:approve'
+  | 'people:register'
+  | 'people:reset'
   | 'people:retire'
   | 'people:reinstate'
-  | 'people:code'
+  | 'people:move'
   | 'people:settings'
+  | 'people:approve'
+  | 'people:code'
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.ADMIN]: 'Ingeniero de proyectos',
@@ -158,11 +164,14 @@ export const ROLE_PERMISSIONS = {
     'visitors:report',
     'visitors:read',
     'presence:write',
-    'people:approve',
+    'people:register',
+    'people:reset',
     'people:retire',
     'people:reinstate',
-    'people:code',
+    'people:move',
     'people:settings',
+    'people:approve',
+    'people:code',
   ],
   [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,
   [UserRole.QUALITY]: OFFICE_READER_PERMISSIONS,
@@ -189,8 +198,10 @@ export const ROLE_PERMISSIONS = {
     'terms:accept',
     'visitors:report',
     'presence:write',
-    'people:approve',
+    'people:register',
+    'people:reset',
     'people:retire',
+    'people:approve',
     'people:code',
   ],
   // Never sees a project, a report or the board: only the visits it makes, the visitors it
@@ -230,13 +241,11 @@ export const AUTH_PUBLIC_ROUTE_PREFIXES = [
 ] as const
 
 /**
- * Under a public prefix and still not open: the doors a phone's account uses with its own session. The account has
- * no role, so it holds no permission and the handler asks nothing of `requirePermission`; the session is resolved
- * for it all the same, because the handler has to know whose claim it is. They are exceptions to
- * `AUTH_PUBLIC_ROUTE_PREFIXES` by route, whole segments only: the way in (`/api/auth/native/login`, `/refresh`,
- * `/device`) stays open.
+ * Under a public prefix and still not open: the door a signed-in person uses to change her PIN. The session is
+ * resolved for it (the handler has to know whose PIN it is). An exception to `AUTH_PUBLIC_ROUTE_PREFIXES` by route,
+ * whole segments only: the way in (`/api/auth/native/login`, `/refresh`, `/activate`, `/cedula-login`) stays open.
  */
-export const AUTH_SESSION_ROUTES = ['/api/auth/native/claim', '/api/auth/native/claim-status'] as const
+export const AUTH_SESSION_ROUTES = ['/api/auth/native/pin'] as const
 
 /**
  * Which permission each **page** needs. Pages are a tree the user navigates, so
@@ -263,5 +272,5 @@ export const AUTH_ROUTE_PERMISSIONS = {
   '/asignaciones': 'assignments:manage',
   // The approvers' page: who asks to come in, who works on the project, its code and (the office) the settings.
   // Its sections hide by their own permission (retire, code, settings); the endpoints ask again.
-  '/personas': 'people:approve',
+  '/personas': 'people:register',
 } as const satisfies Record<string, Permission>
