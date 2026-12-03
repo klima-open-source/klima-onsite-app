@@ -6,23 +6,27 @@
  *   export NUXT_CEDULA_PEPPER='…'          # the same pepper the server has (Vercel); at least 32 characters
  *   export KLIMA_DB_URL='postgresql://…'   # Supabase → Project Settings → Database → Connection string (the owner's)
  *   bun run load-people listado.csv --dry-run   # reads and reports; connects to nothing, needs neither variable
- *   bun run load-people listado.csv             # loads
+ *   bun run load-people listado.csv             # loads: prints host, port and database and the count it would write, and asks for
+ *                                               # the name of the database (or --yes, in a script) before writing anything
  *
  * Columns (any order, any case, with or without accents): Nombre, Empresa, Cédula, Cargo; optional Ubicación (read, not
  * kept), Código de obra, Correo. A job title that is only for attendance is left out and counted. Each cédula is
  * normalised and digested by the very modules the routes use, the job title becomes a role by the very function the
  * web import uses, and the rows go through `maintenance_register_people` in batches of 300, one transaction each: it is
- * safe to run the same file twice. The output is counts per outcome and the numbers of rows (from 1, after the header):
+ * safe to run the same file twice. The file may be UTF-8 or a Windows «CSV» (Windows-1252), with comma, semicolon or tab; a name
+ * corrected in the file updates a person who has not activated yet. The output is counts per outcome and the numbers of the
+ * lines of the file (the header is line 1); it exits non-zero when the database refused rows:
  * never a name, a cédula or an email, and neither variable is ever printed or written.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readSync } from 'node:fs'
 import type { ProjectOption } from '../app/features/assignments/types'
 import type { RowOutcome } from '../app/features/people/import'
 import { chunkRows, IMPORT_CHUNK_SIZE } from '../app/features/people/import'
-import type { ImportOutcome, LinkOutcome } from '../app/features/people/types'
-import { MIN_CEDULA_PEPPER_LENGTH } from '../server/utils/cedula-digest'
-import { parseStaffCsv } from '../server/utils/staff-csv'
+import type { LinkOutcome } from '../app/features/people/types'
+import { ImportOutcome } from '../app/features/people/types'
+import { MIN_CEDULA_PEPPER_LENGTH, pepperCanary } from '../server/utils/cedula-digest'
+import { decodeStaffFile, parseStaffCsv } from '../server/utils/staff-csv'
 import { planLoad, reportOf } from '../server/utils/staff-loader'
 
 const MIGRATION = '20261203000000_cedula_accounts'
@@ -95,7 +99,8 @@ function preflight(url: string): ProjectOption[] {
   const [present] = query(
     url,
     `select to_regclass('public.people') is not null, to_regclass('public.access_settings') is not null,
-            to_regprocedure('public.maintenance_register_people(jsonb)') is not null;`,
+            to_regprocedure('public.maintenance_register_people(jsonb)') is not null,
+            to_regprocedure('public.access_check_pepper(text)') is not null;`,
     'al comprobar las migraciones',
   )
   if (present === undefined || present.some((value) => value !== 't')) {
@@ -108,6 +113,32 @@ function preflight(url: string): ProjectOption[] {
   }))
 }
 
+/** What the database answered, only if it is an outcome we know: anything else stops the load. */
+function knownOutcome(value: string): ImportOutcome {
+  const known = Object.values(ImportOutcome).find((outcome) => outcome === value)
+  if (known === undefined) throw new LoadFailure('La base respondió algo que este script no conoce: actualiza el script.')
+  return known
+}
+
+/** Where the load would write: host, port and database name — never the user or the password. */
+function targetOf(url: string): { label: string; database: string } {
+  const env = connectionEnv(url)
+  const database = env.PGDATABASE ?? ''
+  return { label: `${env.PGHOST ?? ''}:${env.PGPORT ?? ''}/${database}`, database }
+}
+
+/** The owner types the name of the database to go on; `--yes` stands for that in a script. Nothing is written before. */
+function confirmTarget(database: string, yes: boolean): void {
+  if (yes) return
+  if (!process.stdin.isTTY) {
+    fail('No escribo sin confirmación: corre con --yes, o desde una terminal para escribir el nombre de la base.')
+  }
+  process.stdout.write(`Escribe el nombre de la base (${database}) para continuar: `)
+  const buffer = Buffer.alloc(256)
+  const read = readSync(0, buffer, 0, buffer.length, null)
+  if (buffer.toString('utf8', 0, read).trim() !== database) fail('No coincide: no se escribió nada.')
+}
+
 function loadBatch(url: string, payloads: unknown[], where: string): { idx: number; outcome: ImportOutcome; emailOutcome: LinkOutcome | null }[] {
   const json = JSON.stringify(payloads)
   if (json.includes(QUOTE_TAG)) fail('El archivo trae un texto que no se puede enviar. Revísalo.')
@@ -117,7 +148,7 @@ function loadBatch(url: string, payloads: unknown[], where: string): { idx: numb
     where,
   ).map(([idx = '', outcome = '', email = '']) => ({
     idx: Number(idx),
-    outcome: outcome as ImportOutcome,
+    outcome: knownOutcome(outcome),
     emailOutcome: email === '' ? null : (email as LinkOutcome),
   }))
 }
@@ -125,12 +156,21 @@ function loadBatch(url: string, payloads: unknown[], where: string): { idx: numb
 function main(): void {
   const [path, ...flags] = process.argv.slice(2)
   const dryRun = flags.includes('--dry-run')
-  if (path === undefined || path.startsWith('--') || flags.some((flag) => flag !== '--dry-run')) {
-    fail('Uso: bun run load-people <listado.csv> [--dry-run]')
+  const yes = flags.includes('--yes')
+  if (path === undefined || path.startsWith('--') || flags.some((flag) => flag !== '--dry-run' && flag !== '--yes')) {
+    fail('Uso: bun run load-people <listado.csv> [--dry-run] [--yes]')
   }
   if (!existsSync(path)) fail('No encuentro el archivo.')
 
-  const list = parseStaffCsv(readFileSync(path, 'utf8'))
+  const decoded = (() => {
+    try {
+      return decodeStaffFile(readFileSync(path))
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : 'No pude leer el archivo.')
+    }
+  })()
+  if (decoded.encoding !== 'utf-8') console.log('El archivo no estaba en UTF-8: se leyó como Windows-1252 (el «CSV» de una hoja en Windows).')
+  const list = parseStaffCsv(decoded.text)
   if (list.problem !== null) fail(`Al archivo le faltan columnas: ${list.problem.missing.join(', ')}.`)
   if (list.rows.length === 0) fail('El archivo no trae filas.')
 
@@ -149,7 +189,13 @@ function main(): void {
   if (url === undefined || url === '') fail('Falta KLIMA_DB_URL (expórtala en tu terminal; no la escribas en el chat).')
 
   const projects = preflight(url)
+  const [verdict] = query(url, `select public.access_check_pepper('${pepperCanary(pepper)}');`, 'al comprobar la clave secreta')
+  if (verdict?.[0] !== 'ok') fail('La clave secreta (NUXT_CEDULA_PEPPER) no es la del servidor de esta base: no se escribió nada.')
   const plan = planLoad(list.rows, projects, pepper)
+  const target = targetOf(url)
+  const [before] = query(url, `select count(*) from public.people;`, 'al contar las personas')
+  console.log(`Destino: ${target.label}. Registradas hoy en la base: ${before?.[0] ?? '?'}. Se escribirían ${plan.send.length} filas.`)
+  confirmTarget(target.database, yes)
   const outcomes: RowOutcome[] = []
   const batches = chunkRows(plan.send, IMPORT_CHUNK_SIZE)
   for (const [position, batch] of batches.entries()) {
@@ -171,6 +217,9 @@ function main(): void {
     }
   }
   console.log(reportOf({ read: list.rows.length, problems: plan.problems, outcomes }))
+  // The database refused some rows (a role or data it did not take): the run says so with its exit status.
+  const accepted = new Set<ImportOutcome>([ImportOutcome.CREATED, ImportOutcome.UPDATED, ImportOutcome.ALREADY_REGISTERED])
+  if (outcomes.some(({ outcome }) => !accepted.has(outcome))) process.exitCode = 1
 }
 
 try {

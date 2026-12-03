@@ -174,15 +174,15 @@ if command -v bun >/dev/null 2>&1; then
   run -c "insert into public.projects (id, code, name) values ('10000000-0000-0000-0000-0000000000aa', 'SOLE', 'Solé')"
   printf 'Nombre;Empresa;Cédula;Cargo;Ubicación;Código de obra;Correo\nPersona Prueba Uno;Empresa Falsa;1.000.000.001;Almacenista;Zona Falsa;sole;\nPersona Prueba Dos;Empresa Falsa;1000000002;Operario;;;\nPersona Prueba Tres;Empresa Falsa;abc;Residente;;;\nPersona Prueba Cuatro;Empresa Falsa;1000000004;Profesional SST;;NOEXISTE;\n' > "$CSV"
   LOADER_URL="postgresql://postgres@/postgres?host=$DATA&port=$PORT"
-  load() { (cd "$ROOT" && KLIMA_DB_URL="$LOADER_URL" NUXT_CEDULA_PEPPER="$PEPPER" bun run --silent load-people "$CSV"); }
+  load() { (cd "$ROOT" && KLIMA_DB_URL="$LOADER_URL" NUXT_CEDULA_PEPPER="$PEPPER" bun run --silent load-people "$CSV" --yes); }
   first="$(load)"
   echo "$first"
   second="$(load)"
   fail() { echo "STAFF LOADER CHECK FAILED: $1" >&2; exit 1; }
   grep -q 'creada: 2' <<<"$first" || fail 'two people are created'
-  grep -q 'Solo asistencia (no se cargan): filas 2' <<<"$first" || fail 'attendance-only is left out and counted'
-  grep -q 'Cédula inválida: filas 3' <<<"$first" || fail 'a bad cédula is told by place'
-  grep -q 'Obra desconocida (se cargan sin obra): filas 4' <<<"$first" || fail 'an unknown project is told by place'
+  grep -q 'Solo asistencia (no se cargan): filas 3' <<<"$first" || fail 'attendance-only is left out and counted'
+  grep -q 'Cédula inválida: filas 4' <<<"$first" || fail 'a bad cédula is told by place'
+  grep -q 'Obra desconocida (se cargan sin obra): filas 5' <<<"$first" || fail 'an unknown project is told by place'
   grep -q 'ya_registrada: 2' <<<"$second" || fail 'the same file again creates nothing'
   if grep -Eq 'Persona|Empresa|1000000|1\.000|postgresql|pimienta' <<<"$first$second"; then fail 'the output carries a name, a number or a secret'; fi
   [ "$(run -At -c "select count(*) from public.people where status = 'registrada' and created_by is null")" = 2 ] || fail 'two people are registered'
@@ -192,7 +192,22 @@ if command -v bun >/dev/null 2>&1; then
     || fail 'the digest and the role and the project are the ones the routes and the web import make'
   [ "$(run -At -c "select count(*) from public.people_events where event = 'registrada' and actor is null and actor_name = 'carga de mantenimiento'")" = 2 ] || fail 'the audit says it was a maintenance load'
   [ "$(run -At -c "select string_agg(created || '/' || already_registered || '/' || refused, ',' order by loaded_at) from public.people_maintenance_loads")" = '2/0/0,0/2/0' ] || fail 'one line of counts per run'
+  # The first use wrote the canary: another pepper stops the load before anything is written, and nothing is written without a yes.
+  [ "$(run -At -c "select count(*) from public.access_pepper_canary")" = 1 ] || fail 'the pepper canary was not written'
+  wrong="$( (cd "$ROOT" && KLIMA_DB_URL="$LOADER_URL" NUXT_CEDULA_PEPPER='otra-pimienta-de-prueba-de-al-menos-32-caracteres' bun run --silent load-people "$CSV" --yes) 2>&1 || true)"
+  grep -q 'no es la del servidor' <<<"$wrong" || { echo "$wrong" >&2; fail 'another pepper was not stopped'; }
+  noyes="$( (cd "$ROOT" && KLIMA_DB_URL="$LOADER_URL" NUXT_CEDULA_PEPPER="$PEPPER" bun run --silent load-people "$CSV" </dev/null) 2>&1 || true)"
+  grep -q 'sin confirmación' <<<"$noyes" || fail 'it wrote without a yes'
+  grep -q 'Destino:' <<<"$first" || fail 'it did not say where it writes'
+  # A Windows «CSV» (Windows-1252, tabs) is read, and a corrected name updates a person who has not activated.
+  printf 'Nombre\tEmpresa\tC\xe9dula\tCargo\nPersona Prueba G\xe1mez\tEmpresa Falsa\t1000000001\tAlmacenista\n' > "$CSV"
+  fixed="$(load)"
+  grep -q 'actualizada: 1' <<<"$fixed" || fail 'a corrected name did not update the person'
+  [ "$(run -At -c "select count(*) from public.people where full_name = 'Persona Prueba Gámez' and status = 'registrada'")" = 1 ] || fail 'the Windows-1252 name was not read right'
+  printf 'Nombre;Empresa;C\xc3\xa9dula;Cargo\nPersona G\xef\xbf\xbdmez;Empresa Falsa;1000000001;Almacenista\n' > "$CSV"
+  if load >/dev/null 2>"$DATA/err2"; then fail 'a damaged character was loaded'; fi
   # Without the migration it says which one is missing.
+  printf 'Nombre;Empresa;Cédula;Cargo\nPersona Prueba Uno;Empresa Falsa;1000000001;Almacenista\n' > "$CSV"
   run -c "drop function public.maintenance_register_people(jsonb)"
   if load >/dev/null 2>"$DATA/err"; then fail 'it loaded without its function'; fi
   grep -q '20261203000000_cedula_accounts' "$DATA/err" || fail 'it does not say which migration is missing'

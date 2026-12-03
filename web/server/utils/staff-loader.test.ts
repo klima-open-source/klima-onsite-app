@@ -23,7 +23,7 @@ describe('planLoad', () => {
   const plan = planLoad(parseStaffCsv(LIST).rows, [SOLE], PEPPER)
 
   it('sends the rows that can be people, with the digest of the cédula the routes would make, and no cédula', () => {
-    expect(plan.send.map((row) => row.number)).toEqual([1, 5])
+    expect(plan.send.map((row) => row.number)).toEqual([2, 6])
     expect(plan.send[0]?.payload).toEqual({
       cedula_hmac: digestOfCedula(PEPPER, '1000000001')?.digest,
       last4: '0001',
@@ -38,10 +38,10 @@ describe('planLoad', () => {
 
   it('leaves out attendance-only titles, bad cédulas and incomplete rows, by place', () => {
     expect(plan.problems).toEqual({
-      attendanceOnly: [2],
-      invalidCedula: [3],
-      incomplete: [4],
-      unknownProject: [5],
+      attendanceOnly: [3],
+      invalidCedula: [4],
+      incomplete: [5],
+      unknownProject: [6],
     })
   })
 
@@ -59,8 +59,8 @@ describe('planLoad', () => {
   it('without a pepper (a dry run) nothing is digested and nothing is sent, but every row is still classified', () => {
     const dry = planLoad(parseStaffCsv(LIST).rows, [], undefined)
     expect(dry.send).toEqual([])
-    expect(dry.problems.attendanceOnly).toEqual([2])
-    expect(dry.problems.invalidCedula).toEqual([3])
+    expect(dry.problems.attendanceOnly).toEqual([3])
+    expect(dry.problems.invalidCedula).toEqual([4])
     expect(dry.wouldSend).toBe(2)
   })
 })
