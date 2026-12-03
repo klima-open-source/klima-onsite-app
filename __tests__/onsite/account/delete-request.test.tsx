@@ -29,9 +29,13 @@ function apiThat(answer: () => Promise<unknown>) {
   const request = jest.fn(answer);
   return { api: { request } as unknown as OnsiteApi, request };
 }
-const refusal = (status: number, code: AppError['code'] = 'FORBIDDEN') =>
+const refusal = (
+  status: number,
+  code: AppError['code'] = 'FORBIDDEN',
+  payload?: Record<string, unknown>,
+) =>
   new AppError(code, undefined, {
-    context: { method: 'POST', url: '/x', httpStatus: status },
+    context: { method: 'POST', url: '/x', httpStatus: status, payload },
   });
 
 beforeEach(async () => {
@@ -62,6 +66,7 @@ describe('the request on the wire', () => {
 function harness(
   gateway: { request: () => Promise<string> },
   ownerKey: string | null = 'persona-1',
+  connectivity: () => Promise<boolean | null> = async () => false,
 ) {
   const seen: { current: DeleteRequestController | null } = { current: null };
   function Probe() {
@@ -69,6 +74,7 @@ function harness(
       gateway,
       store: deleteRequestStore,
       ownerKey,
+      connectivity,
     });
     return null;
   }
@@ -130,7 +136,7 @@ describe('asking the office to erase the account', () => {
   it.each([
     [new AppError('NETWORK'), 'Para enviar la solicitud necesitas señal.'],
     [
-      refusal(403),
+      refusal(403, 'FORBIDDEN', { reason: 'not_bound' }),
       'Esta cuenta todavía no está ligada a una persona. Entra con tu cédula y tu PIN, y vuelve a intentarlo.',
     ],
     [
@@ -158,6 +164,48 @@ describe('asking the office to erase the account', () => {
       expect(await AsyncStorage.getAllKeys()).toEqual([]);
     },
   );
+
+  it('only the server’s typed reason «not_bound» says the account is not bound: another 403 is «other»', async () => {
+    for (const payload of [
+      undefined,
+      { reason: 'otra' },
+      { reason: 'reset_required' },
+    ]) {
+      const ctl = harness({
+        request: jest.fn(async () => {
+          throw refusal(403, 'FORBIDDEN', payload);
+        }),
+      });
+      await flush();
+      await act(async () => ctl().request());
+      expect(ctl().message).toBe(
+        'No pudimos enviar la solicitud ahora. Intenta de nuevo en un momento.',
+      );
+    }
+  });
+
+  it('with a network that answers, a call that never came back is the service not answering; without, no signal', async () => {
+    for (const [connected, line] of [
+      [
+        true,
+        'El servicio no está respondiendo. Intenta de nuevo en un momento.',
+      ],
+      [false, 'Para enviar la solicitud necesitas señal.'],
+    ] as const) {
+      const ctl = harness(
+        {
+          request: jest.fn(async () => {
+            throw new AppError('NETWORK');
+          }),
+        },
+        'persona-1',
+        async () => connected,
+      );
+      await flush();
+      await act(async () => ctl().request());
+      expect(ctl().message).toBe(line);
+    }
+  });
 
   it('an account that holds nobody cannot ask', async () => {
     const gateway = { request: jest.fn(async () => AT) };

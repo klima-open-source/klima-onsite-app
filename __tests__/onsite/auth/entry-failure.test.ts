@@ -168,4 +168,20 @@ describe('why entering with a cédula did not work', () => {
     );
     expect(entryProblemOf(new Error('boom')).failure).toBe(EntryFailure.OTHER);
   });
+
+  it('with a network that answers, a call that never came back is the service not answering; without, no signal', () => {
+    expect(entryProblemOf(new AppError('NETWORK'), true).failure).toBe(
+      EntryFailure.SERVER_DOWN,
+    );
+    expect(entryProblemOf(new AppError('NETWORK'), false).failure).toBe(
+      EntryFailure.OFFLINE,
+    );
+    expect(entryProblemOf(new AppError('NETWORK')).failure).toBe(
+      EntryFailure.OFFLINE,
+    );
+    // The same of the phone's own account call.
+    expect(entryProblemOf(device('NETWORK', 0), true).failure).toBe(
+      EntryFailure.SERVER_DOWN,
+    );
+  });
 });

@@ -30,10 +30,13 @@ function refusal(
   });
 }
 
-function harness(change: PinGateway['change']) {
+function harness(
+  change: PinGateway['change'],
+  connectivity: () => Promise<boolean | null> = async () => false,
+) {
   const seen: { current: ChangePinController | null } = { current: null };
   function Harness() {
-    seen.current = useChangePin({ change });
+    seen.current = useChangePin({ change }, connectivity);
     return null;
   }
   render(<Harness />);
@@ -140,9 +143,32 @@ describe('«Cambiar mi PIN»', () => {
       refusal(503),
       'Cambiar el PIN todavía no está disponible. Intenta más tarde.',
     ],
-  ])(
-    'a refusal is said in its own words and empties the fields (%#)',
-    async (error, line) => {
+  ])('a refusal is said in its own words (%#)', async (error, line) => {
+    const ctl = harness(
+      jest.fn(async () => {
+        throw error;
+      }),
+    );
+    await fill(ctl);
+    await act(async () => ctl().submit());
+    expect(ctl().message).toBe(line);
+    expect(ctl().done).toBe(false);
+  });
+
+  it('what was typed is emptied after a wrong PIN, and kept after any failure that is not about it', async () => {
+    const typed = { current: '1357', next: '7391', repeat: '7391' };
+    for (const [error, emptied] of [
+      [refusal(403, { reason: 'invalid_credentials' }), true],
+      [new AppError('NETWORK'), false],
+      [
+        new AppError('NETWORK', undefined, {
+          context: { method: 'POST', url: '/x', httpStatus: 503 },
+        }),
+        false,
+      ],
+      [refusal(429, { retryAfterSeconds: 60 }), false],
+      [refusal(503), false],
+    ] as const) {
       const ctl = harness(
         jest.fn(async () => {
           throw error;
@@ -150,18 +176,38 @@ describe('«Cambiar mi PIN»', () => {
       );
       await fill(ctl);
       await act(async () => ctl().submit());
+      expect(ctl().form).toEqual(
+        emptied ? { current: '', next: '', repeat: '' } : typed,
+      );
+    }
+  });
+
+  it('with a network that answers, a call that never came back is the service not answering; without, no signal', async () => {
+    for (const [connected, line] of [
+      [
+        true,
+        'El servicio no está respondiendo. Intenta de nuevo en un momento.',
+      ],
+      [false, 'Para cambiar tu PIN necesitas señal.'],
+    ] as const) {
+      const ctl = harness(
+        jest.fn(async () => {
+          throw new AppError('NETWORK');
+        }),
+        async () => connected,
+      );
+      await fill(ctl);
+      await act(async () => ctl().submit());
       expect(ctl().message).toBe(line);
-      expect(ctl().done).toBe(false);
-      expect(ctl().form).toEqual({ current: '', next: '', repeat: '' });
-    },
-  );
+    }
+  });
 
   it('the sheet shows three masked numeric fields, saves, and cancels', async () => {
     const change = jest.fn(async () => undefined);
     const seen: { current: ChangePinController | null } = { current: null };
     const onClose = jest.fn();
     function Sheeted() {
-      const controller = useChangePin({ change });
+      const controller = useChangePin({ change }, async () => false);
       seen.current = controller;
       return <ChangePinSheet open onClose={onClose} controller={controller} />;
     }

@@ -42,6 +42,7 @@ function setup(mode: EntryMode, overrides: Partial<EntryDeps> = {}) {
     consent: { version: '2026-12-03', text: 'Autorizo el uso de mis datos.' },
     enter: jest.fn(async () => undefined),
     now: () => now,
+    isConnected: jest.fn(async () => null as boolean | null),
     onConnectivityRegained: jest.fn(() => () => undefined),
     ...overrides,
   };
@@ -504,5 +505,97 @@ describe('entering with a cédula and a PIN', () => {
     await send(t);
     expect(t.ctl().problems.key).toBe('La clave temporal son 8 números.');
     expect(t.deps.enter).not.toHaveBeenCalled();
+  });
+
+  describe('what was typed survives a failure that is not about it', () => {
+    const failures: Array<[string, () => unknown]> = [
+      ['no signal', () => new AppError('NETWORK')],
+      [
+        'a service that does not answer',
+        () =>
+          new AppError('NETWORK', undefined, {
+            context: { method: 'POST', url: '/x', httpStatus: 503 },
+          }),
+      ],
+      [
+        'a 5xx',
+        () =>
+          new AppError('SERVER_ERROR', undefined, {
+            context: { method: 'POST', url: '/x', httpStatus: 500 },
+          }),
+      ],
+      ['a wait on this phone', () => refusal(429, { retryAfterSeconds: 60 })],
+    ];
+
+    it.each(failures)('the PIN stays after %s (login)', async (_name, make) => {
+      const t = setup(EntryMode.LOGIN, {
+        enter: jest.fn(async () => {
+          throw make();
+        }),
+      });
+      await flush();
+      await typeLogin(t);
+      await send(t);
+      expect(t.ctl().notice).not.toBeNull();
+      expect(t.ctl().form.pin).toBe('7391');
+    });
+
+    it.each(failures)(
+      'the key and both PINs stay after %s (first time)',
+      async (_name, make) => {
+        const t = setup(EntryMode.FIRST_TIME, {
+          enter: jest.fn(async () => {
+            throw make();
+          }),
+        });
+        await flush();
+        await typeFirst(t);
+        await send(t);
+        expect(t.ctl().notice).not.toBeNull();
+        expect(t.ctl().form).toMatchObject({
+          key: '48291637',
+          pin: '7391',
+          pinRepeat: '7391',
+        });
+      },
+    );
+
+    it('they are emptied after a credential refusal, and after a success', async () => {
+      const enter = jest
+        .fn()
+        .mockRejectedValueOnce(refusal(403, { reason: 'invalid_credentials' }))
+        .mockResolvedValueOnce(undefined);
+      const t = setup(EntryMode.FIRST_TIME, { enter });
+      await flush();
+      await typeFirst(t);
+      await send(t);
+      expect(t.ctl().form).toMatchObject({ key: '', pin: '', pinRepeat: '' });
+      await typeFirst(t);
+      await send(t);
+      expect(t.ctl().form).toMatchObject({ key: '', pin: '', pinRepeat: '' });
+      expect(t.onEntered).toHaveBeenCalled();
+    });
+  });
+
+  describe('no signal is told apart from a service that does not answer', () => {
+    it.each([
+      [false, EntryFailure.OFFLINE],
+      [null, EntryFailure.OFFLINE],
+      [true, EntryFailure.SERVER_DOWN],
+    ])(
+      'a call that never came back with connectivity %s is %s',
+      async (connected, failure) => {
+        const t = setup(EntryMode.LOGIN, {
+          enter: jest.fn(async () => {
+            throw new AppError('NETWORK');
+          }),
+          isConnected: jest.fn(async () => connected),
+        });
+        await flush();
+        await typeLogin(t);
+        await send(t);
+        expect(t.ctl().notice?.failure).toBe(failure);
+      },
+    );
   });
 });

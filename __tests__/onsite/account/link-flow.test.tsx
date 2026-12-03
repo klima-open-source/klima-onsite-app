@@ -367,4 +367,23 @@ describe('the whole entry, from the profile of attendance to a session', () => {
       expect([secret, kept.includes(secret)]).toEqual([secret, false]);
     jest.restoreAllMocks();
   });
+
+  it('a failure that is not about the PIN keeps it in the field (component state) and puts it in no storage, Keychain, log or console', async () => {
+    const consoles = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+      method => jest.spyOn(console, method).mockImplementation(() => undefined),
+    );
+    global.fetch = jest.fn(async () => {
+      throw new TypeError('Network request failed');
+    }) as unknown as typeof fetch;
+    const r = await login();
+    // The person's PIN is still what she typed: a bad signal does not make her type it again.
+    expect(field(r, 'PIN').props.value).toBe(PIN);
+    const spoken = JSON.stringify(consoles.map(spy => spy.mock.calls));
+    consoles.forEach(spy => spy.mockRestore());
+    const kept = await everythingKept();
+    for (const secret of SECRETS) {
+      expect([secret, kept.includes(secret)]).toEqual([secret, false]);
+      expect([secret, spoken.includes(secret)]).toEqual([secret, false]);
+    }
+  });
 });

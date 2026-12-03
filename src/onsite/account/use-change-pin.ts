@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { isConnected } from '../../platform/net-state';
 import { entryProblemOf, EntryFailure } from '../auth/entry-failure';
 import {
   ENTRY_FAILURE_TEXTS,
@@ -28,8 +29,12 @@ export interface ChangePinController {
   submit(): Promise<void>;
 }
 
-function failureLine(err: unknown): string {
-  const { failure, retryAfterSeconds } = entryProblemOf(err);
+function failureOf(err: unknown, connected: boolean | null) {
+  return entryProblemOf(err, connected);
+}
+
+function failureLine(problem: ReturnType<typeof entryProblemOf>): string {
+  const { failure, retryAfterSeconds } = problem;
   switch (failure) {
     case EntryFailure.CREDENTIALS:
       return CHANGE_PIN_TEXTS.wrongCurrent;
@@ -57,7 +62,11 @@ function failureLine(err: unknown): string {
 }
 
 /** «Cambiar mi PIN»: the one now and the new one twice. Nothing is logged, kept or left in the fields after an attempt. */
-export function useChangePin(gateway: PinGateway): ChangePinController {
+export function useChangePin(
+  gateway: PinGateway,
+  /** The phone's own word on its network when the call failed; the platform's unless a test gives another. */
+  connectivity: () => Promise<boolean | null> = isConnected,
+): ChangePinController {
   const [form, setForm] = useState<ChangePinForm>(EMPTY);
   const [problems, setProblems] = useState<ChangePinController['problems']>({});
   const [message, setMessage] = useState<string | null>(null);
@@ -97,13 +106,20 @@ export function useChangePin(gateway: PinGateway): ChangePinController {
       setForm(EMPTY);
       setDone(true);
     } catch (err) {
-      setForm(EMPTY);
-      setMessage(failureLine(err));
+      const connected = await connectivity().catch(() => null);
+      const problem = failureOf(err, connected);
+      // Emptied only when what she typed was refused (a wrong PIN now, a new one too easy to guess); a failure that is
+      // not about it — no signal, a service that does not answer, a wait — keeps it. Memory only.
+      if (problem.failure === EntryFailure.CREDENTIALS) setForm(EMPTY);
+      else if (problem.failure === EntryFailure.WEAK_PIN) {
+        setForm(current => ({ ...current, next: '', repeat: '' }));
+      }
+      setMessage(failureLine(problem));
     } finally {
       sending.current = false;
       setBusy(false);
     }
-  }, [gateway]);
+  }, [gateway, connectivity]);
 
   return { form, problems, message, done, busy, set, submit };
 }

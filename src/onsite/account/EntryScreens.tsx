@@ -2,7 +2,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import React, { useCallback, useRef } from 'react';
 import { Linking } from 'react-native';
 import { logger } from '~/core/logger';
-import { onConnectivityRegained } from '../../platform/net-state';
+import { isConnected, onConnectivityRegained } from '../../platform/net-state';
 import { STORE_URL } from '../config/store';
 import { useSession } from '../auth/SessionProvider';
 import { bogotaDay } from '../version';
@@ -36,6 +36,7 @@ function useWiredEntry(props: EntryScreenProps, mode: EntryMode) {
       consent: ACCOUNT_CONSENT,
       enter: enterWithCedula,
       now: Date.now,
+      isConnected,
       onConnectivityRegained,
     },
     mode,

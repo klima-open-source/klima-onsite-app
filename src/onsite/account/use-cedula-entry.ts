@@ -39,6 +39,8 @@ export interface EntryDeps {
   consent: AccountConsent;
   enter(entry: CedulaEntry): Promise<void>;
   now(): number;
+  /** The phone's own word on its network when a call failed: false only when it says «no network». */
+  isConnected(): Promise<boolean | null>;
   onConnectivityRegained(onRegained: () => void): () => void;
 }
 
@@ -244,7 +246,8 @@ export function useCedulaEntry(
       try {
         await current.enter(entry);
       } catch (err) {
-        let problem = entryProblemOf(err);
+        const connected = await current.isConnected().catch(() => null);
+        let problem = entryProblemOf(err, connected);
         if (problem.retryAfterSeconds !== null) {
           lockedUntil.current =
             current.now() + problem.retryAfterSeconds * 1_000;
@@ -269,8 +272,19 @@ export function useCedulaEntry(
           }
         }
         if (mounted.current) {
-          // What was secret is not kept for another try: the person types it again.
-          setForm(prev => ({ ...prev, pin: '', pinRepeat: '', key: '' }));
+          // What was typed is only emptied when it was refused: a wrong PIN or key (the person types it again) or a PIN
+          // too easy to guess. A failure that is not about what she typed — no signal, a service that does not answer,
+          // a wait — keeps it, so a bad signal does not make her retype it each time. Memory only: nothing is stored.
+          const refused = problem.failure === EntryFailure.CREDENTIALS;
+          const weak = problem.failure === EntryFailure.WEAK_PIN;
+          if (refused || weak) {
+            setForm(prev => ({
+              ...prev,
+              pin: '',
+              pinRepeat: '',
+              ...(refused ? { key: '' } : {}),
+            }));
+          }
           setNotice(noticeOf(problem));
         }
         return;

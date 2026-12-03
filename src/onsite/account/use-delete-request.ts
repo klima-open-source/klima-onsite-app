@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { logger } from '~/core/logger';
+import { isConnected } from '../../platform/net-state';
 import { entryProblemOf, EntryFailure } from '../auth/entry-failure';
 import { bogotaDay } from '../version';
 import type { DeleteRequestGateway } from './delete-request-gateway';
@@ -17,14 +18,25 @@ export interface DeleteRequestController {
   request(): Promise<void>;
 }
 
-function failureLine(err: unknown): string {
-  const { failure } = entryProblemOf(err);
+const NOT_BOUND_REASON = 'not_bound';
+
+function failureLine(err: unknown, connected: boolean | null): string {
+  const { failure } = entryProblemOf(err, connected);
   if (failure === EntryFailure.OFFLINE) return DELETE_ACCOUNT_TEXTS.offline;
   if (failure === EntryFailure.SERVER_DOWN)
     return DELETE_ACCOUNT_TEXTS.serverDown;
-  const status = (err as { context?: { httpStatus?: number } }).context
-    ?.httpStatus;
-  if (status === HTTP_FORBIDDEN) return DELETE_ACCOUNT_TEXTS.notBound;
+  const context = (
+    err as {
+      context?: { httpStatus?: number; payload?: { reason?: unknown } };
+    }
+  ).context;
+  // The server's typed reason, exactly: any other 403 is not «not bound».
+  if (
+    context?.httpStatus === HTTP_FORBIDDEN &&
+    context.payload?.reason === NOT_BOUND_REASON
+  ) {
+    return DELETE_ACCOUNT_TEXTS.notBound;
+  }
   return DELETE_ACCOUNT_TEXTS.other;
 }
 
@@ -37,6 +49,8 @@ export function useDeleteRequest(input: {
   store: DeleteRequestStore;
   /** The person's key (`ownerKeyOf`); null when the account holds nobody (nothing can be asked). */
   ownerKey: string | null;
+  /** The phone's own word on its network when the call failed; the platform's unless a test gives another. */
+  connectivity?: () => Promise<boolean | null>;
 }): DeleteRequestController {
   const { gateway, store, ownerKey } = input;
   const [requestedOn, setRequestedOn] = useState<string | null>(null);
@@ -75,7 +89,10 @@ export function useDeleteRequest(input: {
         .catch(err => logger.error('delete-request', err));
       setRequestedOn(day);
     } catch (err) {
-      setMessage(failureLine(err));
+      const connected = await (
+        latest.current.connectivity ?? isConnected
+      )().catch(() => null);
+      setMessage(failureLine(err, connected));
     } finally {
       sending.current = false;
       setBusy(false);

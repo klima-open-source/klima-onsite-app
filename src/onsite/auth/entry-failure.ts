@@ -75,7 +75,15 @@ function fromDeviceCall(err: AppError): boolean {
  * the version of the authorization asks to accept it; a 503 or 404 is «not yet», and a 503 the server could not
  * answer is the service not answering, never «no signal».
  */
-export function entryProblemOf(err: unknown): EntryProblem {
+export function entryProblemOf(
+  err: unknown,
+  /**
+   * What the phone says of its network when the call failed (`isConnected`): false is «no signal»; a phone that has a
+   * network and whose call still never answered (a timeout, an unreachable host) is the service not answering. When
+   * it cannot tell (null), it is «no signal»: the old, cautious reading.
+   */
+  connected: boolean | null = null,
+): EntryProblem {
   const error = err instanceof AppError ? err : normalizeError(err);
   const status = error.context?.httpStatus;
   const problem = (
@@ -100,7 +108,9 @@ export function entryProblemOf(err: unknown): EntryProblem {
       : problem(EntryFailure.OTHER);
   }
   if (error.code === 'NETWORK' && status !== HTTP_SERVICE_UNAVAILABLE) {
-    return problem(EntryFailure.OFFLINE);
+    return problem(
+      connected === true ? EntryFailure.SERVER_DOWN : EntryFailure.OFFLINE,
+    );
   }
   if (status === HTTP_SERVICE_UNAVAILABLE || status === HTTP_NOT_FOUND) {
     if (error.code === 'NETWORK') return problem(EntryFailure.SERVER_DOWN);
