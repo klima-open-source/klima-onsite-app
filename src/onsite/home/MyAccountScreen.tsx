@@ -2,6 +2,11 @@ import React, { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { User } from '~/types/user';
+import {
+  BigActionButton,
+  ButtonSize,
+  ButtonVariant,
+} from '../../ui/BigActionButton';
 import { Card, CARD_TEXT, CardVariant } from '../../ui/Card';
 import { JText } from '../../ui/JText';
 import { MenuRow, MenuRowRole } from '../../ui/MenuRow';
@@ -15,11 +20,15 @@ import {
   TextTone,
 } from '../../ui/tokens';
 import { ChangePinSheet } from '../account/ChangePinSheet';
+import { DeleteAccountSheet } from '../account/DeleteAccountSheet';
+import { createDeleteRequestGateway } from '../account/delete-request-gateway';
+import { deleteRequestStore } from '../account/delete-request-store';
+import { useDeleteRequest } from '../account/use-delete-request';
 import { createPinGateway } from '../account/pin-gateway';
-import { CHANGE_PIN_TEXTS } from '../account/texts';
+import { CHANGE_PIN_TEXTS, DELETE_ACCOUNT_TEXTS } from '../account/texts';
 import { useChangePin } from '../account/use-change-pin';
 import { SessionStatus } from '../auth/auth-service';
-import { SessionKind, sessionKind } from '../auth/session-kind';
+import { ownerKeyOf, SessionKind, sessionKind } from '../auth/session-kind';
 import { useSession } from '../auth/SessionProvider';
 import { menuItems } from '../menu/menu';
 import type { MenuItem } from '../menu/menu';
@@ -66,6 +75,15 @@ export function MyAccountScreen(props: {
     state.status === SessionStatus.SIGNED_IN &&
     sessionKind(state.profile) === SessionKind.DEVICE;
   const [changingPin, setChangingPin] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const deleteRequest = useDeleteRequest({
+    gateway: useMemo(() => createDeleteRequestGateway(api), [api]),
+    store: deleteRequestStore,
+    ownerKey:
+      hasPin && state.status === SessionStatus.SIGNED_IN
+        ? ownerKeyOf(state.profile)
+        : null,
+  });
   const pin = useChangePin(useMemo(() => createPinGateway(api), [api]));
   const signOut = useSignOutState(actions.signOut);
   const { select, webFailed } = useMenuSelect({
@@ -90,8 +108,21 @@ export function MyAccountScreen(props: {
         webFailed={webFailed}
         onSelect={select}
         onChangePin={hasPin ? () => setChangingPin(true) : undefined}
+        deleteAccount={
+          hasPin
+            ? {
+                requestedOn: deleteRequest.requestedOn,
+                onOpen: () => setDeleting(true),
+              }
+            : undefined
+        }
         onOpenDiagnostics={actions.openDiagnostics}
         onBack={props.onBack}
+      />
+      <DeleteAccountSheet
+        open={deleting}
+        onClose={() => setDeleting(false)}
+        controller={deleteRequest}
       />
       <ChangePinSheet
         open={changingPin}
@@ -113,6 +144,8 @@ export function MyAccountView(props: {
   onSelect: (item: MenuItem) => void;
   /** «Cambiar mi PIN»: only for the phone's own account. */
   onChangePin?: () => void;
+  /** «Eliminar mi cuenta», at the bottom: only for the phone's own account. Once asked, the day replaces the button. */
+  deleteAccount?: { requestedOn: string | null; onOpen: () => void };
   onOpenDiagnostics?: () => void;
   onBack: () => void;
 }): React.JSX.Element {
@@ -143,10 +176,7 @@ export function MyAccountView(props: {
       >
         {user.name ?? (user.email || null) ? (
           <>
-            <Card
-              variant={CardVariant.PLAIN}
-              title={user.name ?? user.email}
-            >
+            <Card variant={CardVariant.PLAIN} title={user.name ?? user.email}>
               {user.name && user.email ? (
                 <JText
                   role={TextRole.BODY}
@@ -211,6 +241,27 @@ export function MyAccountView(props: {
             {MY_RECORD_TEXTS.version(NATIVE_APP_VERSION)}
           </JText>
         </View>
+        {props.deleteAccount ? (
+          <View style={styles.line}>
+            {props.deleteAccount.requestedOn !== null ? (
+              <JText
+                role={TextRole.BODY}
+                tone={TextTone.SOFT}
+                accessibilityRole="text"
+              >
+                {DELETE_ACCOUNT_TEXTS.sent(props.deleteAccount.requestedOn)}
+              </JText>
+            ) : (
+              <BigActionButton
+                label={DELETE_ACCOUNT_TEXTS.row}
+                variant={ButtonVariant.QUIET}
+                size={ButtonSize.L}
+                disabled={signingOut}
+                onPress={props.deleteAccount.onOpen}
+              />
+            )}
+          </View>
+        ) : null}
       </ScrollView>
     </View>
   );
