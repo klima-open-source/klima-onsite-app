@@ -109,6 +109,11 @@ export default defineNuxtConfig({
     // confirmed by the pilot.
     reviewModel: 'claude-sonnet-5-5',
     reviewGatewayModel: 'anthropic/claude-sonnet-5.5',
+    // La plataforma de inventarios de la empresa (docs/inventario-conector.md): NO conectada todavía. Edgar y Camilo
+    // descomentan estas dos claves al conectarla (`server/utils/inventory-connector.ts`, buscar TODO(edgar-camilo)).
+    // Vacías, el inventario hablado funciona completo y los movimientos quedan `no_configurado`. Privadas: nunca en `public`.
+    // inventoryPlatformUrl: '',
+    // inventoryPlatformApiKey: '',
     // Phone reminders (docs/adr/0002-recordatorios-robot.md). Any of these
     // empty and no reminder goes out; the app works the same.
     // The scheduled job's secret. Vercel sends it as `Authorization: Bearer …`

@@ -5,6 +5,7 @@ import {
   ChartColumnIcon,
   ClipboardListIcon,
   FilmIcon,
+  PackageIcon,
   LayoutGridIcon,
   MegaphoneIcon,
   TrophyIcon,
@@ -93,6 +94,13 @@ export const NAVIGATION_ITEMS: NavigationItem[] = [
     to: '/fotograma',
     group: NavigationGroup.Main,
     requiredPermission: 'photos:watch',
+  },
+  {
+    title: 'Inventario',
+    icon: PackageIcon,
+    to: '/inventario',
+    group: NavigationGroup.Main,
+    requiredPermission: 'inventory:sync',
   },
   {
     title: 'Ranking',

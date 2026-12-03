@@ -103,7 +103,10 @@ describe('the O&M permissions', () => {
     [...ROLE_PERMISSIONS[role]]
       .filter(
         (permission) =>
-          permission !== 'presence:write' && !permission.startsWith('people:') && !permission.startsWith('photos:'),
+          permission !== 'presence:write' &&
+          !permission.startsWith('people:') &&
+          !permission.startsWith('photos:') &&
+          !permission.startsWith('inventory:'),
       )
       .toSorted()
 
@@ -202,6 +205,7 @@ describe('the visitors permissions', () => {
             !permission.startsWith('visitors:') &&
             !permission.startsWith('presence:') &&
             !permission.startsWith('photos:') &&
+            !permission.startsWith('inventory:') &&
             !permission.startsWith('people:'),
         )
         .toSorted()
@@ -281,8 +285,14 @@ describe('the SST and the storekeeper', () => {
     'photos:capture',
   ].toSorted()
 
-  it.each([UserRole.SAFETY_OFFICER, UserRole.STOREKEEPER])('%s holds exactly what reporting on a project needs', (role) => {
-    expect([...ROLE_PERMISSIONS[role]].toSorted()).toEqual(REPORTER)
+  it('the SST holds exactly what reporting on a project needs, and reads the stock of its obra', () => {
+    expect([...ROLE_PERMISSIONS[UserRole.SAFETY_OFFICER]].toSorted()).toEqual([...REPORTER, 'inventory:read'].toSorted())
+  })
+
+  it('the storekeeper holds the same, and speaks the stock movements of her obra', () => {
+    expect([...ROLE_PERMISSIONS[UserRole.STOREKEEPER]].toSorted()).toEqual(
+      [...REPORTER, 'inventory:read', 'inventory:record'].toSorted(),
+    )
   })
 
   it.each([UserRole.SAFETY_OFFICER, UserRole.STOREKEEPER])(
@@ -464,5 +474,35 @@ describe('the photo of the day permissions', () => {
     for (const permission of ['photos:read', 'photos:capture', 'photos:create', 'photos:manage', 'photos:watch'] as const) {
       expect(hasPermission(ROLE_PERMISSIONS, 'jefe_de_algo', permission)).toBe(false)
     }
+  })
+})
+
+describe('the spoken inventory permissions', () => {
+  const matrix: Array<[UserRole, Permission, boolean]> = [
+    // Speaking, confirming and discarding: the storekeeper and the obra's resident. An SST reads and cannot.
+    [UserRole.STOREKEEPER, 'inventory:record', true],
+    [UserRole.RESIDENT, 'inventory:record', true],
+    [UserRole.SAFETY_OFFICER, 'inventory:record', false],
+    [UserRole.ADMIN, 'inventory:record', false],
+    [UserRole.COORDINATOR, 'inventory:record', false],
+    [UserRole.QUALITY, 'inventory:record', false],
+    [UserRole.REGIONAL_LEADER, 'inventory:record', false],
+    [UserRole.OM_TECHNICIAN, 'inventory:record', false],
+    // Reading the movements and the balance: the obra's three reporting roles and the admin.
+    [UserRole.STOREKEEPER, 'inventory:read', true],
+    [UserRole.RESIDENT, 'inventory:read', true],
+    [UserRole.SAFETY_OFFICER, 'inventory:read', true],
+    [UserRole.ADMIN, 'inventory:read', true],
+    [UserRole.COORDINATOR, 'inventory:read', false],
+    [UserRole.OM_TECHNICIAN, 'inventory:read', false],
+    // What waits for the platform: the admin alone.
+    [UserRole.ADMIN, 'inventory:sync', true],
+    [UserRole.STOREKEEPER, 'inventory:sync', false],
+    [UserRole.RESIDENT, 'inventory:sync', false],
+    [UserRole.COORDINATOR, 'inventory:sync', false],
+  ]
+
+  it.each(matrix)('%s %s the permission %s', (role, permission, expected) => {
+    expect(hasPermission(ROLE_PERMISSIONS, role, permission)).toBe(expected)
   })
 })

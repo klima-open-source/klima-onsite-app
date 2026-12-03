@@ -422,3 +422,21 @@ revoke all on public.inventory_item_links from public, anon, authenticated;
 grant select on public.inventory_item_links to authenticated;
 grant insert (project_id, item_key, platform_sku) on public.inventory_item_links to authenticated;
 grant update (platform_sku) on public.inventory_item_links to authenticated;
+
+-- The platform's SKU of each item key of an obra, for the push to the platform (`inventory_item_links` is the admin's
+-- to edit and to read; whoever pushes runs with the person's own token, so it reads through this). Only the keys asked
+-- for, and only to someone who reads that obra's inventory. Security DEFINER, and nothing else of the table leaves.
+create function public.inventory_platform_skus(p_project_id uuid, p_item_keys text[])
+returns table (item_key text, platform_sku text)
+language sql stable
+security definer
+set search_path = ''
+as $$
+  select l.item_key, l.platform_sku
+  from public.inventory_item_links l
+  where public.can_read_inventory(p_project_id) and l.project_id = p_project_id
+    and l.item_key = any (coalesce(p_item_keys, '{}'::text[]))
+$$;
+
+revoke execute on function public.inventory_platform_skus(uuid, text[]) from public, anon;
+grant execute on function public.inventory_platform_skus(uuid, text[]) to authenticated;

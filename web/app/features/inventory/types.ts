@@ -99,7 +99,6 @@ export interface Proposals {
 export interface SyncedMovement extends InventoryMovement {
   projectCode: string
   projectName: string
-  createdByName: string | null
   externalSyncState: ExternalSyncState
   externalRef: string | null
   externalError: string | null

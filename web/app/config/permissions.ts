@@ -65,6 +65,13 @@ import { UserRole } from '~/types/user'
  * - `photos:manage` — rename or retire a photo point: the admin.
  * - `photos:watch` — the fotograma: the frames of every point of the obras one follows, in order: the office and
  *   the resident of the obra.
+ * - `inventory:record` — dictate stock movements by voice, and confirm, edit or discard one's own proposals
+ *   («Inventario hablado», rama `inventario-hablado`): the storekeeper and the obra's resident. The database decides
+ *   WHICH obra (the one they are assigned to) and that only one's own proposals move.
+ * - `inventory:read` — read the obra's movements and its balance: the storekeeper, the resident, the SST and an
+ *   admin. The database decides which rows.
+ * - `inventory:sync` — see which confirmed movements reached the external inventory platform and which wait for it,
+ *   on «Inventario»: the admin.
  */
 export type Permission =
   | 'projects:read'
@@ -97,6 +104,9 @@ export type Permission =
   | 'photos:create'
   | 'photos:manage'
   | 'photos:watch'
+  | 'inventory:record'
+  | 'inventory:read'
+  | 'inventory:sync'
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   [UserRole.ADMIN]: 'Ingeniero de proyectos',
@@ -193,6 +203,8 @@ export const ROLE_PERMISSIONS = {
     'photos:create',
     'photos:manage',
     'photos:watch',
+    'inventory:read',
+    'inventory:sync',
   ],
   [UserRole.COORDINATOR]: OFFICE_READER_PERMISSIONS,
   [UserRole.QUALITY]: OFFICE_READER_PERMISSIONS,
@@ -226,6 +238,8 @@ export const ROLE_PERMISSIONS = {
     'photos:capture',
     'photos:create',
     'photos:watch',
+    'inventory:record',
+    'inventory:read',
   ],
   // Never sees a project, a report or the board: only the visits it makes, the visitors it
   // reports at a farm, its own farm entries, and the terms those rest on.
@@ -238,8 +252,9 @@ export const ROLE_PERMISSIONS = {
   ],
   // Report on their project and read its terrain (the database's call, by assignment), as a resident
   // does. Visitors and the material log arrive with their own tasks, and their permissions with them.
-  [UserRole.SAFETY_OFFICER]: SITE_REPORTER_PERMISSIONS,
-  [UserRole.STOREKEEPER]: SITE_REPORTER_PERMISSIONS,
+  [UserRole.SAFETY_OFFICER]: [...SITE_REPORTER_PERMISSIONS, 'inventory:read'],
+  // The storekeeper also speaks the stock movements of her obra.
+  [UserRole.STOREKEEPER]: [...SITE_REPORTER_PERMISSIONS, 'inventory:record', 'inventory:read'],
 } as const satisfies Record<UserRole, readonly Permission[]>
 
 /**
@@ -304,4 +319,6 @@ export const AUTH_ROUTE_PERMISSIONS = {
   '/personas': 'people:register',
   // The fotograma: the photo of the day of each point of an obra, in order.
   '/fotograma': 'photos:watch',
+  // The movements of the spoken inventory and what has not reached the platform yet.
+  '/inventario': 'inventory:sync',
 } as const satisfies Record<string, Permission>

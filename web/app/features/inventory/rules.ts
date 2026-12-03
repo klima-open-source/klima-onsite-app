@@ -21,6 +21,8 @@ export const MAX_PUSHES_PER_CONFIRMATION = 20
 export enum DictationField {
   ID = 'id',
   SPOKEN_AT = 'spokenAt',
+  /** What time the phone thinks it is as it sends: a clock that is wrong moves the time it said. */
+  CLIENT_NOW = 'clientNow',
   FILE = 'file',
 }
 

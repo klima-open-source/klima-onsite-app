@@ -13144,7 +13144,7 @@ declare
   -- (is she someone?), compute from their arguments, or act on rows that are only ever the caller's own.
   v_harmless constant text[] := array[
     'approved_name', 'approved_role', 'assigned_residents', 'author_display_name', 'can_read_visitor_report',
-    'can_move_inventory', 'can_read_inventory', 'confirm_inventory_movements', 'inventory_balances', 'save_inventory_proposals', 'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_publish_photo_frame', 'can_set_photo_point', 'can_take_photo_frame', 'cedula_access_open', 'can_write_visit', 'can_write_visitor_report',
+    'can_move_inventory', 'can_read_inventory', 'confirm_inventory_movements', 'inventory_balances', 'inventory_platform_skus', 'save_inventory_proposals', 'can_report_in', 'can_report_visitors_at', 'can_send_notices', 'can_publish_photo_frame', 'can_set_photo_point', 'can_take_photo_frame', 'cedula_access_open', 'can_write_visit', 'can_write_visitor_report',
     'choosable_projects', 'delete_push_subscription', 'has_accepted_terms', 'has_app_role',
     'is_admin', 'is_assigned_to_project', 'is_auditor', 'is_demo_account', 'is_om_technician', 'is_open_report_of_author', 'is_project_member',
     'is_recent_report_of_author', 'is_reminder_bot', 'is_report_author', 'is_supervisor', 'keys_given_today', 'jwt_role', 'leads_project', 'leads_region',
@@ -16047,12 +16047,16 @@ begin
 
   -- The links to the platform's SKUs: empty, and the admin's alone.
   assert (select count(*) from public.inventory_item_links) = 0, 'empty';
+  assert test.count_as('luis', format($q$select count(*) from public.inventory_platform_skus(%L, array['panel'])$q$, v_proj)) = 0, 'no link, no SKU';
   perform test.refuses('luis', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'panel', 'SKU-1')$q$, v_proj));
   perform test.refuses('carla', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'panel', 'SKU-1')$q$, v_proj));
   perform test.sign_in_as('dario');
   insert into public.inventory_item_links (project_id, item_key, platform_sku) values (v_proj, 'panel', 'SKU-1');
   reset role;
   assert test.count_as('dario', 'select count(*) from public.inventory_item_links') = 1 and test.count_as('luis', 'select count(*) from public.inventory_item_links') = 0 and test.count_as('rosa', 'select count(*) from public.inventory_item_links') = 0, 'only the admin reads them';
+  assert test.count_as('luis', format($q$select count(*) from public.inventory_platform_skus(%L, array['panel', 'cable'])$q$, v_proj)) = 1, 'the storekeeper of the obra reads the SKU of the keys asked for through the door, and only those';
+  assert test.count_as('olga', format($q$select count(*) from public.inventory_platform_skus(%L, array['panel'])$q$, v_proj)) = 0, 'another obra reads none';
+  assert test.count_as('carla', format($q$select count(*) from public.inventory_platform_skus(%L, array['panel'])$q$, v_proj)) = 0, 'nor the coordinator';
   perform test.refuses('dario', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'panel', 'SKU-2')$q$, v_proj), '23505');
   perform test.refuses('dario', format($q$insert into public.inventory_item_links (project_id, item_key, platform_sku) values (%L, 'cable', ' ')$q$, v_proj), '23514');
 
