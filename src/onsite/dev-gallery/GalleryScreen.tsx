@@ -101,6 +101,7 @@ import {
   SAMPLE_PROJECT,
   SAMPLE_MILESTONES,
   SAMPLE_SCHEDULE_NONE,
+  sampleLongNamesCopy,
   sampleScheduleCopy,
   SAMPLE_USER_OF,
   SAMPLE_REPORTS,
@@ -481,6 +482,7 @@ function photoCamera(
 function homeWithSchedule(
   copy: ScheduleCopy | null,
   settled = true,
+  photoCard: PhotoCard | null = null,
 ): React.JSX.Element {
   return home(
     SAMPLE_REPORTS.idle,
@@ -490,7 +492,7 @@ function homeWithSchedule(
     null,
     [],
     null,
-    null,
+    photoCard,
     scheduleHomeViewOf({ enabled: true, copy, fresh: true, settled }, noop),
   );
 }
@@ -711,6 +713,41 @@ const STATES: ReadonlyArray<{
     title: 'Cómo va la obra · tarjeta · aún sin el reporte de actividades',
     render: () =>
       homeWithSchedule(sampleScheduleCopy(1, SAMPLE_MILESTONES, false)),
+  },
+  {
+    title:
+      'Cómo va la obra · tarjeta · y Foto del día en la misma casa (el orden)',
+    render: () =>
+      homeWithSchedule(sampleScheduleCopy(1), true, SAMPLE_PHOTO_CARDS.ask),
+  },
+  {
+    title:
+      'Cómo va la obra · tarjeta · nombres largos, cada uno en una sola línea',
+    render: () => homeWithSchedule(sampleLongNamesCopy(1)),
+  },
+  {
+    title: 'Cómo va la obra · tarjeta · almacenista, nombres largos',
+    render: () => (
+      <StoreHomeSample
+        report={SAMPLE_REPORTS.idle}
+        jornada={null}
+        onTime={null}
+        schedule={scheduleHomeViewOf(
+          {
+            enabled: true,
+            copy: sampleLongNamesCopy(1),
+            fresh: true,
+            settled: true,
+          },
+          noop,
+          true,
+        )}
+      />
+    ),
+  },
+  {
+    title: 'Cómo va la obra · pantalla · nombres largos',
+    render: () => scheduleScreen(sampleLongNamesCopy(1)),
   },
   {
     title: 'Cómo va la obra · tarjeta · datos de hoy',

@@ -618,6 +618,37 @@ export function sampleScheduleCopy(
   };
 }
 
+/** The same obra with the long names real ones have: what the card cuts short and the screen wraps. */
+export function sampleLongNamesCopy(daysAgo: number): ScheduleCopy {
+  const base = sampleScheduleCopy(daysAgo);
+  return {
+    ...base,
+    schedule: {
+      ...base.schedule,
+      milestones: [
+        {
+          ...SAMPLE_MILESTONES[0]!,
+          name: 'Fase de Precomisionamiento y puesta en servicio',
+        },
+      ],
+      activities: [
+        {
+          name: 'Adecuación de terreno y vía de acceso',
+          edt: '6.1.1',
+          progress: 39,
+        },
+        { name: 'Fase de Precomisionamiento', edt: '6.9', progress: 0 },
+      ],
+      supplies: [
+        {
+          name: 'Transformador de potencia de 2.5 MVA',
+          text: 'En zona franca de Cartagena, pendiente de nacionalización y transporte terrestre, llegada al proyecto 2999-12-17',
+        },
+      ],
+    },
+  };
+}
+
 /** An obra Solarverso has not been read for yet. */
 export const SAMPLE_SCHEDULE_NONE: ScheduleCopy = {
   schedule: {

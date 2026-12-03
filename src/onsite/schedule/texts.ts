@@ -19,6 +19,16 @@ export const SCHEDULE_TEXTS = {
   /** `En marcha: Cimentaciones (39 %)`: the activity that is moving. */
   moving: (name: string, percent: string) => `En marcha: ${name} (${percent})`,
   /** `Llega: Paneles, 4 de diciembre`: the next supply with a date. */
+  movingLabel: (name: string) => `En marcha: ${name}`,
+  arrivesLabel: (name: string) => `Llega: ${name}`,
+  overallLabel: 'Avance de la obra',
+  /** `17 de diciembre de 2027`: the year only when it is not the current one. */
+  withYear: (day: string, year: string) => `${day} de ${year}`,
+  /** A supply, in words: `En zona franca · llega el 17 de diciembre`. */
+  arrivesOn: (day: string) => `llega el ${day}`,
+  /** The date is already past; the text does not say whether it came. */
+  arrivalWas: (day: string) => `llegada el ${day}`,
+  partsJoin: ' · ',
   arrives: (name: string, day: string) => `Llega: ${name}, ${day}`,
   plannedEnd: (day: string) => `Fin planeado: ${day}`,
   projectedEnd: (day: string) => `Fin proyectado: ${day}`,

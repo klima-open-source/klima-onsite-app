@@ -10,7 +10,10 @@ import {
   sampleScheduleCopy,
 } from '../../../src/onsite/dev-gallery/samples';
 import { HomeCards } from '../../../src/onsite/home/HomeCards';
-import { ScheduleCard } from '../../../src/onsite/schedule/ScheduleCard';
+import {
+  SCHEDULE_CARD_ROW_TEST_ID,
+  ScheduleCard,
+} from '../../../src/onsite/schedule/ScheduleCard';
 import {
   ACTIVITY_BAR_TEST_ID,
   SCHEDULE_BAR_TEST_ID,
@@ -80,8 +83,16 @@ describe('the card «Cómo va la obra» on the home', () => {
 
   it('says its lines in words, the most behind first, and the date of the data', () => {
     const texts = textsOf(cards(scheduleHomeViewOf(view(), noop), false));
-    expect(texts).toContain(
-      'Cableado: va atrás\nMontaje: al día\nEn marcha: Cimentaciones (39 %)\nDatos de ayer',
+    expect(texts).toEqual(
+      expect.arrayContaining([
+        'Cableado',
+        'va atrás',
+        'Montaje',
+        'al día',
+        'En marcha: Cimentaciones',
+        '39 %',
+        'Datos de ayer',
+      ]),
     );
   });
 
@@ -218,7 +229,7 @@ describe('the screen «Cómo va la obra»', () => {
       'Instalación DC',
       '0 %',
       'Paneles',
-      'En zona franca, llegada al proyecto 2999-12-04',
+      'En zona franca · llega el 4 de diciembre de 2999',
       'Shelter',
       'Booking, sin fecha de llegada definida',
     ]) {
@@ -235,5 +246,85 @@ describe('the screen «Cómo va la obra»', () => {
     );
     expect(texts).not.toContain('Construcción');
     expect(texts).not.toContain('Lo que viene llegando');
+  });
+});
+
+describe('the card’s structure', () => {
+  const LONG = [
+    {
+      name: 'Adecuación de terreno y vía de acceso',
+      edt: '6.1.1',
+      progress: 39,
+    },
+  ];
+  function rowsOf(over: Parameters<typeof scheduleHomeViewOf>[2] = false) {
+    const base = sampleScheduleCopy(1);
+    const home = scheduleHomeViewOf(
+      view({
+        copy: {
+          ...base,
+          schedule: { ...base.schedule, activities: LONG },
+        },
+      }),
+      noop,
+      over,
+    )!;
+    const screen = render(<ScheduleCard view={home} />);
+    return {
+      screen,
+      rows: screen.root.findAll(
+        node =>
+          node.props.testID === SCHEDULE_CARD_ROW_TEST_ID &&
+          typeof node.type === 'string',
+      ),
+    };
+  }
+
+  it('has at most three items and the date, each one row', () => {
+    const { rows } = rowsOf();
+    // Two milestones and the activity moving, then the date of the data.
+    expect(rows).toHaveLength(4);
+  });
+
+  it('every text of a row is one line: it is cut with an ellipsis, never wrapped', () => {
+    const { rows } = rowsOf();
+    for (const row of rows) {
+      const texts = row.findAll(node => node.props.numberOfLines !== undefined);
+      expect(texts.length).toBeGreaterThan(0);
+      for (const text of texts) expect(text.props.numberOfLines).toBe(1);
+    }
+  });
+
+  it('the name gives way and the value never does', () => {
+    const { rows } = rowsOf();
+    const activity = rows[2]!;
+    const [label, value] = activity.children as Array<{
+      props: { style: { flexShrink: number } };
+    }>;
+    expect(label?.props.style.flexShrink).toBe(1);
+    expect(value?.props.style.flexShrink).toBe(0);
+  });
+
+  it('the long name and the value are both there, and a screen reader gets the whole line', () => {
+    const { screen } = rowsOf();
+    const texts = textsOf(screen);
+    expect(texts).toContain('En marcha: Adecuación de terreno y vía de acceso');
+    expect(texts).toContain('39 %');
+    const button = screen.root.findByProps({ accessibilityRole: 'button' });
+    expect(button.props.accessibilityLabel).toContain(
+      'En marcha: Adecuación de terreno y vía de acceso (39 %)',
+    );
+  });
+
+  it('on the storekeeper’s card the supply is a name and a date, one row', () => {
+    const { rows } = rowsOf(true);
+    expect(rows).toHaveLength(4);
+    const texts = rows.flatMap(row =>
+      row
+        .findAll(node => typeof node.children[0] === 'string')
+        .map(node => node.children[0] as string),
+    );
+    expect(texts).toContain('Llega: Paneles');
+    expect(texts).toContain('4 de diciembre de 2999');
   });
 });

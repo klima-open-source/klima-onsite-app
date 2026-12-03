@@ -12,6 +12,7 @@ import {
   scheduleCardOf,
   ScheduleCardState,
   scheduleScreenOf,
+  supplyWords,
 } from '../../../src/onsite/schedule/schedule';
 import type { ScheduleInput } from '../../../src/onsite/schedule/schedule';
 import type { ScheduleCopy } from '../../../src/onsite/schedule/schedule-store';
@@ -72,7 +73,7 @@ describe('the card «Cómo va la obra»', () => {
         ]),
       }),
     );
-    expect(view).toEqual({
+    expect(view).toMatchObject({
       state: ScheduleCardState.SHOWN,
       lines: ['Cableado: va atrás', 'Montaje: al día', 'Hincado: va adelante'],
       dateLine: 'Datos de ayer',
@@ -405,16 +406,25 @@ describe('the screen with the activities and the supplies', () => {
   });
 
   it('lists the supplies as Solarverso says them, by name', () => {
-    expect(screen.supplies).toEqual(SUPPLIES);
+    expect(screen.supplies).toEqual([
+      {
+        name: 'Inversores',
+        text: 'Buscando Booking · llega el 17 de diciembre',
+      },
+      { name: 'Paneles', text: 'En zona franca · llega el 4 de diciembre' },
+      // No arrival date recognised: the text as it came.
+      { name: 'Shelter', text: 'Booking, sin fecha de llegada definida' },
+      { name: 'Tracker', text: 'En campo · llegada el 20 de noviembre' },
+    ]);
   });
 
   it('says the planned end and the projected end of the milestone, and the operation date', () => {
     expect(screen.rows[0]?.dateLines).toEqual([
       'Fin planeado: 10 de diciembre',
-      'Fin proyectado: 5 de enero',
+      'Fin proyectado: 5 de enero de 2027',
     ]);
     expect(screen.rows[0]?.statusWord).toBe('va atrás');
-    expect(screen.operationLine).toBe('Operación estimada: 4 de marzo');
+    expect(screen.operationLine).toBe('Operación estimada: 4 de marzo de 2027');
   });
 
   it('without the report it lists no activity and no supply, and says nothing about them', () => {
@@ -506,5 +516,98 @@ describe('the arrival of a supply', () => {
     });
     expect(screen.rows[0]?.dateLines).toEqual([]);
     expect(screen.operationLine).toBeNull();
+  });
+});
+
+describe('a supply in words', () => {
+  const TODAY_2026 = '2026-12-03';
+  it.each([
+    [
+      'En zona franca, llegada al proyecto 2026-12-17',
+      'En zona franca · llega el 17 de diciembre',
+    ],
+    ['llegada al proyecto 2026-12-17', 'llega el 17 de diciembre'],
+    [
+      'En zona franca, llegada al proyecto 2026-12-03',
+      'En zona franca · llega el 3 de diciembre',
+    ],
+    // Another year: the year is said.
+    [
+      'Booking, llegada al proyecto 2027-01-09',
+      'Booking · llega el 9 de enero de 2027',
+    ],
+    // Past: the date, with no claim that it came.
+    [
+      'En campo, llegada al proyecto 2026-11-20',
+      'En campo · llegada el 20 de noviembre',
+    ],
+    // Something after the date stays.
+    [
+      'En zona franca, llegada al proyecto 2026-12-17 (tentativa)',
+      'En zona franca · llega el 17 de diciembre · (tentativa)',
+    ],
+    // Dispatch date first, arrival after.
+    [
+      'Despacho 2026-11-28, llegada al proyecto 2026-12-04',
+      'Despacho 2026-11-28 · llega el 4 de diciembre',
+    ],
+    // No arrival date, or a false one: as it came.
+    [
+      'Booking, sin fecha de llegada definida',
+      'Booking, sin fecha de llegada definida',
+    ],
+    ['llegada al proyecto 2026-13-45', 'llegada al proyecto 2026-13-45'],
+    ['Despacho 2026-12-17', 'Despacho 2026-12-17'],
+  ])('%j -> %j', (text, words) => {
+    expect(supplyWords(text, TODAY_2026)).toBe(words);
+  });
+
+  it('counts the year by the Bogotá day it is today', () => {
+    expect(supplyWords('llegada al proyecto 2027-01-02', '2026-12-31')).toBe(
+      'llega el 2 de enero de 2027',
+    );
+    expect(supplyWords('llegada al proyecto 2027-01-02', '2027-01-01')).toBe(
+      'llega el 2 de enero',
+    );
+  });
+
+  it('the card’s supply line says the date in words too, with the year when it is not this one', () => {
+    const base = copy([milestone('Cableado', 25, 50)]);
+    const row = scheduleCardOf(
+      input({
+        copy: {
+          ...base,
+          schedule: {
+            ...base.schedule,
+            supplies: [
+              { name: 'Paneles', text: 'llegada al proyecto 2027-01-09' },
+            ],
+          },
+        },
+        showSupplies: true,
+      }),
+    ).rows[1];
+    expect(row).toEqual({
+      label: 'Llega: Paneles',
+      value: '9 de enero de 2027',
+      text: 'Llega: Paneles, 9 de enero de 2027',
+    });
+  });
+});
+
+describe('the card’s rows', () => {
+  it('each item is a name and a short value kept apart, with the whole text for a screen reader', () => {
+    const view = scheduleCardOf(
+      input({ copy: withReport([milestone('Cableado', 25, 50)]) }),
+    );
+    expect(view.rows).toEqual([
+      { label: 'Cableado', value: 'va atrás', text: 'Cableado: va atrás' },
+      {
+        label: 'En marcha: Cimentaciones',
+        value: '39 %',
+        text: 'En marcha: Cimentaciones (39 %)',
+      },
+    ]);
+    expect(view.lines).toEqual(view.rows.map(row => row.text));
   });
 });

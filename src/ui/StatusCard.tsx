@@ -70,7 +70,10 @@ const styles = StyleSheet.create({
 export function StatusCard(props: {
   variant: CardVariant;
   title: string;
+  /** The line in plain words: what a screen reader says, and what shows unless `body` is given. */
   line: string;
+  /** What shows in place of `line`, when the line is several rows of its own. */
+  body?: React.ReactNode;
   onPress: () => void;
   disabled?: boolean;
   /** A Feather glyph name, in a soft square before the title. */
@@ -133,9 +136,11 @@ export function StatusCard(props: {
             </View>
           ) : null}
         </View>
-        <JText role={TextRole.BODY} tone={tones.body}>
-          {line}
-        </JText>
+        {props.body ?? (
+          <JText role={TextRole.BODY} tone={tones.body}>
+            {line}
+          </JText>
+        )}
       </View>
       <Feather
         name="chevron-right"

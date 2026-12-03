@@ -37,9 +37,19 @@ export enum ScheduleCardState {
   SHOWN = 'shown',
 }
 
+/** One line of the card: a name that may be cut short, and the short value that stays whole at its right. */
+export interface CardRow {
+  label: string;
+  value: string | null;
+  /** The whole line as plain text, for a screen reader and for the tests: nothing cut. */
+  text: string;
+}
+
 export interface ScheduleCardView {
   state: ScheduleCardState;
-  /** The words of the card, at most three; the first one is the obra's most behind. */
+  /** The lines of the card, at most three; the first one is the obra's most behind. */
+  rows: CardRow[];
+  /** The same lines as plain text. */
   lines: string[];
   /** Whose date the data is: «Datos de ayer». Null when there are no data to date. */
   dateLine: string | null;
@@ -131,44 +141,83 @@ const MOVING_FROM = 1;
 const MOVING_UNTIL = 99;
 
 /** The activity that is moving: the first, in the order of the breakdown, between 1 and 99 %. */
-function movingLine(activities: readonly ScheduleActivity[]): string | null {
+function movingRow(activities: readonly ScheduleActivity[]): CardRow | null {
   const moving = activities.find(
     activity =>
       activity.progress >= MOVING_FROM && activity.progress <= MOVING_UNTIL,
   );
   return moving
-    ? SCHEDULE_TEXTS.moving(moving.name, percentText(moving.progress))
+    ? {
+        label: SCHEDULE_TEXTS.movingLabel(moving.name),
+        value: percentText(moving.progress),
+        text: SCHEDULE_TEXTS.moving(moving.name, percentText(moving.progress)),
+      }
     : null;
 }
 
 /** `2026-12-04` as «4 de diciembre», the day itself whatever the phone's zone; null for a day that does not exist. */
-function dayText(day: string): string | null {
-  return isCalendarDay(day)
-    ? dayAndMonth(`${day}T12:00:00-05:00`, APP_TIME_ZONE)
-    : null;
+function dayText(day: string, today: string): string | null {
+  if (!isCalendarDay(day)) return null;
+  const words = dayAndMonth(`${day}T12:00:00-05:00`, APP_TIME_ZONE);
+  // The year only when it is not this one.
+  return day.slice(0, 4) === today.slice(0, 4)
+    ? words
+    : SCHEDULE_TEXTS.withYear(words, day.slice(0, 4));
 }
 
-/** The date after «llegada» in the text: «llegada al proyecto 2026-12-04». Accents and case do not matter. */
-const ARRIVAL_DAY = /llegada[^0-9]*(\d{4}-\d{2}-\d{2})/;
+/** The date after «llegada» in the text: «llegada al proyecto 2026-12-04». */
+const ARRIVAL = /^(.*?)[\s,;·.\-–]*llegada[^0-9]*(\d{4}-\d{2}-\d{2})(.*)$/is;
+
+interface Arrival {
+  /** What the text says before the arrival: «En zona franca». */
+  state: string;
+  day: string;
+  /** What it says after the date, if anything. */
+  rest: string;
+}
+
+function arrivalOf(text: string): Arrival | null {
+  const match = ARRIVAL.exec(text);
+  const day = match?.[2];
+  if (match === null || day === undefined || !isCalendarDay(day)) return null;
+  return {
+    state: (match[1] ?? '').trim(),
+    day,
+    rest: (match[3] ?? '').replace(/^[\s,;·.\-–]+/, '').trim(),
+  };
+}
 
 /**
  * The day a supply arrives: only the date that follows «llegada» counts (a dispatch or order date is not an arrival),
  * and only if it is a real day. Null when the text gives none.
  */
 export function arrivalDayOf(text: string): string | null {
-  const plain = text
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
-  const day = ARRIVAL_DAY.exec(plain)?.[1];
-  return day !== undefined && isCalendarDay(day) ? day : null;
+  return arrivalOf(text)?.day ?? null;
 }
 
-/** The nearest arrival from today on: «Llega: Paneles, 4 de diciembre». A supply with no date, or one past, is not it. */
-function nextSupplyLine(
+/**
+ * A supply as the screen says it: when the arrival date was recognised, the state and the date in words
+ * («En zona franca · llega el 17 de diciembre», «… · llegada el 20 de noviembre» when it is already past, which says
+ * nothing of whether it came); otherwise the text exactly as Solarverso gave it.
+ */
+export function supplyWords(text: string, today: string): string {
+  const arrival = arrivalOf(text);
+  const when = arrival ? dayText(arrival.day, today) : null;
+  if (arrival === null || when === null) return text;
+  const say =
+    arrival.day >= today
+      ? SCHEDULE_TEXTS.arrivesOn(when)
+      : SCHEDULE_TEXTS.arrivalWas(when);
+  return [arrival.state, say, arrival.rest]
+    .filter(part => part !== '')
+    .join(SCHEDULE_TEXTS.partsJoin);
+}
+
+/** The nearest arrival from today on: «Llega: Paneles» with its date. A supply with no date, or one past, is not it. */
+function nextSupplyRow(
   supplies: readonly ScheduleSupply[],
   today: string,
-): string | null {
+): CardRow | null {
   const dated = supplies
     .flatMap(supply => {
       const day = arrivalDayOf(supply.text);
@@ -176,16 +225,25 @@ function nextSupplyLine(
     })
     .sort((a, b) => a.day.localeCompare(b.day));
   const next = dated[0];
-  return next
-    ? SCHEDULE_TEXTS.arrives(next.name, dayText(next.day) ?? next.day)
-    : null;
+  if (!next) return null;
+  const when = dayText(next.day, today) ?? next.day;
+  return {
+    label: SCHEDULE_TEXTS.arrivesLabel(next.name),
+    value: when,
+    text: SCHEDULE_TEXTS.arrives(next.name, when),
+  };
 }
 
 const card = (
   state: ScheduleCardState,
-  lines: string[] = [],
+  rows: CardRow[] = [],
   dateLine: string | null = null,
-): ScheduleCardView => ({ state, lines, dateLine });
+): ScheduleCardView => ({
+  state,
+  rows,
+  lines: rows.map(row => row.text),
+  dateLine,
+});
 
 export function scheduleCardOf(input: ScheduleInput): ScheduleCardView {
   if (!input.enabled) return card(ScheduleCardState.HIDDEN);
@@ -202,24 +260,31 @@ export function scheduleCardOf(input: ScheduleInput): ScheduleCardView {
   // The second line: the next supply on the storekeeper's home, when there is one; otherwise the activity moving.
   const second =
     (input.showSupplies
-      ? nextSupplyLine(schedule.supplies, input.today)
-      : null) ?? movingLine(schedule.activities);
-  const lines = comparable(schedule.milestones)
+      ? nextSupplyRow(schedule.supplies, input.today)
+      : null) ?? movingRow(schedule.activities);
+  const rows: CardRow[] = comparable(schedule.milestones)
     .slice(0, CARD_MAX_LINES - (second === null ? 0 : 1))
-    .map(milestone =>
-      SCHEDULE_TEXTS.milestoneLine(
-        milestone.name,
-        statusWord(effectiveStatus(milestone)),
-      ),
-    );
-  if (second !== null) lines.push(second);
-  if (lines.length === 0 && schedule.progress !== null) {
-    lines.push(SCHEDULE_TEXTS.overall(percentText(schedule.progress)));
+    .map(milestone => {
+      const word = statusWord(effectiveStatus(milestone));
+      return {
+        label: milestone.name,
+        value: word,
+        text: SCHEDULE_TEXTS.milestoneLine(milestone.name, word),
+      };
+    });
+  if (second !== null) rows.push(second);
+  if (rows.length === 0 && schedule.progress !== null) {
+    const percent = percentText(schedule.progress);
+    rows.push({
+      label: SCHEDULE_TEXTS.overallLabel,
+      value: percent,
+      text: SCHEDULE_TEXTS.overall(percent),
+    });
   }
-  if (lines.length === 0) return card(ScheduleCardState.EMPTY);
+  if (rows.length === 0) return card(ScheduleCardState.EMPTY);
   return card(
     ScheduleCardState.SHOWN,
-    lines,
+    rows,
     dataDateLine(syncedAt, input.today),
   );
 }
@@ -275,12 +340,16 @@ function clamp(value: number): number {
 }
 
 /** The line of a date Solarverso gave, if it is a real day; otherwise nothing. */
-function endLine(day: string | null, say: (day: string) => string): string[] {
-  const text = day === null ? null : dayText(day);
+function endLine(
+  day: string | null,
+  say: (day: string) => string,
+  today: string,
+): string[] {
+  const text = day === null ? null : dayText(day, today);
   return text === null ? [] : [say(text)];
 }
 
-function rowOf(milestone: MilestoneProgress): MilestoneRow {
+function rowOf(milestone: MilestoneProgress, today: string): MilestoneRow {
   const status = effectiveStatus(milestone);
   return {
     name: milestone.name,
@@ -297,8 +366,8 @@ function rowOf(milestone: MilestoneProgress): MilestoneRow {
         ? null
         : SCHEDULE_TEXTS.expected(percentText(milestone.expected)),
     dateLines: [
-      ...endLine(milestone.plannedEnd, SCHEDULE_TEXTS.plannedEnd),
-      ...endLine(milestone.projectedEnd, SCHEDULE_TEXTS.projectedEnd),
+      ...endLine(milestone.plannedEnd, SCHEDULE_TEXTS.plannedEnd, today),
+      ...endLine(milestone.projectedEnd, SCHEDULE_TEXTS.projectedEnd, today),
     ],
   };
 }
@@ -363,13 +432,19 @@ export function scheduleScreenOf(
         ? null
         : SCHEDULE_TEXTS.overall(percentText(schedule.progress)),
     operationLine:
-      endLine(schedule.plannedOperationDate, SCHEDULE_TEXTS.operation)[0] ??
-      null,
+      endLine(
+        schedule.plannedOperationDate,
+        SCHEDULE_TEXTS.operation,
+        input.today,
+      )[0] ?? null,
     dateLine: dataDateLine(syncedAt, input.today),
     savedLine: input.fresh ? null : SCHEDULE_TEXTS.savedOnPhone,
-    rows: schedule.milestones.map(rowOf),
+    rows: schedule.milestones.map(milestone => rowOf(milestone, input.today)),
     activities: schedule.activities.map(activityRowOf),
-    supplies: schedule.supplies,
+    supplies: schedule.supplies.map(supply => ({
+      name: supply.name,
+      text: supplyWords(supply.text, input.today),
+    })),
     emptyLine: null,
   };
 }
