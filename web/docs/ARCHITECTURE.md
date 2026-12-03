@@ -619,6 +619,24 @@ otra cosa). No se graba la pantalla.
 - **Oficina** (`/uso`, `usage:read`): `usage_summary` y `usage_by_user` (solo residentes) para hoy,
   7 o 30 días, y una tabla por residente que resalta a quien no abre la app hace 2 días o más.
 
+## Foto del día
+
+Cada día se le pide a la gente de una obra **una** foto desde el mismo lugar, para que con las semanas los cuadros armen un
+fotograma de la construcción. No frena ni retrasa ningún reporte ni la asistencia.
+
+- **Datos** (`20261203010000_photo_of_the_day`): `photo_points` (hasta 3 activos por obra: nombre de 40 letras, pista de 80,
+  foto de referencia, `retired_at`) y `photo_frames` (punto, día de Bogotá derivado en la base, quién, cuándo, encuadre
+  `same`/`different`, si es el primero del día y si se publicó). RLS por operación; los permisos están en
+  `app/config/permissions.ts` (`photos:*`).
+- **Servidor:** rutas delgadas bajo `server/api/photo-points/` y `server/api/photo-frames/`; las consultas viven en
+  `server/utils/photos-repository.ts`; la foto se reescribe sin metadatos (`photo-upload.ts`) y se guarda en el depósito de los
+  reportes; el primer fotograma del día se publica en el hilo de Discord de la obra (`publish-photo-frame.ts`).
+- **Teléfono** (`src/onsite/photo-day/`): una tarjeta pequeña al final de la casa; cámara con la referencia en transparencia;
+  los fotogramas esperan en la cola de `onsite.db` **de la persona que los tomó** y salen con la bandeja de salida (mismo
+  candado, misma sesión, misma comprobación antes de cada llamada): nunca con otra identidad.
+- **Web:** `/fotograma` para la oficina y el residente: un reproductor que recorre el primer cuadro de cada día, con los días sin
+  foto como huecos.
+
 ## Instalación
 
 Una tarjeta arriba del login y de la pantalla del reporte (`features/install/`) hasta que la app

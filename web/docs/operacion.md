@@ -672,6 +672,27 @@ tanda), sola, en su propia transacción, como las demás y **fuera de hora pico*
 10. **Prueba de la tarea (en el proyecto de pruebas, no en producción):** que una persona activada tenga rol sin token nuevo y
     que quien entró en otro teléfono deje al anterior sin rol y sin obra al instante.
 
+### 11. La foto del día (`20261203010000_photo_of_the_day`)
+
+Una foto al día de cada punto de la obra, desde el mismo lugar, para armar el avance como un fotograma. Va **después** del
+paso 10 (usa `jwt_role`, `author_display_name`, `report_clock`, `is_admin` e `is_supervisor`), sola, en su propia transacción
+(`begin; <archivo>; commit;`; su primera sentencia pone `lock_timeout`). **Solo agrega** dos tablas, un tipo y funciones nuevas:
+el único bloqueo sobre tablas que existen es `SHARE ROW EXCLUSIVE` sobre `projects` y `auth.users` mientras se crean las
+llaves. **No toca `storage.objects`:** las fotos van al depósito de los reportes (`report-media`), en
+`<obra>/photo-points/<punto>/…`, y sus políticas ya dicen quién escribe y quién lee en la carpeta de una obra.
+
+1. **Quién:** crea puntos el residente de la obra (y un administrador); renombra y retira un administrador; manda fotogramas
+   quien tiene rol de residente, SST o almacenista asignado a la obra; lee la oficina y las personas asignadas a esa obra
+   (no su terreno). Nadie borra. Máximo **3 puntos activos por obra**, en la base.
+2. **El día lo pone la base:** `taken_on` es la fecha de Bogotá de `taken_at`, que debe estar entre 15 días atrás y 10 minutos
+   adelante. El primer fotograma aceptado de un punto en un día (`first_of_day`) es el que cubre el día y el que se publica
+   en el hilo de Discord de la obra; un índice único parcial deja uno solo.
+3. **Sin posición:** ni la tabla ni los archivos la guardan; el servidor reescribe cada foto sin metadatos antes de guardarla.
+4. **Discord:** el primer fotograma del día se publica después de responder (`afterResponse`), con la misma clave
+   (`messageNonce`) que los reportes; si falla, queda sin publicar (`published_at` nulo) y se reintenta con el siguiente
+   fotograma de la obra. Si la obra no tiene hilo, no se publica.
+5. **Prueba:** `./scripts/test-db.sh` (bloque 172) y, en el proyecto de pruebas, que una persona de otra obra no lea ni mande.
+
 ### Acceso por cédula y PIN: encendido
 
 **Esto NO es parte del despliegue de diciembre.** Hasta el último paso de esta lista el teléfono sigue entrando como hoy
