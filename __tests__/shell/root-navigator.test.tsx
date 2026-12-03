@@ -40,9 +40,7 @@ const mockListeners = new Set<() => void>();
 const mockSignIn = jest.fn();
 const mockSignOut = jest.fn();
 const mockRetryRestore = jest.fn();
-const mockActivateDevice = jest.fn();
-const mockNoteAccount = jest.fn();
-const mockRenewSession = jest.fn();
+const mockEnterWithCedula = jest.fn();
 const mockRequest = jest.fn();
 function setAuth(next: AuthState) {
   mockAuth = next;
@@ -64,9 +62,7 @@ jest.mock('../../src/onsite/auth/SessionProvider', () => {
       return {
         state: mockAuth,
         signIn: mockSignIn,
-        activateDevice: mockActivateDevice,
-        noteAccount: mockNoteAccount,
-        renewSession: mockRenewSession,
+        enterWithCedula: mockEnterWithCedula,
         api: { request: mockRequest, requestRaw: jest.fn() },
         signOut: mockSignOut,
         // A new function on every render, as a provider that does not memoize would give.
@@ -186,6 +182,11 @@ jest.mock('../../src/onsite/outbox/useOutbox', () => ({
     sendNow: mockOutbox.sendNow,
     afterCapture: jest.fn(),
   }),
+}));
+// The door that reads the attendance profile's cédula: null (no profile) unless a test says who is there.
+const mockIdentity = jest.fn();
+jest.mock('../../src/shell/attendance-identity', () => ({
+  readLinkIdentity: (today: string) => mockIdentity(today),
 }));
 const mockSnapshot = jest.fn();
 jest.mock('../../src/facial/bridge', () => ({
@@ -344,10 +345,8 @@ beforeEach(() => {
     countsKnown: true,
   };
   mockSignIn.mockResolvedValue(undefined);
-  mockActivateDevice.mockResolvedValue(undefined);
-  mockNoteAccount.mockResolvedValue(undefined);
-  mockRenewSession.mockResolvedValue(undefined);
-  mockRequest.mockResolvedValue({ account: 'pendiente' });
+  mockEnterWithCedula.mockResolvedValue(undefined);
+  mockIdentity.mockResolvedValue(null);
   mockSignOut.mockResolvedValue(undefined);
   mockRetryRestore.mockResolvedValue(undefined);
   mockAuth = SIGNED_OUT;
@@ -421,7 +420,7 @@ describe('RootNavigator: the first screen of every state', () => {
     const renderer = await open(SIGNED_OUT, snapshotWith(2, 'Juan'));
 
     expect(textsOf(renderer)).toContain('attendance:Login');
-    expect(hasButton(renderer, '¿Reportas en obra? Activa tu cuenta')).toBe(
+    expect(hasButton(renderer, '¿Reportas en obra? Entra con tu cédula')).toBe(
       true,
     );
     expect(mockGate.mounts).toBe(1);
@@ -711,7 +710,7 @@ describe('RootNavigator: from every state attendance and signing in or out are v
       auth: SIGNED_OUT,
       snapshot: snapshotWith(1, 'Juan'),
       attendance: 'attendance:Login',
-      account: '¿Reportas en obra? Activa tu cuenta',
+      account: '¿Reportas en obra? Entra con tu cédula',
     },
     {
       name: 'restoring',
@@ -801,18 +800,18 @@ describe('RootNavigator: from every state attendance and signing in or out are v
 });
 
 describe('RootNavigator: the strip and the way in and out of attendance', () => {
-  it('the strip opens «Activar mi cuenta», and Android back from it returns to attendance', async () => {
+  it('the strip opens «Entrar a reportar», and Android back from it returns to attendance', async () => {
     const renderer = await open(SIGNED_OUT, snapshotWith(1, 'Juan'));
     press(renderer, '¿Reportas en obra?');
     await flush();
-    expect(textsOf(renderer)).toContain('Se abre pronto');
+    expect(textsOf(renderer)).toContain('Primero tu asistencia');
 
     expect(pressBack()).toBe(true);
     await flush();
     expect(textsOf(renderer)).toContain('attendance:Login');
   });
 
-  it('the office link «Soy de la oficina» on «Activar mi cuenta» opens the email sign-in', async () => {
+  it('the office link «Soy de la oficina» on «Entrar a reportar» opens the email sign-in', async () => {
     const renderer = await open(SIGNED_OUT, snapshotWith(1, 'Juan'));
     press(renderer, '¿Reportas en obra?');
     await flush();
@@ -1415,7 +1414,7 @@ describe('RootNavigator: the notice of the new name', () => {
 
     press(renderer, '¿Reportas en obra?');
     await flush();
-    expect(textsOf(renderer)).toContain('Se abre pronto');
+    expect(textsOf(renderer)).toContain('Primero tu asistencia');
     expect(textsOf(renderer)).not.toContain(RENAME_TEXTS.title);
     expect(await seenMark()).toBeNull();
   });
@@ -1459,163 +1458,7 @@ describe('RootNavigator: Usa la web', () => {
   });
 });
 
-describe('RootNavigator: a field person’s own account', () => {
-  const OWNER = snapshotWith(1, 'Juan');
-  const DEVICE_USER = (role: string): User => ({
-    ...userWith(role, ''),
-    name: null,
-  });
-  function device(
-    account: AccountStatus | null,
-    role: UserRole | '' = '',
-    claimantPersonaId: number | undefined = 1,
-  ): AuthState {
-    return {
-      status: SessionStatus.SIGNED_IN,
-      profile: {
-        user: DEVICE_USER(role),
-        client: { reportScreen: false, minVersion: null, account },
-        savedAt: '2026-12-04T12:00:00.000Z',
-        ...(claimantPersonaId === undefined ? {} : { claimantPersonaId }),
-      },
-    };
-  }
-
-  it('a pending account opens «Esperando aprobación», and attendance is one tap away', async () => {
-    const renderer = await open(device(AccountStatus.PENDING), OWNER);
-    expect(textsOf(renderer)).toContain('Esperando aprobación');
-    expect(buttonLabels(renderer)).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/^MARCAR ASISTENCIA/),
-        'PREGUNTAR OTRA VEZ',
-        'Cancelar mi solicitud',
-      ]),
-    );
-    expect(mockGate.mounts).toBe(0);
-    press(renderer, 'MARCAR ASISTENCIA');
-    await flush();
-    expect(textsOf(renderer)).toContain('attendance:Login');
-    // The way back leads to the account's own screen.
-    expect(hasButton(renderer, 'Volver a tu cuenta')).toBe(true);
-    press(renderer, 'Volver a tu cuenta');
-    await flush();
-    expect(textsOf(renderer)).toContain('Esperando aprobación');
-  });
-
-  it('asks the server by itself for the status when it opens, without renewing the session', async () => {
-    await open(device(AccountStatus.PENDING), OWNER);
-    expect(mockRequest).toHaveBeenCalledWith(
-      '/api/auth/native/claim-status',
-      expect.anything(),
-    );
-    expect(mockRenewSession).not.toHaveBeenCalled();
-  });
-
-  it('«Preguntar otra vez» says «Todavía no la aprueban.» while it waits', async () => {
-    const renderer = await open(device(AccountStatus.PENDING), OWNER);
-    press(renderer, 'PREGUNTAR OTRA VEZ');
-    await flush();
-    expect(textsOf(renderer)).toContain('Todavía no la aprueban.');
-  });
-
-  it('an account that has claimed no one is, for the shell, a phone with no session: Inicio', async () => {
-    const renderer = await open(device(AccountStatus.UNCLAIMED), null);
-    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
-    expect(textsOf(renderer)).not.toContain('Esperando aprobación');
-  });
-
-  it('...and with attendance profiles it opens attendance, with the strip to activate', async () => {
-    const renderer = await open(
-      device(AccountStatus.UNCLAIMED),
-      snapshotWith(1, 'Juan'),
-    );
-    expect(textsOf(renderer)).toContain('attendance:Login');
-    expect(hasButton(renderer, '¿Reportas en obra? Activa tu cuenta')).toBe(
-      true,
-    );
-    expect(mockGate.props.onLeave).toBeUndefined();
-  });
-
-  it('an approved account with a role opens the home of its role', async () => {
-    const renderer = await open(
-      device(AccountStatus.ACTIVE, UserRole.RESIDENT),
-      OWNER,
-    );
-    expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
-    expect(textsOf(renderer)).not.toContain('Esperando aprobación');
-  });
-
-  it('the approval arrives while waiting: the home opens by itself', async () => {
-    const renderer = await open(device(AccountStatus.PENDING), OWNER);
-    setAuth(device(AccountStatus.ACTIVE, UserRole.STOREKEEPER));
-    await flush();
-    expect(textsOf(renderer)).not.toContain('Esperando aprobación');
-    expect(textsOf(renderer)).toContain('Por ahora, reporta en la web');
-  });
-
-  it('an approved answer without its role yet says so and offers to open it', async () => {
-    const renderer = await open(device(AccountStatus.ACTIVE), OWNER);
-    expect(textsOf(renderer)).toContain('Tu cuenta fue aprobada');
-    expect(hasButton(renderer, 'ABRIR MI CUENTA')).toBe(true);
-  });
-
-  it('withdrawing the claim leaves the waiting screen for where a phone with no session opens', async () => {
-    const renderer = await open(device(AccountStatus.PENDING), OWNER);
-    setAuth(device(AccountStatus.UNCLAIMED));
-    await flush();
-    expect(textsOf(renderer)).not.toContain('Esperando aprobación');
-    expect(textsOf(renderer)).toContain('attendance:Login');
-  });
-
-  it('a refused claim says so, without any word of a cédula, and can be sent again', async () => {
-    const renderer = await open(device(AccountStatus.REJECTED), OWNER);
-    expect(textsOf(renderer)).toContain('No aprobaron tu cuenta');
-    expect(mockRequest).not.toHaveBeenCalled();
-    press(renderer, 'ENVIAR DE NUEVO');
-    await flush();
-    // The form stays in front: the refused account is not pulled back to the waiting screen.
-    expect(textsOf(renderer)).toContain('Se abre pronto');
-    expect(pressBack()).toBe(true);
-    await flush();
-    expect(textsOf(renderer)).toContain('No aprobaron tu cuenta');
-  });
-
-  it('a deactivated account, or a device session the server ended, says so and can leave the account', async () => {
-    const renderer = await open(device(AccountStatus.DEACTIVATED), OWNER);
-    expect(textsOf(renderer)).toContain('Tu cuenta está desactivada');
-    press(renderer, 'Salir de esta cuenta');
-    await flush();
-    // Never one tap: the sheet asks first.
-    expect(mockSignOut).not.toHaveBeenCalled();
-    expect(textsOf(renderer)).toContain('No tienes reportes sin enviar.');
-    press(renderer, 'SALIR DE ESTA CUENTA');
-    await flush();
-    expect(mockSignOut).toHaveBeenCalledTimes(1);
-  });
-
-  it('a device session the server ended says the account is not active here', async () => {
-    const pending = device(AccountStatus.PENDING);
-    const expired = await open(
-      {
-        status: SessionStatus.EXPIRED,
-        profile: pending.profile,
-      } as AuthState,
-      OWNER,
-    );
-    expect(textsOf(expired)).toContain('Tu cuenta está desactivada');
-  });
-
-  it('the person who activates is asked for nothing until she presses ENVIAR: opening the form creates no account', async () => {
-    const renderer = await open(SIGNED_OUT);
-    press(renderer, 'Soy residente, almacenista o SST');
-    await flush();
-    expect(mockActivateDevice).not.toHaveBeenCalled();
-    expect(mockRequest).not.toHaveBeenCalled();
-    expect(renderer).toBeDefined();
-  });
-});
-
-describe('RootNavigator: the invitation to activate an account', () => {
+describe('RootNavigator: the invitation to enter with a cédula', () => {
   async function inicioThenProfiles() {
     jest.useFakeTimers();
     mockAuth = SIGNED_OUT;
@@ -1664,65 +1507,39 @@ describe('RootNavigator: a phone shared by two people', () => {
     currentPersonaId: current,
     waiting: 0,
   });
-  const device = (
-    account: AccountStatus,
-    role: UserRole | '' = '',
-    claimant = 1,
+  const account = (
+    role: UserRole | '' = UserRole.STOREKEEPER,
+    claimant: number | null = 1,
   ): AuthState => ({
     status: SessionStatus.SIGNED_IN,
     profile: {
       user: { ...userWith(role, ''), name: null },
-      client: { reportScreen: false, minVersion: null, account },
+      client: {
+        reportScreen: true,
+        minVersion: null,
+        account: AccountStatus.ACTIVE,
+      },
       savedAt: '2026-12-04T12:00:00.000Z',
-      claimantPersonaId: claimant,
+      ...(claimant === null ? {} : { claimantPersonaId: claimant }),
     },
   });
   const OTHER_LINE =
     'Esta cuenta es de Ana Gómez. Para abrirla, esa persona debe marcar con su cara.';
 
-  it('the owner’s own profile opens her account as always', async () => {
-    const pending = await open(
-      device(AccountStatus.PENDING),
-      bridge(1, ANA, LUIS),
-    );
-    expect(textsOf(pending)).toContain('Esperando aprobación');
+  it('the owner’s own profile opens her home as always', async () => {
+    const renderer = await open(account(), bridge(1, ANA, LUIS));
+    expect(textsOf(renderer)).not.toContain(OTHER_LINE);
+    expect(textsOf(renderer)).toContain('Buscando tu obra…');
   });
 
-  it('another profile does not see her home, nor her waiting, nor the way to cancel her claim', async () => {
-    const home = await open(
-      device(AccountStatus.ACTIVE, UserRole.RESIDENT),
-      bridge(2, ANA, LUIS),
-    );
-    expect(textsOf(home)).toContain(OTHER_LINE);
-    expect(textsOf(home)).not.toContain('Por ahora, reporta en la web');
-  });
-
-  it('...a pending claim of another is not asked about, cancelled, or shown', async () => {
-    const renderer = await open(
-      device(AccountStatus.PENDING),
-      bridge(2, ANA, LUIS),
-    );
+  it('another profile does not see her home', async () => {
+    const renderer = await open(account(), bridge(2, ANA, LUIS));
     expect(textsOf(renderer)).toContain(OTHER_LINE);
-    expect(textsOf(renderer)).not.toContain('Esperando aprobación');
-    expect(hasButton(renderer, 'Cancelar mi solicitud')).toBe(false);
-    expect(hasButton(renderer, 'PREGUNTAR OTRA VEZ')).toBe(false);
-    expect(mockRequest).not.toHaveBeenCalled();
-  });
-
-  it('...and the form to claim is closed to him while her account is on the phone', async () => {
-    const renderer = await open(
-      device(AccountStatus.REJECTED),
-      bridge(2, ANA, LUIS),
-    );
-    expect(textsOf(renderer)).toContain(OTHER_LINE);
-    expect(hasButton(renderer, 'ENVIAR DE NUEVO')).toBe(false);
+    expect(textsOf(renderer)).not.toContain('Buscando tu obra…');
   });
 
   it('attendance never locks: he marks his own, and the account opens by itself when she is the current profile', async () => {
-    const renderer = await open(
-      device(AccountStatus.PENDING),
-      bridge(2, ANA, LUIS),
-    );
+    const renderer = await open(account(), bridge(2, ANA, LUIS));
     press(renderer, 'MARCAR ASISTENCIA');
     await flush();
     expect(textsOf(renderer)).toContain('attendance:Login');
@@ -1731,58 +1548,50 @@ describe('RootNavigator: a phone shared by two people', () => {
     act(() => mockFacialNav?.navigate('Dashboard'));
     expect(pressBack()).toBe(true);
     await flush();
-    press(renderer, 'Volver a tu cuenta');
+    press(renderer, 'Volver al inicio');
     await flush();
     await flush();
-    expect(textsOf(renderer)).toContain('Esperando aprobación');
     expect(textsOf(renderer)).not.toContain(OTHER_LINE);
   });
 
   it('fails closed when attendance cannot be read, and says how to try again', async () => {
-    const renderer = await open(device(AccountStatus.PENDING), null);
+    const renderer = await open(account(), null);
     expect(textsOf(renderer)).toContain(
       'No pudimos comprobar quién eres. Abre la asistencia e inténtalo de nuevo.',
     );
-    expect(textsOf(renderer)).not.toContain('Esperando aprobación');
+    expect(textsOf(renderer)).not.toContain('Buscando tu obra…');
     expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
   });
 
   it('when her profile is gone from the phone the account can be left, asking first', async () => {
-    const renderer = await open(device(AccountStatus.PENDING), bridge(2, LUIS));
+    const renderer = await open(account(), bridge(2, LUIS));
     expect(textsOf(renderer)).toContain(
-      'La persona que activó esta cuenta ya no está en este teléfono.',
+      'La persona que entró en esta cuenta ya no está en este teléfono.',
     );
     press(renderer, 'Salir de esta cuenta');
     await flush();
     expect(mockSignOut).not.toHaveBeenCalled();
-    expect(textsOf(renderer)).toContain('Salir de esta cuenta');
+    expect(textsOf(renderer)).toContain(
+      'Podrás volver a entrar con tu cédula y tu PIN.',
+    );
     press(renderer, 'SALIR DE ESTA CUENTA');
     await flush();
     expect(mockSignOut).toHaveBeenCalledTimes(1);
   });
 
   it('an account whose owner is not known (cache lost, Keychain kept) is shut for everyone, and can only be left', async () => {
-    for (const [account, role] of [
-      [AccountStatus.PENDING, ''],
-      [AccountStatus.ACTIVE, UserRole.STOREKEEPER],
-    ] as const) {
-      const unbound = device(account, role, 1);
-      delete (unbound as { profile: { claimantPersonaId?: number } }).profile
-        .claimantPersonaId;
-      // Even the profile that would have been the owner sees it shut: nobody can be shown to be her.
-      const renderer = await open(unbound, bridge(1, ANA, LUIS));
-      expect(textsOf(renderer)).toContain(
-        'No sabemos quién activó esta cuenta en este teléfono. Para usarla, sal de ella y actívala otra vez.',
-      );
-      expect(textsOf(renderer)).not.toContain('Esperando aprobación');
-      expect(textsOf(renderer)).not.toContain('Por ahora, reporta en la web');
-      expect(hasButton(renderer, 'PREGUNTAR OTRA VEZ')).toBe(false);
-      expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
-      press(renderer, 'Salir de esta cuenta');
-      await flush();
-      expect(mockSignOut).not.toHaveBeenCalled();
-      act(() => renderer.unmount());
-    }
+    const renderer = await open(
+      account(UserRole.STOREKEEPER, null),
+      bridge(1, ANA, LUIS),
+    );
+    expect(textsOf(renderer)).toContain(
+      'No sabemos quién entró en esta cuenta en este teléfono. Para usarla, sal de ella y entra otra vez con tu cédula y tu PIN.',
+    );
+    expect(textsOf(renderer)).not.toContain('Buscando tu obra…');
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+    press(renderer, 'Salir de esta cuenta');
+    await flush();
+    expect(mockSignOut).not.toHaveBeenCalled();
   });
 
   it('an email session is bound to no profile: it opens for whoever is current, as before', async () => {
@@ -1821,7 +1630,7 @@ describe('RootNavigator: leaving a phone’s own account', () => {
     expect(mockSignOut).not.toHaveBeenCalled();
     expect(textsOf(renderer)).toEqual(
       expect.arrayContaining([
-        'No se puede deshacer desde este teléfono: para volver tendrías que activar tu cuenta otra vez y esperar otra aprobación.',
+        'Podrás volver a entrar con tu cédula y tu PIN.',
         'Tienes 3 reportes sin enviar. Si sales, no saldrán desde este teléfono.',
       ]),
     );
@@ -1882,12 +1691,108 @@ describe('RootNavigator: leaving a phone’s own account', () => {
   });
 });
 
-describe('RootNavigator: a device session the server ended, with no profile saved', () => {
-  it('can be re-entered as a field person, not only with an email', async () => {
+describe('RootNavigator: a phone’s own account that the server ended', () => {
+  const ended = (): AuthState => ({
+    status: SessionStatus.EXPIRED,
+    profile: {
+      user: { ...userWith(UserRole.STOREKEEPER, ''), name: null },
+      client: {
+        reportScreen: true,
+        minVersion: null,
+        account: AccountStatus.ACTIVE,
+      },
+      savedAt: '2026-12-04T12:00:00.000Z',
+      claimantPersonaId: 1,
+    },
+  });
+
+  it('opens «Entrar a reportar» and says this phone no longer has access, with ENTRAR again', async () => {
+    mockIdentity.mockResolvedValue({
+      personaId: 1,
+      name: 'Juan',
+      cedula: '1098765432',
+      markedToday: true,
+    });
+    const renderer = await open(ended(), snapshotWith(1, 'Juan'));
+    expect(textsOf(renderer)).toContain('Entrar a reportar');
+    expect(textsOf(renderer)).toContain(
+      'Entraste en otro teléfono, o tu acceso se desactivó. Este ya no tiene acceso. Si es un error, habla con la oficina.',
+    );
+    expect(hasButton(renderer, 'ENTRAR')).toBe(true);
+    expect(
+      hasButton(renderer, 'Es mi primera vez: tengo una clave temporal'),
+    ).toBe(true);
+    expect(hasButton(renderer, 'Soy de la oficina')).toBe(true);
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  it('attendance is one tap away from there', async () => {
+    const renderer = await open(ended(), snapshotWith(1, 'Juan'));
+    press(renderer, 'MARCAR ASISTENCIA');
+    await flush();
+    expect(textsOf(renderer)).toContain('attendance:Login');
+  });
+
+  it('with no profile saved (nothing says whose it was) the expired room offers the field way in as well as the email', async () => {
     const renderer = await open(EXPIRED_NO_PROFILE);
     expect(hasButton(renderer, 'ENTRAR')).toBe(true);
-    press(renderer, 'Soy de campo: activar mi cuenta');
+    press(renderer, 'Soy de campo: entrar a reportar');
     await flush();
-    expect(textsOf(renderer)).toContain('Se abre pronto');
+    expect(textsOf(renderer)).toContain('Primero tu asistencia');
+  });
+});
+
+describe('RootNavigator: the way into a cédula session', () => {
+  it('Inicio leads to «Entrar a reportar», and from there to «Primera vez» and back', async () => {
+    const renderer = await open(SIGNED_OUT);
+    press(renderer, 'Soy residente, almacenista o SST');
+    await flush();
+    expect(textsOf(renderer)).toContain('Entrar a reportar');
+    expect(pressBack()).toBe(true);
+    await flush();
+    expect(hasButton(renderer, 'MARCAR ASISTENCIA')).toBe(true);
+  });
+
+  it('opening the screens creates no session and calls nothing', async () => {
+    const renderer = await open(SIGNED_OUT);
+    press(renderer, 'Soy residente, almacenista o SST');
+    await flush();
+    expect(mockEnterWithCedula).not.toHaveBeenCalled();
+    expect(mockRequest).not.toHaveBeenCalled();
+    expect(renderer).toBeDefined();
+  });
+
+  it('a cédula session with a reporting role lands on its home, and a session with no role on «No tienes acceso»', async () => {
+    const withRole = await open(
+      {
+        status: SessionStatus.SIGNED_IN,
+        profile: {
+          user: { ...userWith(UserRole.RESIDENT, ''), name: null },
+          client: {
+            reportScreen: true,
+            minVersion: null,
+            account: AccountStatus.ACTIVE,
+          },
+          savedAt: '2026-12-04T12:00:00.000Z',
+          claimantPersonaId: 1,
+        },
+      },
+      snapshotWith(1, 'Juan'),
+    );
+    expect(textsOf(withRole)).not.toContain('Por ahora, reporta en la web');
+    act(() => withRole.unmount());
+    const noRole = await open(
+      {
+        status: SessionStatus.SIGNED_IN,
+        profile: {
+          user: { ...userWith('', ''), name: null },
+          client: { reportScreen: true, minVersion: null, account: null },
+          savedAt: '2026-12-04T12:00:00.000Z',
+          claimantPersonaId: 1,
+        },
+      },
+      snapshotWith(1, 'Juan'),
+    );
+    expect(textsOf(noRole)).toContain('No tienes acceso.');
   });
 });

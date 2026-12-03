@@ -9,12 +9,11 @@ import React, {
   useState,
 } from 'react';
 import { logger } from '~/core/logger';
-import type { AccountStatus } from '~/features/people/types';
 import { ONSITE_API_BASE_URLS, ONSITE_ENVIRONMENT } from '../config/api';
 import { createOnsiteApi } from '../net/api';
 import type { OnsiteApi } from '../net/api';
 import { createAuthService, SessionStatus } from './auth-service';
-import type { AuthState } from './auth-service';
+import type { AuthState, CedulaEntry } from './auth-service';
 import { createProfileCache, OnsiteStorageKey } from './profile-cache';
 import type { CachedProfile } from './profile-cache';
 import { createKeychainVault } from './session-store';
@@ -31,14 +30,8 @@ export interface SessionContextValue {
   provisional: boolean;
   api: OnsiteApi;
   signIn(email: string, password: string): Promise<void>;
-  /** The phone's own account, only when the person asks for it (`AuthService.activateDevice`). */
-  activateDevice(captchaToken?: string): Promise<void>;
-  /** Writes down where the account stands, with no call (`AuthService.noteAccount`). */
-  noteAccount(account: AccountStatus | null): Promise<void>;
-  /** Binds the phone's own account to the attendance profile that claims it, or unbinds it with null. */
-  noteClaimant(personaId: number | null): Promise<void>;
-  /** Renews the session now, to bring the role of an account that was just approved. */
-  renewSession(): Promise<void>;
+  /** Enters with a cédula (`AuthService.enterWithCedula`); only when the person asks, never at start. */
+  enterWithCedula(entry: CedulaEntry): Promise<void>;
   /** May take up to ~16 s on a bad connection (see `SIGN_OUT_REMOTE_TIMEOUT_MS`): show progress. */
   signOut(): Promise<void>;
   /** Tries again to bring the profile back while RESTORING: call it on foreground and when the signal returns. */
@@ -148,23 +141,12 @@ export function SessionProvider(props: {
     },
     [service],
   );
-  const activateDevice = useCallback(
-    async (captchaToken?: string) => {
-      await service.activateDevice(captchaToken);
+  const enterWithCedula = useCallback(
+    async (entry: CedulaEntry) => {
+      await service.enterWithCedula(entry);
     },
     [service],
   );
-  const noteAccount = useCallback(
-    (account: AccountStatus | null) => service.noteAccount(account),
-    [service],
-  );
-  const noteClaimant = useCallback(
-    (personaId: number | null) => service.noteClaimant(personaId),
-    [service],
-  );
-  const renewSession = useCallback(async () => {
-    await service.refresh();
-  }, [service]);
   const signOut = useCallback(() => service.signOut(), [service]);
   const retryRestore = useCallback(() => service.retryRestore(), [service]);
   const epoch = useCallback(() => service.epoch(), [service]);
@@ -176,10 +158,7 @@ export function SessionProvider(props: {
         provisional,
         api,
         signIn,
-        activateDevice,
-        noteAccount,
-        noteClaimant,
-        renewSession,
+        enterWithCedula,
         signOut,
         retryRestore,
         epoch,
@@ -189,10 +168,7 @@ export function SessionProvider(props: {
       provisional,
       api,
       signIn,
-      activateDevice,
-      noteAccount,
-      noteClaimant,
-      renewSession,
+      enterWithCedula,
       signOut,
       retryRestore,
       epoch,

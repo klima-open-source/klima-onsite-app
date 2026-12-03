@@ -1,6 +1,6 @@
-import { AccountPhase, accountPhaseOf } from '../onsite/account/account-phase';
 import { landingFor, LandingKind } from '../onsite/auth/access';
 import { SessionStatus } from '../onsite/auth/auth-service';
+import { SessionKind, sessionKind } from '../onsite/auth/session-kind';
 import type { AuthState } from '../onsite/auth/auth-service';
 import { nativeHome } from '../onsite/navigation/native-screens';
 import type { KlimaStart } from '../onsite/navigation/types';
@@ -10,21 +10,21 @@ import { ShellRoute } from './types';
 /**
  * Where the app opens. A phone with face profiles and no account opens
  * straight on attendance, as 1.3.3 did. Any session — restoring, expired or
- * live — opens on Klima; otherwise Inicio. The phone's own account (a field
- * person's) is the one exception: while it waits on something it opens its
- * own screen, and while it has claimed no one it counts as no session at all.
- * Attendance is always one tap away from there.
+ * live — opens on Klima; otherwise Inicio. The one exception is the phone's own
+ * account (a field person's) that the server ended — her entry moved to another
+ * phone, or it was retired: there is nothing in Klima to open, so it opens
+ * «Entrar a reportar», which says so. Attendance is always one tap away from there.
  */
 export function firstRoute(state: {
   session: SessionStatus;
   hasFacialProfiles: boolean;
-  account?: AccountPhase;
+  /** The expired session was the phone's own account's. */
+  endedAccount?: boolean;
 }): ShellRoute {
-  const account = state.account ?? AccountPhase.NONE;
-  if (account === AccountPhase.WAITING) return ShellRoute.ESPERA;
-  const session =
-    account === AccountPhase.IDLE ? SessionStatus.SIGNED_OUT : state.session;
-  switch (session) {
+  if (state.session === SessionStatus.EXPIRED && state.endedAccount) {
+    return ShellRoute.CEDULA;
+  }
+  switch (state.session) {
     case SessionStatus.SIGNED_IN:
     case SessionStatus.EXPIRED:
     case SessionStatus.RESTORING:
@@ -34,6 +34,15 @@ export function firstRoute(state: {
         ? ShellRoute.ASISTENCIA
         : ShellRoute.INICIO;
   }
+}
+
+/** Whether the session the server ended was a phone's own account's (her profile says: no email). */
+export function endedAccountOf(auth: AuthState): boolean {
+  return (
+    auth.status === SessionStatus.EXPIRED &&
+    auth.profile !== null &&
+    sessionKind(auth.profile) === SessionKind.DEVICE
+  );
 }
 
 export interface EntryDecision {
@@ -60,7 +69,7 @@ export function decideEntry(state: {
   const route = firstRoute({
     session: auth.status,
     hasFacialProfiles: (state.faceProfiles ?? 0) > 0,
-    account: accountPhaseOf(auth),
+    endedAccount: endedAccountOf(auth),
   });
   const outdated =
     auth.profile !== null &&
@@ -106,10 +115,13 @@ export function routeAfterSessionChange(change: {
   ) {
     return null;
   }
-  // Signing in on «Entrar» (or on Inicio) opens Klima.
+  // Signing in on «Entrar» or an entry with a cédula (or on Inicio) opens Klima.
   if (
     to === SessionStatus.SIGNED_IN &&
-    (current === ShellRoute.ENTRAR || current === ShellRoute.INICIO)
+    (current === ShellRoute.ENTRAR ||
+      current === ShellRoute.CEDULA ||
+      current === ShellRoute.PRIMERA_VEZ ||
+      current === ShellRoute.INICIO)
   ) {
     return ShellRoute.KLIMA;
   }
@@ -121,22 +133,4 @@ export function routeAfterSessionChange(change: {
     });
   }
   return null;
-}
-
-/**
- * «Esperando aprobación» follows the account: it goes to where the account now
- * leads (Klima once approved, attendance or Inicio once the claim is withdrawn).
- * Nothing else is ever moved from here — never attendance, never the form
- * (which is also opened to send a refused claim again, while the account is
- * still «rechazada»), never a screen the person is using.
- */
-export function routeAfterAccountChange(change: {
-  current: ShellRoute;
-  /** `decideEntry(...).route` for the session as it is now. */
-  target: ShellRoute;
-}): ShellRoute | null {
-  const { current, target } = change;
-  return current === ShellRoute.ESPERA && target !== ShellRoute.ESPERA
-    ? target
-    : null;
 }

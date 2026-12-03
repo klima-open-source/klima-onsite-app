@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 import {
-  CLAIM_CONSENT,
+  ACCOUNT_CONSENT,
   consentIsReady,
 } from '../../../src/onsite/account/consent';
 
@@ -11,7 +11,7 @@ const finished = (text: string) =>
 
 describe('the authorization is offered only when legal has finished it', () => {
   it('the draft as it is today is NOT ready: when legal fills it in, this expectation changes with the version', () => {
-    expect(consentIsReady(CLAIM_CONSENT)).toBe(false);
+    expect(consentIsReady(ACCOUNT_CONSENT)).toBe(false);
   });
 
   it.each([

@@ -4,7 +4,6 @@
  * camera, asks the network or the Keychain. The words the screens show are
  * their own (the texts modules); only the people, project and reports are made up.
  */
-import { ClaimableRole } from '~/features/people/types';
 import { APP_TIME_ZONE } from '~/config/app';
 import {
   ChecklistItem,
@@ -480,7 +479,7 @@ export function reportWithPending(reason: PendingReason): ReportView {
   };
 }
 
-/** What «Activar mi cuenta» draws, with a made-up person and a made-up authorization: nothing here is read from the phone. */
+/** What the entry screens draw, with a made-up person and a made-up authorization: nothing here is read from the phone. */
 export const SAMPLE_CLAIM = {
   profile: {
     personaId: 0,
@@ -492,10 +491,12 @@ export const SAMPLE_CLAIM = {
     version: '2026-01-01',
     text: 'Texto de prueba de la autorización de datos: aquí va el texto que aprueba jurídica.',
   },
-  filled: {
-    company: 'Empresa de prueba',
-    role: ClaimableRole.STOREKEEPER,
-    code: 'ABC-234',
+  filledLogin: { cedula: '', key: '', pin: '1357', pinRepeat: '', consent: false },
+  filledFirstTime: {
+    cedula: '',
+    key: '482916',
+    pin: '2468',
+    pinRepeat: '2468',
     consent: true,
   },
 } as const;

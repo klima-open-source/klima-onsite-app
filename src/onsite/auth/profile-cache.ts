@@ -11,8 +11,6 @@ export enum OnsiteStorageKey {
   UPDATE_SHEET_DAY = 'klima-onsite:update-sheet-day',
   /** The signed-in person's one project, with whose it is: the reporter's home opens with it without signal. */
   MY_PROJECT = 'klima-onsite:my-project',
-  /** The moment (epoch ms) before which the phone's own account is not asked for again: the server's own wait. Not personal. */
-  DEVICE_RETRY_AT = 'klima-onsite:device-retry-at',
   /** The person closed the invitation to activate an account on Inicio. Not personal. */
   ACCOUNT_INVITE_DISMISSED = 'klima-onsite:account-invite-dismissed',
 }

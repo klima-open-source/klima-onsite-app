@@ -1,0 +1,362 @@
+/**
+ * @jest-environment node
+ */
+import React from 'react';
+import { act } from 'react-test-renderer';
+import { AppError } from '~/core/errors';
+import { CedulaEntryKind } from '../../../src/onsite/auth/auth-service';
+import { EntryFailure } from '../../../src/onsite/auth/entry-failure';
+import { EntryMode, EntryStage } from '../../../src/onsite/account/entry-form';
+import type { LinkIdentity } from '../../../src/onsite/account/link-identity';
+import { useCedulaEntry } from '../../../src/onsite/account/use-cedula-entry';
+import type {
+  EntryController,
+  EntryDeps,
+} from '../../../src/onsite/account/use-cedula-entry';
+import { flush, render } from '../../../test-support/screen';
+
+jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
+
+const IDENTITY: LinkIdentity = {
+  personaId: 7,
+  name: 'Juan Pérez',
+  cedula: '1.098.765.432',
+  markedToday: true,
+};
+
+function refusal(
+  status: number,
+  payload?: Record<string, unknown>,
+  message?: string,
+) {
+  return new AppError('UNAUTHORIZED', message, {
+    context: { method: 'POST', url: '/entry', httpStatus: status, payload },
+  });
+}
+
+function setup(mode: EntryMode, overrides: Partial<EntryDeps> = {}) {
+  let now = 1_000_000;
+  const deps: EntryDeps = {
+    readIdentity: jest.fn(async () => IDENTITY),
+    today: () => '2026-12-04',
+    consent: { version: '2026-12-03', text: 'Autorizo el uso de mis datos.' },
+    enter: jest.fn(async () => undefined),
+    now: () => now,
+    onConnectivityRegained: jest.fn(() => () => undefined),
+    ...overrides,
+  };
+  const onEntered = jest.fn();
+  const seen: { current: EntryController | null } = { current: null };
+  function Harness() {
+    seen.current = useCedulaEntry(deps, mode, onEntered);
+    return null;
+  }
+  render(<Harness />);
+  return {
+    deps,
+    onEntered,
+    ctl: () => seen.current as EntryController,
+    tick: (ms: number) => {
+      now += ms;
+    },
+  };
+}
+
+type T = ReturnType<typeof setup>;
+async function typeLogin(t: T, pin = '2468') {
+  await act(async () => t.ctl().setPin(pin));
+}
+async function typeFirst(
+  t: T,
+  patch: {
+    key?: string;
+    pin?: string;
+    repeat?: string;
+    consent?: boolean;
+  } = {},
+) {
+  await act(async () => {
+    t.ctl().setKey(patch.key ?? '482916');
+    t.ctl().setPin(patch.pin ?? '2468');
+    t.ctl().setPinRepeat(patch.repeat ?? patch.pin ?? '2468');
+    t.ctl().setConsent(patch.consent ?? true);
+  });
+}
+async function send(t: T) {
+  await act(async () => {
+    await t.ctl().submit();
+  });
+}
+
+describe('entering with a cédula and a PIN', () => {
+  it('reads the profile when it opens and asks nothing of the server until the person presses ENTRAR', async () => {
+    const t = setup(EntryMode.LOGIN);
+    await flush();
+    expect(t.deps.readIdentity).toHaveBeenCalledWith('2026-12-04');
+    expect(t.ctl().stage).toBe(EntryStage.FORM);
+    expect(t.ctl().profile).toEqual({
+      personaId: 7,
+      name: 'Juan Pérez',
+      cedulaLast4: '5432',
+      markedToday: true,
+    });
+    expect(t.ctl().cedulaEditable).toBe(false);
+    expect(t.deps.enter).not.toHaveBeenCalled();
+  });
+
+  it('asks to mark first, or to enroll first, and enters nothing meanwhile', async () => {
+    const unmarked = setup(EntryMode.LOGIN, {
+      readIdentity: jest.fn(async () => ({ ...IDENTITY, markedToday: false })),
+    });
+    await flush();
+    expect(unmarked.ctl().stage).toBe(EntryStage.NEEDS_MARK);
+    const none = setup(EntryMode.LOGIN, {
+      readIdentity: jest.fn(async () => null),
+    });
+    await flush();
+    expect(none.ctl().stage).toBe(EntryStage.NO_PROFILE);
+  });
+
+  it('a login sends the cédula as digits and the PIN, bound to the profile that was read, and moves on', async () => {
+    const t = setup(EntryMode.LOGIN);
+    await flush();
+    await typeLogin(t);
+    await send(t);
+    expect(t.deps.enter).toHaveBeenCalledWith({
+      kind: CedulaEntryKind.LOGIN,
+      cedula: '1098765432',
+      pin: '2468',
+      claimantPersonaId: 7,
+    });
+    expect(t.onEntered).toHaveBeenCalledTimes(1);
+    expect(t.ctl().form.pin).toBe('');
+  });
+
+  it('the first time sends the key, the PIN chosen and the version of the authorization', async () => {
+    const t = setup(EntryMode.FIRST_TIME);
+    await flush();
+    await typeFirst(t);
+    await send(t);
+    expect(t.deps.enter).toHaveBeenCalledWith({
+      kind: CedulaEntryKind.ACTIVATE,
+      cedula: '1098765432',
+      key: '482916',
+      pin: '2468',
+      consentVersion: '2026-12-03',
+      claimantPersonaId: 7,
+    });
+    expect(t.onEntered).toHaveBeenCalled();
+  });
+
+  it('says what is missing and sends nothing: no PIN, a PIN that is too short, two that differ, no tick', async () => {
+    const t = setup(EntryMode.LOGIN);
+    await flush();
+    await send(t);
+    expect(t.ctl().problems.pin).toBeDefined();
+    expect(t.deps.enter).not.toHaveBeenCalled();
+    const first = setup(EntryMode.FIRST_TIME);
+    await flush();
+    await typeFirst(first, { pin: '12', repeat: '12' });
+    await send(first);
+    expect(first.ctl().problems.pin).toBeDefined();
+    await typeFirst(first, { pin: '2468', repeat: '2469' });
+    await send(first);
+    expect(first.ctl().problems.pinRepeat).toBeDefined();
+    await typeFirst(first, { consent: false });
+    await send(first);
+    expect(first.ctl().problems.consent).toBeDefined();
+    expect(first.deps.enter).not.toHaveBeenCalled();
+  });
+
+  it('nothing is sent on an authorization that is not finished, whatever the view did', async () => {
+    const t = setup(EntryMode.FIRST_TIME, {
+      consent: { version: '2026-12-03', text: 'Escríbenos a {CORREO_DATOS}.' },
+    });
+    await flush();
+    expect(t.ctl().stage).toBe(EntryStage.UNAVAILABLE);
+    await typeFirst(t);
+    await send(t);
+    expect(t.deps.enter).not.toHaveBeenCalled();
+  });
+
+  it('a login is not held by an unfinished text: it needs none until the server asks', async () => {
+    const t = setup(EntryMode.LOGIN, {
+      consent: { version: '2026-12-03', text: 'Escríbenos a {CORREO_DATOS}.' },
+    });
+    await flush();
+    expect(t.ctl().stage).toBe(EntryStage.FORM);
+  });
+
+  it('a profile whose cédula cannot be read lets the person type hers, and it is judged and normalized as the server does', async () => {
+    const t = setup(EntryMode.LOGIN, {
+      readIdentity: jest.fn(async () => ({ ...IDENTITY, cedula: 'sin dato' })),
+    });
+    await flush();
+    expect(t.ctl().cedulaEditable).toBe(true);
+    await typeLogin(t);
+    await send(t);
+    expect(t.ctl().problems.cedula).toBeDefined();
+    await act(async () => t.ctl().setCedula('1.098.765.432'));
+    expect(t.ctl().form.cedula).toBe('1098765432');
+    await send(t);
+    expect(t.deps.enter).toHaveBeenCalledWith(
+      expect.objectContaining({ cedula: '1098765432' }),
+    );
+  });
+
+  it('wrong credentials say one neutral thing, empty the secret fields and keep the cédula', async () => {
+    const t = setup(EntryMode.FIRST_TIME, {
+      enter: jest.fn(async () => {
+        throw refusal(401);
+      }),
+    });
+    await flush();
+    await typeFirst(t);
+    await send(t);
+    expect(t.ctl().notice).toEqual({
+      failure: EntryFailure.CREDENTIALS,
+      minutes: null,
+    });
+    expect(t.ctl().form).toMatchObject({ key: '', pin: '', pinRepeat: '' });
+    expect(t.onEntered).not.toHaveBeenCalled();
+  });
+
+  it('a lockout is said in minutes, and while it runs pressing again only says so: no new try is made', async () => {
+    const enter = jest.fn(async () => {
+      throw refusal(429, { retryAfterSeconds: 900 });
+    });
+    const t = setup(EntryMode.LOGIN, { enter });
+    await flush();
+    await typeLogin(t);
+    await send(t);
+    expect(t.ctl().notice).toEqual({
+      failure: EntryFailure.LOCKED,
+      minutes: 15,
+    });
+    await typeLogin(t);
+    t.tick(5 * 60_000);
+    await send(t);
+    expect(enter).toHaveBeenCalledTimes(1);
+    expect(t.ctl().notice).toEqual({
+      failure: EntryFailure.LOCKED,
+      minutes: 10,
+    });
+    t.tick(10 * 60_000);
+    await send(t);
+    expect(enter).toHaveBeenCalledTimes(2);
+  });
+
+  it('no signal and a feature that is not there yet are said once, with nothing retried by itself', async () => {
+    for (const [error, failure] of [
+      [new AppError('NETWORK'), EntryFailure.OFFLINE],
+      [
+        refusal(503, undefined, 'Todavía no está disponible.'),
+        EntryFailure.UNAVAILABLE,
+      ],
+    ] as const) {
+      const enter = jest.fn(async () => {
+        throw error;
+      });
+      const t = setup(EntryMode.LOGIN, { enter });
+      await flush();
+      await typeLogin(t);
+      await send(t);
+      expect(t.ctl().notice?.failure).toBe(failure);
+      expect(enter).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('a PIN the server finds too easy is said, and the person chooses another', async () => {
+    const enter = jest.fn(async () => {
+      throw refusal(400, undefined, 'Elige un PIN menos fácil de adivinar.');
+    });
+    const t = setup(EntryMode.FIRST_TIME, { enter });
+    await flush();
+    await typeFirst(t, { pin: '1234' });
+    await send(t);
+    expect(t.ctl().notice?.failure).toBe(EntryFailure.WEAK_PIN);
+  });
+
+  it('a login the server answers with a changed authorization asks to accept it, and then sends the version', async () => {
+    const enter = jest
+      .fn()
+      .mockRejectedValueOnce(refusal(409, { consentVersion: '2026-12-10' }))
+      .mockResolvedValue(undefined);
+    const t = setup(EntryMode.LOGIN, { enter });
+    await flush();
+    await typeLogin(t);
+    await send(t);
+    expect(t.ctl().notice?.failure).toBe(EntryFailure.CONSENT_REQUIRED);
+    expect(t.ctl().consentNeeded).toBe(true);
+    await typeLogin(t);
+    await send(t);
+    expect(enter).toHaveBeenCalledTimes(1);
+    expect(t.ctl().problems.consent).toBeDefined();
+    await act(async () => t.ctl().setConsent(true));
+    await send(t);
+    expect(enter).toHaveBeenLastCalledWith(
+      expect.objectContaining({ consentVersion: '2026-12-03' }),
+    );
+  });
+
+  it('if the profile changed since the screen drew, nothing is sent and the screen reads again', async () => {
+    const read = jest
+      .fn<Promise<LinkIdentity | null>, []>()
+      .mockResolvedValue(IDENTITY);
+    const t = setup(EntryMode.LOGIN, { readIdentity: read });
+    await flush();
+    await typeLogin(t);
+    read.mockResolvedValue({ ...IDENTITY, personaId: 8, name: 'Otra Persona' });
+    await send(t);
+    expect(t.deps.enter).not.toHaveBeenCalled();
+    await flush();
+    expect(t.ctl().profile?.name).toBe('Otra Persona');
+  });
+
+  it('one try at a time: a second press while it is going does nothing', async () => {
+    let release: () => void = () => undefined;
+    const enter = jest.fn(
+      () =>
+        new Promise<void>(resolve => {
+          release = resolve;
+        }),
+    );
+    const t = setup(EntryMode.LOGIN, { enter });
+    await flush();
+    await typeLogin(t);
+    let first!: Promise<void>;
+    await act(async () => {
+      first = t.ctl().submit();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await send(t);
+    expect(enter).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      release();
+      await first;
+    });
+  });
+
+  it('keeps no cédula and no secret: the controller holds the name, four digits and what is typed now', async () => {
+    const t = setup(EntryMode.FIRST_TIME);
+    await flush();
+    await typeFirst(t);
+    await send(t);
+    const held = JSON.stringify({ ...t.ctl(), consent: undefined });
+    for (const secret of ['1098765432', '1.098.765.432', '482916', '2468']) {
+      expect(held).not.toContain(secret);
+    }
+  });
+
+  it('the fields take only digits, no more than they may', async () => {
+    const t = setup(EntryMode.FIRST_TIME);
+    await flush();
+    await act(async () => {
+      t.ctl().setPin('12ab34-5678 9');
+      t.ctl().setKey('48 29-16x');
+    });
+    expect(t.ctl().form.pin).toBe('12345678');
+    expect(t.ctl().form.key).toBe('482916');
+  });
+});

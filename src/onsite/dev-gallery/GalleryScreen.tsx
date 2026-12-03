@@ -37,19 +37,13 @@ import {
 import type { MonthOnTime } from '~/features/ranking/types';
 import type { MyBlocker } from '~/features/reports/types';
 import type { Jornada } from '../../day/month-overtime';
-import { WaitingKind } from '../account/account-phase';
+import { ChangePinSheet } from '../account/ChangePinSheet';
 import { ClaimantLock } from '../account/claimant-lock';
-import { ClaimView } from '../account/ClaimView';
+import { FirstTimeView, LoginView } from '../account/EntryView';
+import { EMPTY_ENTRY_FORM, EntryStage } from '../account/entry-form';
+import type { EntryForm, EntryNotice } from '../account/entry-form';
 import { LockedView } from '../account/LockedView';
-import {
-  ClaimStage,
-  EMPTY_CLAIM_FORM,
-  refusalLine,
-} from '../account/claim-form';
-import type { ClaimForm } from '../account/claim-form';
-import { ClaimRefusal } from '../account/claim-gateway';
-import { WaitingMessage } from '../account/use-waiting';
-import { WaitingView } from '../account/WaitingView';
+import { EntryFailure } from '../auth/entry-failure';
 import { recordLine } from '../day/jornada-lines';
 import { JornadaView } from '../day/JornadaScreen';
 import { AvisosView } from '../home/AvisosScreen';
@@ -100,25 +94,61 @@ import { GALLERY_TEXTS } from './texts';
 const noop = () => undefined;
 const noopAsync = async () => undefined;
 
-function claim(
-  stage: ClaimStage,
-  options: { form?: ClaimForm; notice?: string | null } = {},
+const SAMPLE_ENTRY_CONTROLLER = {
+  stage: EntryStage.FORM,
+  profile: SAMPLE_CLAIM.profile,
+  cedulaEditable: false,
+  consentNeeded: false,
+  consent: SAMPLE_CLAIM.consent,
+  form: EMPTY_ENTRY_FORM,
+  problems: {},
+  notice: null,
+  busy: false,
+  setCedula: noop,
+  setKey: noop,
+  setPin: noop,
+  setPinRepeat: noop,
+  setConsent: noop,
+  submit: noopAsync,
+};
+
+function login(
+  patch: {
+    stage?: EntryStage;
+    cedulaEditable?: boolean;
+    consentNeeded?: boolean;
+    notice?: EntryNotice | null;
+    form?: EntryForm;
+    replaced?: boolean;
+  } = {},
+): React.JSX.Element {
+  const { replaced, ...controller } = patch;
+  return (
+    <LoginView
+      controller={{ ...SAMPLE_ENTRY_CONTROLLER, ...controller }}
+      replaced={replaced === true}
+      onFirstTime={noop}
+      onBack={noop}
+      onOpenAttendance={noop}
+      onOffice={noop}
+    />
+  );
+}
+
+function firstTime(
+  patch: {
+    stage?: EntryStage;
+    cedulaEditable?: boolean;
+    notice?: EntryNotice | null;
+    form?: EntryForm;
+  } = {},
 ): React.JSX.Element {
   return (
-    <ClaimView
+    <FirstTimeView
       controller={{
-        stage,
-        profile: SAMPLE_CLAIM.profile,
-        consent: SAMPLE_CLAIM.consent,
-        form: options.form ?? EMPTY_CLAIM_FORM,
-        problems: {},
-        notice: options.notice ?? null,
-        busy: false,
-        setCompany: noop,
-        setRole: noop,
-        setCode: noop,
-        setConsent: noop,
-        submit: noopAsync,
+        ...SAMPLE_ENTRY_CONTROLLER,
+        consentNeeded: true,
+        ...patch,
       }}
       onBack={noop}
       onOpenAttendance={noop}
@@ -136,28 +166,6 @@ function locked(
       ownerName={SAMPLE_CLAIM.profile.name}
       onOpenAttendance={noop}
       onLeave={noop}
-    />
-  );
-}
-
-function waiting(
-  kind: WaitingKind,
-  message: WaitingMessage | null = null,
-): React.JSX.Element {
-  return (
-    <WaitingView
-      kind={kind}
-      controller={{
-        message,
-        asking: false,
-        cancelling: false,
-        leaving: false,
-        askAgain: noopAsync,
-        cancelRequest: noopAsync,
-        leave: noopAsync,
-      }}
-      onMarkAttendance={noop}
-      onSendAgain={noop}
     />
   );
 }
@@ -692,7 +700,7 @@ const STATES: ReadonlyArray<{
   },
   {
     title:
-      'Inicio · invitación a activar la cuenta (ya hay perfil de asistencia)',
+      'Inicio · invitación a entrar a reportar (ya hay perfil de asistencia)',
     render: () => (
       <EntryScreen
         onAttendance={noop}
@@ -703,88 +711,113 @@ const STATES: ReadonlyArray<{
     ),
   },
   {
-    title: 'Activar mi cuenta',
-    render: () => claim(ClaimStage.FORM),
+    title: 'Entrar a reportar',
+    render: () => login(),
   },
   {
-    title: 'Activar mi cuenta · lleno, listo para ENVIAR',
-    render: () => claim(ClaimStage.FORM, { form: SAMPLE_CLAIM.filled }),
+    title: 'Entrar a reportar · con el PIN escrito',
+    render: () => login({ form: SAMPLE_CLAIM.filledLogin }),
   },
   {
-    title: 'Activar mi cuenta · el código no es de ninguna obra',
+    title: 'Entrar a reportar · la cédula del perfil no se lee (se escribe)',
+    render: () => login({ cedulaEditable: true }),
+  },
+  {
+    title: 'Entrar a reportar · cédula o PIN incorrectos',
     render: () =>
-      claim(ClaimStage.FORM, {
-        form: SAMPLE_CLAIM.filled,
-        notice: refusalLine(ClaimRefusal.UNKNOWN_CODE),
+      login({
+        form: SAMPLE_CLAIM.filledLogin,
+        notice: { failure: EntryFailure.CREDENTIALS, minutes: null },
       }),
   },
   {
-    title: 'Activar mi cuenta · ya enviaste varias solicitudes hoy',
+    title: 'Entrar a reportar · bloqueado por intentos',
     render: () =>
-      claim(ClaimStage.FORM, {
-        form: SAMPLE_CLAIM.filled,
-        notice: refusalLine(ClaimRefusal.TOO_MANY_TODAY),
+      login({ notice: { failure: EntryFailure.LOCKED, minutes: 15 } }),
+  },
+  {
+    title: 'Entrar a reportar · todavía no disponible',
+    render: () =>
+      login({ notice: { failure: EntryFailure.UNAVAILABLE, minutes: null } }),
+  },
+  {
+    title: 'Entrar a reportar · sin señal',
+    render: () =>
+      login({ notice: { failure: EntryFailure.OFFLINE, minutes: null } }),
+  },
+  {
+    title: 'Entrar a reportar · la autorización cambió',
+    render: () =>
+      login({
+        consentNeeded: true,
+        notice: { failure: EntryFailure.CONSENT_REQUIRED, minutes: null },
       }),
   },
   {
-    title: 'Activar mi cuenta · solicitudes cerradas',
+    title: 'Entrar a reportar · entraste en otro teléfono',
+    render: () => login({ replaced: true }),
+  },
+  {
+    title: 'Entrar a reportar · sin marca de hoy',
+    render: () => login({ stage: EntryStage.NEEDS_MARK }),
+  },
+  {
+    title: 'Entrar a reportar · sin perfil de asistencia',
+    render: () => login({ stage: EntryStage.NO_PROFILE }),
+  },
+  {
+    title: 'Primera vez',
+    render: () => firstTime(),
+  },
+  {
+    title: 'Primera vez · lleno, listo para ACTIVAR',
+    render: () => firstTime({ form: SAMPLE_CLAIM.filledFirstTime }),
+  },
+  {
+    title: 'Primera vez · PIN demasiado fácil',
     render: () =>
-      claim(ClaimStage.FORM, {
-        form: SAMPLE_CLAIM.filled,
-        notice: refusalLine(ClaimRefusal.CLOSED),
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.WEAK_PIN, minutes: null },
       }),
   },
   {
-    title: 'Activar mi cuenta · autorización sin publicar',
+    title: 'Primera vez · clave o cédula incorrectas',
     render: () =>
-      claim(ClaimStage.FORM, {
-        form: SAMPLE_CLAIM.filled,
-        notice: refusalLine(ClaimRefusal.CONSENT_MISSING),
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.CREDENTIALS, minutes: null },
       }),
   },
   {
-    title: 'Activar mi cuenta · sin marca de hoy',
-    render: () => claim(ClaimStage.NEEDS_MARK),
+    title: 'Primera vez · sin señal',
+    render: () =>
+      firstTime({
+        form: SAMPLE_CLAIM.filledFirstTime,
+        notice: { failure: EntryFailure.OFFLINE, minutes: null },
+      }),
   },
   {
-    title: 'Activar mi cuenta · sin señal',
-    render: () => claim(ClaimStage.OFFLINE),
+    title: 'Primera vez · todavía no disponible (autorización sin terminar)',
+    render: () => firstTime({ stage: EntryStage.UNAVAILABLE }),
   },
   {
-    title: 'Activar mi cuenta · sin perfil de asistencia',
-    render: () => claim(ClaimStage.NO_PROFILE),
-  },
-  {
-    title: 'Activar mi cuenta · la cédula del perfil no sirve',
-    render: () => claim(ClaimStage.BAD_CEDULA),
-  },
-  {
-    title: 'Activar mi cuenta · todavía no disponible',
-    render: () => claim(ClaimStage.UNAVAILABLE),
-  },
-  {
-    title: 'Esperando aprobación',
-    render: () => waiting(WaitingKind.PENDING),
-  },
-  {
-    title: 'Esperando aprobación · todavía no la aprueban',
-    render: () => waiting(WaitingKind.PENDING, WaitingMessage.NOT_YET),
-  },
-  {
-    title: 'Esperando aprobación · sin señal',
-    render: () => waiting(WaitingKind.PENDING, WaitingMessage.OFFLINE),
-  },
-  {
-    title: 'Tu cuenta fue aprobada',
-    render: () => waiting(WaitingKind.APPROVED),
-  },
-  {
-    title: 'No aprobaron tu cuenta',
-    render: () => waiting(WaitingKind.REJECTED),
-  },
-  {
-    title: 'Tu cuenta está desactivada',
-    render: () => waiting(WaitingKind.DEACTIVATED),
+    title: 'Cambiar mi PIN',
+    render: () => (
+      <ChangePinSheet
+        open
+        onClose={noop}
+        controller={{
+          form: { current: '', next: '', repeat: '' },
+          problems: {},
+          message: null,
+          done: false,
+          busy: false,
+          set: noop,
+          submit: noopAsync,
+        }}
+      />
+    ),
   },
   {
     title: 'Cuenta de otra persona (otro perfil tiene el teléfono)',
@@ -793,6 +826,10 @@ const STATES: ReadonlyArray<{
   {
     title: 'Cuenta de otra persona · sin poder comprobar quién eres',
     render: () => locked(ClaimantLock.UNREADABLE),
+  },
+  {
+    title: 'Cuenta de otra persona · no se sabe quién la activó',
+    render: () => locked(ClaimantLock.UNBOUND),
   },
   {
     title: 'Cuenta de otra persona · su perfil ya no está en el teléfono',

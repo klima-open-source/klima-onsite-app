@@ -13,7 +13,6 @@ import type {
   KeyValueStore,
   ProfileCache,
 } from './profile-cache';
-import { AccountStatus } from '~/features/people/types';
 import { readAccount, SessionKind, sessionKind } from './session-kind';
 import type { StoredTokens, TokenVault } from './session-store';
 
@@ -36,20 +35,12 @@ export type AuthState =
 export interface AuthService extends TokenSource {
   signIn(email: string, password: string): Promise<CachedProfile>;
   /**
-   * The phone's own account, for a person who has not said who she is yet: the
-   * same session as an email one (Keychain, renewals, sign-out marker), only
-   * created by `/device`. Only ever asked for by the person; never at start.
-   * Idempotent: a live device session is returned as it is. It never replaces
-   * an email session that is open or being restored.
+   * Enters with a cédula: the first time with the temporary key and a chosen PIN, afterwards with the PIN alone
+   * (a new phone, a reinstall). The session it makes is the same as an email one (Keychain, renewals, sign-out
+   * marker), of the phone's own kind, and it is bound at once to the attendance profile whose cédula was used.
+   * It never replaces an email session that is open, being restored or expired, nor a phone's own that is open.
    */
-  activateDevice(captchaToken?: string): Promise<CachedProfile>;
-  /** Writes down where the account stands (a claim sent, an answer read) without spending the refresh token. */
-  noteAccount(account: AccountStatus | null): Promise<void>;
-  /**
-   * Binds the phone's own account to the attendance profile that claims it (its persona id: opaque, not the
-   * cédula), or unbinds it with null. It lives and dies with the saved profile of the session.
-   */
-  noteClaimant(personaId: number | null): Promise<void>;
+  enterWithCedula(entry: CedulaEntry): Promise<CachedProfile>;
   /** What the app opens with: the cached profile, with or without signal. Never waits for the network. */
   restore(): Promise<AuthState>;
   /** Tries again to bring the profile back while RESTORING; the shell calls it on foreground and when the signal returns. */
@@ -57,11 +48,39 @@ export interface AuthService extends TokenSource {
   signOut(): Promise<void>;
 }
 
+export enum CedulaEntryKind {
+  /** The first time: the temporary key and the PIN chosen now. */
+  ACTIVATE = 'activate',
+  /** Any later time: the cédula and the PIN. */
+  LOGIN = 'login',
+}
+
+/** What entering needs; none of it is kept, logged or put in a message (`post` scrubs the request from every error). */
+export type CedulaEntry = (
+  | {
+      kind: CedulaEntryKind.ACTIVATE;
+      cedula: string;
+      key: string;
+      pin: string;
+      consentVersion: string;
+    }
+  | {
+      kind: CedulaEntryKind.LOGIN;
+      cedula: string;
+      pin: string;
+      consentVersion?: string;
+    }
+) & {
+  /** The attendance profile (its persona id) whose cédula this is: the account is bound to it. */
+  claimantPersonaId: number;
+};
+
 enum AuthEndpoint {
   LOGIN = '/api/auth/native/login',
   REFRESH = '/api/auth/native/refresh',
   LOGOUT = '/api/auth/native/logout',
-  DEVICE = '/api/auth/native/device',
+  ACTIVATE = '/api/auth/native/activate',
+  CEDULA_LOGIN = '/api/auth/native/cedula-login',
 }
 
 /**
@@ -101,16 +120,10 @@ const MESSAGE_STORAGE_FAILED =
   'No pudimos leer la sesión guardada en este teléfono. Intenta de nuevo.';
 /** An access token this close to expiring counts as expired. */
 const EXPIRY_SKEW_MS = 30_000;
-/** What a person may read when an email session is open and she asks for the phone's own account. */
+/** What a person may read when something of this phone's session is open and she enters with a cédula. */
 const MESSAGE_SESSION_OPEN = 'Ya hay una sesión abierta en este teléfono.';
 /** The only HTTP status that ends a session. */
 const HTTP_UNAUTHORIZED = 401;
-
-function unbound(profile: CachedProfile): CachedProfile {
-  const copy = { ...profile };
-  delete copy.claimantPersonaId;
-  return copy;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -759,6 +772,7 @@ export function createAuthService(deps: {
   async function establish(
     endpoint: AuthEndpoint,
     body: Record<string, unknown>,
+    claimantPersonaId?: number,
   ): Promise<CachedProfile> {
     // A sign-out still finishing must not clear what this sign-in is about to write.
     if (signingOut) await signingOut.catch(() => undefined);
@@ -799,7 +813,13 @@ export function createAuthService(deps: {
     if (unsaved === tokens) unsaved = null;
     // Only now that the pair is on disk may a sign-out marker go.
     await unmarkSignedOut();
-    const profile = { user, client: config, savedAt: new Date().toISOString() };
+    const profile: CachedProfile = {
+      user,
+      client: config,
+      savedAt: new Date().toISOString(),
+      // Whose it is, written with the session itself: there is no moment of a session with no owner.
+      ...(claimantPersonaId === undefined ? {} : { claimantPersonaId }),
+    };
     profileTruth = profile;
     await profiles
       .write(profile, asked)
@@ -808,66 +828,26 @@ export function createAuthService(deps: {
     return profile;
   }
 
-  async function performActivateDevice(
-    captchaToken?: string,
+  async function performEnterWithCedula(
+    entry: CedulaEntry,
   ): Promise<CachedProfile> {
-    if (state.status === SessionStatus.SIGNED_IN) {
-      if (sessionKind(state.profile) === SessionKind.DEVICE) {
-        return state.profile;
-      }
-      throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
-    }
-    if (state.status === SessionStatus.RESTORING) {
-      throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
-    }
-    // An expired email session is still someone's (and their outbox's): it is re-entered, never overwritten.
-    if (
-      state.status === SessionStatus.EXPIRED &&
-      state.profile !== null &&
-      sessionKind(state.profile) === SessionKind.EMAIL
-    ) {
-      throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
-    }
-    return establish(AuthEndpoint.DEVICE, captchaToken ? { captchaToken } : {});
-  }
-
-  async function performNoteAccount(
-    account: AccountStatus | null,
-  ): Promise<void> {
-    if (state.status !== SessionStatus.SIGNED_IN) return;
-    const current = state.profile;
-    if (readAccount(current.client.account) === account) return;
-    await writeProfile({
-      // A claim withdrawn is nobody's any more.
-      ...(account === AccountStatus.UNCLAIMED ? unbound(current) : current),
-      client: { ...current.client, account },
-    });
-  }
-
-  /** Saves the profile the session stands behind and shows it, unless a sign-in or sign-out got in first. */
-  async function writeProfile(
-    next: Omit<CachedProfile, 'savedAt'>,
-  ): Promise<void> {
-    const asked = generation;
-    const profile: CachedProfile = {
-      ...next,
-      savedAt: new Date().toISOString(),
-    };
-    profileTruth = profile;
-    await profiles
-      .write(profile, asked)
-      .catch(err => logger.error('auth', err));
-    if (asked === generation) emit(signedIn(profile));
-  }
-
-  async function performNoteClaimant(personaId: number | null): Promise<void> {
-    if (state.status !== SessionStatus.SIGNED_IN) return;
-    const current = state.profile;
-    if ((current.claimantPersonaId ?? null) === personaId) return;
-    await writeProfile(
-      personaId === null
-        ? unbound(current)
-        : { ...current, claimantPersonaId: personaId },
+    // Only a phone with no session, or whose own account the server ended, enters: an email session (open,
+    // restoring or expired) is someone's and her outbox's, and a live account is left first.
+    const open =
+      state.status === SessionStatus.SIGNED_IN ||
+      state.status === SessionStatus.RESTORING ||
+      (state.status === SessionStatus.EXPIRED &&
+        state.profile !== null &&
+        sessionKind(state.profile) === SessionKind.EMAIL);
+    if (open) throw new AppError('CONFLICT', MESSAGE_SESSION_OPEN);
+    const { claimantPersonaId, ...credentials } = entry;
+    const { kind, ...body } = credentials;
+    return establish(
+      kind === CedulaEntryKind.ACTIVATE
+        ? AuthEndpoint.ACTIVATE
+        : AuthEndpoint.CEDULA_LOGIN,
+      body,
+      claimantPersonaId,
     );
   }
 
@@ -925,11 +905,7 @@ export function createAuthService(deps: {
     signIn: (email, password) =>
       establish(AuthEndpoint.LOGIN, { email, password }),
 
-    activateDevice: performActivateDevice,
-
-    noteAccount: performNoteAccount,
-
-    noteClaimant: performNoteClaimant,
+    enterWithCedula: performEnterWithCedula,
 
     restore: () => restoreNow(),
 

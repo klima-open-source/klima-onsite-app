@@ -33,6 +33,14 @@ function textsOf(renderer: ReturnType<typeof render>): string[] {
 }
 
 jest.mock('~/core/logger', () => ({ logger: { error: jest.fn() } }));
+// «Mi cuenta» reads the kind of the session (a PIN to change only for the phone's own account) and its api.
+const mockSession: { state: unknown; api: unknown } = {
+  state: { status: 'signed_in', profile: null },
+  api: { request: jest.fn() },
+};
+jest.mock('../../../src/onsite/auth/SessionProvider', () => ({
+  useSession: () => mockSession,
+}));
 
 const QUIET: OutboxSnapshot = {
   pendingMine: 0,
@@ -331,6 +339,18 @@ describe('«Mi registro»', () => {
 });
 
 describe('«Mi cuenta»', () => {
+  const sessionOf = (email: string) => ({
+    status: 'signed_in',
+    profile: {
+      user: { ...USER, email },
+      client: { reportScreen: true, minVersion: null, account: null },
+      savedAt: '2026-12-04T00:00:00.000Z',
+    },
+  });
+  beforeEach(() => {
+    mockSession.state = sessionOf(USER.email);
+  });
+
   function account(overrides: Partial<KlimaActions> = {}) {
     const given = { ...actions(), ...overrides };
     const renderer = render(
@@ -344,6 +364,17 @@ describe('«Mi cuenta»', () => {
     );
     return { renderer, actions: given };
   }
+
+  it('the office’s email session has no PIN to change; the phone’s own account has «Cambiar mi PIN», which opens its sheet', () => {
+    expect(buttonLabels(account().renderer)).not.toContain('Cambiar mi PIN');
+    mockSession.state = sessionOf('');
+    const { renderer } = account();
+    expect(buttonLabels(renderer)).toContain('Cambiar mi PIN');
+    press(renderer, 'Cambiar mi PIN');
+    expect(textsOf(renderer)).toEqual(
+      expect.arrayContaining(['PIN de ahora', 'PIN nuevo', 'Repite el PIN nuevo']),
+    );
+  });
 
   it('says who is signed in, the rows the menu had, and the version', () => {
     const { renderer } = account();
